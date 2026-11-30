@@ -6,7 +6,7 @@ and DEBUGGING in its release zip's README.txt.
 
 ## Set up the console once
 
-Needs OXOS's release kernel v0.5.12 or later; its debugger is an extension in the release zip.
+Needs the OXOS BIOS v0.6.0 or later, over the network and over serial alike; its debugger is an extension in OXOS's release zip.
 
 1. Copy `oxos_gdb.xos` and `oxos_gdb.ini` to `C:\OXOS\extensions\`, and turn it on in `C:\OXOS\oxos_extensions.ini`:
    ```

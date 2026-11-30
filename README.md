@@ -30,7 +30,7 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 
 ## Debugging
 
-Needs **[OXOS](https://github.com/kooscode/oxos)** on the console (or in xemu).
+Debugging over the network or serial needs the **[OXOS](https://github.com/kooscode/oxos) BIOS v0.6.0 or later** on the console (or in xemu).
 
 - **VS Code extension:** ships with the SDK; finds consoles and xemu sessions and attaches to them
 - **F5 Run/Deploy:** build, deploy, breakpoints and watchpoints, step through code (title and kernel)
