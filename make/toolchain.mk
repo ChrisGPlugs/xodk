@@ -60,8 +60,9 @@ XODK_DEFINES := -DXODK=1 -D_XBOX=1 -D_LIBCXXABI_DISABLE_VISIBILITY_ANNOTATIONS -
 XODK_OPTIMIZE ?= -O2
 XODK_DEBUG_INFO := -g -gdwarf-4
 # While the SDK itself is built (the top-level Makefile sets XODK_SOURCE_ROOT), debug information and __FILE__ name its
-# files relative to the source tree, so the SDK's libraries and tools carry no folder of the machine that built them.
-XODK_PATH_MAP := $(if $(XODK_SOURCE_ROOT),-ffile-prefix-map=$(XODK_SOURCE_ROOT)/=)
+# files relative to the source tree (the tree itself, the compilation directory, as "."), so the SDK's libraries and
+# tools carry no folder of the machine that built them.
+XODK_PATH_MAP := $(if $(XODK_SOURCE_ROOT),-ffile-prefix-map=$(XODK_SOURCE_ROOT)=.)
 # Every function and variable in a section of its own, so the linker leaves out what a title never reaches (-opt:ref
 # below): the SDK's libraries, the standard ones and the title's own code are all built this way.
 XODK_SECTION_FLAGS := -ffunction-sections -fdata-sections
