@@ -6,7 +6,8 @@
 // Win32 functions ports and libc++/libunwind call that have little to do on the console: error messages without a
 // message table, LocalAlloc/LocalFree on the C heap, the process pseudo-handle, a console that is not there, shell
 // folders that do not exist, and modules: the title is one image, whose own exports (its .edataxb section) GetProcAddress
-// finds, and no library can be loaded.
+// finds, and no library can be loaded; "kernel32.dll" stands for this Win32 layer, for code that looks its lock
+// functions up at run time.
 
 #include <psapi.h>
 #include <shlobj_core.h>
@@ -129,10 +130,136 @@ Type *AtImageOffset(DWORD offset)
 
 }  // namespace
 
+// --- kernel32.dll: this Win32 layer, for code that looks functions up at run time
+
+namespace {
+
+// The handle GetModuleHandleA gives for kernel32.dll: the address of this, never dereferenced.
+const char KERNEL32_MODULE = 0;
+
+// SDL's Windows thread code looks up the slim reader/writer locks and condition variables in kernel32.dll; without
+// them it builds its read/write locks and condition variables on kernel semaphores, several kernel calls for every
+// lock and unlock (thousands a second in any SDL title). Callers take these through WINAPI (stdcall) function
+// pointers, and this layer's functions are cdecl, so each entry is a stdcall wrapper.
+VOID WINAPI InitializeSrwLockEntry(PSRWLOCK lock)
+{
+    InitializeSRWLock(lock);
+}
+
+VOID WINAPI AcquireExclusiveEntry(PSRWLOCK lock)
+{
+    AcquireSRWLockExclusive(lock);
+}
+
+BOOLEAN WINAPI TryAcquireExclusiveEntry(PSRWLOCK lock)
+{
+    return TryAcquireSRWLockExclusive(lock);
+}
+
+VOID WINAPI ReleaseExclusiveEntry(PSRWLOCK lock)
+{
+    ReleaseSRWLockExclusive(lock);
+}
+
+VOID WINAPI AcquireSharedEntry(PSRWLOCK lock)
+{
+    AcquireSRWLockShared(lock);
+}
+
+BOOLEAN WINAPI TryAcquireSharedEntry(PSRWLOCK lock)
+{
+    return TryAcquireSRWLockShared(lock);
+}
+
+VOID WINAPI ReleaseSharedEntry(PSRWLOCK lock)
+{
+    ReleaseSRWLockShared(lock);
+}
+
+VOID WINAPI InitializeConditionEntry(PCONDITION_VARIABLE condition)
+{
+    InitializeConditionVariable(condition);
+}
+
+BOOL WINAPI SleepConditionCsEntry(PCONDITION_VARIABLE condition, PCRITICAL_SECTION section, DWORD milliseconds)
+{
+    return SleepConditionVariableCS(condition, section, milliseconds);
+}
+
+BOOL WINAPI SleepConditionSrwEntry(PCONDITION_VARIABLE condition, PSRWLOCK lock, DWORD milliseconds, ULONG flags)
+{
+    return SleepConditionVariableSRW(condition, lock, milliseconds, flags);
+}
+
+VOID WINAPI WakeConditionEntry(PCONDITION_VARIABLE condition)
+{
+    WakeConditionVariable(condition);
+}
+
+VOID WINAPI WakeAllConditionEntry(PCONDITION_VARIABLE condition)
+{
+    WakeAllConditionVariable(condition);
+}
+
+struct ModuleExport {
+    const char *name;
+    FARPROC address;
+};
+
+const ModuleExport KERNEL32_EXPORTS[] = {
+    {"InitializeSRWLock", reinterpret_cast<FARPROC>(InitializeSrwLockEntry)},
+    {"AcquireSRWLockExclusive", reinterpret_cast<FARPROC>(AcquireExclusiveEntry)},
+    {"TryAcquireSRWLockExclusive", reinterpret_cast<FARPROC>(TryAcquireExclusiveEntry)},
+    {"ReleaseSRWLockExclusive", reinterpret_cast<FARPROC>(ReleaseExclusiveEntry)},
+    {"AcquireSRWLockShared", reinterpret_cast<FARPROC>(AcquireSharedEntry)},
+    {"TryAcquireSRWLockShared", reinterpret_cast<FARPROC>(TryAcquireSharedEntry)},
+    {"ReleaseSRWLockShared", reinterpret_cast<FARPROC>(ReleaseSharedEntry)},
+    {"InitializeConditionVariable", reinterpret_cast<FARPROC>(InitializeConditionEntry)},
+    {"SleepConditionVariableCS", reinterpret_cast<FARPROC>(SleepConditionCsEntry)},
+    {"SleepConditionVariableSRW", reinterpret_cast<FARPROC>(SleepConditionSrwEntry)},
+    {"WakeConditionVariable", reinterpret_cast<FARPROC>(WakeConditionEntry)},
+    {"WakeAllConditionVariable", reinterpret_cast<FARPROC>(WakeAllConditionEntry)},
+};
+
+HMODULE Kernel32Module()
+{
+    return reinterpret_cast<HMODULE>(const_cast<char *>(&KERNEL32_MODULE));
+}
+
+bool SameNameIgnoringCase(const char *left, const char *right)
+{
+    for (; *left != 0 && *right != 0; left++, right++) {
+        char a = *left >= 'A' && *left <= 'Z' ? static_cast<char>(*left - 'A' + 'a') : *left;
+        char b = *right >= 'A' && *right <= 'Z' ? static_cast<char>(*right - 'A' + 'a') : *right;
+        if (a != b)
+            return false;
+    }
+    return *left == *right;
+}
+
+}  // namespace
+
+// kernel32.dll is this layer; the title itself (no name) and every other module are not there.
+extern "C" HMODULE GetModuleHandleA(LPCSTR name)
+{
+    if (name != nullptr && SameNameIgnoringCase(name, "kernel32.dll"))
+        return Kernel32Module();
+    SetLastError(ERROR_MOD_NOT_FOUND);
+    return nullptr;
+}
+
 // With no module, name is looked up in the title's own exports: its index in the name table indexes the ordinal table,
 // whose entry indexes the address table.
 extern "C" FARPROC GetProcAddress(HMODULE module, LPCSTR name)
 {
+    if (module == Kernel32Module()) {
+        for (const ModuleExport &entry : KERNEL32_EXPORTS) {
+            if (strcmp(name, entry.name) == 0)
+                return entry.address;
+        }
+        SetLastError(ERROR_PROC_NOT_FOUND);
+        return nullptr;
+    }
     if (module != nullptr) {
         SetLastError(ERROR_PROC_NOT_FOUND);
         return nullptr;

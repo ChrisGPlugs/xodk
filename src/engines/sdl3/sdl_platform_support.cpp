@@ -3,7 +3,8 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // What SDL's Windows and joystick code expects from the platform beyond the backends: setting SDL's error from a Win32
-// error, module handles (the console has no loadable modules), and Steam's virtual gamepads (none on the console).
+// error, module handles (kernel32.dll is XODK's Win32 layer; nothing else is loadable), and Steam's virtual gamepads
+// (none on the console).
 
 extern "C" {
 #include "SDL_internal.h"
@@ -18,9 +19,10 @@ extern "C" bool WIN_SetError(const char *prefix)
     return false;
 }
 
-extern "C" HMODULE GetModuleHandle(LPCSTR)
+// kernel32.dll is XODK's Win32 layer: SDL's thread code finds its slim reader/writer locks and condition variables there.
+extern "C" HMODULE GetModuleHandle(LPCSTR name)
 {
-    return nullptr;
+    return GetModuleHandleA(name);
 }
 
 extern "C" void SDL_InitSteamVirtualGamepadInfo(void)
