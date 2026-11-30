@@ -84,11 +84,11 @@ Here are a couple "Tech Demos" that showcase what you can do with XODK out of th
 <table>
 <tr>
 <th width="50%"><a href="sdk/samples/showcase/neon_alley/">neon_alley</a></th>
-<th width="50%">RedBaboon Remastered</th>
+<th width="50%"><a href="https://github.com/kooscode/redbaboon_remastered">RedBaboon Remastered</a></th>
 </tr>
 <tr>
 <td width="50%"><a href="sdk/samples/showcase/neon_alley/"><img src="docs/images/neon_alley_street.jpg" alt="neon_alley at 720p: neon, rain and puddle reflections" width="450"></a></td>
-<td width="50%"><img src="docs/images/redbaboon_sunset.jpg" alt="RedBaboon Remastered in a sunset dogfight" width="450"></td>
+<td width="50%"><a href="https://github.com/kooscode/redbaboon_remastered"><img src="docs/images/redbaboon_sunset.jpg" alt="RedBaboon Remastered in a sunset dogfight" width="450"></a></td>
 </tr>
 <tr>
 <td><sub>XODK's tech demo: a rain-slicked alley at 720p, bump-mapped through all eight combiner stages, with shadow maps,
