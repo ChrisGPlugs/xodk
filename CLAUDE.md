@@ -93,6 +93,8 @@ on a console (what changed, the numbers, which title), so title developers and l
   `build/<XODK_TITLE>.iso` of that folder (spaces and `,()/\:*?"'` as underscores), and `build/bin/` holds the rest (objects, `main.exe`,
   `main.elf`). Debug builds (`XODK_DEBUG=yes`) go to `build/debug/` the same way. "disc" stays the name for disc-image ideas
   (`XODK_DISC_FILES`).
+- XODK publishes its own releases (github.com/kooscode/xodk/releases): the SDK zip, tagged `vX.Y.Z`, with the OXOS it was tested
+  with in the notes. Titles (and OXOS's own apps) pin an XODK release rather than building XODK from source.
 - Build a release package from a clean clone (`make package VERSION=X.Y.Z`), so nothing uncommitted gets in, and check the zip holds no
   personal paths.
 - **lld-link keeps an object's `.eh_frame` whole under `-opt:ref`**; `tools/compact_unwind_tables.py` drops the dead FDEs after the link and

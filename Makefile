@@ -10,6 +10,8 @@
 # Titles do not use this file: they include the SDK's xodk.mk (in this tree, the xodk.mk beside this file, which runs it).
 
 XODK := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+# The source tree, for make/toolchain.mk's XODK_PATH_MAP (also in the samples and XODK Dash built from here).
+export XODK_SOURCE_ROOT := $(XODK)
 XODK_BUILD := $(XODK)/build
 BUILD := $(XODK_BUILD)
 SOURCE_ROOT := $(XODK)

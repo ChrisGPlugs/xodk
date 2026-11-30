@@ -6,7 +6,7 @@ CXBE_SOURCES := $(wildcard $(XODK)/tools/cxbe/*.cpp)
 $(CXBE): $(CXBE_SOURCES) $(wildcard $(XODK)/tools/cxbe/*.h)
 	@mkdir -p $(@D)
 	@echo "[ HOST ] cxbe"
-	$(QUIET)$(HOST_CXX) -O2 -o $@ $(CXBE_SOURCES)
+	$(QUIET)$(HOST_CXX) -O2 $(XODK_PATH_MAP) -o $@ $(CXBE_SOURCES)
 XODK_TOOLS += $(CXBE)
 
 # extract-xiso (third_party/extract-xiso, unchanged): makes a title's disc image (make iso).
@@ -16,7 +16,7 @@ EXTRACT_XISO_SYSTEM := __$(shell uname -s | tr a-z A-Z)__
 $(EXTRACT_XISO): $(XODK)/third_party/extract-xiso/extract-xiso.c
 	@mkdir -p $(@D)
 	@echo "[ HOST ] extract-xiso"
-	$(QUIET)$(HOST_CC) -O2 -w -D$(EXTRACT_XISO_SYSTEM) -o $@ $<
+	$(QUIET)$(HOST_CC) -O2 $(XODK_PATH_MAP) -w -D$(EXTRACT_XISO_SYSTEM) -o $@ $<
 XODK_TOOLS += $(EXTRACT_XISO)
 
 # The vertex program assembler on the build machine (tools/vertex_program_assembler): a program file to its NV2A
@@ -28,6 +28,6 @@ VERTEX_PROGRAM_ASSEMBLER_SOURCES := $(XODK)/tools/vertex_program_assembler/main.
 $(VERTEX_PROGRAM_ASSEMBLER): $(VERTEX_PROGRAM_ASSEMBLER_SOURCES) $(XODK)/src/graphics/shader/shader_private.h | $(XODK_STAGED_HEADERS)
 	@mkdir -p $(@D)
 	@echo "[ HOST ] vertex_program_assembler"
-	$(QUIET)$(HOST_CXX) -std=c++23 -O2 -I$(XODK_SDK)/include -I$(XODK)/src -o $@ $(VERTEX_PROGRAM_ASSEMBLER_SOURCES)
+	$(QUIET)$(HOST_CXX) -std=c++23 -O2 $(XODK_PATH_MAP) -I$(XODK_SDK)/include -I$(XODK)/src -o $@ $(VERTEX_PROGRAM_ASSEMBLER_SOURCES)
 XODK_TOOLS += $(VERTEX_PROGRAM_ASSEMBLER)
 

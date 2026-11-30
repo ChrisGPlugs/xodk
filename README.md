@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> This repository is the SDK's source code. To start building titles right away, get the pre-built SDK from [OXOS releases](https://github.com/kooscode/oxos/releases).
+> This repository is the SDK's source code. To start building titles right away, get the pre-built SDK from [XODK releases](https://github.com/kooscode/xodk/releases).
 
 <p align="center"><img src="docs/images/xodk_lineage.svg" alt="nxdk, nxdk-pdclib, xgu, nxdk-sdl3, nxdk-gles11, nxdk-audio, LLVM 21, picolibc, SDL 3.4, lwIP, Mbed TLS and OXOS flowing into XODK" width="100%"></p>
 
@@ -64,7 +64,7 @@ Set-up: [`sdk/docs/debugging.md`](sdk/docs/debugging.md)
 
 ## Getting started
 
-1. Download `xodk_vX.Y.Z_linux_x86_64.zip` from the [OXOS releases](https://github.com/kooscode/oxos/releases) and unzip it. It holds `xodk/` (the SDK), `vscode_extension/` and `hello_world/`.
+1. Download `xodk_vX.Y.Z_linux_x86_64.zip` from the [XODK releases](https://github.com/kooscode/xodk/releases) and unzip it. It holds `xodk/` (the SDK), `vscode_extension/` and `hello_world/`.
 2. Install the tools (Ubuntu 26.04): `sudo apt install clang-21 lld-21 llvm-21 make python3 binutils gdb-multiarch`
 3. Build `hello_world/` with `make`, or write your own `Makefile`:
    ```make
@@ -75,7 +75,7 @@ Set-up: [`sdk/docs/debugging.md`](sdk/docs/debugging.md)
 4. `make` builds `build/xbox/default.xbe`; `make iso` builds an ISO.
 5. Read [`sdk/README.md`](sdk/README.md) for the API and debugging, [`sdk/PERFORMANCE.md`](sdk/PERFORMANCE.md) for speed.
 
-Each OXOS release ships the latest XODK. They are related, not dependent: titles run on any kernel.
+Each XODK release names the OXOS it was tested with (debugging needs OXOS). They are related, not dependent: titles run on any kernel.
 
 ## On a real Xbox
 
