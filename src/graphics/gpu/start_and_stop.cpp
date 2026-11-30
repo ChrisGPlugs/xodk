@@ -957,9 +957,9 @@ void Shutdown()
     driver.running = false;
     DisconnectInterrupt();
     KeRemoveQueueDpc(&driver.dpc);
-    // Drains before anything is freed: the FIFO empty and the graphics engine idle, within SHUTDOWN_DRAIN_TICKS. Memory
-    // freed while the GPU still fetches from it is handed out and zeroed by the next kernel (a 1.6 froze in its page
-    // zeroing after an app that freed first, 2026-11-30, OXOS).
+    // Drains before anything is freed, as a stock console's graphics library does: the FIFO empty and the graphics engine
+    // idle, within SHUTDOWN_DRAIN_TICKS. Memory freed while the GPU could still fetch from it would be handed out and
+    // zeroed by the next title or kernel.
     bool drained = DrainForShutdown();
     if (!drained)
         Print("GPU: still busy at shutdown; switching its engines off without the usual clean-up\n");

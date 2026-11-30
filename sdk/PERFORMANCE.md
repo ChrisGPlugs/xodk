@@ -151,9 +151,6 @@ must too. Each was found on a console; xemu checks none.
 13. The combiners' half-bias mapping subtracts 128/255, not 1/2.
 14. Texture coordinates drift down the screen by about 1/32 of a pixel every 256 lines: one-texel-per-pixel copies of tall
     images need half a texel of care.
-15. At exit, drain the FIFO and the graphics engine (with a time limit), stop the FIFO, switch the FIFO, graphics and video
-    engines off in PMC_ENABLE, and only then free the GPU's memory (`gpu::Shutdown` does). Freeing first, or restoring a
-    start-up PMC_ENABLE of 0xFFFFFFFF, froze a cold 1.6 in the next kernel's page zeroing.
 
 ## 10. Audio and video: free on the CPU when the hardware does them
 
