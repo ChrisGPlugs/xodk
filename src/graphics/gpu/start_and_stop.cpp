@@ -884,32 +884,6 @@ InitializeResult Initialize()
     return InitializeResult::SUCCESS;
 }
 
-// How long shutdown waits for the FIFO to empty and the graphics engine to go idle.
-constexpr uint32_t SHUTDOWN_DRAIN_TICKS = 100;
-
-// The FIFO empty (both caches, the DMA pusher stopped) and the graphics engine idle, with the interrupts they raise
-// handled meanwhile; false after SHUTDOWN_DRAIN_TICKS. Only while the FIFO and graphics engines are on.
-bool DrainForShutdown()
-{
-    if ((Register32(NV_PMC_ENABLE) & (NV_PMC_ENABLE_PFIFO | NV_PMC_ENABLE_PGRAPH)) != (NV_PMC_ENABLE_PFIFO | NV_PMC_ENABLE_PGRAPH))
-        return true;  // nothing runs that could still fetch
-    uint32_t started = KeTickCount;
-    for (;;) {
-        bool fifoEmpty = (Register8(NV_PFIFO_CACHE1_STATUS) & NV_PFIFO_CACHE1_STATUS_LOW_MARK_EMPTY) != 0
-                         && (Register8(NV_PFIFO_RUNOUT_STATUS) & NV_PFIFO_RUNOUT_STATUS_LOW_MARK_EMPTY) != 0
-                         && (Register8(NV_PFIFO_CACHE1_DMA_PUSH) & NV_PFIFO_CACHE1_DMA_PUSH_STATE_BUSY) == 0;
-        if (fifoEmpty && Register32(NV_PGRAPH_STATUS) == NV_PGRAPH_STATUS_NOT_BUSY)
-            return true;
-        if (KeTickCount - started > SHUTDOWN_DRAIN_TICKS)
-            return false;
-        HandleFifoInterrupt();
-        if (Register32(NV_PGRAPH_INTR) != NV_PGRAPH_INTR_NOT_PENDING)
-            HandleGraphicsInterrupt();
-        if ((Register32(NV_PMC_INTR_0) & NV_PMC_INTR_0_PCRTC_PENDING) != 0)
-            HandleVerticalBlank();
-    }
-}
-
 void ShutdownWithoutWaiting()
 {
     __asm__ __volatile__("cli" ::: "memory");
@@ -950,71 +924,13 @@ void Shutdown()
             }
         }
     }
-    uint32_t flipWaitStarted = KeTickCount;
-    while (driver.queuedReady[driver.nextQueued] != 0 && KeTickCount - flipWaitStarted <= ENGINE_TIMEOUT_TICKS) {
+    while (driver.queuedReady[driver.nextQueued] != 0) {
         // Waits for a queued flip to happen.
     }
     driver.running = false;
     DisconnectInterrupt();
     KeRemoveQueueDpc(&driver.dpc);
-    // Drains before anything is freed, as a stock console's graphics library does: the FIFO empty and the graphics engine
-    // idle, within SHUTDOWN_DRAIN_TICKS. Memory freed while the GPU could still fetch from it would be handed out and
-    // zeroed by the next title or kernel.
-    bool drained = DrainForShutdown();
-    if (!drained)
-        Print("GPU: still busy at shutdown; switching its engines off without the usual clean-up\n");
-    if (drained) {
-        // The FIFO and the graphics engine as the kernel left them.
-        for (int tile = 0; tile < 8; tile++)
-            ReleaseTile(tile, true);
-        Register32(NV_PFIFO_DMA_TIMESLICE) = NV_PFIFO_DMA_TIMESLICE_ALL_DISABLE;
-        // Drains the FIFO and leaves the DMA pusher stopped.
-        StopFifoForTiles();
-        Register32(NV_PFIFO_CACHES) = NV_PFIFO_CACHES_ALL_DISABLE;
-        Register32(NV_PFIFO_CACHE0_PUSH0) = NV_PFIFO_CACHE0_PUSH0_ACCESS_DISABLE;
-        Register32(NV_PFIFO_CACHE0_PULL0) = NV_PFIFO_CACHE0_PULL0_ACCESS_DISABLE;
-        Register32(NV_PFIFO_CACHE1_PUSH0) = NV_PFIFO_CACHE1_PUSH0_ACCESS_DISABLE;
-        Register32(NV_PFIFO_CACHE1_PULL0) = NV_PFIFO_CACHE1_PULL0_ACCESS_DISABLE;
-        SetFifoChannel(1);
-        Register32(NV_PFIFO_CACHE1_PUT) = 0;
-        Register32(NV_PFIFO_CACHE1_GET) = 0;
-        uint32_t savedCaches = Register32(NV_PFIFO_CACHES);
-        uint32_t savedPush = Register32(NV_PFIFO_CACHE1_PUSH0);
-        uint32_t savedPull = Register32(NV_PFIFO_CACHE1_PULL0);
-        Register32(NV_PFIFO_CACHES) = NV_PFIFO_CACHES_ALL_DISABLE;
-        Register32(NV_PFIFO_CACHE1_PUSH0) = NV_PFIFO_CACHE1_PUSH0_ACCESS_DISABLE;
-        Register32(NV_PFIFO_CACHE1_PULL0) = NV_PFIFO_CACHE1_PULL0_ACCESS_DISABLE;
-        // Channels 0 and 1 with nothing left to read: get = put, no method in progress.
-        if (driver.fifoChannelsReady != 0) {
-            for (uint32_t channel = 0; channel < 2; channel++) {
-                volatile uint32_t *record = &Register32(driver.channelRecordsOffset + channel * 64);
-                record[1] = record[0];
-                record[4] = 0;
-            }
-        }
-        Register32(NV_PFIFO_CACHE1_PULL0) = savedPull;
-        Register32(NV_PFIFO_CACHE1_PUSH0) = savedPush;
-        Register32(NV_PFIFO_CACHES) = savedCaches;
-        Register32(NV_PFIFO_DMA) = NV_PFIFO_DMA_NOT_PENDING;
-        Register32(NV_PFIFO_INTR_EN_0) = NV_PFIFO_INTR_EN_0_ALL_DISABLE;
-        LoadGraphicsContext(NO_CONTEXT);
-
-        Register32(NV_PFB_CFG0) = driver.savedFramebufferConfig0;
-        Register32(NV_PFB_CFG1) = driver.savedFramebufferConfig1;
-    }
-    // The FIFO, graphics and video engines off, as a stock console leaves them across a reboot, rather than the start-up
-    // value: under a BIOS that switches every engine on (0xFFFFFFFF), restoring it would keep them running into the next
-    // title. Only the engines' own registers stay unread from here.
-    Register32(NV_PMC_ENABLE) = driver.savedMasterEnable & ~(NV_PMC_ENABLE_PFIFO | NV_PMC_ENABLE_PGRAPH | NV_PMC_ENABLE_PVIDEO);
-    // The interrupt is disconnected; the vertical blank interrupt stays off so it is not left pending for the next title.
-    Register32(PCRTC_INTR) = PCRTC_INTR_VBLANK_RESET;
-    Register32(PCRTC_INTR_EN) = PCRTC_INTR_EN_VBLANK_DISABLED;
-    Register32(NV_PMC_INTR_EN_0) = NV_PMC_INTR_EN_0_INTA_DISABLED;
-    SetScanoutPitch(driver.savedScanoutPitch);
-    // The video mode's framebuffer again, made anew when an OpenGL context released it.
-    uint8_t *screen = video::GetFramebuffer();
-    Register32(PCRTC_START) = screen != nullptr ? reinterpret_cast<uintptr_t>(screen) & PHYSICAL_ADDRESS_MASK : driver.savedScanoutStart;
-    // The engines are off: the GPU reads none of this memory any more, so the next title (or kernel) may reuse it.
+    // The GPU reads nothing any more.
     ReleaseDeferredMemory();
     driver.ownerCount = 0;
     driver.stateOwner = nullptr;
@@ -1035,11 +951,57 @@ void Shutdown()
         framebuffer = 0;
     driver.dmaBuffer8 = driver.dmaBuffer2 = driver.dmaBuffer7 = driver.reportBuffer = nullptr;
     driver.head = driver.put = nullptr;
-    // The FIFO went to channel 1 above: channel 0's user area is not read again.
+    // The FIFO goes to channel 1 below: channel 0's user area is not read again.
     driver.userArea = nullptr;
     if (AvGetSavedDataAddress() == nullptr)
         video::SetOutputEnabled(false);
 
+    // The FIFO and the graphics engine as the kernel left them.
+    for (int tile = 0; tile < 8; tile++)
+        ReleaseTile(tile, true);
+    Register32(NV_PFIFO_DMA_TIMESLICE) = NV_PFIFO_DMA_TIMESLICE_ALL_DISABLE;
+    // Drains the FIFO and leaves the DMA pusher stopped.
+    StopFifoForTiles();
+    Register32(NV_PFIFO_CACHES) = NV_PFIFO_CACHES_ALL_DISABLE;
+    Register32(NV_PFIFO_CACHE0_PUSH0) = NV_PFIFO_CACHE0_PUSH0_ACCESS_DISABLE;
+    Register32(NV_PFIFO_CACHE0_PULL0) = NV_PFIFO_CACHE0_PULL0_ACCESS_DISABLE;
+    Register32(NV_PFIFO_CACHE1_PUSH0) = NV_PFIFO_CACHE1_PUSH0_ACCESS_DISABLE;
+    Register32(NV_PFIFO_CACHE1_PULL0) = NV_PFIFO_CACHE1_PULL0_ACCESS_DISABLE;
+    SetFifoChannel(1);
+    Register32(NV_PFIFO_CACHE1_PUT) = 0;
+    Register32(NV_PFIFO_CACHE1_GET) = 0;
+    uint32_t savedCaches = Register32(NV_PFIFO_CACHES);
+    uint32_t savedPush = Register32(NV_PFIFO_CACHE1_PUSH0);
+    uint32_t savedPull = Register32(NV_PFIFO_CACHE1_PULL0);
+    Register32(NV_PFIFO_CACHES) = NV_PFIFO_CACHES_ALL_DISABLE;
+    Register32(NV_PFIFO_CACHE1_PUSH0) = NV_PFIFO_CACHE1_PUSH0_ACCESS_DISABLE;
+    Register32(NV_PFIFO_CACHE1_PULL0) = NV_PFIFO_CACHE1_PULL0_ACCESS_DISABLE;
+    // Channels 0 and 1 with nothing left to read: get = put, no method in progress.
+    if (driver.fifoChannelsReady != 0) {
+        for (uint32_t channel = 0; channel < 2; channel++) {
+            volatile uint32_t *record = &Register32(driver.channelRecordsOffset + channel * 64);
+            record[1] = record[0];
+            record[4] = 0;
+        }
+    }
+    Register32(NV_PFIFO_CACHE1_PULL0) = savedPull;
+    Register32(NV_PFIFO_CACHE1_PUSH0) = savedPush;
+    Register32(NV_PFIFO_CACHES) = savedCaches;
+    Register32(NV_PFIFO_DMA) = NV_PFIFO_DMA_NOT_PENDING;
+    Register32(NV_PFIFO_INTR_EN_0) = NV_PFIFO_INTR_EN_0_ALL_DISABLE;
+    LoadGraphicsContext(NO_CONTEXT);
+
+    Register32(NV_PFB_CFG0) = driver.savedFramebufferConfig0;
+    Register32(NV_PFB_CFG1) = driver.savedFramebufferConfig1;
+    Register32(NV_PMC_ENABLE) = driver.savedMasterEnable;
+    // The interrupt is disconnected; the vertical blank interrupt stays off so it is not left pending for the next title.
+    Register32(PCRTC_INTR) = PCRTC_INTR_VBLANK_RESET;
+    Register32(PCRTC_INTR_EN) = PCRTC_INTR_EN_VBLANK_DISABLED;
+    Register32(NV_PMC_INTR_EN_0) = NV_PMC_INTR_EN_0_INTA_DISABLED;
+    SetScanoutPitch(driver.savedScanoutPitch);
+    // The video mode's framebuffer again, made anew when an OpenGL context released it.
+    uint8_t *screen = video::GetFramebuffer();
+    Register32(PCRTC_START) = screen != nullptr ? reinterpret_cast<uintptr_t>(screen) & PHYSICAL_ADDRESS_MASK : driver.savedScanoutStart;
     NtClose(driver.verticalBlankEvent);
 }
 
