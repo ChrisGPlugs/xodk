@@ -3,7 +3,7 @@
 
 // TLS 1.2 and 1.3 client connections (Mbed TLS inside, its names private) and HTTPS GET, over the standard sockets
 // (<sys/socket.h>). The server's certificate is verified against the certificate authorities the title loads: the
-// SDK ships Mozilla's bundle as data/certificates/mozilla_ca_bundle.pem (MPL-2.0, a data file the title puts on its
+// SDK ships Mozilla's bundle as share/certificates/mozilla_ca_bundle.pem (MPL-2.0, a data file the title puts on its
 // disc: XODK_CA_BUNDLE = yes copies it to D:\ca_bundle.pem), or the title brings its own. The C API is
 // <xodk/network/tls.h>.
 //

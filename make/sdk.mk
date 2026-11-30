@@ -21,7 +21,7 @@
 #         lib/       libxodk.a: XODK with SDL3, GLES and the third-party code XODK uses inside; the standard libraries
 #         bin/       cxbe, extract-xiso, vertex_program_assembler, the kernel import check, compiler wrappers,
 #                    xodk (deploying to a console, xemu for debugging, the VS Code files)
-#         data/      data files titles put on their discs: certificates/mozilla_ca_bundle.pem (MPL-2.0, from
+#         share/     read-only data titles put on their discs: certificates/mozilla_ca_bundle.pem (MPL-2.0, from
 #                    third_party/ca_certificates; xodk.mk's XODK_CA_BUNDLE = yes copies it)
 #         vscode/    the VS Code files `make vscode` copies into a title's .vscode/ (launch, tasks and settings for debugging)
 #         samples/   the samples by section (basics/, system/, graphics_opengl/, ...), each built with make in its folder
@@ -146,8 +146,8 @@ $(XODK_HOST_TOOLS)/xodk-%: $(XODK)/sdk/bin/xodk-%
 sdk_folders:
 	$(QUIET)mkdir -p $(XODK_SDK)
 	$(QUIET)rsync -a --delete $(XODK)/LICENSES/ $(XODK_SDK)/LICENSES/
-	$(QUIET)mkdir -p $(XODK_SDK)/data/certificates
-	$(QUIET)cp -p $(XODK)/third_party/ca_certificates/cacert.pem $(XODK_SDK)/data/certificates/mozilla_ca_bundle.pem
+	$(QUIET)mkdir -p $(XODK_SDK)/share/certificates
+	$(QUIET)cp -p $(XODK)/third_party/ca_certificates/cacert.pem $(XODK_SDK)/share/certificates/mozilla_ca_bundle.pem
 	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ $(XODK)/sdk/samples/ $(XODK_SDK)/samples/
 	$(QUIET)rsync -a --delete $(XODK)/sdk/vscode/ $(XODK_SDK)/vscode/
 	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ --exclude xodk_dash.xbe $(XODK)/sdk/tools/ $(XODK_SDK)/tools/

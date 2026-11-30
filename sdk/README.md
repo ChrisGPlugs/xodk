@@ -73,6 +73,7 @@ xodk/
   bin/            cxbe (EXE to XBE), extract-xiso (disc images), vertex_program_assembler,
                   check_kernel_imports.py, xodk-cc / xodk-c++ / xodk-link / xodk-ar, xodk
   make/           toolchain.mk and rules.mk (xodk.mk includes them), print_flags.mk (for bin/xodk-cc)
+  share/          certificates/mozilla_ca_bundle.pem: the certificate authorities for HTTPS (XODK_CA_BUNDLE = yes puts it on the disc)
   samples/        one complete title per folder; make in its folder builds it
   tools/          XODK Dash, the debug dashboard (source and its prebuilt xodk_dash.xbe)
   docs/           the topic pages ("More" below)

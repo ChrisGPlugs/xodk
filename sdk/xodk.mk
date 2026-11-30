@@ -16,7 +16,7 @@
 #     XODK_TITLE_ID := XO-001                 the title ID (two letters and a number, or eight hex digits), which names the
 #                                             title's saves folder E:\UDATA\<ID> (<xodk/console/saves.hpp>); FFFF0002 if unset
 #     XODK_DISC_FILES := assets music.ogg       files and folders (relative to the Makefile) copied into build/xbox/
-#     XODK_CA_BUNDLE := yes                   Mozilla's certificate authorities (data/certificates, MPL-2.0) copied to
+#     XODK_CA_BUNDLE := yes                   Mozilla's certificate authorities (share/certificates, MPL-2.0) copied to
 #                                             build/xbox/ca_bundle.pem, D:\ca_bundle.pem for xodk::network::tls
 #     XODK_EXCEPTIONS := yes                  C++ exceptions in the title's code (off by default)
 #     XODK_SDL_OPENGL := yes                  link SDL's OpenGL support even when the title's code does not call OpenGL
@@ -178,7 +178,7 @@ $(XBOX_DIR)/default.xbe: $(BUILD)/main.exe $(CXBE)
 	$(QUIET)$(CXBE) -OUT:$@ -TITLE:'$(XODK_TITLE)' $(if $(XODK_TITLE_ID),-TITLEID:'$(XODK_TITLE_ID)') $(BUILD)/main_stripped.exe >/dev/null
 
 # Mozilla's certificate authorities, a data file of their own licence (MPL-2.0) beside the title's code.
-$(XBOX_DIR)/ca_bundle.pem: $(XODK)/data/certificates/mozilla_ca_bundle.pem
+$(XBOX_DIR)/ca_bundle.pem: $(XODK)/share/certificates/mozilla_ca_bundle.pem
 	@mkdir -p $(@D)
 	@echo "[ COPY ] ca_bundle.pem"
 	$(QUIET)cp $< $@

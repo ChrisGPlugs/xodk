@@ -64,7 +64,7 @@ POSIX and Windows code builds without changes.
 
 **Certificate authorities**
 
-- The SDK ships Mozilla's root certificates as `data/certificates/mozilla_ca_bundle.pem`.
+- The SDK ships Mozilla's root certificates as `share/certificates/mozilla_ca_bundle.pem`.
 - `XODK_CA_BUNDLE := yes` in the Makefile puts it on the disc as `D:\ca_bundle.pem` (`tls::DISC_CA_BUNDLE_PATH`).
 - `tls::LoadCertificateAuthorities` reads it (about 140 certificates).
 - The file is MPL 2.0 (`LICENSES/MPL-2.0.txt`): a data file beside the title, never compiled in; ship it unchanged.
