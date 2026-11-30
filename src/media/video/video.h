@@ -88,6 +88,7 @@ typedef struct xodk_media_play_options {
     bool sound;
     float volume;
     bool log_statistics;
+    bool keep_picture;
 } xodk_media_play_options;
 
 typedef struct xodk_media_play_statistics {
@@ -146,7 +147,8 @@ xodk_media_open_result xodk_media_open_video(const char *path, xodk_media_video 
 void xodk_media_close_video(xodk_media_video *video);
 xodk_media_information xodk_media_get_information(const xodk_media_video *video);
 
-// Fills options with the defaults: letterboxed, no lead-in, no stop or control callback, sound at full volume, statistics logged.
+// Fills options with the defaults: letterboxed, no lead-in, no stop or control callback, sound at full volume, statistics logged,
+// black until the first frame.
 void xodk_media_default_play_options(xodk_media_play_options *options);
 // statistics may be null.
 xodk_media_play_result xodk_media_play_video(xodk_media_video *video, const xodk_media_play_options *options, xodk_media_play_statistics *statistics);

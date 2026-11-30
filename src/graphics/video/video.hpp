@@ -76,10 +76,18 @@ enum class AvPack : uint32_t {
 // The name of an AV pack ("Composite", "RF", "SCART", "Component", "VGA", "S-Video"; "None").
 [[nodiscard]] const char *DescribeAvPack(AvPack pack);
 
-// Sets the display mode with the given size, depth and refresh (DEFAULT_... for the console's), with a new, black
-// framebuffer, a linear gamma ramp and the default filters. Returns false when the AV cable and region do not allow it;
-// the mode is then unset.
-[[nodiscard]] bool SetMode(int width, int height, int bitsPerPixel, int refreshHz);
+// What the new framebuffer of SetMode starts with.
+enum class StartPicture : uint8_t {
+    BLACK,  // black
+    KEEP,   // a copy of the picture on screen (a splash the kernel or the title left) when it has the mode's pitch and depth; else black
+};
+
+// Sets the display mode with the given size, depth and refresh (DEFAULT_... for the console's), with a new framebuffer
+// (black, or the picture on screen), a linear gamma ramp and the default filters. When the screen already shows a picture
+// with the mode's pitch and depth, the video output stays on: the kernel only switches the framebuffer when the mode is the
+// one it shows, so a TV or an HDMI adapter keeps its picture. Returns false when the AV cable and region do not allow
+// the mode; the mode is then unset.
+[[nodiscard]] bool SetMode(int width, int height, int bitsPerPixel, int refreshHz, StartPicture picture = StartPicture::BLACK);
 
 // The display mode SetMode set (all zeros before one).
 [[nodiscard]] VideoMode GetMode();

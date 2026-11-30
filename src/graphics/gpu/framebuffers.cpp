@@ -388,6 +388,9 @@ bool FinishFrame()
     static_cast<void>(InsertFence());
     CollectFreedMemory();
     if (driver.framebufferCount == 1) {
+        // The title draws into the buffer on screen, so a kept picture gives way at the first frame.
+        if (driver.keepingPicture)
+            ShowFrontBuffer();
         WaitForVerticalBlank();
         return true;
     }
@@ -407,6 +410,7 @@ bool FinishFrame()
 
 void ShowFrontBuffer()
 {
+    driver.keepingPicture = false;
     SetScanoutPitch(driver.pitch);
     Register32(PCRTC_START) = driver.framebuffers[driver.frontIndex] & PHYSICAL_ADDRESS_MASK;
     driver.showingOtherScreen = false;
@@ -418,6 +422,7 @@ void ShowDebugScreen()
     // Released by an OpenGL context and not to be made here (a DPC): the GPU's frames stay on the display.
     if (screen == nullptr)
         return;
+    driver.keepingPicture = false;
     SetScanoutPitch(driver.savedScanoutPitch);
     Register32(PCRTC_START) = reinterpret_cast<uintptr_t>(screen) & 0x0FFFFFFF;
     driver.showingOtherScreen = true;
@@ -427,9 +432,22 @@ void ShowDepthBuffer()
 {
     if (driver.depthStencil == 0)
         return;
+    driver.keepingPicture = false;
     SetScanoutPitch(driver.depthStencilPitch);
     Register32(PCRTC_START) = driver.depthStencil & 0x0FFFFFFF;
     driver.showingOtherScreen = true;
+}
+
+void KeepPictureUntilNextFrame()
+{
+    if (!driver.running) {
+        driver.keepPictureAtStart = true;
+        return;
+    }
+    driver.keptPicturePitch = GetScanoutPitch();
+    // The vertical blank stops flipping first, then learns that the next queued frame ends the kept picture.
+    driver.showingOtherScreen = true;
+    driver.keepingPicture = true;
 }
 
 uint32_t WaitForVerticalBlank()

@@ -160,6 +160,16 @@ BOOLEAN __stdcall ServiceInterrupt(PKINTERRUPT, PVOID)
         return FALSE;
     if (Register32(NV_PMC_INTR_0) == NV_PMC_INTR_0_NOT_PENDING)
         return FALSE;
+    // A kept picture (KeepPictureUntilNextFrame) gives way to the first queued frame, at the framebuffers' pitch.
+    if ((Register32(NV_PMC_INTR_0) & NV_PMC_INTR_0_PCRTC_PENDING) != 0 && driver.keepingPicture && driver.queuedReady[driver.nextShown] == 1) {
+        if (driver.keptPicturePitch != driver.pitch) {
+            uint8_t savedCrtcIndex = Register8(NV_PRMCIO_CRX__COLOR);
+            SetScanoutPitch(driver.pitch);
+            Register8(NV_PRMCIO_CRX__COLOR) = savedCrtcIndex;
+        }
+        driver.keepingPicture = false;
+        driver.showingOtherScreen = false;
+    }
     if ((Register32(NV_PMC_INTR_0) & NV_PMC_INTR_0_PCRTC_PENDING) != 0 && !driver.showingOtherScreen) {
         int slot = driver.nextShown;
         if (driver.queuedReady[slot] == 1)

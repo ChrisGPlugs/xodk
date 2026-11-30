@@ -15,6 +15,7 @@
 
 #include <cassert>
 #include <cstring>
+#include <utility>
 #include <xodk/graphics/video.hpp>
 #include <xodk/debug/screen.hpp>
 
@@ -720,6 +721,9 @@ InitializeResult Initialize()
 {
     if (driver.running)
         return InitializeResult::ALREADY_RUNNING;
+    // KeepPictureUntilNextFrame asks for this Initialize only, whether it succeeds or not.
+    bool keepPicture = std::exchange(driver.keepPictureAtStart, false);
+    driver.keepingPicture = false;
     driver.stoppingThread = nullptr;
     driver.pushStatistics = PushBufferStatistics{};
     driver.threeDContexts[0] = 0;
@@ -876,7 +880,13 @@ InitializeResult Initialize()
     driver.backIndex = driver.framebufferCount > 1 ? 1 : 0;
     TargetBackBuffer();
     driver.frontIndex = 0;
-    ShowFrontBuffer();
+    if (keepPicture) {
+        driver.keptPicturePitch = driver.savedScanoutPitch;
+        driver.showingOtherScreen = true;
+        driver.keepingPicture = true;
+    } else {
+        ShowFrontBuffer();
+    }
 
     driver.shutdownRegistration.NotificationRoutine = ShutdownAtReboot;
     driver.shutdownRegistration.Priority = 0;

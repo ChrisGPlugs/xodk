@@ -28,6 +28,7 @@ static_assert(offsetof(xodk_media_play_command, seconds) == offsetof(video::Play
 static_assert(XODK_MEDIA_PLAY_SEEK_BY == static_cast<int>(video::PlayAction::SEEK_BY));
 static_assert(offsetof(xodk_media_play_options, volume) == offsetof(video::PlayOptions, volume));
 static_assert(offsetof(xodk_media_play_options, log_statistics) == offsetof(video::PlayOptions, logStatistics));
+static_assert(offsetof(xodk_media_play_options, keep_picture) == offsetof(video::PlayOptions, keepPicture));
 static_assert(sizeof(xodk_media_play_statistics) == sizeof(video::PlayStatistics));
 static_assert(offsetof(xodk_media_play_statistics, average_read_milliseconds) == offsetof(video::PlayStatistics, averageReadMilliseconds));
 static_assert(offsetof(xodk_media_play_statistics, sound_played) == offsetof(video::PlayStatistics, soundPlayed));

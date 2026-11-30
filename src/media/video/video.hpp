@@ -133,8 +133,8 @@ using ControlCallback = PlayCommand (*)(const PlayPosition &position, void *cont
 
 struct PlayOptions {
     Fit fit = Fit::LETTERBOX;
-    // The first picture and the sound wait this long after the screen turned black, so a TV or an HDMI adapter that
-    // takes a moment to lock onto the picture misses nothing.
+    // The first picture and the sound wait this long after the screen turned black (or, with keepPicture, after Play
+    // started), so a TV or an HDMI adapter that takes a moment to lock onto the picture misses nothing.
     uint32_t leadInMilliseconds = 0;
     StopCallback shouldStop = nullptr;
     ControlCallback control = nullptr;
@@ -144,6 +144,9 @@ struct PlayOptions {
     // Prints the speed lines (decode, upload and present times, frames per second, frames skipped, the picture's drift
     // from the sound) to the debug output every 5 seconds and at the end.
     bool logStatistics = true;
+    // Leaves the picture on screen (a splash the title drew) there until the first frame of the video shows, instead of
+    // black from the start.
+    bool keepPicture = false;
 };
 
 enum class PlayResult : uint8_t {

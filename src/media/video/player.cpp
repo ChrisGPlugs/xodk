@@ -583,6 +583,8 @@ PlayResult Playback::Run(PlayStatistics &statistics)
     if (graphics::video::GetMode().width == 0 && !graphics::video::SetMode(640, 480, 32, graphics::video::DEFAULT_REFRESH_HZ))
         return PlayResult::NO_DISPLAY;
     // A title that started the GPU with gpu::Initialize owns it alone: Play then draws with it without a hold of its own.
+    if (options.keepPicture)
+        gpu::KeepPictureUntilNextFrame();
     gpu::InitializeResult acquired = gpu::Acquire();
     bool held = acquired == gpu::InitializeResult::SUCCESS;
     if (!held && acquired != gpu::InitializeResult::ALREADY_RUNNING)
@@ -593,8 +595,11 @@ PlayResult Playback::Run(PlayStatistics &statistics)
     screenRefresh = 1.0 / (refreshHz > 0 ? refreshHz : DEFAULT_REFRESH_HZ);
     framePeriod = video.information.framesPerSecond > 0.0 ? 1.0 / video.information.framesPerSecond : framePeriod;
     gpu::TargetBackBuffer();
-    ShowBlack();
-    gpu::ShowFrontBuffer();
+    // Each frame fills the whole screen (the picture and the bars around it), so a kept picture needs no black first.
+    if (!options.keepPicture) {
+        ShowBlack();
+        gpu::ShowFrontBuffer();
+    }
 
     PlayResult result = PlayResult::OUT_OF_MEMORY;
     try {

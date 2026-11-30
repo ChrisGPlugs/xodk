@@ -38,6 +38,26 @@ constexpr uint32_t PCRTC_INTERRUPT_ENABLE_VERTICAL_BLANK = 1;
 constexpr uint32_t PCRTC_START = 0x00600800;
 constexpr uint32_t DAC_WRITE_ADDRESS = 0x006813C8;
 constexpr uint32_t DAC_PALETTE_DATA = 0x006813C9;
+constexpr uint32_t CRTC_INDEX = 0x006013D4;
+constexpr uint32_t CRTC_DATA = 0x006013D5;
+
+// The CRTC registers that give the layout of the picture on screen: the pitch in 8-byte units (low bits, bits 3-5 in
+// the middle register's top bits, bit 6 in the high register's bit 5) and the pixel depth code (0 with the display off,
+// 2 for 15 and 16 bits a pixel, 3 for 32), behind the extended registers' lock.
+constexpr uint8_t CRTC_LOCK = 0x1F;
+constexpr uint8_t CRTC_UNLOCK_VALUE = 0x57;
+constexpr uint8_t CRTC_PITCH_LOW = 0x13;
+constexpr uint8_t CRTC_PITCH_MIDDLE = 0x19;
+constexpr uint8_t CRTC_PITCH_MIDDLE_BITS = 0xE0;
+constexpr uint8_t CRTC_PITCH_HIGH = 0x25;
+constexpr uint8_t CRTC_PITCH_HIGH_BIT = 0x20;
+constexpr uint8_t CRTC_PIXEL_DEPTH = 0x28;
+constexpr uint8_t CRTC_PIXEL_DEPTH_BITS = 0x7F;
+constexpr uint8_t PIXEL_DEPTH_16 = 2;
+constexpr uint8_t PIXEL_DEPTH_32 = 3;
+
+// Physical memory is mapped from here, so a physical framebuffer address is read there.
+constexpr uintptr_t CONTIGUOUS_MAPPING = 0x80000000;
 
 // The interrupt line of the NV2A (the vertical blank among its sources).
 constexpr ULONG GPU_INTERRUPT_LINE = 3;
@@ -269,25 +289,65 @@ size_t ScreenBytes(int width, int height, int bitsPerPixel)
     return static_cast<size_t>(width) * ((bitsPerPixel + 7) / 8) * height;
 }
 
-// A new, black framebuffer of bytes, or null when there is no contiguous memory for it.
-uint8_t *MakeFramebuffer(size_t bytes)
+// A new framebuffer of bytes, a copy of picture or black, or null when there is no contiguous memory for it.
+uint8_t *MakeFramebuffer(size_t bytes, const uint8_t *picture = nullptr)
 {
     auto *memory = static_cast<uint8_t *>(MmAllocateContiguousMemoryEx(bytes, 0, PHYSICAL_ADDRESS_MASK, PAGE_SIZE, PAGE_READWRITE | PAGE_WRITECOMBINE));
     if (memory == nullptr)
         return nullptr;
-    memset(memory, 0, bytes);
+    if (picture != nullptr)
+        memcpy(memory, picture, bytes);
+    else
+        memset(memory, 0, bytes);
     FlushFramebuffer();
     return memory;
 }
 
-// Switches the display to avMode with a new, black framebuffer. The framebuffer the boot animation or the previous
-// title left (kept across the reboot) is freed first.
-void StartMode(uint32_t avMode, int width, int height, int bitsPerPixel)
+uint8_t ReadCrtc(uint8_t index)
+{
+    Register8(CRTC_INDEX) = index;
+    return Register8(CRTC_DATA);
+}
+
+// The picture the display shows when it has pitch and the depth of bitsPerPixel and its memory holds bytes (the
+// splash of the kernel or the previous title, or this title's framebuffer); null when there is none of that layout.
+const uint8_t *FindShownPicture(int pitch, int bitsPerPixel, size_t bytes)
+{
+    uintptr_t start = Register32(PCRTC_START) & PHYSICAL_ADDRESS_MASK;
+    if (start == 0)
+        return nullptr;
+    uint8_t savedIndex = Register8(CRTC_INDEX);
+    Register8(CRTC_INDEX) = CRTC_LOCK;
+    Register8(CRTC_DATA) = CRTC_UNLOCK_VALUE;
+    uint32_t units = ReadCrtc(CRTC_PITCH_LOW);
+    units |= static_cast<uint32_t>(ReadCrtc(CRTC_PITCH_MIDDLE) & CRTC_PITCH_MIDDLE_BITS) << 3;
+    units |= static_cast<uint32_t>(ReadCrtc(CRTC_PITCH_HIGH) & CRTC_PITCH_HIGH_BIT) << 6;
+    uint8_t depth = ReadCrtc(CRTC_PIXEL_DEPTH) & CRTC_PIXEL_DEPTH_BITS;
+    Register8(CRTC_INDEX) = savedIndex;
+    if (units * 8 != static_cast<uint32_t>(pitch) || depth != (bitsPerPixel == 32 ? PIXEL_DEPTH_32 : PIXEL_DEPTH_16))
+        return nullptr;
+    auto *picture = reinterpret_cast<const uint8_t *>(CONTIGUOUS_MAPPING | start);
+    if (MmQueryAllocationSize(const_cast<uint8_t *>(picture)) < bytes)
+        return nullptr;
+    return picture;
+}
+
+// Switches the display to avMode with a new framebuffer, black or a copy of the picture on screen. When the screen
+// shows a picture of the mode's layout, the output stays on: a TV or an HDMI adapter then keeps its picture (the kernel
+// only switches the framebuffer for the mode it shows). The framebuffer the boot animation or the previous title left
+// (kept across the reboot) is freed.
+void StartMode(uint32_t avMode, int width, int height, int bitsPerPixel, StartPicture picture)
 {
     int pitch = width * ((bitsPerPixel + 7) / 8);
+    size_t bytes = ScreenBytes(width, height, bitsPerPixel);
+    const uint8_t *shown = FindShownPicture(pitch, bitsPerPixel, bytes);
     currentAvMode = avMode;
-    SetOutputEnabled(false);
+    if (shown == nullptr)
+        SetOutputEnabled(false);
 
+    // Made before the old framebuffers are freed, so the picture can be copied from them.
+    uint8_t *made = MakeFramebuffer(bytes, picture == StartPicture::KEEP ? shown : nullptr);
+    assert(made != nullptr);
     PVOID previous = AvGetSavedDataAddress();
     if (previous != nullptr) {
         MmPersistContiguousMemory(previous, MmQueryAllocationSize(previous), FALSE);
@@ -296,8 +356,7 @@ void StartMode(uint32_t avMode, int width, int height, int bitsPerPixel)
     }
     if (framebufferMemory != nullptr)
         MmFreeContiguousMemory(framebufferMemory);
-    framebufferMemory = MakeFramebuffer(ScreenBytes(width, height, bitsPerPixel));
-    assert(framebufferMemory != nullptr);
+    framebufferMemory = made;
     framebufferReleased = false;
 
     ULONG step = 0;
@@ -309,7 +368,10 @@ void StartMode(uint32_t avMode, int width, int height, int bitsPerPixel)
 
     // The flicker filter blends each line with its neighbours, which only helps interlaced output (480i, 576i, 1080i);
     // on progressive modes (480p, 720p) it only blurs.
+    // The kernel may have set the filters itself, so they are sent again.
     bool progressive = (avMode & AV_MODE_HD) != 0 && height != 1080;
+    flickerSet = false;
+    softenSet = false;
     SetFlickerFilter(progressive ? 0 : 5);
     SetSoftenFilter(false);
     GammaRampEntry linear[GAMMA_RAMP_ENTRIES];
@@ -318,7 +380,8 @@ void StartMode(uint32_t avMode, int width, int height, int bitsPerPixel)
         linear[index] = GammaRampEntry{value, value, value};
     }
     SetGammaRamp(0, linear);
-    SetOutputEnabled(true);
+    if (shown == nullptr)
+        SetOutputEnabled(true);
 }
 
 }  // namespace
@@ -379,14 +442,14 @@ bool NextMode(ModeListPosition &position, int bitsPerPixel, int refreshHz, Video
     return true;
 }
 
-bool SetMode(int width, int height, int bitsPerPixel, int refreshHz)
+bool SetMode(int width, int height, int bitsPerPixel, int refreshHz, StartPicture picture)
 {
     ModeListPosition position;
     VideoMode mode;
     while (NextMode(position, bitsPerPixel, refreshHz, &mode)) {
         if (mode.width != width || mode.height != height)
             continue;
-        StartMode(MODES[position.next - 1].avMode, mode.width, mode.height, mode.bitsPerPixel);
+        StartMode(MODES[position.next - 1].avMode, mode.width, mode.height, mode.bitsPerPixel, picture);
         currentMode = mode;
         return true;
     }

@@ -80,6 +80,11 @@ extern "C" bool xodk_video_set_mode(int width, int height, int bits_per_pixel, i
     return video::SetMode(width, height, bits_per_pixel, refresh_hz);
 }
 
+extern "C" bool xodk_video_set_mode_keeping_picture(int width, int height, int bits_per_pixel, int refresh_hz)
+{
+    return video::SetMode(width, height, bits_per_pixel, refresh_hz, video::StartPicture::KEEP);
+}
+
 extern "C" xodk_video_mode xodk_video_get_mode(void)
 {
     video::VideoMode mode = video::GetMode();

@@ -61,6 +61,8 @@ typedef enum xodk_video_av_pack {
 xodk_video_av_pack xodk_video_get_av_pack(void);
 const char *xodk_video_describe_av_pack(xodk_video_av_pack pack);
 bool xodk_video_set_mode(int width, int height, int bits_per_pixel, int refresh_hz);
+// As xodk_video_set_mode, with the new framebuffer starting as a copy of the picture on screen (StartPicture::KEEP).
+bool xodk_video_set_mode_keeping_picture(int width, int height, int bits_per_pixel, int refresh_hz);
 xodk_video_mode xodk_video_get_mode(void);
 bool xodk_video_next_mode(xodk_video_mode_list_position *position, int bits_per_pixel, int refresh_hz, xodk_video_mode *mode);
 uint32_t xodk_video_get_encoder_settings(void);

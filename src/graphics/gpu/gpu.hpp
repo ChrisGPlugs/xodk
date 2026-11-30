@@ -245,6 +245,11 @@ void ShowFrontBuffer();
 void ShowDebugScreen();
 void ShowDepthBuffer();
 
+// Leaves the picture on screen (a splash in the video mode's framebuffer, or the GPU's last frame) there until the next
+// frame FinishFrame queues is shown, instead of the GPU's black front buffer: called before Initialize (or Acquire),
+// which then shows nothing of its own, or while the GPU runs. ShowFrontBuffer and the other Show calls end it.
+void KeepPictureUntilNextFrame();
+
 // Waits for the next vertical blank; returns the count of vertical blanks since Initialize (a jump of more than one
 // means a frame was missed).
 uint32_t WaitForVerticalBlank();
