@@ -1,0 +1,775 @@
+; SPDX-License-Identifier: MIT
+; SPDX-FileCopyrightText: 2026 XODK contributors
+
+; XODK's GP DSP program: the frame loop, the effect chains and the output mix.
+;
+; Every frame (32 samples at 48 kHz, ~88 800 instruction cycles) the voice processor fills MIXBUF (X:$1400, 32 mixbins
+; of 32 samples) and raises the start-frame flag. The program then:
+;   1. takes a new configuration the host committed (the staging block copied to the live block, all at once);
+;   2. waits for the DMA list it started at the end of the frame before (the delay lines in scratch memory and the
+;      output), which ran while it waited for the frame;
+;   3. folds the speaker and HRTF mixbins into the main stereo mix (stereo, mono or matrix-surround);
+;   4. runs the effect chains: four submix chains (each reads a pair of mixbins), the reverb chain (it reads the reverb
+;      bus: mixbins 10 and 11 plus the submix chains' sends) and the master chain (it processes the main mix);
+;   5. writes the main mix to OUTPUT (the source of GP output FIFO 0, which the AC'97 outputs play) and to mixbins 0
+;      and 1 (xemu plays those), and starts the frame's DMA list: the output first, then each effect's delay lines.
+;
+; Registers: r7 is the DMA list's last block during a frame; an effect routine may change every other register but
+; must leave the modifier registers m0-m6 linear ($FFFFFF). An effect routine is called with r4 = its parameters (in
+; the live block) and r5 = its state, and processes WORK_LEFT and WORK_RIGHT in place.
+;
+; Fixed point: samples are 24-bit fractions; gains marked "Q2.22" are the gain times 2^22 (up to 2.0), applied with
+; two mac instructions (a + 2 x g); other coefficients are 24-bit fractions. Results are truncated (no rounding) and
+; saturated when stored.
+
+; --- Peripherals
+
+YIELD                    equ $FFFFC4
+STATUS                   equ $FFFFC5
+STATUS_START_FRAME_BIT   equ 1
+STATUS_START_FRAME_MASK  equ $000002
+STATUS_DMA_END_BIT       equ 7
+STATUS_DMA_END_MASK      equ $000080
+DMA_NEXT_BLOCK           equ $FFFFD4
+DMA_START_BLOCK          equ $FFFFD5
+DMA_CONTROL              equ $FFFFD6
+DMA_ACTION_START         equ 1
+DMA_ACTION_STOP          equ 2
+; Word 0 of a DMA command block: the end-of-list flag.
+DMA_END_OF_LIST          equ $004000
+
+; --- MIXBUF (0-5 speakers, 6-9 HRTF, 10-11 the reverb bus, 12-29 the submixes)
+
+MIXBUF                   equ $1400
+MIXBIN_WORDS             equ 32
+MIXBIN_FRONT_LEFT        equ $1400
+MIXBIN_FRONT_RIGHT       equ $1420
+MIXBIN_CENTRE            equ $1440
+MIXBIN_LOW_FREQUENCY     equ $1460
+MIXBIN_REAR_LEFT         equ $1480
+MIXBIN_REAR_RIGHT        equ $14A0
+MIXBIN_HRTF_6            equ $14C0
+MIXBIN_HRTF_7            equ $14E0
+MIXBIN_HRTF_8            equ $1500
+MIXBIN_HRTF_9            equ $1520
+MIXBIN_REVERB_LEFT       equ $1540
+MIXBIN_REVERB_RIGHT      equ $1560
+FRAME_SAMPLES            equ 32
+
+; --- The host interface (X:$0000-$003F): the host reads these while the program runs and writes the marked ones
+
+HOST_PROGRAM_ID          equ $0000    ; PROGRAM_ID once the program has started
+HOST_PROGRAM_VERSION     equ $0001
+HOST_FRAMES              equ $0002    ; frames processed (24 bits, wraps)
+HOST_COMMIT_REQUEST      equ $0003    ; host: a new sequence number once the staging block is complete
+HOST_COMMIT_DONE         equ $0004    ; the request the live block was last copied for
+HOST_IDLE_LAST           equ $0005    ; polls of the start-frame flag before the last frame (about 5 cycles each)
+HOST_IDLE_MINIMUM        equ $0006    ; the fewest since the host last wrote $FFFFFF here
+HOST_BURN_CYCLES         equ $0007    ; host: extra cycles to spend each frame (the cycle budget measurement)
+HOST_TEST_FRAMES         equ $0008    ; host: frames to inject and capture; the program counts it down
+HOST_TEST_INPUT_WORDS    equ $0009    ; host: MIXBUF words injected each frame (0: none)
+HOST_TEST_INPUT_OFFSET   equ $000A    ; scratch byte offset of the next injected frame (advanced by the program)
+HOST_TEST_OUTPUT_OFFSET  equ $000B    ; scratch byte offset of the next captured frame (advanced by the program)
+HOST_DMA_LATE            equ $000C    ; frames whose DMA list had not finished when the next frame started
+HOST_ERROR               equ $000D    ; the vector of an exception that stopped the program (0: none)
+HOST_DIAGNOSTIC          equ $000E    ; host: DIAGNOSTIC_... bits; the program answers DIAGNOSTIC_DONE (and its findings)
+HOST_TEST_MIXBINS        equ $000F    ; host: where in X the test frames' mixbins go (the voice processor owns MIXBUF)
+HOST_TEST_INPUT_BLOCK    equ $0010    ; host: DMA command block of the injection (scratch -> MIXBUF), 7 words
+HOST_TEST_OUTPUT_BLOCK   equ $0018    ; host: DMA command block of the capture (OUTPUT -> scratch), 7 words
+FIFO_BLOCK               equ $0020    ; the DMA command block of the output (OUTPUT -> GP output FIFO 0), 7 words
+FRAME_DMA_PENDING        equ $0027    ; bit 0: the frame's DMA list was started
+FRAME_CHAIN              equ $0028    ; the chain being run
+FRAME_SLOT               equ $0029    ; its slot being run
+FRAME_SLOTS_LEFT         equ $002A
+FRAME_TEST               equ $002B    ; HOST_TEST_FRAMES at the frame's start (the host may write it during a frame)
+FRAME_MIXBINS            equ $002C    ; this frame's mixbins: MIXBUF, or in a test frame HOST_TEST_MIXBINS
+FRAME_MIXBIN_WORDS       equ $002D    ; in a test frame the words injected there (0: MIXBUF)
+HOST_DIAGNOSTIC_BLOCK    equ $0030    ; host: a DMA command block the program runs once (tests), 7 words
+
+; HOST_DIAGNOSTIC: the host sets RUN (and COPY), the program runs HOST_DIAGNOSTIC_BLOCK at the frame's start, waits for
+; it (bounded), with COPY copies mixbin 12 to DIAGNOSTIC_COPY after the chains, and then writes DONE (with TIMED_OUT
+; when the block did not end).
+DIAGNOSTIC_RUN           equ $000001
+DIAGNOSTIC_COPY_MIXBIN   equ $000002
+DIAGNOSTIC_DONE          equ $000010
+DIAGNOSTIC_TIMED_OUT     equ $000020
+DIAGNOSTIC_WAIT_POLLS    equ 60000
+
+PROGRAM_ID               equ $584F44
+PROGRAM_VERSION          equ 1
+
+; --- The configuration: the host writes STAGING, the program copies it to LIVE on a commit
+
+STAGING                  equ $0040
+LIVE                     equ $0240
+CONFIGURATION_WORDS      equ $0200
+
+; Words of the configuration (offsets from LIVE or STAGING).
+CONFIGURATION_OUTPUT_MODE         equ $0000    ; OUTPUT_MODE_...
+CONFIGURATION_CENTRE_GAIN         equ $0001    ; the fold of the centre into both sides (stereo and mono)
+CONFIGURATION_LOW_FREQUENCY_GAIN  equ $0002    ; the fold of the LFE into both sides
+CONFIGURATION_REAR_GAIN           equ $0003    ; the fold of the rears (stereo); the surround matrix's gain (surround)
+CONFIGURATION_REVERB_BUS          equ $0004    ; 1: fill the reverb bus from mixbins 10 and 11
+CONFIGURATION_CHAINS              equ $0010    ; CHAIN_COUNT chain entries of CHAIN_WORDS
+CONFIGURATION_BLOCKS              equ $0080    ; the effects' parameter blocks, placed by the host
+
+OUTPUT_MODE_STEREO       equ 0
+OUTPUT_MODE_MONO         equ 1
+OUTPUT_MODE_SURROUND     equ 2
+
+DEFAULT_CENTRE_GAIN          equ $5A8279  ; 0.707 (-3 dB, ITU-R BS.775)
+DEFAULT_LOW_FREQUENCY_GAIN   equ $400000  ; 0.5 (-6 dB)
+DEFAULT_REAR_GAIN            equ $5A8279  ; 0.707
+
+; A chain entry: the words in order (the program walks them with a post-increment).
+CHAIN_SLOT_COUNT         equ 0    ; effects in the chain (0: the chain is off)
+CHAIN_INPUT_LEFT         equ 1    ; where the chain reads its left input (a mixbin, the reverb bus or the main mix)
+CHAIN_INPUT_RIGHT        equ 2
+CHAIN_MODE               equ 3    ; CHAIN_MODE_...
+CHAIN_OUTPUT_GAIN        equ 4    ; Q2.22: into the main mix (CHAIN_MODE_MIX)
+CHAIN_SEND_GAIN          equ 5    ; Q2.22: into the reverb bus (CHAIN_MODE_MIX)
+CHAIN_SLOTS              equ 6    ; CHAIN_MAX_SLOTS slots: routine (P), parameters (X), state (X)
+CHAIN_SLOT_WORDS         equ 3
+CHAIN_MAX_SLOTS          equ 4
+CHAIN_WORDS              equ 18
+CHAIN_COUNT              equ 6
+CHAIN_REVERB             equ 4
+CHAIN_MASTER             equ 5
+
+CHAIN_MODE_MIX           equ 0    ; the output is added to the main mix and sent to the reverb bus
+CHAIN_MODE_REPLACE       equ 1    ; the output replaces the main mix (the master chain)
+
+; --- Buffers (X)
+;
+; Nothing is kept at X:$0C00-$0FFF: xemu mirrors MIXBUF there (its voice processor overwrites it every frame), and
+; whether the console has memory there is not known.
+
+OUTPUT_LEFT              equ $0440    ; the main mix; left then right, the output DMA's source (interleaved to FIFO 0)
+OUTPUT_RIGHT             equ $0460
+WORK_LEFT                equ $0480    ; the chain being run
+WORK_RIGHT               equ $04A0
+REVERB_BUS_LEFT          equ $04C0
+REVERB_BUS_RIGHT         equ $04E0
+SCRATCH_WORDS            equ $0500    ; 32 words any effect may use during its call
+X_POOL                   equ $0520    ; to $0BBF: the effects' state, placed by the host
+X_POOL_END               equ $0BC0
+DIAGNOSTIC_BUFFER        equ $0BC0    ; 32 words the host's diagnostic blocks move to or from
+DIAGNOSTIC_COPY          equ $0BE0    ; mixbin 12 as the chains saw it, in a diagnostic frame
+X_END                    equ $0C00
+Y_POOL                   equ $0000    ; Y:$0000-$07FF: the effects' state and delay rings, placed by the host
+Y_POOL_END               equ $0800
+
+; --- The program
+
+; The vector table: the program never enables interrupts, so only the non-maskable ones can come (a stack error, an
+; illegal instruction, a debug request, a trap, an NMI); each stops the program with its vector in HOST_ERROR.
+    org p:$0000
+    jmp start
+    org p:$0002
+    jsr stopped_by_exception
+    org p:$0004
+    jsr stopped_by_exception
+    org p:$0006
+    jsr stopped_by_exception
+    org p:$0008
+    jsr stopped_by_exception
+    org p:$000A
+    jsr stopped_by_exception
+
+    org p:$0100
+start
+    movep #$000FFF,x:STATUS
+    movep #DMA_ACTION_STOP,x:DMA_CONTROL
+    ; Memory as the previous program left it: cleared.
+    clr a
+    move #>X_END,x0
+    move #0,r0
+    do x0,clear_x_end
+        move a,x:(r0)+
+clear_x_end
+    move #>Y_POOL_END,x0
+    move #0,r0
+    do x0,clear_y_end
+        move a,y:(r0)+
+clear_y_end
+    ; The default configuration in both blocks: stereo, the standard folds, every chain off.
+    move #STAGING,r0
+    move #LIVE,r1
+    jsr write_default_configuration
+    move r1,r0
+    jsr write_default_configuration
+    ; The output block: OUTPUT_LEFT/RIGHT as 16-bit stereo PCM into GP output FIFO 0 (interleaved,
+    ; step 32, format 1, buffer 0, to the buffer; 32 samples of 2 channels).
+    move #>$080403,x0
+    move x0,x:FIFO_BLOCK+1
+    move #>$000201,x0
+    move x0,x:FIFO_BLOCK+2
+    move #>OUTPUT_LEFT,x0
+    move x0,x:FIFO_BLOCK+3
+    movep #FIFO_BLOCK,x:DMA_START_BLOCK
+    move #>$FFFFFF,x0
+    move x0,x:HOST_IDLE_MINIMUM
+    move #>PROGRAM_VERSION,x0
+    move x0,x:HOST_PROGRAM_VERSION
+    move #>PROGRAM_ID,x0
+    move x0,x:HOST_PROGRAM_ID
+
+frame_loop
+    ; The frame is done: wait for the next one, counting the polls.
+    movep #1,x:YIELD
+    move #0,r1
+wait_for_frame
+    move (r1)+
+    jclr #STATUS_START_FRAME_BIT,x:STATUS,wait_for_frame
+    movep #STATUS_START_FRAME_MASK,x:STATUS
+    move r1,x:HOST_IDLE_LAST
+    move r1,a
+    move x:HOST_IDLE_MINIMUM,x0
+    cmp x0,a
+    jge idle_counted
+    move a,x:HOST_IDLE_MINIMUM
+idle_counted
+    move x:HOST_FRAMES,r0
+    nop
+    move (r0)+
+    move r0,x:HOST_FRAMES
+
+    ; A committed configuration: copied all at once, so the effects never see half of a change.
+    move x:HOST_COMMIT_REQUEST,a
+    move x:HOST_COMMIT_DONE,x0
+    cmp x0,a
+    jeq commit_taken
+    move #STAGING,r0
+    move #LIVE,r1
+    move #>CONFIGURATION_WORDS,x1
+    do x1,commit_copy_end
+        move x:(r0)+,x0
+        move x0,x:(r1)+
+commit_copy_end
+    move a,x:HOST_COMMIT_DONE
+commit_taken
+
+    ; The DMA list of the frame before (it ran while the program waited for this frame).
+    jclr #0,x:FRAME_DMA_PENDING,previous_dma_done
+    jset #STATUS_DMA_END_BIT,x:STATUS,previous_dma_ended
+    move x:HOST_DMA_LATE,r0
+    nop
+    move (r0)+
+    move r0,x:HOST_DMA_LATE
+wait_for_previous_dma
+    jclr #STATUS_DMA_END_BIT,x:STATUS,wait_for_previous_dma
+previous_dma_ended
+    movep #STATUS_DMA_END_MASK,x:STATUS
+    bclr #0,x:FRAME_DMA_PENDING
+previous_dma_done
+
+    ; This frame's mixbins: MIXBUF, or in a test frame the host's input, moved into the test mixbins. (Not into MIXBUF:
+    ; the voice processor owns it, and on a console what a DMA writes there is gone before the chains read it.)
+    move #>MIXBUF,x0
+    move x0,x:FRAME_MIXBINS
+    move #>0,x0
+    move x0,x:FRAME_MIXBIN_WORDS
+    move x:HOST_TEST_FRAMES,a
+    move a,x:FRAME_TEST
+    tst a
+    jeq test_input_done
+    move x:HOST_TEST_INPUT_WORDS,a
+    tst a
+    jeq test_input_done
+    move a,x:FRAME_MIXBIN_WORDS
+    move x:HOST_TEST_MIXBINS,x0
+    move x0,x:FRAME_MIXBINS
+    move x0,x:HOST_TEST_INPUT_BLOCK+3
+    move x:HOST_TEST_INPUT_OFFSET,b
+    move b,x:HOST_TEST_INPUT_BLOCK+4
+    asl #2,a,a
+    add a,b
+    move b,x:HOST_TEST_INPUT_OFFSET
+    move #>(DMA_END_OF_LIST+HOST_TEST_INPUT_BLOCK),x0
+    move x0,x:HOST_TEST_INPUT_BLOCK
+    movep #HOST_TEST_INPUT_BLOCK,x:DMA_NEXT_BLOCK
+    movep #DMA_ACTION_START,x:DMA_CONTROL
+wait_for_test_input
+    jclr #STATUS_DMA_END_BIT,x:STATUS,wait_for_test_input
+    movep #STATUS_DMA_END_MASK,x:STATUS
+test_input_done
+
+    ; A diagnostic transfer the host set up (tests): its block, run now, waited for (bounded).
+    jclr #0,x:HOST_DIAGNOSTIC,diagnostic_transfer_done
+    move #>(DMA_END_OF_LIST+HOST_DIAGNOSTIC_BLOCK),x0
+    move x0,x:HOST_DIAGNOSTIC_BLOCK
+    movep #HOST_DIAGNOSTIC_BLOCK,x:DMA_NEXT_BLOCK
+    movep #DMA_ACTION_START,x:DMA_CONTROL
+    move #>DIAGNOSTIC_WAIT_POLLS,b
+    move #>1,x0
+wait_for_diagnostic
+    jset #STATUS_DMA_END_BIT,x:STATUS,diagnostic_transfer_ended
+    sub x0,b
+    jgt wait_for_diagnostic
+    move x:HOST_DIAGNOSTIC,a
+    move #>DIAGNOSTIC_TIMED_OUT,x0
+    or x0,a
+    move a1,x:HOST_DIAGNOSTIC
+diagnostic_transfer_ended
+    movep #STATUS_DMA_END_MASK,x:STATUS
+diagnostic_transfer_done
+
+    ; The DMA list of this frame starts with the output block.
+    move #FIFO_BLOCK,r7
+
+    jsr fold_main_mix
+
+    ; The reverb bus starts as mixbins 10 and 11 (when the reverb chain listens to it).
+    move x:LIVE+CONFIGURATION_REVERB_BUS,a
+    tst a
+    jeq reverb_bus_filled
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_REVERB_LEFT-MIXBUF),x0
+    add x0,b
+    move b1,r0
+    move #REVERB_BUS_LEFT,r1
+    do #(2*FRAME_SAMPLES),reverb_bus_copy_end
+        move x:(r0)+,x0
+        move x0,x:(r1)+
+reverb_bus_copy_end
+reverb_bus_filled
+
+    ; The chains, in order: the four submix chains, the reverb chain, the master chain.
+    move #(LIVE+CONFIGURATION_CHAINS),r6
+    do #CHAIN_COUNT,chains_end
+        move r6,x:FRAME_CHAIN
+        jsr run_chain
+        move x:FRAME_CHAIN,r6
+        move #CHAIN_WORDS,n6
+        nop
+        move (r6)+n6
+chains_end
+
+    ; A diagnostic frame: mixbin 12 as the chains saw it (whether a transfer into MIXBUF lasts through the frame), and
+    ; the answer.
+    move x:HOST_DIAGNOSTIC,a
+    tst a
+    jeq diagnostic_answered
+    jclr #1,x:HOST_DIAGNOSTIC,diagnostic_copied
+    move #(MIXBUF+12*MIXBIN_WORDS),r0
+    move #DIAGNOSTIC_COPY,r1
+    do #FRAME_SAMPLES,diagnostic_copy_end
+        move x:(r0)+,x0
+        move x0,x:(r1)+
+diagnostic_copy_end
+diagnostic_copied
+    move x:HOST_DIAGNOSTIC,a
+    move #>DIAGNOSTIC_TIMED_OUT,x0
+    and x0,a
+    move #>DIAGNOSTIC_DONE,x0
+    or x0,a
+    move a1,x:HOST_DIAGNOSTIC
+diagnostic_answered
+
+    ; The main mix to mixbins 0 and 1 too: xemu plays those instead of the output FIFO.
+    move #OUTPUT_LEFT,r0
+    move #MIXBIN_FRONT_LEFT,r1
+    do #(2*FRAME_SAMPLES),monitor_copy_end
+        move x:(r0)+,x0
+        move x0,x:(r1)+
+monitor_copy_end
+
+    ; A test frame: OUTPUT goes to scratch too.
+    move x:FRAME_TEST,a
+    tst a
+    jeq test_output_done
+    move x:HOST_TEST_OUTPUT_OFFSET,b
+    move b,x:HOST_TEST_OUTPUT_BLOCK+4
+    move #>(4*2*FRAME_SAMPLES),x0
+    add x0,b
+    move b,x:HOST_TEST_OUTPUT_OFFSET
+    move #>1,x0
+    sub x0,a
+    move a,x:HOST_TEST_FRAMES
+    move #HOST_TEST_OUTPUT_BLOCK,r0
+    jsr append_dma_block
+test_output_done
+
+    ; The cycle budget measurement: the host's extra cycles.
+    move x:HOST_BURN_CYCLES,a
+    tst a
+    jeq burn_done
+    rep a
+    nop
+burn_done
+
+    ; The frame's DMA list: ended after its last block, started; it runs while the program waits for the next frame.
+    move r7,a
+    move #>DMA_END_OF_LIST,x0
+    add x0,a
+    move a,x:(r7)
+    movep #STATUS_DMA_END_MASK,x:STATUS
+    movep #FIFO_BLOCK,x:DMA_NEXT_BLOCK
+    movep #DMA_ACTION_START,x:DMA_CONTROL
+    bset #0,x:FRAME_DMA_PENDING
+    jmp frame_loop
+
+; An exception: its vector (the return address the jsr pushed, minus 2) to HOST_ERROR, then nothing more is done.
+stopped_by_exception
+    move ssh,a
+    move #>2,x0
+    sub x0,a
+    move a,x:HOST_ERROR
+stopped
+    jmp stopped
+
+; Writes the default configuration at r0: stereo with the standard folds, every chain off. Leaves r1.
+write_default_configuration
+    clr a
+    move r0,r2
+    move #>CONFIGURATION_WORDS,x0
+    do x0,default_clear_end
+        move a,x:(r2)+
+default_clear_end
+    move #>DEFAULT_CENTRE_GAIN,x0
+    move x0,x:(r0+1)
+    move #>DEFAULT_LOW_FREQUENCY_GAIN,x0
+    move x0,x:(r0+2)
+    move #>DEFAULT_REAR_GAIN,x0
+    move x0,x:(r0+3)
+    rts
+
+; Adds the DMA command block at r0 to the frame's list.
+append_dma_block
+    move r0,x:(r7)
+    move r0,r7
+    rts
+
+; --- The main mix
+
+; Folds the speaker and HRTF mixbins into OUTPUT_LEFT and OUTPUT_RIGHT in the configured mode. Stereo: each side gets
+; its front, its two HRTF mixbins (0 and 1 on the left, 2 and 3 on the right... as the HRTF submixes are set up:
+; mixbins 6 and 8 left, 7 and 9 right), the centre and LFE folded into both, and its rear. Mono: both sides get the
+; mean of the stereo sides. Surround: the rears' sum goes into the left side out of phase and the right side in phase
+; (a matrix that Pro Logic decoders steer to the rear).
+fold_main_mix
+    move x:LIVE+CONFIGURATION_CENTRE_GAIN,y0
+    move x:LIVE+CONFIGURATION_LOW_FREQUENCY_GAIN,y1
+    move x:LIVE+CONFIGURATION_OUTPUT_MODE,a
+    move #>OUTPUT_MODE_MONO,x0
+    cmp x0,a
+    jeq fold_mono
+    move #>OUTPUT_MODE_SURROUND,x0
+    cmp x0,a
+    jeq fold_surround
+
+    ; Stereo.
+    move x:LIVE+CONFIGURATION_REAR_GAIN,x1
+    jsr point_at_left_mixbins
+    move #OUTPUT_LEFT,r6
+    jsr fold_stereo_side
+    jsr point_at_right_mixbins
+    move #OUTPUT_RIGHT,r6
+    jsr fold_stereo_side
+    rts
+
+; r0-r5 at the left side's front, two HRTF mixbins, centre, LFE and rear in this frame's mixbins (FRAME_MIXBINS).
+point_at_left_mixbins
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_FRONT_LEFT-MIXBUF),x0
+    add x0,b
+    move b1,r0
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_HRTF_6-MIXBUF),x0
+    add x0,b
+    move b1,r1
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_HRTF_8-MIXBUF),x0
+    add x0,b
+    move b1,r2
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_CENTRE-MIXBUF),x0
+    add x0,b
+    move b1,r3
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_LOW_FREQUENCY-MIXBUF),x0
+    add x0,b
+    move b1,r4
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_REAR_LEFT-MIXBUF),x0
+    add x0,b
+    move b1,r5
+    rts
+
+; r0-r5 at the right side's front, two HRTF mixbins, centre, LFE and rear in this frame's mixbins (FRAME_MIXBINS).
+point_at_right_mixbins
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_FRONT_RIGHT-MIXBUF),x0
+    add x0,b
+    move b1,r0
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_HRTF_7-MIXBUF),x0
+    add x0,b
+    move b1,r1
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_HRTF_9-MIXBUF),x0
+    add x0,b
+    move b1,r2
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_CENTRE-MIXBUF),x0
+    add x0,b
+    move b1,r3
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_LOW_FREQUENCY-MIXBUF),x0
+    add x0,b
+    move b1,r4
+    move x:FRAME_MIXBINS,b
+    move #>(MIXBIN_REAR_RIGHT-MIXBUF),x0
+    add x0,b
+    move b1,r5
+    rts
+
+; a: an address a chain reads its input from. In a test frame an address in the injected part of MIXBUF moves to the
+; same word of the test mixbins; any other address stays.
+relocate_mixbin
+    move x:FRAME_MIXBIN_WORDS,b
+    tst b
+    jeq relocate_mixbin_done
+    move #>MIXBUF,x0
+    sub x0,a
+    jlt relocate_mixbin_kept
+    cmp b,a
+    jge relocate_mixbin_kept
+    move x:FRAME_MIXBINS,x0
+    add x0,a
+    rts
+relocate_mixbin_kept
+    move #>MIXBUF,x0
+    add x0,a
+relocate_mixbin_done
+    rts
+
+; One stereo side: OUTPUT (r6) = front (r0) + HRTF (r1) + HRTF (r2) + y0 centre (r3) + y1 LFE (r4) + x1 rear (r5).
+fold_stereo_side
+    do #FRAME_SAMPLES,fold_stereo_side_end
+        move x:(r0)+,a
+        move x:(r1)+,x0
+        add x0,a
+        move x:(r2)+,x0
+        add x0,a
+        move x:(r3)+,x0
+        mac x0,y0,a
+        move x:(r4)+,x0
+        mac x0,y1,a
+        move x:(r5)+,x0
+        mac x0,x1,a
+        move a,x:(r6)+
+fold_stereo_side_end
+    rts
+
+; Mono: half of each side's fronts and HRTF mixbins, the centre and LFE once, the rears at half the rear gain. (Halved
+; by multiplies, not by shifts: xemu's arithmetic shift right does not keep the sign.)
+fold_mono
+    move x:LIVE+CONFIGURATION_REAR_GAIN,x1
+    move #>$400000,y1
+    mpy x1,y1,a
+    move a,x1
+    jsr point_at_left_mixbins
+    move #OUTPUT_LEFT,r6
+    do #FRAME_SAMPLES,fold_mono_end
+        move #>$400000,y1
+        move x:(r0+32),x0
+        mpy x0,y1,a
+        move x:(r0)+,x0
+        mac x0,y1,a
+        move x:(r1+32),x0
+        mac x0,y1,a
+        move x:(r1)+,x0
+        mac x0,y1,a
+        move x:(r2+32),x0
+        mac x0,y1,a
+        move x:(r2)+,x0
+        mac x0,y1,a
+        move x:(r3)+,x0
+        mac x0,y0,a
+        move x:LIVE+CONFIGURATION_LOW_FREQUENCY_GAIN,y1
+        move x:(r4)+,x0
+        mac x0,y1,a
+        move x:(r5+32),x0
+        mac x0,x1,a
+        move x:(r5)+,x0
+        mac x0,x1,a
+        move a,x:(r6+32)
+        move a,x:(r6)+
+fold_mono_end
+    rts
+
+fold_surround
+    move x:LIVE+CONFIGURATION_REAR_GAIN,x1
+    jsr point_at_left_mixbins
+    move #OUTPUT_LEFT,r6
+    do #FRAME_SAMPLES,fold_surround_end
+        move x:(r0+32),b
+        move x:(r0)+,a
+        move x:(r1+32),x0
+        add x0,b
+        move x:(r1)+,x0
+        add x0,a
+        move x:(r2+32),x0
+        add x0,b
+        move x:(r2)+,x0
+        add x0,a
+        move x:(r3)+,x0
+        mac x0,y0,a
+        mac x0,y0,b
+        move x:(r4)+,x0
+        mac x0,y1,a
+        mac x0,y1,b
+        ; Left - g (rear left + rear right), right + g (rear left + rear right).
+        move x:(r5+32),x0
+        mac -x0,x1,a
+        mac x0,x1,b
+        move x:(r5)+,x0
+        mac -x0,x1,a
+        mac x0,x1,b
+        move b,x:(r6+32)
+        move a,x:(r6)+
+fold_surround_end
+    rts
+
+; --- The chains
+
+; Runs the chain entry at r6: its input into WORK, its effects in order, then WORK into the main mix and the reverb
+; bus, or in place of the main mix.
+run_chain
+    move x:(r6)+,a
+    tst a
+    jeq run_chain_off
+    move a,x:FRAME_SLOTS_LEFT
+    move x:(r6)+,a
+    jsr relocate_mixbin
+    move a1,r0
+    move x:(r6)+,a
+    jsr relocate_mixbin
+    move a1,r1
+    move #WORK_LEFT,r2
+    move #WORK_RIGHT,r3
+    do #FRAME_SAMPLES,chain_input_end
+        move x:(r0)+,x0
+        move x0,x:(r2)+
+        move x:(r1)+,x0
+        move x0,x:(r3)+
+chain_input_end
+    move (r6)+
+    move (r6)+
+    move (r6)+
+    ; r6 is at the first slot.
+run_chain_slot
+    move r6,x:FRAME_SLOT
+    move x:(r6)+,r0
+    move x:(r6)+,r4
+    move x:(r6)+,r5
+    jsr (r0)
+    move x:FRAME_SLOT,r6
+    move #CHAIN_SLOT_WORDS,n6
+    nop
+    move (r6)+n6
+    move x:FRAME_SLOTS_LEFT,a
+    move #>1,x0
+    sub x0,a
+    move a,x:FRAME_SLOTS_LEFT
+    jne run_chain_slot
+
+    ; The output.
+    move x:FRAME_CHAIN,r6
+    nop
+    move x:(r6+3),a
+    tst a
+    jne run_chain_replace
+    move x:(r6+4),y0
+    move #WORK_LEFT,r0
+    move #OUTPUT_LEFT,r1
+    do #(2*FRAME_SAMPLES),chain_mix_end
+        move x:(r1),a
+        move x:(r0)+,x0
+        mac x0,y0,a
+        mac x0,y0,a
+        move a,x:(r1)+
+chain_mix_end
+    move x:(r6+5),y0
+    move y0,a
+    tst a
+    jeq run_chain_off
+    move #WORK_LEFT,r0
+    move #REVERB_BUS_LEFT,r1
+    do #(2*FRAME_SAMPLES),chain_send_end
+        move x:(r1),a
+        move x:(r0)+,x0
+        mac x0,y0,a
+        mac x0,y0,a
+        move a,x:(r1)+
+chain_send_end
+run_chain_off
+    rts
+
+run_chain_replace
+    move #WORK_LEFT,r0
+    move #OUTPUT_LEFT,r1
+    do #(2*FRAME_SAMPLES),chain_replace_end
+        move x:(r0)+,x0
+        move x0,x:(r1)+
+chain_replace_end
+    rts
+
+; --- Effects
+
+; An empty slot: leaves WORK as it is.
+effect_none
+    rts
+
+; --- Delay lines in scratch memory
+
+; A delay line is a circular buffer in scratch memory (DMA buffer $E, its base and size in the
+; command block) with a 32-word buffer in X that is read and written in place: each frame the program writes the
+; frame's 32 new samples from the buffer to the line's write position, then reads the next frame's 32 delayed samples
+; into the buffer. The delay is at least one frame (32 samples): what is read was written at least a frame before.
+; Its state, LINE_WORDS words:
+LINE_WRITE_BLOCK         equ 0    ; DMA command block: the buffer to the line (format 6, 24 bits in 4 bytes)
+LINE_READ_BLOCK          equ 7    ; DMA command block: the line to the buffer
+LINE_WRITE_OFFSET        equ 14   ; the write position this frame, in bytes from the ring's base
+LINE_SIZE                equ 15   ; the ring's size in bytes (a multiple of 128)
+LINE_WORDS               equ 16
+; A line's read distance (a parameter): size + 128 - 4 x delay, in bytes, for a delay of 32 to size / 4 - 32 samples.
+LINE_FRAME_BYTES         equ 128
+; The command blocks' control words: format 6, circular scratch, address step 1.
+LINE_WRITE_CONTROL       equ $0059C2
+LINE_READ_CONTROL        equ $0059C0
+
+; Sets the line at r0's write and read positions for this frame from its read distance in x0, moves its write position
+; on a frame, and adds its two blocks to the frame's DMA list.
+advance_line
+    move x:(r0+14),a
+    move a,x:(r0+4)
+    add x0,a
+    move x:(r0+15),x1
+    cmp x1,a
+    jlt advance_line_read
+    sub x1,a
+advance_line_read
+    move a,x:(r0+11)
+    move x:(r0+14),a
+    jsr advance_write_offset
+    move a,x:(r0+14)
+    jsr append_dma_block
+    lua (r0+7),r0
+    jsr append_dma_block
+    rts
+
+; a = (a + LINE_FRAME_BYTES) mod x1 (a write position moved on a frame in a ring of x1 bytes).
+advance_write_offset
+    move #>LINE_FRAME_BYTES,x0
+    add x0,a
+    cmp x1,a
+    jlt advance_write_offset_done
+    sub x1,a
+advance_write_offset_done
+    rts
+
+    include "reverb.a56"
+
+    include "effect_routines.a56"

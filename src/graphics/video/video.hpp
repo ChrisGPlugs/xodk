@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2005 Robin Mulloy
+// SPDX-FileCopyrightText: 2006 Tom Burns
+// SPDX-FileCopyrightText: 2006 Richard Osborne
+// SPDX-FileCopyrightText: 2017-2021 Stefan Schmidt
+// SPDX-FileCopyrightText: 2019 Lucas Jansson
+// SPDX-FileCopyrightText: 2020 Jannik Vogel
+// SPDX-FileCopyrightText: 2022 Ryan Wendland
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// The video output: choosing a display mode among those the console's AV cable and region allow, the framebuffer the
+// display scans out, the TV encoder's filters, the gamma ramp, and waiting for the vertical blank. The C API is
+// <xodk/graphics/video.h>.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace xodk::graphics::video {
+
+// A display mode. bitsPerPixel is 15 (A1R5G5B5), 16 (R5G6B5) or 32 (A8R8G8B8).
+struct VideoMode {
+    int width;
+    int height;
+    int bitsPerPixel;
+    int refreshHz;
+};
+
+// For SetMode and NextMode: the console's own setting (60 Hz outside PAL; PAL's 50 or 60 Hz setting), and 32 bits a
+// pixel.
+inline constexpr int DEFAULT_REFRESH_HZ = 0;
+inline constexpr int DEFAULT_BITS_PER_PIXEL = 0;
+
+// One entry of the gamma ramp, which maps each 8-bit colour value to the one sent to the display.
+struct GammaRampEntry {
+    uint8_t red;
+    uint8_t green;
+    uint8_t blue;
+};
+
+inline constexpr size_t GAMMA_RAMP_ENTRIES = 256;
+
+// Where NextMode is in the list of modes; starts at the first.
+struct ModeListPosition {
+    size_t next = 0;
+};
+
+// The TV encoder's settings word as the EEPROM and AV pack give it: the AV pack in bits 0-7, the TV standard in
+// bits 8-15, and the HDTV and refresh flags below.
+inline constexpr uint32_t ENCODER_AV_PACK = 0x000000FF;
+inline constexpr uint32_t ENCODER_STANDARD = 0x0000FF00;
+inline constexpr uint32_t ENCODER_WIDESCREEN = 0x00010000;
+inline constexpr uint32_t ENCODER_720P = 0x00020000;
+inline constexpr uint32_t ENCODER_1080I = 0x00040000;
+inline constexpr uint32_t ENCODER_480P = 0x00080000;
+inline constexpr uint32_t ENCODER_LETTERBOX = 0x00100000;
+inline constexpr uint32_t ENCODER_60HZ = 0x00400000;
+inline constexpr uint32_t ENCODER_50HZ = 0x00800000;
+
+// The AV pack (the cable) plugged into the console, from the encoder settings' AV_PACK field.
+enum class AvPack : uint32_t {
+    NONE = 0,
+    COMPOSITE = 1,  // the standard AV cable
+    RF = 2,
+    SCART = 3,
+    COMPONENT = 4,  // the high definition AV pack
+    VGA = 5,
+    S_VIDEO = 6,
+};
+
+// The AV pack plugged in (NONE for none or one the console does not know).
+[[nodiscard]] AvPack GetAvPack();
+
+// The name of an AV pack ("Composite", "RF", "SCART", "Component", "VGA", "S-Video"; "None").
+[[nodiscard]] const char *DescribeAvPack(AvPack pack);
+
+// Sets the display mode with the given size, depth and refresh (DEFAULT_... for the console's), with a new, black
+// framebuffer, a linear gamma ramp and the default filters. Returns false when the AV cable and region do not allow it;
+// the mode is then unset.
+[[nodiscard]] bool SetMode(int width, int height, int bitsPerPixel, int refreshHz);
+
+// The display mode SetMode set (all zeros before one).
+[[nodiscard]] VideoMode GetMode();
+
+// The next mode from position on that the AV cable and region allow at bitsPerPixel and refreshHz (DEFAULT_... for
+// the console's); false when there are no more.
+[[nodiscard]] bool NextMode(ModeListPosition &position, int bitsPerPixel, int refreshHz, VideoMode *mode);
+
+// The TV encoder's settings word (ENCODER_...).
+[[nodiscard]] uint32_t GetEncoderSettings();
+
+// The kernel's AV mode SetMode passed to AvSetDisplayMode (0 before one).
+[[nodiscard]] uint32_t GetAvMode();
+
+// The framebuffer the display scans out, or the mode's once the GPU shows its own (made again after ReleaseFramebuffer;
+// null when that cannot be done, in a DPC, or there is no memory).
+[[nodiscard]] uint8_t *GetFramebuffer();
+
+// Makes the display scan out framebuffer, which must be in contiguous memory below 2 GB.
+void SetFramebuffer(uint8_t *framebuffer);
+
+// Gives the mode's framebuffer back to the system while the display shows other buffers (the GPU's: an OpenGL context
+// releases it, 1.2 MB at 640 x 480, 3.5 MB at 720p and 7.9 MB at 1080i at 32 bits a pixel). GetFramebuffer makes a new,
+// black one when it is next called (by the debug screen, or the GPU's shutdown showing it again). Does nothing while the
+// display scans it out or a title's own framebuffer (SetFramebuffer) is set.
+void ReleaseFramebuffer();
+
+// Makes the processor's writes to the framebuffer (write-combined memory) reach it.
+void FlushFramebuffer();
+
+// The TV encoder's flicker filter, 0 (off) to 7; after SetMode 5 for interlaced modes, 0 for progressive ones.
+void SetFlickerFilter(int level);
+
+// The TV encoder's soften filter; off after SetMode.
+void SetSoftenFilter(bool enabled);
+
+// Turns the video output on or off.
+void SetOutputEnabled(bool enabled);
+
+// Replaces entries.size() entries of the gamma ramp from first on (first + entries.size() <= GAMMA_RAMP_ENTRIES).
+void SetGammaRamp(size_t first, std::span<const GammaRampEntry> entries);
+
+// Waits for the next vertical blank. Returns at once when another driver has the vertical blank interrupt.
+void WaitForVerticalBlank();
+
+}  // namespace xodk::graphics::video

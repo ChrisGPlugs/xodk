@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="940" viewBox="0 0 1280 940" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b0716"/><stop offset="0.55" stop-color="#120a24"/><stop offset="1" stop-color="#05121a"/></linearGradient>
+<radialGradient id="halo" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#ff3bd4" stop-opacity="0.35"/><stop offset="0.6" stop-color="#7b2cff" stop-opacity="0.12"/><stop offset="1" stop-color="#7b2cff" stop-opacity="0"/></radialGradient>
+<linearGradient id="core" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1c1036"/><stop offset="1" stop-color="#0d1a2a"/></linearGradient>
+<linearGradient id="rim" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff3bd4"/><stop offset="0.5" stop-color="#9b5cff"/><stop offset="1" stop-color="#22e6ff"/></linearGradient>
+<linearGradient id="word" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff7be6"/><stop offset="0.5" stop-color="#ffffff"/><stop offset="1" stop-color="#6ff3ff"/></linearGradient>
+<linearGradient id="outflow" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffffff" stop-opacity="0.9"/><stop offset="1" stop-color="#22e6ff" stop-opacity="0.8"/></linearGradient>
+<filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<filter id="softglow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="10"/></filter>
+<pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#ffffff" stroke-opacity="0.035"/></pattern>
+</defs>
+<style>
+.flow{fill:none;stroke-width:2;stroke-linecap:round;stroke-dasharray:6 10;animation:run 1.6s linear infinite}
+.base{fill:none;stroke-width:2;stroke-opacity:0.22}
+@keyframes run{to{stroke-dashoffset:-32}}
+.t{font-weight:700;font-size:16px;fill:#f4f0ff}
+.s{font-size:12px;fill:#b8b0d0}
+.h{font-size:13px;letter-spacing:3px;font-weight:700}
+</style>
+<rect width="1280" height="940" rx="18" fill="url(#bg)"/><rect width="1280" height="940" rx="18" fill="url(#grid)"/>
+<text x="40" y="70" class="h" fill="#8f86b0">BUILT FROM</text>
+<text x="940" y="70" class="h" fill="#8f86b0">UNIFIED MODERN SDK</text>
+<text x="640.0" y="70" class="h" fill="#8f86b0" text-anchor="middle">INTO ONE</text>
+<path d="M340,110.0 C450,110.0 390,344.0 500,344.0" class="base" stroke="#ff9a2e"/><path d="M340,110.0 C450,110.0 390,344.0 500,344.0" class="flow" stroke="#ff9a2e" filter="url(#glow)"/>
+<path d="M340,160.0 C450,160.0 390,361.5 500,361.5" class="base" stroke="#ff9a2e"/><path d="M340,160.0 C450,160.0 390,361.5 500,361.5" class="flow" stroke="#ff9a2e" filter="url(#glow)"/>
+<path d="M340,210.0 C450,210.0 390,379.0 500,379.0" class="base" stroke="#ff9a2e"/><path d="M340,210.0 C450,210.0 390,379.0 500,379.0" class="flow" stroke="#ff9a2e" filter="url(#glow)"/>
+<path d="M340,260.0 C450,260.0 390,396.5 500,396.5" class="base" stroke="#22e6ff"/><path d="M340,260.0 C450,260.0 390,396.5 500,396.5" class="flow" stroke="#22e6ff" filter="url(#glow)"/>
+<path d="M340,310.0 C450,310.0 390,414.0 500,414.0" class="base" stroke="#22e6ff"/><path d="M340,310.0 C450,310.0 390,414.0 500,414.0" class="flow" stroke="#22e6ff" filter="url(#glow)"/>
+<path d="M340,360.0 C450,360.0 390,431.5 500,431.5" class="base" stroke="#22e6ff"/><path d="M340,360.0 C450,360.0 390,431.5 500,431.5" class="flow" stroke="#22e6ff" filter="url(#glow)"/>
+<path d="M340,410.0 C450,410.0 390,449.0 500,449.0" class="base" stroke="#ff3bd4"/><path d="M340,410.0 C450,410.0 390,449.0 500,449.0" class="flow" stroke="#ff3bd4" filter="url(#glow)"/>
+<path d="M340,460.0 C450,460.0 390,466.5 500,466.5" class="base" stroke="#ff3bd4"/><path d="M340,460.0 C450,460.0 390,466.5 500,466.5" class="flow" stroke="#ff3bd4" filter="url(#glow)"/>
+<path d="M340,510.0 C450,510.0 390,484.0 500,484.0" class="base" stroke="#ff3bd4"/><path d="M340,510.0 C450,510.0 390,484.0 500,484.0" class="flow" stroke="#ff3bd4" filter="url(#glow)"/>
+<path d="M340,560.0 C450,560.0 390,501.5 500,501.5" class="base" stroke="#ff3bd4"/><path d="M340,560.0 C450,560.0 390,501.5 500,501.5" class="flow" stroke="#ff3bd4" filter="url(#glow)"/>
+<path d="M340,610.0 C450,610.0 390,519.0 500,519.0" class="base" stroke="#ff3bd4"/><path d="M340,610.0 C450,610.0 390,519.0 500,519.0" class="flow" stroke="#ff3bd4" filter="url(#glow)"/>
+<path d="M340,660.0 C450,660.0 390,536.5 500,536.5" class="base" stroke="#39ff88"/><path d="M340,660.0 C450,660.0 390,536.5 500,536.5" class="flow" stroke="#39ff88" filter="url(#glow)"/>
+<path d="M340,710.0 C450,710.0 390,554.0 500,554.0" class="base" stroke="#39ff88"/><path d="M340,710.0 C450,710.0 390,554.0 500,554.0" class="flow" stroke="#39ff88" filter="url(#glow)"/>
+<path d="M340,760.0 C450,760.0 390,571.5 500,571.5" class="base" stroke="#39ff88"/><path d="M340,760.0 C450,760.0 390,571.5 500,571.5" class="flow" stroke="#39ff88" filter="url(#glow)"/>
+<path d="M340,810.0 C450,810.0 390,589.0 500,589.0" class="base" stroke="#39ff88"/><path d="M340,810.0 C450,810.0 390,589.0 500,589.0" class="flow" stroke="#39ff88" filter="url(#glow)"/>
+<path d="M340,860.0 C450,860.0 390,606.5 500,606.5" class="base" stroke="#39ff88"/><path d="M340,860.0 C450,860.0 390,606.5 500,606.5" class="flow" stroke="#39ff88" filter="url(#glow)"/>
+<path d="M340,910.0 C450,910.0 390,624.0 500,624.0" class="base" stroke="#39ff88"/><path d="M340,910.0 C450,910.0 390,624.0 500,624.0" class="flow" stroke="#39ff88" filter="url(#glow)"/>
+<path d="M780,368.5 C890,368.5 830,180.0 940,180.0" class="base" stroke="#22e6ff"/><path d="M780,368.5 C890,368.5 830,180.0 940,180.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,391.6 C890,391.6 830,246.0 940,246.0" class="base" stroke="#22e6ff"/><path d="M780,391.6 C890,391.6 830,246.0 940,246.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,414.7 C890,414.7 830,312.0 940,312.0" class="base" stroke="#22e6ff"/><path d="M780,414.7 C890,414.7 830,312.0 940,312.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,437.8 C890,437.8 830,378.0 940,378.0" class="base" stroke="#22e6ff"/><path d="M780,437.8 C890,437.8 830,378.0 940,378.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,460.9 C890,460.9 830,444.0 940,444.0" class="base" stroke="#22e6ff"/><path d="M780,460.9 C890,460.9 830,444.0 940,444.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,484.0 C890,484.0 830,510.0 940,510.0" class="base" stroke="#22e6ff"/><path d="M780,484.0 C890,484.0 830,510.0 940,510.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,507.1 C890,507.1 830,576.0 940,576.0" class="base" stroke="#22e6ff"/><path d="M780,507.1 C890,507.1 830,576.0 940,576.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,530.2 C890,530.2 830,642.0 940,642.0" class="base" stroke="#22e6ff"/><path d="M780,530.2 C890,530.2 830,642.0 940,642.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,553.3 C890,553.3 830,708.0 940,708.0" class="base" stroke="#22e6ff"/><path d="M780,553.3 C890,553.3 830,708.0 940,708.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,576.4 C890,576.4 830,774.0 940,774.0" class="base" stroke="#22e6ff"/><path d="M780,576.4 C890,576.4 830,774.0 940,774.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,599.5 C890,599.5 830,840.0 940,840.0" class="base" stroke="#22e6ff"/><path d="M780,599.5 C890,599.5 830,840.0 940,840.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<rect x="40" y="88.0" width="300" height="44" rx="10" fill="#140d26" stroke="#ff9a2e" stroke-opacity="0.55"/>
+<rect x="40" y="96.0" width="4" height="28" rx="2" fill="#ff9a2e" filter="url(#glow)"/>
+<text x="56" y="107.0" class="t" font-size="15">nxdk</text><text x="56" y="124.0" class="s">XboxDev: kernel, Win32, pbkit, USB, cxbe</text>
+<rect x="40" y="138.0" width="300" height="44" rx="10" fill="#140d26" stroke="#ff9a2e" stroke-opacity="0.55"/>
+<rect x="40" y="146.0" width="4" height="28" rx="2" fill="#ff9a2e" filter="url(#glow)"/>
+<text x="56" y="157.0" class="t" font-size="15">nxdk-pdclib</text><text x="56" y="174.0" class="s">the Xbox C runtime layer</text>
+<rect x="40" y="188.0" width="300" height="44" rx="10" fill="#140d26" stroke="#ff9a2e" stroke-opacity="0.55"/>
+<rect x="40" y="196.0" width="4" height="28" rx="2" fill="#ff9a2e" filter="url(#glow)"/>
+<text x="56" y="207.0" class="t" font-size="15">xgu</text><text x="56" y="224.0" class="s">dracc: NV2A method builder</text>
+<rect x="40" y="238.0" width="300" height="44" rx="10" fill="#140d26" stroke="#22e6ff" stroke-opacity="0.55"/>
+<rect x="40" y="246.0" width="4" height="28" rx="2" fill="#22e6ff" filter="url(#glow)"/>
+<text x="56" y="257.0" class="t" font-size="15">nxdk-sdl3</text><text x="56" y="274.0" class="s">Ryzee119: SDL3 backends</text>
+<rect x="40" y="288.0" width="300" height="44" rx="10" fill="#140d26" stroke="#22e6ff" stroke-opacity="0.55"/>
+<rect x="40" y="296.0" width="4" height="28" rx="2" fill="#22e6ff" filter="url(#glow)"/>
+<text x="56" y="307.0" class="t" font-size="15">nxdk-gles11</text><text x="56" y="324.0" class="s">Ryzee119: OpenGL ES 1.1</text>
+<rect x="40" y="338.0" width="300" height="44" rx="10" fill="#140d26" stroke="#22e6ff" stroke-opacity="0.55"/>
+<rect x="40" y="346.0" width="4" height="28" rx="2" fill="#22e6ff" filter="url(#glow)"/>
+<text x="56" y="357.0" class="t" font-size="15">nxdk-audio</text><text x="56" y="374.0" class="s">Ryzee119: APU voices, HRTF</text>
+<rect x="40" y="388.0" width="300" height="44" rx="10" fill="#140d26" stroke="#ff3bd4" stroke-opacity="0.55"/>
+<rect x="40" y="396.0" width="4" height="28" rx="2" fill="#ff3bd4" filter="url(#glow)"/>
+<text x="56" y="407.0" class="t" font-size="15">LLVM 21</text><text x="56" y="424.0" class="s">clang, libc++, libunwind</text>
+<rect x="40" y="438.0" width="300" height="44" rx="10" fill="#140d26" stroke="#ff3bd4" stroke-opacity="0.55"/>
+<rect x="40" y="446.0" width="4" height="28" rx="2" fill="#ff3bd4" filter="url(#glow)"/>
+<text x="56" y="457.0" class="t" font-size="15">picolibc</text><text x="56" y="474.0" class="s">a modern C17 library</text>
+<rect x="40" y="488.0" width="300" height="44" rx="10" fill="#140d26" stroke="#ff3bd4" stroke-opacity="0.55"/>
+<rect x="40" y="496.0" width="4" height="28" rx="2" fill="#ff3bd4" filter="url(#glow)"/>
+<text x="56" y="507.0" class="t" font-size="15">SDL 3.4</text><text x="56" y="524.0" class="s">image, ttf, mixer, net</text>
+<rect x="40" y="538.0" width="300" height="44" rx="10" fill="#140d26" stroke="#ff3bd4" stroke-opacity="0.55"/>
+<rect x="40" y="546.0" width="4" height="28" rx="2" fill="#ff3bd4" filter="url(#glow)"/>
+<text x="56" y="557.0" class="t" font-size="15">lwIP + Mbed TLS</text><text x="56" y="574.0" class="s">TCP/IP and TLS 1.3</text>
+<rect x="40" y="588.0" width="300" height="44" rx="10" fill="#140d26" stroke="#ff3bd4" stroke-opacity="0.55"/>
+<rect x="40" y="596.0" width="4" height="28" rx="2" fill="#ff3bd4" filter="url(#glow)"/>
+<text x="56" y="607.0" class="t" font-size="15">pl_mpeg, stb, cglm</text><text x="56" y="624.0" class="s">video, textures, math</text>
+<rect x="40" y="638.0" width="300" height="44" rx="10" fill="#140d26" stroke="#39ff88" stroke-opacity="0.55"/>
+<rect x="40" y="646.0" width="4" height="28" rx="2" fill="#39ff88" filter="url(#glow)"/>
+<text x="56" y="657.0" class="t" font-size="15">XODK OpenGL</text><text x="56" y="674.0" class="s">OpenGL 1.5 core on the NV2A</text>
+<rect x="40" y="688.0" width="300" height="44" rx="10" fill="#140d26" stroke="#39ff88" stroke-opacity="0.55"/>
+<rect x="40" y="696.0" width="4" height="28" rx="2" fill="#39ff88" filter="url(#glow)"/>
+<text x="56" y="707.0" class="t" font-size="15">XODK Video</text><text x="56" y="724.0" class="s">MPEG-1/2 decoder, MMX/SSE</text>
+<rect x="40" y="738.0" width="300" height="44" rx="10" fill="#140d26" stroke="#39ff88" stroke-opacity="0.55"/>
+<rect x="40" y="746.0" width="4" height="28" rx="2" fill="#39ff88" filter="url(#glow)"/>
+<text x="56" y="757.0" class="t" font-size="15">XODK Audio DSP</text><text x="56" y="774.0" class="s">I3DL2 reverb, effect chains</text>
+<rect x="40" y="788.0" width="300" height="44" rx="10" fill="#140d26" stroke="#39ff88" stroke-opacity="0.55"/>
+<rect x="40" y="796.0" width="4" height="28" rx="2" fill="#39ff88" filter="url(#glow)"/>
+<text x="56" y="807.0" class="t" font-size="15">XODK Shaders</text><text x="56" y="824.0" class="s">vertex program, ps.1.x assemblers</text>
+<rect x="40" y="838.0" width="300" height="44" rx="10" fill="#140d26" stroke="#39ff88" stroke-opacity="0.55"/>
+<rect x="40" y="846.0" width="4" height="28" rx="2" fill="#39ff88" filter="url(#glow)"/>
+<text x="56" y="857.0" class="t" font-size="15">XODK Debugging</text><text x="56" y="874.0" class="s">VS Code extension, Debug Dash</text>
+<rect x="40" y="888.0" width="300" height="44" rx="10" fill="#140d26" stroke="#39ff88" stroke-opacity="0.55"/>
+<rect x="40" y="896.0" width="4" height="28" rx="2" fill="#39ff88" filter="url(#glow)"/>
+<text x="56" y="907.0" class="t" font-size="15">OXOS</text><text x="56" y="924.0" class="s">kernel and debugger (oxos_gdb)</text>
+<rect x="940" y="152.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
+<circle cx="960" cy="180.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
+<text x="976" y="176.0" class="t">OpenGL 1.5 + NV20</text><text x="976" y="195.0" class="s">combiners, texture shaders, FBOs</text>
+<rect x="940" y="218.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
+<circle cx="960" cy="246.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
+<text x="976" y="242.0" class="t">GPU</text><text x="976" y="261.0" class="s">push buffer, video modes to 1080i, math</text>
+<rect x="940" y="284.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
+<circle cx="960" cy="312.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
+<text x="976" y="308.0" class="t">SDL3, complete</text><text x="976" y="327.0" class="s">renderer, audio, pads, keyboard</text>
+<rect x="940" y="350.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
+<circle cx="960" cy="378.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
+<text x="976" y="374.0" class="t">C17 and C++23</text><text x="976" y="393.0" class="s">exceptions, threads, filesystem</text>
+<rect x="940" y="416.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
+<circle cx="960" cy="444.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
+<text x="976" y="440.0" class="t">Audio DSP</text><text x="976" y="459.0" class="s">Xbox APU: hardware voices, HRTF, reverb</text>
+<rect x="940" y="482.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
+<circle cx="960" cy="510.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
+<text x="976" y="506.0" class="t">Video</text><text x="976" y="525.0" class="s">MPEG-1/2 720p30: MMX/SSE, GPU colour</text>
+<rect x="940" y="548.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
+<circle cx="960" cy="576.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
+<text x="976" y="572.0" class="t">Input</text><text x="976" y="591.0" class="s">pads, wheels, sticks, rumble, hot-plug</text>
+<rect x="940" y="614.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
+<circle cx="960" cy="642.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
+<text x="976" y="638.0" class="t">Console</text><text x="976" y="657.0" class="s">LED, saves, settings, drives, launching</text>
+<rect x="940" y="680.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
+<circle cx="960" cy="708.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
+<text x="976" y="704.0" class="t">Network</text><text x="976" y="723.0" class="s">sockets, Winsock, HTTPS</text>
+<rect x="940" y="746.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
+<circle cx="960" cy="774.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
+<text x="976" y="770.0" class="t">Debugging</text><text x="976" y="789.0" class="s">gdb + VS Code on real consoles</text>
+<rect x="940" y="812.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
+<circle cx="960" cy="840.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
+<text x="976" y="836.0" class="t">One SDK</text><text x="976" y="855.0" class="s">one xodk.mk, one libxodk.a, stock kernels</text>
+<ellipse cx="640.0" cy="470.0" rx="260" ry="230" fill="url(#halo)"/>
+<rect x="500" y="345.0" width="280" height="250" rx="28" fill="url(#rim)" filter="url(#softglow)" opacity="0.55"/>
+<rect x="500" y="345.0" width="280" height="250" rx="28" fill="url(#core)" stroke="url(#rim)" stroke-width="3"/>
+<path d="M519.7441029306648 456.0 543.5347569692638 433.9261972837741 521.4882058613296 414.1415296640457H528.9006433166547L547.1592208720515 430.54699785561115L564.8455146533238 414.1415296640457H572.2579521086491L550.947194424589 433.9261972837741L575.5553967119371 456.0H568.1429592566119L547.2954789135097 437.3053967119371L527.15654038599 456.0ZM605.0356504646176 456.8720514653324Q598.9040385989993 456.8720514653324 594.9525553967119 456.04087741243745Q591.0010721944246 455.2097033595425 588.7800661186561 452.9750714796283Q586.5590600428877 450.7404395997141 585.6733827734096 446.543691922802Q584.7877055039314 442.3469442458899 584.7877055039314 435.6157969978556V434.52573266619015Q584.7877055039314 428.9664045746962 585.3327376697641 425.19205682630445Q585.8777698355968 421.4177090779128 587.213098641887 419.0468191565404Q588.5484274481772 416.675929235168 590.8511883488206 415.4223552537527Q593.153949249464 414.16878127233736 596.6421551107935 413.71912973552537Q600.130360972123 413.2694781987134 605.0356504646176 413.2694781987134H616.0180486061472Q620.9233380986419 413.2694781987134 624.4115439599714 413.71912973552537Q627.8997498213009 414.16878127233736 630.2025107219442 415.4223552537527Q632.5052716225875 416.675929235168 633.8406004288777 419.0468191565404Q635.1759292351679 421.4177090779128 635.7209614010007 425.19205682630445Q636.2659935668335 428.9664045746962 636.2659935668335 434.52573266619015V435.6157969978556Q636.2659935668335 442.3469442458899 635.3803162973552 446.543691922802Q634.494639027877 450.7404395997141 632.2736329521086 452.9750714796283Q630.0526268763402 455.2097033595425 626.1011436740529 456.04087741243745Q622.1496604717655 456.8720514653324 616.0180486061472 456.8720514653324ZM605.0356504646176 452.3482844889207H616.0180486061472Q619.9150285918513 452.3482844889207 622.5856862044318 452.0757684060043Q625.2563438170122 451.8032523230879 626.9323177269478 450.9039492494639Q628.6082916368835 450.00464617583987 629.4939689063617 448.1787884203002Q630.3796461758399 446.35293066476055 630.7066654753395 443.3007505360972Q631.0336847748391 440.2485704074339 631.0336847748391 435.6157969978556V434.52573266619015Q631.0336847748391 429.72944960686203 630.7066654753395 426.6227662616154Q630.3796461758399 423.5160829163688 629.4939689063617 421.7174767691208Q628.6082916368835 419.91887062187277 626.9323177269478 419.08769656897783Q625.2563438170122 418.2565225160829 622.5856862044318 418.024883845604Q619.9150285918513 417.7932451751251 616.0180486061472 417.7932451751251H605.0356504646176Q601.1386704789135 417.7932451751251 598.4680128663331 418.024883845604Q595.7973552537527 418.2565225160829 594.121381343817 419.08769656897783Q592.4454074338813 419.91887062187277 591.5597301644032 421.7174767691208Q590.6740528949249 423.5160829163688 590.3470335954253 426.6227662616154Q590.0200142959256 429.72944960686203 590.0200142959256 434.52573266619015V435.6157969978556Q590.0200142959256 440.2485704074339 590.3470335954253 443.3007505360972Q590.6740528949249 446.35293066476055 591.5597301644032 448.1787884203002Q592.4454074338813 450.00464617583987 594.121381343817 450.9039492494639Q595.7973552537527 451.8032523230879 598.4680128663331 452.0757684060043Q601.1386704789135 452.3482844889207 605.0356504646176 452.3482844889207ZM649.0955146533239 456.0V414.1415296640457H680.1623481057899Q686.2939599714082 414.1415296640457 690.2454431736955 414.87732308791993Q694.1969263759829 415.61311651179415 696.4179324517513 417.725116154396Q698.6389385275197 419.83711579699786 699.524615796998 423.87035382416013Q700.4102930664761 427.9035918513224 700.4102930664761 434.52573266619015V435.6157969978556Q700.4102930664761 442.0199249463903 699.524615796998 446.0395371694067Q698.6389385275197 450.05914939242314 696.4179324517513 452.22565225160827Q694.1969263759829 454.3921551107934 690.2454431736955 455.1960775553967Q686.2939599714082 456.0 680.1623481057899 456.0ZM654.3278234453181 451.4762330235883H680.1623481057899Q685.0403859899928 451.4762330235883 688.0108112937812 451.0129556826305Q690.9812365975697 450.54967834167263 692.534578270193 448.99633666904936Q694.0879199428164 447.442994996426 694.6329521086491 444.2545568263045Q695.1779842744818 441.066118656183 695.1779842744818 435.6157969978556V434.52573266619015Q695.1779842744818 430.00196568977844 694.8509649749822 427.05879199428165Q694.5239456754825 424.11561829878485 693.6382684060043 422.4123927805575Q692.7525911365261 420.70916726233025 691.0766172265905 419.90524481772695Q689.4006433166549 419.10132237312365 686.7299857040744 418.88330950679057Q684.059328091494 418.6652966404575 680.1623481057899 418.6652966404575H654.3278234453181ZM713.1308077197998 456.0V414.1415296640457H718.3631165117941V432.45461043602575H725.3122766261615L752.373123659757 414.1415296640457H760.2215868477484L730.5718370264475 434.6347390993567L761.0936383130808 456.0H753.2451751250893L725.3395282344532 436.81486776268764H718.3631165117941V456.0Z" fill="url(#word)" filter="url(#glow)"/>
+<text x="640.0" y="500.0" text-anchor="middle" font-size="15" fill="#d9d2f2">Xbox Open Development Kit</text>
+<text x="640.0" y="526.0" text-anchor="middle" font-size="14" font-style="italic" fill="#ff9be9">pronounced “Exotic”: ig-ZOT-ik</text>
+<circle cx="470" cy="888" r="5" fill="#ff9a2e" filter="url(#glow)"/><text x="482" y="892" font-size="12" fill="#a69fc4">XboxDev and nxdk</text>
+<circle cx="622" cy="888" r="5" fill="#22e6ff" filter="url(#glow)"/><text x="634" y="892" font-size="12" fill="#a69fc4">Ryzee119</text>
+<circle cx="718" cy="888" r="5" fill="#ff3bd4" filter="url(#glow)"/><text x="730" y="892" font-size="12" fill="#a69fc4">upstream projects</text>
+<circle cx="877" cy="888" r="5" fill="#39ff88" filter="url(#glow)"/><text x="889" y="892" font-size="12" fill="#a69fc4">XODK and OXOS</text>
+<text x="640.0" y="918" text-anchor="middle" font-size="12" fill="#6f6890">Thank you, nxdk and every contributor: XODK exists because you showed the way.</text>
+</svg>

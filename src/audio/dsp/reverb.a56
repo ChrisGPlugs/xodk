@@ -1,0 +1,412 @@
+; SPDX-License-Identifier: MIT
+; SPDX-FileCopyrightText: 2026 XODK contributors
+
+; The reverb (included by effects.a56): an I3DL2-style room, XODK's own design.
+; The two sides' mean goes through a one-pole low-pass (the room's high-frequency level) into a pre-delay line;
+; four taps of it make the early reflections (two on each side); a fifth, later tap feeds the late reverberation: four
+; all-pass diffusers in series, then a feedback delay network of eight lines whose outputs are each low-passed and
+; attenuated (the decay time, and the shorter decay at high frequencies), mixed by an 8 x 8 Hadamard matrix and fed
+; back with the diffused input. The output (wet only) replaces WORK: the early reflections plus two of the matrix's
+; outputs, decorrelated, one on each side. Every delay line is in scratch memory (DMA, delays of at least one frame).
+
+; Parameters (the host computes them: src/audio/apu/effect_design.cpp).
+REVERB_PARAMETER_INPUT_COEFFICIENT  equ 0    ; the input low-pass: y += k (x - y)
+REVERB_PARAMETER_REFLECTION_GAINS   equ 1    ; 4 Q2.22 gains: taps 0 and 2 on the left, 1 and 3 on the right
+REVERB_PARAMETER_LATE_GAIN          equ 5    ; Q2.22
+REVERB_PARAMETER_TAP_DISTANCES      equ 6    ; 5 read distances (LINE_...): the four reflections, the late input
+REVERB_PARAMETER_DIFFUSION          equ 11   ; the all-passes' coefficient
+REVERB_PARAMETER_DIFFUSER_DISTANCES equ 12   ; 4
+REVERB_PARAMETER_LINE_DISTANCES     equ 16   ; 8
+REVERB_PARAMETER_LINE_POLES         equ 24   ; 8: the lines' low-pass: s = p s + c y
+REVERB_PARAMETER_LINE_GAINS         equ 32   ; 8: c, the decay gain over 8 and (1 - p) together
+REVERB_PARAMETER_WORDS              equ 40
+
+; State: the delay lines' DMA blocks and positions, the filters, the buffers.
+REVERB_STATE_PRE_DELAY          equ 0     ; the pre-delay line: its write block, LINE_WRITE_OFFSET's word, LINE_SIZE's
+REVERB_STATE_TAP_BLOCKS         equ 9     ; 5 read blocks of 7 words
+REVERB_STATE_DIFFUSERS          equ 44    ; 4 lines of LINE_WORDS
+REVERB_STATE_LINES              equ 108   ; 8 lines of LINE_WORDS
+REVERB_STATE_INPUT_FILTER       equ 236
+REVERB_STATE_LINE_FILTERS       equ 237   ; 8
+REVERB_STATE_PRE_DELAY_BUFFER   equ 256   ; 32 words each
+REVERB_STATE_TAP_BUFFERS        equ 288   ; 5
+REVERB_STATE_DIFFUSER_BUFFERS   equ 448   ; 4
+REVERB_STATE_LINE_BUFFERS       equ 576   ; 8
+REVERB_STATE_WORDS              equ 832
+REVERB_DIFFUSERS                equ 4
+REVERB_LINES                    equ 8
+REVERB_TAPS                     equ 5
+
+effect_reverb
+    ; The input: the mean of the sides through the low-pass, into the pre-delay buffer (the filter's state stays in b
+    ; for the frame).
+    move x:(r4+0),y0
+    move #WORK_LEFT,r0
+    move #WORK_RIGHT,r1
+    move r5,b
+    add #>REVERB_STATE_PRE_DELAY_BUFFER,b
+    move b,r2
+    move x:(r5+236),b
+    move #>$400000,x1
+    do #FRAME_SAMPLES,reverb_input_end
+        move x:(r0)+,x0
+        mpy x0,x1,a
+        move x:(r1)+,x0
+        mac x0,x1,a
+        sub b,a
+        move a,x0
+        mac x0,y0,b
+        move b,x:(r2)+
+reverb_input_end
+    move b,x:(r5+236)
+
+    ; The early reflections: WORK = 2 (g0 tap0 + g2 tap2), 2 (g1 tap1 + g3 tap3).
+    move r5,b
+    add #>REVERB_STATE_TAP_BUFFERS,b
+    move b,r0
+    add #>64,b
+    move b,r2
+    move #WORK_LEFT,r1
+    move x:(r4+1),x1
+    move x:(r4+3),y1
+    do #FRAME_SAMPLES,reverb_reflections_left_end
+        move x:(r0)+,x0
+        mpy x0,x1,a
+        mac x0,x1,a
+        move x:(r2)+,x0
+        mac x0,y1,a
+        mac x0,y1,a
+        move a,x:(r1)+
+reverb_reflections_left_end
+    move r5,b
+    add #>(REVERB_STATE_TAP_BUFFERS+32),b
+    move b,r0
+    add #>64,b
+    move b,r2
+    move #WORK_RIGHT,r1
+    move x:(r4+2),x1
+    move x:(r4+4),y1
+    do #FRAME_SAMPLES,reverb_reflections_right_end
+        move x:(r0)+,x0
+        mpy x0,x1,a
+        mac x0,x1,a
+        move x:(r2)+,x0
+        mac x0,y1,a
+        mac x0,y1,a
+        move a,x:(r1)+
+reverb_reflections_right_end
+
+    ; The diffusers, one after the other over the frame, in place on the late tap's buffer: v = x + g A, y = A - g v,
+    ; with A the line's output and v its new input.
+    move x:(r4+11),y0
+    move r5,b
+    add #>REVERB_STATE_DIFFUSER_BUFFERS,b
+    move b,r0
+    jsr reverb_diffuse
+    jsr reverb_diffuse
+    jsr reverb_diffuse
+    jsr reverb_diffuse
+
+    ; The delay network, a sample at a time: each line's output y low-passed (s = p s + c y, which also scales it by
+    ; its decay gain over 8) into SCRATCH_WORDS, the Hadamard butterflies there, then each line's new input
+    ; 2.83 w + (-1)^i d / 2 (d the diffused input) in place of its output, and w1 and w2 at the late gain to the sides.
+    move r5,b
+    add #>REVERB_STATE_LINE_BUFFERS,b
+    move b,r1
+    move r5,b
+    add #>(REVERB_STATE_TAP_BUFFERS+128),b
+    move b,r2
+    move #WORK_LEFT,r3
+    move #SCRATCH_WORDS,r6
+    move r5,b
+    add #>REVERB_STATE_LINE_FILTERS,b
+    move b,r0
+    do #FRAME_SAMPLES,reverb_network_end
+        ; The lines' filters.
+        move x:(r1),x0
+        move x:(r0),x1
+        move x:(r4+24),y0
+        mpy x1,y0,a
+        move x:(r4+32),y0
+        mac x0,y0,a
+        move a,x:(r0)
+        move a,x:(r6)
+        move x:(r1+32),x0
+        move x:(r0+1),x1
+        move x:(r4+25),y0
+        mpy x1,y0,a
+        move x:(r4+33),y0
+        mac x0,y0,a
+        move a,x:(r0+1)
+        move a,x:(r6+1)
+        move x:(r1+64),x0
+        move x:(r0+2),x1
+        move x:(r4+26),y0
+        mpy x1,y0,a
+        move x:(r4+34),y0
+        mac x0,y0,a
+        move a,x:(r0+2)
+        move a,x:(r6+2)
+        move x:(r1+96),x0
+        move x:(r0+3),x1
+        move x:(r4+27),y0
+        mpy x1,y0,a
+        move x:(r4+35),y0
+        mac x0,y0,a
+        move a,x:(r0+3)
+        move a,x:(r6+3)
+        move x:(r1+128),x0
+        move x:(r0+4),x1
+        move x:(r4+28),y0
+        mpy x1,y0,a
+        move x:(r4+36),y0
+        mac x0,y0,a
+        move a,x:(r0+4)
+        move a,x:(r6+4)
+        move x:(r1+160),x0
+        move x:(r0+5),x1
+        move x:(r4+29),y0
+        mpy x1,y0,a
+        move x:(r4+37),y0
+        mac x0,y0,a
+        move a,x:(r0+5)
+        move a,x:(r6+5)
+        move x:(r1+192),x0
+        move x:(r0+6),x1
+        move x:(r4+30),y0
+        mpy x1,y0,a
+        move x:(r4+38),y0
+        mac x0,y0,a
+        move a,x:(r0+6)
+        move a,x:(r6+6)
+        move x:(r1+224),x0
+        move x:(r0+7),x1
+        move x:(r4+31),y0
+        mpy x1,y0,a
+        move x:(r4+39),y0
+        mac x0,y0,a
+        move a,x:(r0+7)
+        move a,x:(r6+7)
+        ; The Hadamard matrix: three rounds of butterflies (a, b) -> (a + b, a - b) on the pairs (0,1) (2,3) (4,5)
+        ; (6,7), then (0,2) (1,3) (4,6) (5,7), then (0,4) (1,5) (2,6) (3,7).
+        move x:(r6),a
+        move x:(r6+1),x0
+        tfr a,b
+        add x0,a
+        sub x0,b
+        move a,x:(r6)
+        move b,x:(r6+1)
+        move x:(r6+2),a
+        move x:(r6+3),x0
+        tfr a,b
+        add x0,a
+        sub x0,b
+        move a,x:(r6+2)
+        move b,x:(r6+3)
+        move x:(r6+4),a
+        move x:(r6+5),x0
+        tfr a,b
+        add x0,a
+        sub x0,b
+        move a,x:(r6+4)
+        move b,x:(r6+5)
+        move x:(r6+6),a
+        move x:(r6+7),x0
+        tfr a,b
+        add x0,a
+        sub x0,b
+        move a,x:(r6+6)
+        move b,x:(r6+7)
+        move x:(r6),a
+        move x:(r6+2),x0
+        tfr a,b
+        add x0,a
+        sub x0,b
+        move a,x:(r6)
+        move b,x:(r6+2)
+        move x:(r6+1),a
+        move x:(r6+3),x0
+        tfr a,b
+        add x0,a
+        sub x0,b
+        move a,x:(r6+1)
+        move b,x:(r6+3)
+        move x:(r6+4),a
+        move x:(r6+6),x0
+        tfr a,b
+        add x0,a
+        sub x0,b
+        move a,x:(r6+4)
+        move b,x:(r6+6)
+        move x:(r6+5),a
+        move x:(r6+7),x0
+        tfr a,b
+        add x0,a
+        sub x0,b
+        move a,x:(r6+5)
+        move b,x:(r6+7)
+        move x:(r6),a
+        move x:(r6+4),x0
+        tfr a,b
+        add x0,a
+        sub x0,b
+        move a,x:(r6)
+        move b,x:(r6+4)
+        move x:(r6+1),a
+        move x:(r6+5),x0
+        tfr a,b
+        add x0,a
+        sub x0,b
+        move a,x:(r6+1)
+        move b,x:(r6+5)
+        move x:(r6+2),a
+        move x:(r6+6),x0
+        tfr a,b
+        add x0,a
+        sub x0,b
+        move a,x:(r6+2)
+        move b,x:(r6+6)
+        move x:(r6+3),a
+        move x:(r6+7),x0
+        tfr a,b
+        add x0,a
+        sub x0,b
+        move a,x:(r6+3)
+        move b,x:(r6+7)
+        ; The lines' new inputs: d / 2 in y0, 2.83 = 4 x 0.707 in y1.
+        move x:(r2)+,x0
+        move #>$400000,y1
+        mpy x0,y1,a
+        move a,y0
+        move #>$5A8279,y1
+        move x:(r6),x0
+        mpy x0,y1,a
+        asl a
+        asl a
+        add y0,a
+        move a,x:(r1)
+        move x:(r6+1),x0
+        mpy x0,y1,a
+        asl a
+        asl a
+        sub y0,a
+        move a,x:(r1+32)
+        move x:(r6+2),x0
+        mpy x0,y1,a
+        asl a
+        asl a
+        add y0,a
+        move a,x:(r1+64)
+        move x:(r6+3),x0
+        mpy x0,y1,a
+        asl a
+        asl a
+        sub y0,a
+        move a,x:(r1+96)
+        move x:(r6+4),x0
+        mpy x0,y1,a
+        asl a
+        asl a
+        add y0,a
+        move a,x:(r1+128)
+        move x:(r6+5),x0
+        mpy x0,y1,a
+        asl a
+        asl a
+        sub y0,a
+        move a,x:(r1+160)
+        move x:(r6+6),x0
+        mpy x0,y1,a
+        asl a
+        asl a
+        add y0,a
+        move a,x:(r1+192)
+        move x:(r6+7),x0
+        mpy x0,y1,a
+        asl a
+        asl a
+        sub y0,a
+        move a,x:(r1+224)
+        ; The sides: WORK += 2 g w1 (left), 2 g w2 (right).
+        move x:(r4+5),y0
+        move x:(r3),a
+        move x:(r6+1),x0
+        mac x0,y0,a
+        mac x0,y0,a
+        move a,x:(r3)
+        move x:(r3+32),a
+        move x:(r6+2),x0
+        mac x0,y0,a
+        mac x0,y0,a
+        move a,x:(r3+32)
+        lua (r1)+,r1
+        lua (r3)+,r3
+reverb_network_end
+
+    ; The delay lines: the pre-delay (written from its buffer, read at the five taps), the diffusers and the network.
+    move r5,b
+    add #>REVERB_STATE_PRE_DELAY,b
+    move b,r0
+    move x:(r0+7),a
+    move a,x:(r0+4)
+    jsr append_dma_block
+    move r5,b
+    add #>REVERB_STATE_TAP_BLOCKS,b
+    move b,r3
+    move #6,n4
+    nop
+    lua (r4)+n4,r2
+    do #REVERB_TAPS,reverb_taps_end
+        move x:(r5+7),a
+        move x:(r2)+,x0
+        add x0,a
+        move x:(r5+8),x1
+        cmp x1,a
+        jlt reverb_tap_inside
+        sub x1,a
+reverb_tap_inside
+        move a,x:(r3+4)
+        move r3,r0
+        jsr append_dma_block
+        move #7,n3
+        nop
+        move (r3)+n3
+reverb_taps_end
+    move x:(r5+8),x1
+    move x:(r5+7),a
+    jsr advance_write_offset
+    move a,x:(r5+7)
+
+    move r5,b
+    add #>REVERB_STATE_DIFFUSERS,b
+    move b,r3
+    move #12,n4
+    nop
+    lua (r4)+n4,r2
+    do #(REVERB_DIFFUSERS+REVERB_LINES),reverb_lines_end
+        move x:(r2)+,x0
+        move r3,r0
+        jsr advance_line
+        move #LINE_WORDS,n3
+        nop
+        move (r3)+n3
+reverb_lines_end
+    rts
+
+; One diffuser over the frame: its buffer at r0 (moved on past it), the late tap's buffer in place, the coefficient in
+; y0.
+reverb_diffuse
+    move r5,b
+    add #>(REVERB_STATE_TAP_BUFFERS+128),b
+    move b,r1
+    do #FRAME_SAMPLES,reverb_diffuse_end
+        move x:(r0),x0
+        move x:(r1),a
+        mac x0,y0,a
+        move a,x1
+        move x1,x:(r0)+
+        move x0,b
+        mac -x1,y0,b
+        move b,x:(r1)+
+reverb_diffuse_end
+    rts

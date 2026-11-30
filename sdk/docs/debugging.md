@@ -1,0 +1,191 @@
+# Debugging
+
+gdb (`gdb-multiarch`) and VS Code's C/C++ extension (`ms-vscode.cpptools`), on a console through OXOS's debugger, or in xemu.
+OXOS's side: [kernel/README.md "Debugging with gdb or VS Code"](https://github.com/kooscode/oxos/blob/main/kernel/README.md#debugging-with-gdb-or-vs-code)
+and DEBUGGING in its release zip's README.txt.
+
+## Set up the console once
+
+Needs OXOS's release kernel v0.5.12 or later; its debugger is an extension in the release zip.
+
+1. Copy `oxos_gdb.xos` and `oxos_gdb.ini` to `C:\OXOS\extensions\`, and turn it on in `C:\OXOS\oxos_extensions.ini`:
+   ```
+   [oxos_gdb]
+   extension = oxos_gdb.xos
+   enabled = yes
+   logging_enabled = no
+   ```
+2. In `oxos_gdb.ini`:
+   - `name`: the console's network name (`oxos-gdb`, so `oxos-gdb.local`); give each console its own;
+   - `transport`: `both` (network and serial);
+   - `static_ip`: a fixed debug address instead of DHCP.
+3. A launcher on the console (XODK Dash, or OXOS's FTP server) receives the titles you send.
+
+The debugger costs 44 pages of the title's memory (25 with serial only).
+
+## VS Code with XODK's extension
+
+Install once: `code --install-extension vscode_extension/xodk.vsix` (beside `xodk/` in the SDK zip). It brings `ms-vscode.cpptools`, which runs gdb.
+It works even with no folder open.
+
+**XODK Consoles** (in Run and Debug) lists:
+
+- consoles on the network (XODK Dash and OXOS's debugger answer the broadcast on UDP 2161);
+- the xemus `xodk xemu setup` made (`xodk.xemuFolders`), running or not;
+- consoles added with its + button (setting `xodk.consoles`): **Network** (a debug IP or `NAME.local`) or **Serial port**
+  (a USB serial adapter on the console's COM1, 115200 8N1: the extension runs `xodk serial-bridge` for it and shows the
+  console's serial log in the "XODK serial" output; on Linux you need to be in the `dialout` group). A console on serial
+  stays listed while its title holds the network card; give it the console's IP for sending titles. Serial debugging has
+  so far been tried only on a Modxo modchip's serial port, not on a USB serial adapter on COM1.
+
+Each entry:
+
+- reads `NAME (ACTIVE TITLE)`: the title's name from the debugger, else its title ID or folder;
+- opens to `Active`, `Location` (the title's path), `Debugger` (address, whether gdb is connected), `Kernel`, and
+  `Dev builds` while XODK Dash runs;
+- refreshes every 5 s while the view shows (and on its refresh button). What a console no longer says goes at once; a
+  console that stops answering is greyed "not seen for N s" and, if found on the network, leaves the list after a minute;
+- becomes the active console on a click (shown in the status bar).
+
+Actions on a console:
+
+- **Attach**, with the open title's symbols.
+- **Attach (no symbols)**, to any title, retail ones too: registers, threads, raw call stacks, disassembly, VS Code's
+  memory view, and gdb commands in the Debug Console with `-exec` (`-exec find`, `-exec x/16x 0x10000`,
+  `-exec watch *(int *)0xD0000000`). Continue and Detach leave it running.
+- **Deploy & Launch**.
+- **Launch XBE…**: any XBE or folder by path (`F:\Games\Title\default.xbe`, `E:\Apps\Title`), recent ones first, or
+  Browse… its drives while the launcher runs. Goes through the launcher's FTP server while it answers, else the debugger,
+  so it works while another title runs.
+- **Start XODK Debug Dash**: ends whatever runs (OXOS's FTP server when the dash is not installed).
+- **Debug over a serial port…** / **Debug over the network**: for titles that hold the network card for themselves (their
+  own network card driver, retail titles built before XDK 4721). gdb then goes through the serial port you pick (the
+  extension runs the bridge); files and the launcher still go over the network. The console stays listed while the
+  network is quiet, and a failed attach whose debugger went quiet offers the switch.
+- **Show activity**, **Reboot**, **Start/Stop xemu**; on a dev build **Launch** and **Delete**.
+- One action at a time per console: a second Deploy & Launch while one is under way (or a session runs) is refused.
+
+Ending a session (the debug toolbar):
+
+- **Stop the title**: gdb detaches and XODK Debug Dash starts in the title's place.
+- **Detach**: gdb detaches and the title keeps running.
+- The red Stop button stops a title F5 or Deploy & Launch started, and only detaches from one you attached to.
+
+For a title:
+
+- `make vscode` writes `.vscode/launch.json` with two configurations of type `xodk` and recommends the extension.
+- F5 builds the debug version, sends it to the active console, starts it waiting for gdb, and attaches with its symbols.
+- "XODK: attach to the console" attaches to what runs.
+- `xodk.oxosSymbols` (folders with OXOS's `oxoskrnl.elf` and `oxos_gdb.xos`) names kernel frames, in every mode.
+
+## VS Code without the extension
+
+`make vscode_manual` writes the C/C++ extension's configurations, with the console in `.vscode/settings.json`:
+
+| Setting | Is |
+|---|---|
+| `xodk.consoleAddress` | the debugger, `HOST:PORT` (`oxos-gdb.local:2159`, or the debug IP); make and `bin/xodk` take `HOST` alone too |
+| `xodk.ftpAddress` | the console's FTP server, `HOST[:PORT]`; empty: found by broadcast (UDP 2161: XODK Dash, else OXOS's FTP server) |
+| `xodk.ftpActiveAddress` | active-mode FTP: the address the console connects back to; empty: passive |
+| `xodk.deployFolder` | the console's folder for titles (below) |
+| `xodk.serialBridge` | the serial bridge, `localhost:2159` |
+| `xodk.oxosSymbols` | optional: folders with OXOS's `oxoskrnl.elf` and `oxos_gdb.xos`, for kernel names in backtraces |
+| `xodk.gdbPath` | `/usr/bin/gdb-multiarch` |
+
+| Configuration | Does |
+|---|---|
+| XODK: debug on the console | F5: the debug build, sent to the console and started waiting for gdb, then gdb attaches |
+| XODK: attach to the console | attaches to whatever runs (once the debugger answers); detaching leaves it running |
+| XODK: debug on the console over serial | F5 over the serial port, through the bridge (OXOS's `tools/gdb_bridge.py`, or `tools/modxo/console.py log SERIAL --gdb 2159` on a Modxo); files still go over the network |
+| XODK: attach to the console over serial | attaches over the bridge |
+
+## From a terminal
+
+- `make debug`: as F5. `XODK_CONSOLE=`, `XODK_FTP=`, `XODK_FTP_ACTIVE=` are the settings above.
+- `make deploy`: only sends and starts the title.
+- Breakpoints can be set before the title runs.
+- gdb follows the console from one title into the next, stops at a crash on its source line, and shows threads.
+- The title's debug output (`xodk::debug::output`, `printf`) appears in gdb's console.
+- **Attaching by hand while another title runs:** every title is linked at 0x10000, so tell the debugger which title your
+  symbols belong to: `monitor title NAME` in gdb (or VS Code's Debug Console) before setting breakpoints, or `title =` in
+  `oxos_gdb.ini`. F5 does it for you.
+
+## Debug builds
+
+- `make XODK_DEBUG=yes` (the tasks do it) builds into `build/debug/`.
+- The title's own code is at -O0; the SDK's libraries stay optimised, with their debug information.
+- `build/debug/bin/main.elf` holds `main.exe`'s symbols as gdb reads them.
+- The image is not relocated: the XBE runs at `main.exe`'s own addresses (0x10000).
+- `main.elf` needs GNU objcopy with PE support (binutils); `XODK_GNU_OBJCOPY` names another.
+
+## Where titles go
+
+- `E:\XODK-DEV\<the title's folder name>\` by default.
+- Overridden by `XODK_DEPLOY_FOLDER` (make variable: `local.mk` beside the Makefile, or the environment), the VS Code
+  setting `xodk.deployFolder`, or the console's own development folder (XODK Dash's `SITE INFO`).
+- `bin/xodk deploy` is the tool behind it.
+- With XODK Dash running, the debugger stays online (the dash shares the card), so the tool tells it to stop your title at
+  its start (`monitor title`, `monitor wait on`) before starting it.
+- With no launcher answering, it asks the debugger to start one.
+- XODK Dash (`tools/xodk_dash/`, prebuilt `xodk_dash.xbe`) is the debug dashboard for an OXOS development console: the dev
+  builds in `E:\XODK-DEV`, FTP with SITE LAUNCH and SITE INFO, the UDP 2161 discovery answer, the debugger's state. Its
+  README.md has the details.
+
+**Network titles keep their network:** XODK's network driver shares the card with the debugger (through the debugger's
+frame interface), so the title stays online while gdb is attached, with its own MAC and IP address.
+
+## xemu as a console
+
+It runs OXOS's kernel and debugger from a folder made once:
+
+```
+xodk xemu setup ~/.xodk/xemu --bios OXOS/release/bios.bin --debugger oxos_gdb.xos \
+    --launcher-iso xodk_dash.iso --launcher-xbe xodk_dash.xbe --base-disk xemu_dashboard.qcow2
+```
+
+- It copies the disk (never your own xemu disk), boots xemu once, and installs the debugger and launcher through the
+  launcher's FTP server.
+- The debugger gets the fixed address 10.0.2.100, which xemu's port forward reaches (without it the forward goes nowhere).
+- No title waits for gdb unless F5 asks; `--wait-in E:\FOLDER` makes every title there wait.
+
+```
+make xemu            # starts it (no window; XODK_XEMU_WINDOW=yes shows it) and prints the settings that reach it
+make xemu_settings   # writes them into .vscode/settings.json (the manual path); the extension finds xemu by itself
+make xemu_stop       # stops it
+```
+
+- Every configuration above works on it.
+- It forwards UDP 12161 and 12162 to the launcher's and the debugger's discovery port, which the extension asks (a
+  broadcast does not cross xemu's NAT).
+- It writes the addresses to `FOLDER/run/status.json` (`--json` prints them; a port given as 0 is a free one).
+- `XODK_XEMU_FOLDER` names the folder (`~/.xodk/xemu`); `XODK_XEMU_FTP_PORT` and `XODK_XEMU_DEBUGGER_PORT` the ports.
+- One xemu per folder. `XODK_XEMU_LOCK` names a lock file xemu holds while it runs, for machines where scripts share xemu.
+
+## xemu's own GDB server
+
+For when OXOS is not set up; it does not stop at a crash. `make XODK_DEBUG=yes xemu_gdb_server` starts the title's disc
+paused at power-on. Attach with this in `.vscode/launch.json` (the C/C++ extension's form):
+
+```json
+{
+    "name": "XODK: debug in xemu (emulator GDB)",
+    "type": "cppdbg", "request": "launch", "MIMode": "gdb",
+    "program": "${workspaceFolder}/build/debug/bin/main.elf", "cwd": "${workspaceFolder}",
+    "miDebuggerPath": "${config:xodk.gdbPath}", "miDebuggerServerAddress": "localhost:1234",
+    "setupCommands": [{"text": "set confirm off"}, {"text": "set sysroot"}],
+    "postDebugTask": "xodk: stop xemu"
+}
+```
+
+and this task in tasks.json (or run `make xemu_stop` yourself):
+`{"label": "xodk: stop xemu", "type": "shell", "command": "make", "args": ["xemu_stop"]}`.
+The folder from `xodk xemu setup` is used when there is one, else xemu's own settings.
+
+## Limits
+
+- All-stop: pausing stops the whole console.
+- No break-in while a title hangs with interrupts off.
+- A title with its own network card driver (not XODK's) takes the card from the debugger for its launch: debug it over serial.
+- Sending files to xemu is slow (about 0.2 MB/s through its network).
+- If gdb hangs at connect to xemu, xemu's port forward is still retrying a connection made while the debugger was
+  offline: wait for it (`bin/xodk wait localhost:12159`) and connect again. The attach configurations do that wait first.

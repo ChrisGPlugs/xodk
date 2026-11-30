@@ -1,0 +1,6 @@
+build/
+/experimental/
+.vscode/
+__pycache__/
+CLAUDE.local.md
+tests/network_sockets/certificates/

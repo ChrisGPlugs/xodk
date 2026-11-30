@@ -1,0 +1,18 @@
+{
+    // XODK's debugging (written by `make vscode`; sdk/docs/debugging.md), with XODK's VS Code extension: F5 builds the
+    // title's debug version, sends it to the active console (the XODK Consoles view, in Run and Debug) and attaches gdb.
+    // Without the extension: `make vscode_manual` writes the C/C++ extension's configurations instead.
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "xodk",
+            "request": "launch",
+            "name": "XODK: debug on the console"
+        },
+        {
+            "type": "xodk",
+            "request": "attach",
+            "name": "XODK: attach to the console"
+        }
+    ]
+}

@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// Contexts (<xodk/graphics/gl.hpp>): making one for the GPU's framebuffers (with
+// multisampled buffers when asked for), making it current, swapping its frames at the swap interval, destroying it; GL's
+// initial state and its error flag.
+
+#include "engines/opengl/state/state.h"
+
+#include "engines/opengl/framebuffer/framebuffers.h"
+#include "engines/opengl/geometry/buffers.h"
+#include "engines/opengl/state/display_lists.h"
+#include "engines/opengl/state/resources.h"
+#include "engines/opengl/sync/sync.h"
+#include "engines/opengl/texture/textures.h"
+#include <algorithm>
+#include <chrono>
+#include <xodk/debug/output.hpp>
+#include <xodk/graphics/video.hpp>
+#include <thread>
+
+namespace xodk::graphics::gl {
+
+namespace {
+
+// The one context (one window), and the current one.
+Context *theContext = nullptr;
+Context *currentContext = nullptr;
+
+// How long a swap waits for a back buffer to come free, and a destroyed context for the GPU to finish with its memory.
+constexpr auto SWAP_TIMEOUT = std::chrono::seconds(2);
+constexpr uint32_t DESTROY_TIMEOUT_MILLISECONDS = 2000;
+// The most samples a pixel the NV2A multisamples with.
+constexpr int MAXIMUM_SAMPLES = 4;
+
+// --- Making a context
+
+// The colour bits of a framebuffer format.
+void SetColorBits(ContextAttributes &attributes, uint32_t colorFormat)
+{
+    switch (colorFormat) {
+    case NV097_SET_SURFACE_FORMAT_COLOR_LE_R5G6B5:
+        attributes.redBits = 5;
+        attributes.greenBits = 6;
+        attributes.blueBits = 5;
+        attributes.alphaBits = 0;
+        break;
+    case NV097_SET_SURFACE_FORMAT_COLOR_LE_X1R5G5B5_Z1R5G5B5:
+        attributes.redBits = 5;
+        attributes.greenBits = 5;
+        attributes.blueBits = 5;
+        attributes.alphaBits = 0;
+        break;
+    case NV097_SET_SURFACE_FORMAT_COLOR_LE_X8R8G8B8_Z8R8G8B8:
+        attributes.redBits = 8;
+        attributes.greenBits = 8;
+        attributes.blueBits = 8;
+        attributes.alphaBits = 0;
+        break;
+    default:
+        attributes.redBits = 8;
+        attributes.greenBits = 8;
+        attributes.blueBits = 8;
+        attributes.alphaBits = 8;
+        break;
+    }
+}
+
+// What the GPU's framebuffers have, as attributes; multisampled (samples 2 or 4), the depth-stencil buffer is the
+// multisampled one's, of multisampleDepthFormat (when the title asked for depth or stencil).
+ContextAttributes FramebufferAttributes(int samples, bool depthStencil, uint32_t multisampleDepthFormat, size_t stagingBytes)
+{
+    ContextAttributes attributes;
+    SetColorBits(attributes, gpu::GetColorFormat());
+    bool depth = gpu::IsDepthBufferEnabled();
+    bool depth16 = gpu::GetDepthFormat() == NV097_SET_SURFACE_FORMAT_ZETA_Z16;
+    if (samples > 1) {
+        depth = depthStencil;
+        depth16 = multisampleDepthFormat == NV097_SET_SURFACE_FORMAT_ZETA_Z16;
+    }
+    attributes.depthBits = depth ? (depth16 ? 16 : 24) : 0;
+    attributes.stencilBits = depth && !depth16 ? 8 : 0;
+    attributes.framebufferCount = gpu::GetFramebufferCount();
+    attributes.samples = samples > 1 ? samples : 0;
+    attributes.stagingBytes = static_cast<int>(stagingBytes);
+    return attributes;
+}
+
+bool IsSupported(const ContextAttributes &attributes)
+{
+    return attributes.framebufferCount >= 1 && attributes.framebufferCount <= 3 && attributes.redBits <= 8 && attributes.greenBits <= 8
+           && attributes.blueBits <= 8 && attributes.alphaBits <= 8 && attributes.depthBits <= 24 && attributes.stencilBits <= 8
+           && attributes.samples <= MAXIMUM_SAMPLES && (attributes.stagingBytes <= 0 || static_cast<size_t>(attributes.stagingBytes) <= MAXIMUM_STAGING_BYTES);
+}
+
+// The staging ring's bytes for what attributes ask for (0 or less: the default): a multiple of STAGING_GRANULE, at least
+// the minimum.
+size_t StagingBytesOf(const ContextAttributes &attributes)
+{
+    if (attributes.stagingBytes <= 0)
+        return DEFAULT_STAGING_BYTES;
+    size_t asked = std::max(static_cast<size_t>(attributes.stagingBytes), MINIMUM_STAGING_BYTES);
+    return (asked + STAGING_GRANULE - 1) / STAGING_GRANULE * STAGING_GRANULE;
+}
+
+// 0 (no multisampling), 2 or 4 samples for what attributes ask for.
+int SamplesOf(const ContextAttributes &attributes)
+{
+    if (attributes.samples <= 1)
+        return 0;
+    return attributes.samples == 2 ? 2 : 4;
+}
+
+// Whether attributes ask for no more colour than R5G6B5 holds: some colour bits, at most 5, 6 and 5. The alpha bits do
+// not count (SDL asks for 8 unless told otherwise); R5G6B5 has none.
+bool AsksForSixteenBitColor(const ContextAttributes &attributes)
+{
+    bool some = attributes.redBits > 0 || attributes.greenBits > 0 || attributes.blueBits > 0;
+    return some && attributes.redBits <= 5 && attributes.greenBits <= 6 && attributes.blueBits <= 5;
+}
+
+// The depth-stencil format for what attributes ask for: Z16 for at most 16 bits of depth and no stencil, else Z24S8.
+uint32_t DepthFormatOf(const ContextAttributes &attributes)
+{
+    bool sixteen = attributes.depthBits <= 16 && attributes.stencilBits <= 0;
+    return sixteen ? NV097_SET_SURFACE_FORMAT_ZETA_Z16 : NV097_SET_SURFACE_FORMAT_ZETA_Z24S8;
+}
+
+// A 32-bit video mode becomes the 16-bit one of its size for a context that asks for 16-bit colour (the GPU scans its
+// colour buffers out, so their format is the mode's); false when the console does not allow it, and the mode stays.
+bool MatchVideoModeToColor(const ContextAttributes &attributes)
+{
+    video::VideoMode mode = video::GetMode();
+    if (!AsksForSixteenBitColor(attributes) || mode.bitsPerPixel != 32)
+        return true;
+    if (video::SetMode(mode.width, mode.height, 16, mode.refreshHz))
+        return true;
+    debug::output::Print("OpenGL: no 16-bit mode at %d x %d; the colour buffers stay 32-bit\n", mode.width, mode.height);
+    return video::SetMode(mode.width, mode.height, mode.bitsPerPixel, mode.refreshHz);
+}
+
+// Puts back the video mode a context that failed changed (the 16-bit one MatchVideoModeToColor set), once the GPU is
+// stopped again.
+void RestoreVideoMode(const video::VideoMode &original)
+{
+    if (video::GetMode().bitsPerPixel == original.bitsPerPixel || gpu::GetFramebufferBytes() != 0)
+        return;
+    static_cast<void>(video::SetMode(original.width, original.height, original.bitsPerPixel, original.refreshHz));
+}
+
+// The framebuffers' colour format for the video mode's depth.
+uint32_t ColorFormatOfVideoMode()
+{
+    switch (video::GetMode().bitsPerPixel) {
+    case 16:
+        return NV097_SET_SURFACE_FORMAT_COLOR_LE_R5G6B5;
+    case 15:
+        return NV097_SET_SURFACE_FORMAT_COLOR_LE_X1R5G5B5_Z1R5G5B5;
+    default:
+        return NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8;
+    }
+}
+
+// Sets the framebuffers the GPU starts with; false when the GPU takes none of them.
+bool ConfigureFramebuffers(const ContextAttributes &attributes, bool depthStencil)
+{
+    gpu::SetColorFormat(ColorFormatOfVideoMode());
+    if (!gpu::SetFramebufferCount(attributes.framebufferCount) || !gpu::SetDepthBufferEnabled(depthStencil))
+        return false;
+    return !depthStencil || gpu::SetDepthFormat(DepthFormatOf(attributes));
+}
+
+// Every unit binds the default texture of each target (name 0).
+void BindDefaultTextures(Context &context)
+{
+    for (TextureUnit &unit : context.state.texture.units) {
+        for (int target = 0; target < TEXTURE_TARGETS; target++)
+            unit.bound[target] = context.objects.defaultTextures[target].get();
+    }
+}
+
+// The new context's framebuffer, memory and state, once the GPU runs; false when there is no memory for it.
+bool SetUpContext(Context &context, int samples, bool depthStencil, uint32_t depthFormat, size_t stagingBytes)
+{
+    context.staging.memory = static_cast<uint8_t *>(gpu::AllocateMemory(stagingBytes, 128));
+    if (context.staging.memory == nullptr)
+        return false;
+    context.staging.bytes = stagingBytes;
+    if (samples > 1 && !CreateMultisampleBuffers(context, samples, depthStencil, depthFormat))
+        return false;
+    context.attributes = FramebufferAttributes(samples, depthStencil, depthFormat, stagingBytes);
+    InitializeState(context.state, static_cast<int>(gpu::GetFramebufferWidth()), static_cast<int>(gpu::GetFramebufferHeight()));
+    SurfaceChanged(context);
+    BindDefaultTextures(context);
+    context.lastSwapVerticalBlank = gpu::GetVerticalBlankCount();
+    // The GPU's last release (gpu::Shutdown) may have turned the video output off; the mode stays as it was.
+    video::SetOutputEnabled(true);
+    gpu::ShowFrontBuffer();
+    gpu::TargetBackBuffer();
+    // The display shows the GPU's frames from here on: the video mode's own framebuffer is idle (the debug screen gets a
+    // new one if it draws).
+    video::ReleaseFramebuffer();
+    return true;
+}
+
+Context *Fail(ContextResult reason, ContextResult *result)
+{
+    if (result != nullptr)
+        *result = reason;
+    return nullptr;
+}
+
+// Frees the context's textures, buffers, display lists and palettes (the GPU is done with them).
+void FreeObjects(Context &context)
+{
+    ObjectTables &objects = context.objects;
+    FreeLists(context);
+    for (auto &entry : objects.textures) {
+        if (entry.second)
+            FreeTexture(context, *entry.second);
+    }
+    for (std::unique_ptr<TextureObject> &texture : objects.defaultTextures)
+        FreeTexture(context, *texture);
+    for (auto &entry : objects.buffers) {
+        if (entry.second)
+            FreeBuffer(context, *entry.second);
+    }
+    FreeWhenUnused(context, objects.sharedPaletteUse, objects.sharedPalette.memory);
+    objects.sharedPalette = Palette{};
+    FreeFramebuffers(context);
+}
+
+}  // namespace
+
+// --- The context's objects
+
+ObjectTables::ObjectTables() : lists(std::make_unique<DisplayListState>())
+{
+    for (int target = 0; target < TEXTURE_TARGETS; target++) {
+        defaultTextures[target] = std::make_unique<TextureObject>();
+        defaultTextures[target]->target = TargetName(static_cast<TextureTarget>(target));
+        proxyTextures[target] = std::make_unique<TextureObject>();
+        proxyTextures[target]->target = TargetName(static_cast<TextureTarget>(target));
+    }
+}
+
+ObjectTables::~ObjectTables() = default;
+
+Context::Context()
+    : framebuffers(std::make_unique<FramebufferState>()), sync(std::make_unique<SyncState>()), savedForPass(std::make_unique<State>())
+{}
+
+Context::~Context() = default;
+
+// --- The current context and errors
+
+Context *CurrentContext()
+{
+    return currentContext;
+}
+
+void RecordError(Context &context, GLenum error)
+{
+    if (context.error == GL_NO_ERROR)
+        context.error = error;
+}
+
+void RecordOutOfMemory()
+{
+    debug::output::Print("OpenGL: out of memory: the command stops with GL_OUT_OF_MEMORY\n");
+    if (Context *context = currentContext)
+        RecordError(*context, GL_OUT_OF_MEMORY);
+}
+
+void InitializeState(State &state, int width, int height)
+{
+    state = State{};
+    TransformState &transform = state.transform;
+    glm_mat4_identity(transform.modelView.Top());
+    glm_mat4_identity(transform.projection.Top());
+    for (auto &stack : transform.texture)
+        glm_mat4_identity(stack.Top());
+    for (auto &stack : transform.program)
+        glm_mat4_identity(stack.Top());
+    transform.viewport[2] = width;
+    transform.viewport[3] = height;
+    state.scissor.box[2] = width;
+    state.scissor.box[3] = height;
+    // The recorded capability GL starts with on (GL_MULTISAMPLE is MultisampleState's).
+    state.recordedCapabilities = RecordedCapabilityBit(GL_DITHER);
+    InitializeFixedFunctionState(state.fixedFunction);
+}
+
+// --- Contexts
+
+const char *DescribeContextResult(ContextResult result)
+{
+    switch (result) {
+    case ContextResult::SUCCESS:
+        return "made";
+    case ContextResult::CONTEXT_EXISTS:
+        return "there is a context already: one at a time";
+    case ContextResult::NO_VIDEO_MODE:
+        return "no video mode is set";
+    case ContextResult::GPU_NOT_STARTED:
+        return "the GPU did not start";
+    case ContextResult::FRAMEBUFFER_IN_USE:
+        return "the GPU already runs without the depth buffer asked for";
+    case ContextResult::UNSUPPORTED_ATTRIBUTES:
+        return "the framebuffer asked for is more than the hardware has";
+    case ContextResult::OUT_OF_MEMORY:
+        return "not enough memory";
+    }
+    return "unknown result";
+}
+
+Context *CreateContext(const ContextAttributes &attributes, ContextResult *result)
+{
+    if (theContext != nullptr)
+        return Fail(ContextResult::CONTEXT_EXISTS, result);
+    if (!IsSupported(attributes))
+        return Fail(ContextResult::UNSUPPORTED_ATTRIBUTES, result);
+    if (video::GetMode().width == 0)
+        return Fail(ContextResult::NO_VIDEO_MODE, result);
+    // A GPU that runs already (SDL's renderer, the title's own drawing) keeps its framebuffers. Multisampled, the depth and
+    // stencil are the multisampled buffers': the GPU needs no depth-stencil buffer of its own.
+    bool depthStencil = attributes.depthBits > 0 || attributes.stencilBits > 0;
+    int samples = SamplesOf(attributes);
+    bool ownDepthStencil = depthStencil && samples == 0;
+    bool gpuRunning = gpu::GetFramebufferBytes() != 0;
+    video::VideoMode originalMode = video::GetMode();
+    if (!gpuRunning && !MatchVideoModeToColor(attributes))
+        return Fail(ContextResult::NO_VIDEO_MODE, result);
+    if (!gpuRunning && !ConfigureFramebuffers(attributes, ownDepthStencil)) {
+        RestoreVideoMode(originalMode);
+        return Fail(ContextResult::UNSUPPORTED_ATTRIBUTES, result);
+    }
+    gpu::InitializeResult started = gpu::Acquire();
+    if (started != gpu::InitializeResult::SUCCESS) {
+        debug::output::Print("OpenGL: the GPU did not start: %s\n", gpu::DescribeInitializeResult(started));
+        RestoreVideoMode(originalMode);
+        return Fail(ContextResult::GPU_NOT_STARTED, result);
+    }
+    if (ownDepthStencil && !gpu::IsDepthBufferEnabled()) {
+        gpu::Release();
+        return Fail(ContextResult::FRAMEBUFFER_IN_USE, result);
+    }
+    Context *context = GuardAllocations<Context *>(nullptr, [] {
+        return new Context;
+    });
+    if (context == nullptr || !SetUpContext(*context, samples, depthStencil, DepthFormatOf(attributes), StagingBytesOf(attributes))) {
+        if (context != nullptr) {
+            gpu::FreeMemory(context->staging.memory);
+            FreeFramebuffers(*context);
+        }
+        delete context;
+        gpu::Release();
+        RestoreVideoMode(originalMode);
+        return Fail(ContextResult::OUT_OF_MEMORY, result);
+    }
+    theContext = context;
+    if (result != nullptr)
+        *result = ContextResult::SUCCESS;
+    return context;
+}
+
+void DestroyContext(Context *context)
+{
+    if (context == nullptr || context != theContext)
+        return;
+    if (currentContext == context)
+        currentContext = nullptr;
+    // The GPU may still read the staging memory and the objects.
+    if (!gpu::WaitForFence(FenceUses(*context), DESTROY_TIMEOUT_MILLISECONDS))
+        debug::output::Print("OpenGL: the GPU did not finish within %u ms of destroying the context\n", DESTROY_TIMEOUT_MILLISECONDS);
+    FreeObjects(*context);
+    gpu::FreeMemory(context->staging.memory);
+    // A later context may get the same address, and with it the same state owner.
+    gpu::InvalidateState();
+    delete context;
+    theContext = nullptr;
+    gpu::Release();
+}
+
+bool MakeCurrent(Context *context)
+{
+    if (context != nullptr && context != theContext)
+        return false;
+    currentContext = context;
+    return true;
+}
+
+Context *GetCurrentContext()
+{
+    return currentContext;
+}
+
+ContextAttributes GetAttributes(const Context *context)
+{
+    if (context == nullptr)
+        return ContextAttributes{};
+    return context->attributes;
+}
+
+// --- Swapping frames
+
+void SwapBuffers()
+{
+    Context *context = currentContext;
+    if (context == nullptr)
+        return;
+    if (context->immediate.inside) {
+        RecordError(*context, GL_INVALID_OPERATION);
+        return;
+    }
+    // The previous frame stays on screen for the swap interval's vertical blanks (counted wrap-safe).
+    uint32_t showUntil = context->lastSwapVerticalBlank + static_cast<uint32_t>(context->swapInterval);
+    while (context->swapInterval > 0 && static_cast<int32_t>(gpu::GetVerticalBlankCount() - showUntil) < 0)
+        gpu::WaitForVerticalBlank();
+    // The multisampled buffers go into the back buffer first.
+    ResolveMultisampleBuffers(*context);
+    // One fence a frame tells the objects drawn with when the GPU is done with them.
+    static_cast<void>(FenceUses(*context));
+    auto deadline = std::chrono::steady_clock::now() + SWAP_TIMEOUT;
+    while (!gpu::FinishFrame()) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            debug::output::Print("OpenGL: no back buffer came free within 2 s; the frame is dropped\n");
+            break;
+        }
+        std::this_thread::yield();
+    }
+    context->lastSwapVerticalBlank = gpu::GetVerticalBlankCount();
+    // FinishFrame targets the next back buffer, which sets the depth buffer's control word again: the context's goes
+    // with its next draw, after its own render target (the multisampled buffers or a framebuffer object).
+    context->MarkDirty(Dirty::SURFACE);
+    context->MarkDirty(Dirty::VIEWPORT);
+}
+
+bool SetSwapInterval(int interval)
+{
+    Context *context = currentContext;
+    if (context == nullptr || interval < -1)
+        return false;
+    context->swapInterval = interval < 0 ? 1 : interval;
+    return true;
+}
+
+int GetSwapInterval()
+{
+    Context *context = currentContext;
+    return context != nullptr ? context->swapInterval : 0;
+}
+
+}  // namespace xodk::graphics::gl

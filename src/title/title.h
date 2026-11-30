@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// The C API of <xodk/title/title.hpp>: the running title and the titles it starts. Each function calls its C++ twin.
+
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifndef __cplusplus
+#include <stdbool.h>
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum xodk_title_launch_kind {
+    XODK_TITLE_LAUNCH_KIND_BY_TITLE = 0,
+    XODK_TITLE_LAUNCH_KIND_BY_DASHBOARD = 2,
+    XODK_TITLE_LAUNCH_KIND_UNKNOWN = 0xFFFFFFFF,
+} xodk_title_launch_kind;
+
+typedef enum xodk_title_dashboard_page {
+    XODK_TITLE_DASHBOARD_PAGE_MAIN = 0,
+    XODK_TITLE_DASHBOARD_PAGE_ERROR = 1,
+    XODK_TITLE_DASHBOARD_PAGE_SAVED_GAMES = 2,
+    XODK_TITLE_DASHBOARD_PAGE_SETTINGS = 3,
+    XODK_TITLE_DASHBOARD_PAGE_MUSIC = 4,
+    XODK_TITLE_DASHBOARD_PAGE_NETWORK = 6,
+} xodk_title_dashboard_page;
+
+#define XODK_TITLE_LAUNCH_DATA_BYTES 3072
+#define XODK_TITLE_NAME_CHARACTERS 40
+
+// One section of the running title's image (xodk::title::Section).
+typedef struct xodk_title_section {
+    const char *name;
+    void *address;
+    size_t size;
+} xodk_title_section;
+
+uint32_t xodk_title_get_id(void);
+// Writes the title's UTF-16 name and a terminator into name (XODK_TITLE_NAME_CHARACTERS + 1 units); returns its length.
+size_t xodk_title_get_name(uint16_t *name);
+bool xodk_title_get_image_path(char *path, size_t size);
+bool xodk_title_find_section(const char *name, xodk_title_section *section);
+xodk_title_launch_kind xodk_title_get_launch_data(const uint8_t **data);
+bool xodk_title_launch(const char *path, const void *data);
+__attribute__((noreturn)) void xodk_title_launch_dashboard(xodk_title_dashboard_page page);
+__attribute__((noreturn)) void xodk_title_reboot(void);
+__attribute__((noreturn)) void xodk_title_power_off(void);
+
+#ifdef __cplusplus
+}
+#endif

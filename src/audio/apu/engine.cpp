@@ -1,0 +1,786 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 Ryzee119
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// The APU engine: starting it (the voice processor's memory, the GP DSP and its program, the AC97 output), stopping
+// it, and its interrupt. The voice processor mixes the voices into mixbins; the GP DSP (src/audio/dsp/effects.a56)
+// mixes those, through its effect chains, into its output FIFO, which is the AC97 bus master's buffer.
+//
+// When a voice goes idle the voice processor traps to the front end; the service routine takes the voice off the
+// hardware's voice list there (with the processor stopped, so nothing races it), and the DPC marks it stopped and runs
+// the stream callbacks of the buffers that have played.
+
+#include "audio/apu/ac97.h"
+#include "audio/apu/driver.h"
+
+#include <array>
+#include <cassert>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <xodk/debug/output.hpp>
+#include <xodk/debug/screen.hpp>
+#include <thread>
+
+namespace xodk::audio::apu {
+
+volatile HardwareVoice *hardwareVoices = nullptr;
+volatile Notifier *notifiers = nullptr;
+Voice *startedVoices[MAX_VOICES];
+uint32_t freeVoices[MAX_VOICES / 32];
+
+namespace {
+
+// The GP DSP's output FIFO and the AC97 buffer it is (0x2000 bytes, as the dashboard has them), and the words of
+// program memory the GP's boot loader reads from scratch offset 0 (two pages).
+constexpr uint32_t OUTPUT_BYTES = 0x2000;
+constexpr uint32_t DSP_PROGRAM_WORDS = 0x800;
+
+// The GP DSP's program, as dsp56300-asm's LOD text ("P address opcode" lines for program memory).
+constexpr char DSP_PROGRAM_TEXT[] = {
+#embed "effects.out"
+    , '\0'};
+
+// The memory the APU reads, allocated by Initialize.
+volatile PrdEntry *streamSegments = nullptr;
+volatile PrdEntry *bufferEntries = nullptr;
+volatile PrdEntry *gpFifoEntries = nullptr;
+void *outputBuffer = nullptr;
+void *hrtfTargets = nullptr;
+void *hrtfCurrents = nullptr;
+
+KINTERRUPT interrupt;
+KDPC dpc;
+bool interruptConnected = false;
+// Stops the APU when the title exits or launches another (HalReturnToFirmware), while it runs.
+HAL_SHUTDOWN_REGISTRATION shutdownRegistration;
+bool shutdownRegistered = false;
+// The callers holding the APU (Acquire, Initialize); it runs while there is one.
+uint32_t users = 0;
+// The PCM and S/PDIF outputs' descriptor lists, every entry the output buffer; 256 bytes aligned to 256, so a list never
+// crosses a page (the bus masters read it by physical address).
+alignas(256) std::array<Ac97Descriptor, AC97_DESCRIPTORS> pcmOutDescriptorList;
+alignas(256) std::array<Ac97Descriptor, AC97_DESCRIPTORS> spdifDescriptorList;
+
+// The voices gone idle, from the service routine to the DPC, in interlocked lists of preallocated entries.
+struct IdleVoice {
+    SINGLE_LIST_ENTRY link;
+    uint32_t voiceIndex;
+};
+
+constexpr uint32_t IDLE_VOICE_ENTRIES = 256;
+IdleVoice idleVoiceEntries[IDLE_VOICE_ENTRIES];
+SLIST_HEADER freeIdleEntries;
+SLIST_HEADER idleVoices;
+
+Ac97Mixer &Mixer()
+{
+    return *reinterpret_cast<Ac97Mixer *>(AC97_REGISTERS + AC97_MIXER);
+}
+
+Ac97BusMaster &BusMaster()
+{
+    return *reinterpret_cast<Ac97BusMaster *>(AC97_REGISTERS + AC97_BUS_MASTER);
+}
+
+uint32_t PhysicalAddressOf(const volatile void *pointer)
+{
+    return static_cast<uint32_t>(MmGetPhysicalAddress(const_cast<void *>(pointer)));
+}
+
+// Reads the "P" lines of the LOD text into opcodes (24-bit words in 32, at their addresses; the gaps stay as they are);
+// returns how many words it read.
+size_t ParseDspProgram(const char *text, uint32_t *opcodes, size_t capacity)
+{
+    size_t count = 0;
+    const char *cursor = text;
+    while (*cursor != '\0') {
+        const char *end = strchr(cursor, '\n');
+        size_t length = end != nullptr ? static_cast<size_t>(end - cursor) : strlen(cursor);
+        char line[128];
+        if (length < sizeof(line)) {
+            memcpy(line, cursor, length);
+            line[length] = '\0';
+            unsigned address;
+            unsigned opcode;
+            if (line[0] == 'P' && line[1] == ' ' && sscanf(line, "P %x %x", &address, &opcode) == 2 && address < capacity) {
+                opcodes[address] = opcode;
+                count++;
+            }
+        }
+        if (end == nullptr)
+            break;
+        cursor = end + 1;
+    }
+    return count;
+}
+
+// Takes voice idleVoice off its hardware voice list (2D or 3D), mends the list's top, current and next pointers, and
+// marks its notifiers done; a voice that persists (a stream) stays on.
+void UnlinkIdleVoice(uint32_t idleVoice)
+{
+    // The voice processor's cache can be stale when the trap fires; the driver's copy has the current persist bit.
+    uint32_t format = startedVoices[idleVoice] != nullptr ? startedVoices[idleVoice]->formatWord : hardwareVoices[idleVoice].format;
+    if ((format & FORMAT_PERSIST) != 0)
+        return;
+    bool threeD = idleVoice < MAX_3D_VOICES;
+    uint32_t topRegister = threeD ? TOP_VOICE_3D : TOP_VOICE_2D;
+    uint32_t currentRegister = threeD ? CURRENT_VOICE_3D : CURRENT_VOICE_2D;
+    uint32_t nextRegister = threeD ? NEXT_VOICE_3D : NEXT_VOICE_2D;
+    uint32_t top = ReadRegister(topRegister);
+    uint32_t current = ReadRegister(currentRegister);
+    uint32_t next = ReadRegister(nextRegister);
+
+    uint32_t following = hardwareVoices[idleVoice].pitch & PITCH_NEXT_VOICE;
+    if (following == idleVoice)
+        following = NO_VOICE;
+    uint32_t previous = NO_VOICE;
+    uint32_t walker = top;
+    while (walker != NO_VOICE && walker != idleVoice) {
+        previous = walker;
+        walker = hardwareVoices[walker].pitch & PITCH_NEXT_VOICE;
+    }
+    if (walker != NO_VOICE) {
+        if (previous != NO_VOICE) {
+            hardwareVoices[previous].pitch = (hardwareVoices[previous].pitch & ~PITCH_NEXT_VOICE) | following;
+        } else if (top == idleVoice) {
+            top = following;
+            WriteRegister(topRegister, top);
+        }
+    }
+    // An unlinked voice links to itself.
+    hardwareVoices[idleVoice].pitch = (hardwareVoices[idleVoice].pitch & ~PITCH_NEXT_VOICE) | idleVoice;
+    if (current == idleVoice) {
+        if (following != NO_VOICE) {
+            WriteRegister(currentRegister, following);
+            uint32_t afterFollowing = hardwareVoices[following].pitch & PITCH_NEXT_VOICE;
+            WriteRegister(nextRegister, afterFollowing == NO_VOICE ? top : afterFollowing);
+        } else {
+            WriteRegister(currentRegister, NO_VOICE);
+            WriteRegister(nextRegister, top);
+        }
+    }
+    if (next == idleVoice)
+        WriteRegister(nextRegister, following != NO_VOICE ? following : top);
+    notifiers[NotifierOf(idleVoice, 0)].status = NOTIFICATION_DONE;
+    notifiers[NotifierOf(idleVoice, 1)].status = NOTIFICATION_DONE;
+
+    // The DPC marks it stopped and frees its buffers (FRONT_END_VOICE does not fire for a voice stopped by hand).
+    auto *entry = reinterpret_cast<IdleVoice *>(InterlockedPopEntrySList(&freeIdleEntries));
+    if (entry != nullptr) {
+        entry->voiceIndex = idleVoice;
+        InterlockedPushEntrySList(&idleVoices, &entry->link);
+        KeInsertQueueDpc(&dpc, nullptr, nullptr);
+    }
+}
+
+// A front-end trap the driver did not ask for: a bad method. Shown and stopped at, for debugging.
+[[noreturn]] void ReportFrontEndTrap(uint32_t reason, uint32_t control, uint32_t method, uint32_t parameter)
+{
+    char report[200];
+    snprintf(report, sizeof(report),
+             "\n=== APU FRONT-END TRAP ===\nReason      : 0x%08x\nFECTL       : 0x%08x\nFailed METH : 0x%08x\nFailed PARAM: 0x%08x\n"
+             "==========================\n",
+             static_cast<unsigned>(reason), static_cast<unsigned>(control), static_cast<unsigned>(method), static_cast<unsigned>(parameter));
+    debug::screen::Print("%s", report);
+    DbgPrint("%s", report);
+    for (;;) {
+        // Stops here: the APU cannot go on.
+    }
+}
+
+BOOLEAN NTAPI ServiceInterrupt(PKINTERRUPT, PVOID)
+{
+    uint32_t status = ReadRegister(INTERRUPT_STATUS);
+    WriteRegister(INTERRUPT_STATUS, status);
+    // Reading it back makes the write reach the APU.
+    [[maybe_unused]] uint32_t flushed = ReadRegister(INTERRUPT_STATUS);
+    if (status == 0)
+        return FALSE;
+
+    if ((status & INTERRUPT_FRONT_END_TRAP) != 0) {
+        uint32_t control = ReadRegister(FRONT_END_CONTROL);
+        uint32_t method = ReadRegister(FRONT_END_TRAPPED_METHOD) & 0xFFFF;
+        uint32_t parameter = ReadRegister(FRONT_END_TRAPPED_PARAMETER);
+        uint32_t reason = control & FRONT_END_TRAP_REASON;
+        if (reason != 0 && reason != FRONT_END_TRAP_REASON_REQUESTED)
+            ReportFrontEndTrap(reason, control, method, parameter);
+        if (reason == FRONT_END_TRAP_REASON_REQUESTED && method == IDLE_VOICE_METHOD)
+            UnlinkIdleVoice(parameter);
+        // The front end goes on after a trap when halted and set free running again.
+        control = (control & ~FRONT_END_METHOD_MODE) | FRONT_END_METHOD_MODE_HALTED;
+        WriteRegister(FRONT_END_CONTROL, control);
+        control = (control & ~FRONT_END_METHOD_MODE) | FRONT_END_METHOD_MODE_FREE_RUNNING;
+        WriteRegister(FRONT_END_CONTROL, control);
+    }
+    if ((status & INTERRUPT_FRONT_END_VOICE) != 0)
+        KeInsertQueueDpc(&dpc, nullptr, nullptr);
+    return TRUE;
+}
+
+// Unlocks the played buffers of the started streams and runs their callbacks, then marks the idle voices stopped.
+void NTAPI RunDeferredWork(PKDPC, PVOID, PVOID, PVOID)
+{
+    for (uint32_t word = 0; word < MAX_VOICES / 32; word++) {
+        uint32_t taken = ~freeVoices[word];
+        while (taken != 0) {
+            uint32_t bit = __builtin_ctz(taken);
+            taken &= ~(1u << bit);
+            uint32_t voiceIndex = word * 32 + bit;
+            Voice *voice = startedVoices[voiceIndex];
+            if (voice == nullptr)
+                continue;
+            for (uint32_t list = 0; list < 2; list++) {
+                if (notifiers[NotifierOf(voiceIndex, list)].status != NOTIFICATION_DONE)
+                    continue;
+                // A static buffer stays locked for replays until it is replaced or its voice destroyed.
+                const Buffer *buffer = voice->queuedBuffers[list];
+                if (buffer == nullptr || !voice->streaming)
+                    continue;
+                UnlockBuffer(*buffer);
+                voice->queuedBuffers[list] = nullptr;
+                if (voice->callback != nullptr)
+                    voice->callback(voice, voice->callbackContext);
+            }
+        }
+    }
+    while (PSINGLE_LIST_ENTRY link = InterlockedPopEntrySList(&idleVoices)) {
+        uint32_t voiceIndex = reinterpret_cast<IdleVoice *>(link)->voiceIndex;
+        Voice *voice = startedVoices[voiceIndex];
+        if (voice != nullptr) {
+            startedVoices[voiceIndex] = nullptr;
+            voice->state = VoiceState::STOPPED;
+        }
+        InterlockedPushEntrySList(&freeIdleEntries, link);
+    }
+}
+
+// Contiguous, zeroed memory for the APU; false when there is none.
+template <typename Pointer>
+bool Allocate(Pointer &pointer, size_t bytes, size_t alignment)
+{
+    void *memory = MmAllocateContiguousMemoryEx(bytes, 0, 0xFFFFFFFF, alignment, PAGE_READWRITE);
+    if (memory == nullptr)
+        return false;
+    memset(memory, 0, bytes);
+    pointer = static_cast<Pointer>(memory);
+    return true;
+}
+
+template <typename Pointer>
+void Free(Pointer &pointer)
+{
+    if (pointer == nullptr)
+        return;
+    MmFreeContiguousMemory(const_cast<void *>(static_cast<const volatile void *>(pointer)));
+    pointer = nullptr;
+}
+
+bool AllocateApuMemory()
+{
+    return Allocate(hardwareVoices, MAX_VOICES * sizeof(HardwareVoice), 0x8000)
+           && Allocate(streamSegments, MAX_VOICES * SEGMENTS_PER_VOICE * sizeof(PrdEntry), 0x4000)
+           && Allocate(notifiers, NOTIFIER_COUNT * sizeof(Notifier), 0x4000)
+           && Allocate(bufferEntries, MAX_BUFFER_ENTRIES * sizeof(PrdEntry), 0x4000) && Allocate(gpFifoEntries, OUTPUT_BYTES, 0x4000)
+           && Allocate(outputBuffer, OUTPUT_BYTES, 0x4000)
+           && Allocate(hrtfTargets, MAX_3D_VOICES * HRTF_TARGETS_PER_VOICE * HRTF_TARGET_BYTES, 0x4000)
+           && Allocate(hrtfCurrents, MAX_3D_VOICES * HRTF_CURRENT_BYTES, 0x4000);
+}
+
+// The global registers the voice processor needs before it runs: engine off, empty voice lists, the idle-voice trap,
+// the sample counters, and the memory addresses.
+void SetUpVoiceProcessor()
+{
+    WriteRegister(INTERRUPT_ENABLE, 0);
+    WriteRegister(FRONT_END_CONTROL, 0);
+    WriteRegister(SOUND_ENGINE_CONTROL, 0);
+    // Writing the registers below needs this; it traps otherwise.
+    WriteRegister(0x1510, 0x00000001);
+    WriteRegister(GLOBAL_PROCESSOR + DSP_RESET, 0);
+    WriteRegister(ENCODE_PROCESSOR + DSP_RESET, 0);
+    for (uint32_t list : {TOP_VOICE_2D, TOP_VOICE_3D, TOP_VOICE_MULTIPASS, CURRENT_VOICE_2D, CURRENT_VOICE_3D, CURRENT_VOICE_MULTIPASS,
+                          NEXT_VOICE_2D, NEXT_VOICE_3D, NEXT_VOICE_MULTIPASS})
+        WriteRegister(list, NO_VOICE);
+    WriteRegister(FRONT_END_TRAP_FORCE0, 0);
+    WriteRegister(FRONT_END_TRAP_FORCE1, FRONT_END_TRAP_IDLE_VOICE);
+    WriteRegister(0x1508, 0x00800040);
+    WriteRegister(0x150C, 0x00000000);
+
+    // Counters and front-end settings, with the values the hardware runs with under the dashboard (their meaning is not
+    // known).
+    struct RegisterValue {
+        uint32_t offset;
+        uint32_t value;
+    };
+    static constexpr RegisterValue SETTINGS[] = {
+        {0x2008, 0x00000800}, {GLOBAL_SAMPLE_COUNT, 0}, {0x2010, 0x00000800}, {0x2014, 0x00000400}, {0x2018, 0x000007FF},
+        {0x201C, 0x00000000}, {0x2020, 0x00000600},     {0x2024, 0x00000100}, {0x2028, 0x00000100}, {0x1104, 0x000000FF},
+        {0x1108, 0x0000003F}, {0x111C, 0x0000007F},     {0x1124, 0x00001FFF}, {0x1138, 0x000007FF}, {0x1158, 0x00000020},
+        {0x112C, 0x00000000}, {0x1130, 0x08000000},     {0x1140, 0x00000000}, {0x1144, 0x08000000}, {0x1150, 0x00000000},
+        {0x1154, 0x08000000},
+    };
+    for (const RegisterValue &setting : SETTINGS)
+        WriteRegister(setting.offset, setting.value);
+    WriteRegister(0x1510, 0x00000000);
+
+    // The voice processor on, not processing yet.
+    WriteRegister(SOUND_ENGINE_CONTROL, 0x00000007);
+    WriteRegister(VOICE_ARRAY_ADDRESS, PhysicalAddressOf(hardwareVoices));
+    WriteRegister(STREAM_SEGMENTS_ADDRESS, PhysicalAddressOf(streamSegments));
+    WriteRegister(FRONT_END_NOTIFIER_ADDRESS, PhysicalAddressOf(notifiers));
+    WriteRegister(HRTF_TARGETS_ADDRESS, PhysicalAddressOf(hrtfTargets));
+    WriteRegister(HRTF_CURRENTS_ADDRESS, PhysicalAddressOf(hrtfCurrents));
+    WriteRegister(GP_FIFO_ENTRIES_ADDRESS, PhysicalAddressOf(gpFifoEntries));
+    WriteRegister(BUFFER_ENTRIES_ADDRESS, PhysicalAddressOf(bufferEntries));
+    for (uint32_t offset = 0x2A0; offset <= 0x2B0; offset += 4)
+        WriteMethod(offset, 0x00000FFF);
+}
+
+// How long the driver waits for the AC97 hardware, in microseconds.
+constexpr uint32_t CODEC_READY_TIMEOUT = 500'000;
+constexpr uint32_t CODEC_WRITE_TIMEOUT = 20'000;
+constexpr uint32_t BUS_MASTER_RESET_TIMEOUT = 100'000;
+// After the outputs start, the PCM output's position is read this many times this far apart, to report whether it moves.
+constexpr int POSITION_SAMPLES = 10;
+constexpr auto POSITION_SAMPLE_INTERVAL = std::chrono::milliseconds(5);
+
+// The codec's state as a start finds it.
+enum class CodecFound {
+    HELD_IN_RESET,       // since power-on: the cold reset is released
+    RELEASED_NOT_READY,  // the AC-link shut off: a warm reset
+    RUNNING,             // left running by the previous title: not touched
+};
+
+// What a start found and did to the codec, for the line ConfirmOutput prints.
+struct CodecReport {
+    CodecFound found;
+    uint32_t controlFound;  // GLOB_CNT and GLOB_STA as found
+    uint32_t statusFound;
+    uint32_t controlReleased;  // right after the release or warm reset
+    uint32_t statusReleased;
+    uint32_t controlReady;  // after the wait for the ready bit
+    uint32_t statusReady;
+    bool ready;
+    uint32_t readyMicroseconds;  // from the release (or the start) to the ready bit
+    int firstStuckWrites;        // the register writes that found the codec access semaphore taken, in each pass
+    int secondStuckWrites;
+};
+
+CodecReport codecReport;
+
+// Waits until done() holds, checking every step microseconds for at most timeout; returns whether it held.
+template <typename Condition>
+bool WaitFor(Condition done, uint32_t timeout, uint32_t step)
+{
+    for (uint32_t waited = 0; waited < timeout; waited += step) {
+        if (done())
+            return true;
+        KeStallExecutionProcessor(step);
+    }
+    return done();
+}
+
+bool CodecReady()
+{
+    return (BusMaster().globalStatus & AC97_GLOBAL_CODEC_READY) != 0;
+}
+
+// Brings the codec out of reset and waits (bounded) until it is ready; returns whether it is, and fills report. As the
+// nxdk fork's hal/audio fix does: a running codec is never cold-reset (its ready bit still reads set right after the
+// reset, it drops out a few milliseconds later, and the codec register writes made in between are lost, or it stays not
+// ready and the next title's audio fails to start). The cold reset is only released when it is still held; a codec
+// released but not ready (the AC-link shut off) gets a warm reset.
+bool BringUpCodec(CodecReport &report)
+{
+    Ac97BusMaster &busMaster = BusMaster();
+    uint32_t globalControl = busMaster.globalControl;
+    report.controlFound = globalControl;
+    report.statusFound = busMaster.globalStatus;
+    if ((globalControl & AC97_GLOBAL_COLD_RESET_RELEASE) == 0) {
+        report.found = CodecFound::HELD_IN_RESET;
+        busMaster.globalControl = globalControl | AC97_GLOBAL_COLD_RESET_RELEASE;
+    } else if ((report.statusFound & AC97_GLOBAL_CODEC_READY) == 0) {
+        report.found = CodecFound::RELEASED_NOT_READY;
+        busMaster.globalControl = (globalControl | AC97_GLOBAL_WARM_RESET) & ~AC97_GLOBAL_LINK_SHUT_OFF;
+        KeStallExecutionProcessor(10);
+        busMaster.globalControl = globalControl & ~(AC97_GLOBAL_WARM_RESET | AC97_GLOBAL_LINK_SHUT_OFF);
+    } else {
+        report.found = CodecFound::RUNNING;
+    }
+    auto released = std::chrono::steady_clock::now();
+    report.controlReleased = busMaster.globalControl;
+    report.statusReleased = busMaster.globalStatus;
+    report.ready = WaitFor(CodecReady, CODEC_READY_TIMEOUT, 20);
+    auto waited = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - released);
+    report.readyMicroseconds = static_cast<uint32_t>(waited.count());
+    report.controlReady = busMaster.globalControl;
+    report.statusReady = busMaster.globalStatus;
+    return report.ready;
+}
+
+// Writes a codec (mixer) register through the codec access semaphore (reading it takes it; the write's completion on
+// the AC-link frees it); returns whether the semaphore was free within CODEC_WRITE_TIMEOUT. One still taken then was
+// taken by a read that no codec access followed, and stays taken until one completes, so the register is written anyway,
+// as OXOS's boot video player does, and the write frees it. Only for a ready codec: a codec register access without a
+// running AC-link can hang the console.
+bool WriteCodecRegister(volatile uint16_t &codecRegister, uint16_t value)
+{
+    auto accessTaken = [] {
+        return (BusMaster().codecAccess & AC97_CODEC_ACCESS_TAKEN) == 0;
+    };
+    bool semaphoreFree = WaitFor(accessTaken, CODEC_WRITE_TIMEOUT, 20);
+    codecRegister = value;
+    return semaphoreFree;
+}
+
+// Powers the codec up and sets the master and PCM out volumes to 0 dB, always: after a cold reset, codecs that implement
+// these registers start muted. Returns how many of the writes found the semaphore taken. Only for a ready codec.
+int WriteCodecSettings()
+{
+    Ac97Mixer &mixer = Mixer();
+    int stuckWrites = 0;
+    if (!WriteCodecRegister(mixer.powerDownControl, AC97_POWER_ALL_ON))
+        stuckWrites++;
+    if (!WriteCodecRegister(mixer.masterVolume, 0x0000))
+        stuckWrites++;
+    if (!WriteCodecRegister(mixer.pcmOutVolume, 0x0808))
+        stuckWrites++;
+    return stuckWrites;
+}
+
+// Resets a bus master (its control register) and waits, bounded, for the reset to finish; returns whether it did.
+bool ResetBusMaster(volatile uint8_t &control)
+{
+    control = AC97_BUS_MASTER_RESET;
+    auto resetDone = [&] {
+        return (control & AC97_BUS_MASTER_RESET) == 0;
+    };
+    return WaitFor(resetDone, BUS_MASTER_RESET_TIMEOUT, 1);
+}
+
+// Brings up the codec and writes its settings, and points the PCM and S/PDIF outputs at the output buffer. A codec that
+// never gets ready is reported and left alone: the APU runs without sound.
+void SetUpAc97()
+{
+    Ac97BusMaster &busMaster = BusMaster();
+    for (auto *list : {&pcmOutDescriptorList, &spdifDescriptorList}) {
+        for (Ac97Descriptor &descriptor : *list) {
+            descriptor.physicalAddress = PhysicalAddressOf(outputBuffer);
+            descriptor.sampleCount = OUTPUT_BYTES / 2;
+            descriptor.control = 0;
+        }
+    }
+    codecReport = CodecReport{};
+    if (BringUpCodec(codecReport)) {
+        codecReport.firstStuckWrites = WriteCodecSettings();
+    } else {
+        debug::output::Print("APU: the AC97 codec did not get ready in %u ms; running without sound\n",
+                             static_cast<unsigned>(CODEC_READY_TIMEOUT / 1000));
+    }
+    if (!ResetBusMaster(busMaster.pcmOutControl) || !ResetBusMaster(busMaster.spdifControl))
+        debug::output::Print("APU: an AC97 bus master reset did not finish\n");
+    busMaster.pcmOutDescriptors = PhysicalAddressOf(pcmOutDescriptorList.data());
+    busMaster.pcmOutCurrentIndex = 0;
+    busMaster.pcmOutLastValidIndex = 0;
+    busMaster.spdifDescriptors = PhysicalAddressOf(spdifDescriptorList.data());
+    busMaster.spdifCurrentIndex = 0;
+    busMaster.spdifLastValidIndex = 0;
+    busMaster.mcpxControl = AC97_MCPX_OUTPUT;
+}
+
+const char *DescribeCodecFound(CodecFound found)
+{
+    switch (found) {
+    case CodecFound::HELD_IN_RESET:
+        return "cold";
+    case CodecFound::RELEASED_NOT_READY:
+        return "released but not ready (warm reset)";
+    case CodecFound::RUNNING:
+        return "running";
+    }
+    return "unknown";
+}
+
+// Called once the outputs run: watches the PCM output's position for a while (bus master registers only), writes the
+// codec's settings a second time when it is ready (as the stock kernel's titles write them again long after the boot
+// animation's first writes), and prints what the start found and did, for a console's serial log:
+// "APU: codec cold|running|..., ready in N us, writes ok|..., PCM DMA moving yes|no (registers)".
+void ConfirmOutput()
+{
+    Ac97BusMaster &busMaster = BusMaster();
+    const uint8_t firstIndex = busMaster.pcmOutCurrentIndex;
+    const uint16_t firstSamplesLeft = busMaster.pcmOutSamplesLeft;
+    uint8_t index = firstIndex;
+    uint16_t samplesLeft = firstSamplesLeft;
+    bool moving = false;
+    for (int sample = 0; sample < POSITION_SAMPLES; sample++) {
+        std::this_thread::sleep_for(POSITION_SAMPLE_INTERVAL);
+        index = busMaster.pcmOutCurrentIndex;
+        samplesLeft = busMaster.pcmOutSamplesLeft;
+        if (index != firstIndex || samplesLeft != firstSamplesLeft)
+            moving = true;
+    }
+    const bool readyNow = CodecReady();
+    if (readyNow)
+        codecReport.secondStuckWrites = WriteCodecSettings();
+    const CodecReport &report = codecReport;
+    const char *writes = "ok";
+    if (!report.ready && !readyNow)
+        writes = "none (never ready)";
+    else if (!report.ready)
+        writes = "only the second pass (ready late)";
+    else if (report.firstStuckWrites + report.secondStuckWrites > 0)
+        writes = "made with the semaphore taken (written anyway)";
+    // Two lines: the kernel's debug print cuts long ones.
+    debug::output::Print("APU: codec %s, ready in %u us, writes %s, PCM DMA moving %s\n", DescribeCodecFound(report.found),
+                         static_cast<unsigned>(report.readyMicroseconds), writes, moving ? "yes" : "no");
+    debug::output::Print("APU: GLOB_CNT/GLOB_STA found %08x/%08x, released %08x/%08x, ready %08x/%08x, now %08x/%08x\n",
+                         static_cast<unsigned>(report.controlFound), static_cast<unsigned>(report.statusFound),
+                         static_cast<unsigned>(report.controlReleased), static_cast<unsigned>(report.statusReleased),
+                         static_cast<unsigned>(report.controlReady), static_cast<unsigned>(report.statusReady),
+                         static_cast<unsigned>(busMaster.globalControl), static_cast<unsigned>(busMaster.globalStatus));
+    debug::output::Print("APU: semaphore taken %d+%d of 3+3 writes; PCM index %u -> %u, samples left %u -> %u over %d ms\n", report.firstStuckWrites,
+                         report.secondStuckWrites, static_cast<unsigned>(firstIndex), static_cast<unsigned>(index),
+                         static_cast<unsigned>(firstSamplesLeft), static_cast<unsigned>(samplesLeft),
+                         static_cast<int>(POSITION_SAMPLES * POSITION_SAMPLE_INTERVAL.count()));
+}
+
+// The GP's output FIFO 0 is the AC97 output buffer, a page an entry.
+void SetUpGpOutput()
+{
+    WriteRegister(GP_FIFO_ENTRY_LIMIT, OUTPUT_BYTES / PAGE_SIZE - 1);
+    WriteRegister(0x1148, OUTPUT_BYTES / PAGE_SIZE - 1);
+    WriteRegister(GP_OUTPUT_FIFO0_BASE, 0);
+    WriteRegister(GP_OUTPUT_FIFO0_END, OUTPUT_BYTES);
+    for (uint32_t page = 0; page < OUTPUT_BYTES / PAGE_SIZE; page++) {
+        gpFifoEntries[page].physicalAddress = PhysicalAddressOf(outputBuffer) + page * PAGE_SIZE;
+        gpFifoEntries[page].lengthAndFormat = PAGE_SIZE;
+        WaitForPio(2);
+        WriteMethod(PIO_SET_CURRENT_OUTPUT_ENTRY, page);
+        WriteMethod(PIO_SET_OUTPUT_ENTRY_ADDRESS, gpFifoEntries[page].physicalAddress);
+    }
+    WriteMethod(PIO_SET_OUTPUT_BUFFER_BASE, 0);
+    WriteMethod(PIO_SET_OUTPUT_BUFFER_LENGTH, OUTPUT_BYTES);
+    // FIFO 0's positions reset by writing them back.
+    for (uint32_t offset = 0x2000; offset <= 0x200C; offset += 4)
+        WriteRegister(offset, ReadRegister(offset));
+}
+
+// The HRTF submixes: left to mixbins 6 and 8, right to 7 and 9, which the DSP mixes to the outputs.
+void SetUpMixbins()
+{
+    uint32_t submixes = Field(0x0000001F, 6) | Field(0x00001F00, 8) | Field(0x001F0000, 7) | Field(0x1F000000, 9);
+    WaitForPio(2);
+    WriteMethod(PIO_SET_HRTF_SUBMIXES, submixes);
+    WriteMethod(PIO_SET_HRTF_HEADROOM, 0);
+    for (uint32_t bin = 0; bin < 32; bin++) {
+        WaitForPio(1);
+        WriteMethod(PIO_SET_SUBMIX_HEADROOM + bin * 4, bin < 31 ? 1 : 0);
+    }
+}
+
+// Puts the DSP program where the GP's boot loader reads it (scratch offset 0, two pages) and starts the GP, in the
+// stock kernel's order: each output FIFO's current position at its base, then the GP runs.
+bool StartGp()
+{
+    static uint32_t opcodes[DSP_PROGRAM_WORDS];
+    memset(opcodes, 0, sizeof(opcodes));
+    ParseDspProgram(DSP_PROGRAM_TEXT, opcodes, DSP_PROGRAM_WORDS);
+    if (!StartScratch())
+        return false;
+    WriteScratch(0, opcodes, sizeof(opcodes));
+    WriteRegister(GLOBAL_PROCESSOR + DSP_RESET, DSP_RESET_RELEASE);
+    WriteRegister(GLOBAL_PROCESSOR + 0xFF10, 0x01);
+    WriteRegister(GLOBAL_PROCESSOR + 0xFF14, 0xFF);
+    for (uint32_t fifo = 0; fifo < GP_OUTPUT_FIFOS; fifo++) {
+        uint32_t base = ReadRegister(GP_OUTPUT_FIFO0_BASE + fifo * GP_OUTPUT_FIFO_STRIDE);
+        WriteRegister(GP_OUTPUT_FIFO0_CURRENT + fifo * GP_OUTPUT_FIFO_STRIDE, base);
+    }
+    WriteRegister(GLOBAL_PROCESSOR + DSP_RESET, DSP_RESET_RELEASE | DSP_RESET_RUN);
+    return true;
+}
+
+// Stops everything in the APU that reads or writes memory or interrupts, so that the memory can be freed or the next
+// title can own it (HalReturnToFirmware does not reset the MCPX), as the nxdk fork's hal/audio XAudioShutdown does:
+// the voice processor and the GP DSP stop, both AC97 bus masters are reset (bounded), stopped, their status cleared and
+// their descriptor bases zeroed, and the interrupt and DPC go. Returns whether both bus masters finished their reset.
+bool StopHardware()
+{
+    WriteRegister(INTERRUPT_ENABLE, 0);
+    WriteRegister(0x1510, 0x00000001);
+    WriteRegister(FRONT_END_CONTROL, 0);
+    WriteRegister(SOUND_ENGINE_CONTROL, 0);
+    WriteRegister(GLOBAL_PROCESSOR + DSP_RESET, 0);
+    WriteRegister(ENCODE_PROCESSOR + DSP_RESET, 0);
+
+    Ac97BusMaster &busMaster = BusMaster();
+    bool pcmOutReset = ResetBusMaster(busMaster.pcmOutControl);
+    bool spdifReset = ResetBusMaster(busMaster.spdifControl);
+    // Stopped, with the status cleared, before the descriptor bases go.
+    busMaster.pcmOutStatus = AC97_STATUS_CLEAR_ALL;
+    busMaster.spdifStatus = AC97_STATUS_CLEAR_ALL;
+    busMaster.pcmOutControl = 0;
+    busMaster.spdifControl = 0;
+    busMaster.pcmOutDescriptors = 0;
+    busMaster.spdifDescriptors = 0;
+
+    WriteRegister(INTERRUPT_STATUS, 0xFFFFFFFF);
+    if (interruptConnected) {
+        KeDisconnectInterrupt(&interrupt);
+        KeRemoveQueueDpc(&dpc);
+        interruptConnected = false;
+    }
+    if (shutdownRegistered) {
+        HalRegisterShutdownNotification(&shutdownRegistration, FALSE);
+        shutdownRegistered = false;
+    }
+    return pcmOutReset && spdifReset;
+}
+
+// The shutdown notification: the hardware stops before the console moves on. The memory stays allocated (the next
+// title gets all of it anyway), so a thread of this title still using a voice touches no freed memory.
+VOID NTAPI StopAtShutdown(PHAL_SHUTDOWN_REGISTRATION)
+{
+    // The kernel has taken the registration off its list before calling this.
+    shutdownRegistered = false;
+    users = 0;
+    bool reset = StopHardware();
+    debug::output::Print("APU: stopped before the console moves on%s\n", reset ? "" : " (an AC97 bus master reset did not finish)");
+}
+
+// Stops the APU and frees its memory.
+void Stop()
+{
+    StopEffects();
+    if (!StopHardware())
+        debug::output::Print("APU: an AC97 bus master reset did not finish at stop\n");
+    StopScratch();
+    Free(outputBuffer);
+    Free(hardwareVoices);
+    Free(streamSegments);
+    Free(notifiers);
+    Free(bufferEntries);
+    Free(gpFifoEntries);
+    Free(hrtfTargets);
+    Free(hrtfCurrents);
+}
+
+// Starts the APU: its memory, the voice processor, the AC97 output, the GP DSP and the interrupt.
+Result Start()
+{
+    freeIdleEntries.Alignment = 0;
+    idleVoices.Alignment = 0;
+    for (IdleVoice &entry : idleVoiceEntries)
+        InterlockedPushEntrySList(&freeIdleEntries, &entry.link);
+    if (!AllocateApuMemory()) {
+        Stop();
+        return Result::OUT_OF_MEMORY;
+    }
+    memset(freeVoices, 0xFF, sizeof(freeVoices));
+    memset(startedVoices, 0, sizeof(startedVoices));
+    for (uint32_t index = 0; index < NOTIFIER_COUNT; index++)
+        notifiers[index].status = NOTIFICATION_IN_PROGRESS;
+    // A voice on no list links to itself.
+    for (uint32_t voice = 0; voice < MAX_VOICES; voice++)
+        hardwareVoices[voice].pitch = voice;
+
+    SetUpVoiceProcessor();
+    SetUpAc97();
+    SetUpGpOutput();
+    SetUpMixbins();
+    if (!StartGp()) {
+        Stop();
+        return Result::OUT_OF_MEMORY;
+    }
+
+    // Interrupts on, the front end running in step with the GP.
+    WriteRegister(INTERRUPT_STATUS, 0xFFFFFFFF);
+    WriteRegister(INTERRUPT_ENABLE, INTERRUPT_GLOBAL | INTERRUPT_FRONT_END_TRAP | INTERRUPT_FRONT_END_NOTIFY | INTERRUPT_FRONT_END_VOICE);
+    WriteRegister(FRONT_END_CONTROL, FRONT_END_RUNNING);
+    KIRQL irql;
+    ULONG vector = HalGetInterruptVector(APU_INTERRUPT_LINE, &irql);
+    KeInitializeDpc(&dpc, RunDeferredWork, nullptr);
+    KeInitializeInterrupt(&interrupt, ServiceInterrupt, nullptr, vector, irql, LevelSensitive, TRUE);
+    interruptConnected = KeConnectInterrupt(&interrupt) != FALSE;
+    shutdownRegistration.NotificationRoutine = StopAtShutdown;
+    shutdownRegistration.Priority = 0;
+    HalRegisterShutdownNotification(&shutdownRegistration, TRUE);
+    shutdownRegistered = true;
+
+    WriteRegister(SOUND_ENGINE_CONTROL, 0x0000000F);
+    BusMaster().spdifControl = AC97_BUS_MASTER_RUN;
+    BusMaster().pcmOutControl = AC97_BUS_MASTER_RUN;
+    ConfirmOutput();
+    if (!StartEffects())
+        debug::output::Print("APU: the GP DSP's program did not start; no effects\n");
+    return Result::SUCCESS;
+}
+
+}  // namespace
+
+void WaitForPio(uint32_t count)
+{
+    assert(count <= PIO_FIFO_WORDS);
+    while (ReadRegister(VOICE_PROCESSOR + PIO_FREE) < count * 4) {
+        // Waits for the voice processor to take methods from the FIFO.
+    }
+}
+
+const char *DescribeResult(Result result)
+{
+    switch (result) {
+    case Result::SUCCESS:
+        return "done";
+    case Result::OUT_OF_MEMORY:
+        return "not enough contiguous memory";
+    case Result::OUT_OF_VOICES:
+        return "no free hardware voice";
+    case Result::INVALID_PARAMETER:
+        return "an argument is out of range";
+    case Result::INVALID_STATE:
+        return "not allowed in the voice's state";
+    case Result::UNSUPPORTED:
+        return "not supported for this voice";
+    case Result::QUEUE_FULL:
+        return "the stream already has two buffers queued";
+    case Result::CHAIN_FULL:
+        return "the effect chain is full";
+    case Result::TIMED_OUT:
+        return "the DSP did not take the change in time";
+    }
+    return "unknown result";
+}
+
+Result Acquire()
+{
+    if (users > 0) {
+        users++;
+        return Result::SUCCESS;
+    }
+    Result result = Start();
+    if (result == Result::SUCCESS)
+        users = 1;
+    return result;
+}
+
+void Release()
+{
+    if (users == 0)
+        return;
+    users--;
+    if (users == 0)
+        Stop();
+}
+
+Result Initialize()
+{
+    return Acquire();
+}
+
+void Shutdown()
+{
+    Release();
+}
+
+}  // namespace xodk::audio::apu

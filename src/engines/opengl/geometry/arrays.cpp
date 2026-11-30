@@ -1,0 +1,838 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// Vertex array draws: glDrawArrays, glDrawElements and glDrawRangeElements, and
+// the vertices display lists keep. Each enabled array is read by the GPU where it is when it is in a buffer object in a
+// format the NV2A has (floats; shorts that are not normalised; four bytes of colour); otherwise the elements drawn are
+// copied into the staging ring, packed, converted to floats where the NV2A has no format for them (GL_BYTE, GL_INT,
+// GL_DOUBLE, GL_FIXED, normalised shorts, ...). With staged arrays the draw's elements start at the lowest index
+// (glDrawRangeElements' start, or the lowest index found), buffer arrays are offset to match and the indices lowered.
+// Disabled arrays take the current values. Indices go inline (two 16-bit ones a word); a long draw goes on over several
+// push buffer blocks between its begin and end. No index a draw sends reaches 0x10000 (the NV2A rejects a start index above 0xFFFF): a draw further
+// on moves its arrays' offsets so that it starts at index 0, a longer one goes in parts, and indices that span more are
+// drawn in parts, each from its own lowest index, or gathered (every array staged in the indices' order).
+
+#include "engines/opengl/geometry/geometry.h"
+
+#include "engines/opengl/emit/emit_vertex_program.h"
+#include "engines/opengl/emit/emitter.h"
+#include "engines/opengl/emit/fixed_function.h"
+#include "engines/opengl/framebuffer/framebuffers.h"
+#include "engines/opengl/geometry/buffers.h"
+#include "engines/opengl/state/display_lists.h"
+#include "engines/opengl/state/resources.h"
+#include "engines/opengl/texture/textures.h"
+#include <algorithm>
+#include <cstring>
+#include <xodk/debug/output.hpp>
+#include <utility>
+#include <vector>
+
+namespace xodk::graphics::gl {
+
+namespace {
+
+// Staged arrays start on 16-byte boundaries.
+constexpr size_t STAGING_ALIGNMENT = 16;
+// The vertices one NV097_DRAW_ARRAYS word draws at most, and the words under one method header.
+constexpr uint32_t VERTICES_PER_DRAW_WORD = 256;
+constexpr uint32_t WORDS_PER_HEADER = 256;
+// The words of one push buffer block of a long draw's vertices or indices.
+constexpr size_t CHUNK_WORDS = 8192;
+// The words a draw writes besides its state and its passes: formats, offsets, current values and the vertex cache break.
+constexpr size_t DRAW_SETUP_WORDS = VERTEX_FORMAT_WORDS + 2 * ATTRIBUTES + CURRENT_VALUE_WORDS + VERTEX_CACHE_WORDS;
+
+// Where an attribute's vertices are for a draw.
+struct ArraySource {
+    gpu::VertexFormat format;
+    uint32_t size;
+    uint32_t stride;
+    uint32_t address;
+};
+
+struct VertexSetup {
+    ArraySource sources[ATTRIBUTES];
+    AttributeMask carried = 0;
+};
+
+// The elements a draw sets its arrays up for: count elements from first on, or, when indices is not null, the elements
+// its count indices of type name, in their order (a gathered draw: every array is staged, the vertices drawn in order).
+struct Elements {
+    GLint first = 0;
+    uint32_t count = 0;
+    const uint8_t *indices = nullptr;
+    GLenum type = GL_UNSIGNED_INT;
+};
+
+// --- Reading components
+
+GLsizei ComponentBytes(GLenum type)
+{
+    switch (type) {
+    case GL_BYTE:
+    case GL_UNSIGNED_BYTE:
+        return 1;
+    case GL_SHORT:
+    case GL_UNSIGNED_SHORT:
+        return 2;
+    case GL_DOUBLE:
+        return 8;
+    default:
+        return 4;
+    }
+}
+
+// Colours and normals are normalised (GL 1.5 table 2.9), positions, texture and fog coordinates not; a generic
+// attribute's array as it was set up (ClientArray::normalized).
+bool IsNormalized(Context &context, Attribute attribute)
+{
+    return ArrayOf(context.state.arrays, attribute).normalized;
+}
+
+// A component of type at source as a float; normalized maps integers onto 0 to 1 (unsigned) or -1 to 1 (signed).
+float ReadComponent(GLenum type, const uint8_t *source, bool normalized)
+{
+    switch (type) {
+    case GL_BYTE: {
+        auto value = static_cast<float>(*reinterpret_cast<const int8_t *>(source));
+        return normalized ? (2.0f * value + 1.0f) / 255.0f : value;
+    }
+    case GL_UNSIGNED_BYTE: {
+        auto value = static_cast<float>(*source);
+        return normalized ? value / 255.0f : value;
+    }
+    case GL_SHORT: {
+        int16_t value;
+        std::memcpy(&value, source, sizeof(value));
+        return normalized ? (2.0f * value + 1.0f) / 65535.0f : static_cast<float>(value);
+    }
+    case GL_UNSIGNED_SHORT: {
+        uint16_t value;
+        std::memcpy(&value, source, sizeof(value));
+        return normalized ? value / 65535.0f : static_cast<float>(value);
+    }
+    case GL_INT: {
+        int32_t value;
+        std::memcpy(&value, source, sizeof(value));
+        return normalized ? static_cast<float>((2.0 * value + 1.0) / 4294967295.0) : static_cast<float>(value);
+    }
+    case GL_UNSIGNED_INT: {
+        uint32_t value;
+        std::memcpy(&value, source, sizeof(value));
+        return normalized ? static_cast<float>(value / 4294967295.0) : static_cast<float>(value);
+    }
+    case GL_FIXED: {
+        int32_t value;
+        std::memcpy(&value, source, sizeof(value));
+        return static_cast<float>(value) / 65536.0f;
+    }
+    case GL_DOUBLE: {
+        double value;
+        std::memcpy(&value, source, sizeof(value));
+        return static_cast<float>(value);
+    }
+    default: {
+        float value;
+        std::memcpy(&value, source, sizeof(value));
+        return value;
+    }
+    }
+}
+
+// The NV2A format an array's data has as it is: floats, shorts that are not normalised, four bytes of colour.
+std::optional<gpu::VertexFormat> NativeFormat(const ClientArray &array, bool normalized)
+{
+    if (array.type == GL_FLOAT)
+        return gpu::VertexFormat::FLOAT;
+    if (array.type == GL_SHORT && !normalized)
+        return gpu::VertexFormat::SHORT;
+    if (array.type == GL_UNSIGNED_BYTE && normalized && array.size == 4)
+        return gpu::VertexFormat::UNSIGNED_BYTE_OGL;
+    return std::nullopt;
+}
+
+GLsizei SourceStride(const ClientArray &array)
+{
+    return array.stride != 0 ? array.stride : array.size * ComponentBytes(array.type);
+}
+
+// The bytes from one staged element to the next: whole words.
+uint32_t StagedStride(const ClientArray &array, bool normalized)
+{
+    auto size = static_cast<uint32_t>(array.size);
+    uint32_t elementBytes = NativeFormat(array, normalized) ? size * static_cast<uint32_t>(ComponentBytes(array.type)) : size * sizeof(float);
+    return (elementBytes + 3) & ~3u;
+}
+
+size_t StagedBytes(const ClientArray &array, bool normalized, uint32_t count)
+{
+    size_t bytes = size_t{StagedStride(array, normalized)} * count;
+    return (bytes + STAGING_ALIGNMENT - 1) & ~(STAGING_ALIGNMENT - 1);
+}
+
+// Where an array's data starts for the CPU: the buffer's copy plus the offset, or the client pointer; null for an
+// offset without a buffer.
+const uint8_t *ArrayData(Context &context, const ClientArray &array)
+{
+    if (array.buffer == 0)
+        return static_cast<const uint8_t *>(array.pointer);
+    BufferObject *buffer = FindBuffer(context, array.buffer);
+    if (buffer == nullptr || buffer->size == 0)
+        return nullptr;
+    return ReadableData(*buffer) + reinterpret_cast<uintptr_t>(array.pointer);
+}
+
+// Index number index of the indices of type at indices.
+uint32_t IndexAt(const uint8_t *indices, GLenum type, uint32_t index)
+{
+    switch (type) {
+    case GL_UNSIGNED_BYTE:
+        return indices[index];
+    case GL_UNSIGNED_SHORT: {
+        uint16_t value;
+        std::memcpy(&value, indices + size_t{index} * 2, sizeof(value));
+        return value;
+    }
+    default: {
+        uint32_t value;
+        std::memcpy(&value, indices + size_t{index} * 4, sizeof(value));
+        return value;
+    }
+    }
+}
+
+// The bytes an index of type takes.
+uint32_t IndexBytes(GLenum type)
+{
+    switch (type) {
+    case GL_UNSIGNED_BYTE:
+        return 1;
+    case GL_UNSIGNED_SHORT:
+        return 2;
+    default:
+        return 4;
+    }
+}
+
+// The lowest and the highest of count indices of one type (Index: uint8_t, uint16_t or uint32_t).
+template <typename Index>
+std::pair<uint32_t, uint32_t> TypedIndexRange(const uint8_t *indices, uint32_t count)
+{
+    uint32_t lowest = 0xFFFFFFFFu;
+    uint32_t highest = 0;
+    for (uint32_t index = 0; index < count; index++) {
+        Index value;
+        std::memcpy(&value, indices + size_t{index} * sizeof(Index), sizeof(value));
+        lowest = std::min<uint32_t>(lowest, value);
+        highest = std::max<uint32_t>(highest, value);
+    }
+    return {lowest, highest};
+}
+
+// The lowest and the highest of count indices of type.
+std::pair<uint32_t, uint32_t> IndexRange(const uint8_t *indices, GLenum type, uint32_t count)
+{
+    switch (type) {
+    case GL_UNSIGNED_BYTE:
+        return TypedIndexRange<uint8_t>(indices, count);
+    case GL_UNSIGNED_SHORT:
+        return TypedIndexRange<uint16_t>(indices, count);
+    default:
+        return TypedIndexRange<uint32_t>(indices, count);
+    }
+}
+
+// The lowest and the highest of count indices of type at offset in an element array buffer, scanned once until the
+// buffer's data changes.
+std::pair<uint32_t, uint32_t> BufferIndexRange(BufferObject &buffer, uintptr_t offset, GLenum type, uint32_t count)
+{
+    IndexRangeCache &cache = buffer.indexRange;
+    if (!cache.known || cache.offset != offset || cache.type != type || cache.count != count) {
+        auto [lowest, highest] = IndexRange(ReadableData(buffer) + offset, type, count);
+        cache = IndexRangeCache{true, offset, count, type, lowest, highest};
+    }
+    return {cache.lowest, cache.highest};
+}
+
+// count elements of BYTES bytes each, sourceStride apart from source, to destination stride apart.
+template <uint32_t BYTES>
+void CopyElements(uint8_t *destination, uint32_t stride, const uint8_t *source, uint32_t sourceStride, uint32_t count)
+{
+    for (uint32_t element = 0; element < count; element++)
+        std::memcpy(destination + size_t{element} * stride, source + size_t{element} * sourceStride, BYTES);
+}
+
+// Copies the elements of array to destination (staging memory).
+ArraySource StageArray(const ClientArray &array, const uint8_t *data, bool normalized, const Elements &elements, uint8_t *destination)
+{
+    auto size = static_cast<uint32_t>(array.size);
+    GLsizei componentBytes = ComponentBytes(array.type);
+    GLsizei sourceStride = SourceStride(array);
+    std::optional<gpu::VertexFormat> native = NativeFormat(array, normalized);
+    uint32_t stride = StagedStride(array, normalized);
+    uint32_t nativeBytes = size * static_cast<uint32_t>(componentBytes);
+    if (native && elements.indices == nullptr) {
+        // A run of elements in their own format: each copied as a whole, the common sizes as fixed-size copies.
+        const uint8_t *from = data + static_cast<ptrdiff_t>(elements.first) * sourceStride;
+        switch (nativeBytes) {
+        case 8:
+            CopyElements<8>(destination, stride, from, static_cast<uint32_t>(sourceStride), elements.count);
+            break;
+        case 12:
+            CopyElements<12>(destination, stride, from, static_cast<uint32_t>(sourceStride), elements.count);
+            break;
+        case 16:
+            CopyElements<16>(destination, stride, from, static_cast<uint32_t>(sourceStride), elements.count);
+            break;
+        default:
+            for (uint32_t element = 0; element < elements.count; element++)
+                std::memcpy(destination + size_t{element} * stride, from + size_t{element} * static_cast<uint32_t>(sourceStride), nativeBytes);
+            break;
+        }
+        return ArraySource{*native, size, stride, gpu::PhysicalAddressOf(destination)};
+    }
+    for (uint32_t element = 0; element < elements.count; element++) {
+        uint8_t *target = destination + size_t{element} * stride;
+        uint32_t index = elements.indices != nullptr ? IndexAt(elements.indices, elements.type, element) : static_cast<uint32_t>(elements.first) + element;
+        const uint8_t *from = data + static_cast<ptrdiff_t>(index) * sourceStride;
+        if (native) {
+            std::memcpy(target, from, nativeBytes);
+            continue;
+        }
+        for (uint32_t component = 0; component < size; component++) {
+            float value = ReadComponent(array.type, from + component * static_cast<uint32_t>(componentBytes), normalized);
+            std::memcpy(target + component * sizeof(float), &value, sizeof(value));
+        }
+    }
+    return ArraySource{native.value_or(gpu::VertexFormat::FLOAT), size, stride, gpu::PhysicalAddressOf(destination)};
+}
+
+// --- Setting up the arrays
+
+// The arrays a draw reads, found once for the draw: the enabled ones with data (the generic attributes of their own
+// only for a vertex program), and the buffers of those read where they are (in a buffer, in a format the NV2A has).
+struct ArraySet {
+    AttributeMask enabled = 0;
+    AttributeMask direct = 0;
+    // The attributes no vertex program reads (UnusedAttributes).
+    AttributeMask unused = 0;
+    const ClientArray *arrays[ATTRIBUTES] = {};
+    BufferObject *buffers[ATTRIBUTES] = {};
+};
+
+ArraySet FindArrays(Context &context)
+{
+    ArraySet set;
+    set.unused = UnusedAttributes(context);
+    for (uint32_t index = 0; index < ATTRIBUTES; index++) {
+        auto attribute = static_cast<Attribute>(index);
+        if ((MaskOf(attribute) & set.unused) != 0)
+            continue;
+        const ClientArray &array = ArrayOf(context.state.arrays, attribute);
+        if (!array.enabled || (array.buffer == 0 && array.pointer == nullptr))
+            continue;
+        set.enabled |= MaskOf(attribute);
+        set.arrays[index] = &array;
+        BufferObject *buffer = FindBuffer(context, array.buffer);
+        if (buffer == nullptr || buffer->memory == nullptr || !NativeFormat(array, array.normalized))
+            continue;
+        set.direct |= MaskOf(attribute);
+        set.buffers[index] = buffer;
+    }
+    return set;
+}
+
+// Whether a draw of the arrays stages any.
+bool StagesAny(const ArraySet &set)
+{
+    return (set.enabled & ~set.direct) != 0;
+}
+
+// The buffer an array of a draw is read from where it is, or null when it is staged (always, for a gathered draw).
+BufferObject *DirectBuffer(const ArraySet &set, uint32_t index, bool gathered)
+{
+    return gathered ? nullptr : set.buffers[index];
+}
+
+// Sets up the arrays for elements: buffers in place (offset by elements.first elements when rebase), the others staged
+// (all of them for a gathered draw); false (with the error recorded) when the staging ring cannot hold them.
+bool SetUpArrays(Context &context, const ArraySet &set, const Elements &elements, bool rebase, VertexSetup &setup)
+{
+    bool gathered = elements.indices != nullptr;
+    size_t stagedBytes = 0;
+    for (uint32_t index = 0; index < ATTRIBUTES; index++) {
+        if ((set.enabled & MaskOf(static_cast<Attribute>(index))) != 0 && DirectBuffer(set, index, gathered) == nullptr)
+            stagedBytes += StagedBytes(*set.arrays[index], set.arrays[index]->normalized, elements.count);
+    }
+    // Every staged array in one allocation, so that a wrap of the ring cannot come between them.
+    uint8_t *staging = nullptr;
+    if (stagedBytes > 0) {
+        staging = AllocateStaging(context, stagedBytes);
+        if (staging == nullptr) {
+            debug::output::Print("OpenGL: a draw of %u vertices is more than the staging memory holds\n", elements.count);
+            RecordError(context, GL_OUT_OF_MEMORY);
+            return false;
+        }
+    }
+    setup.carried = 0;
+    for (uint32_t index = 0; index < ATTRIBUTES; index++) {
+        auto attribute = static_cast<Attribute>(index);
+        if ((set.enabled & MaskOf(attribute)) == 0)
+            continue;
+        const ClientArray &array = *set.arrays[index];
+        bool normalized = array.normalized;
+        if (BufferObject *buffer = DirectBuffer(set, index, gathered)) {
+            auto stride = static_cast<uint32_t>(SourceStride(array));
+            uint32_t offset = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(array.pointer)) + (rebase ? static_cast<uint32_t>(elements.first) * stride : 0);
+            setup.sources[index] = ArraySource{*NativeFormat(array, normalized), static_cast<uint32_t>(array.size), stride,
+                                               gpu::PhysicalAddressOf(buffer->memory) + offset};
+            MarkUsed(context, buffer->use);
+        } else {
+            const uint8_t *data = ArrayData(context, array);
+            if (data == nullptr)
+                continue;
+            setup.sources[index] = StageArray(array, data, normalized, elements, staging);
+            staging += StagedBytes(array, normalized, elements.count);
+        }
+        setup.carried |= MaskOf(attribute);
+    }
+    return (setup.carried & MaskOf(Attribute::POSITION)) != 0;
+}
+
+// --- Emitting
+
+// A draw's body over as many push buffer blocks as it needs.
+class DrawWriter {
+public:
+    DrawWriter(gpu::PushBuffer first, size_t words) : push(first), left(words) {}
+
+    // Room for words more words (in this block or a new one).
+    gpu::PushBuffer &Room(size_t words)
+    {
+        if (words > left) {
+            gpu::EndPush(push);
+            left = std::max(words, CHUNK_WORDS);
+            push = gpu::Reserve(left);
+        }
+        left -= words;
+        return push;
+    }
+
+    void Finish()
+    {
+        gpu::EndPush(push);
+    }
+
+private:
+    gpu::PushBuffer push;
+    size_t left;
+};
+
+// Starts a draw of setup's arrays: the dirty state, the formats and offsets, the current values of what the arrays do
+// not carry and the vertex cache break, in a block with room for bodyWords more (up to a chunk).
+DrawWriter BeginDraw(Context &context, const VertexSetup &setup, AttributeMask unused, size_t bodyWords)
+{
+    size_t room = std::min(bodyWords, CHUNK_WORDS);
+    gpu::PushBuffer push = gpu::Reserve(DirtyStateWords(context) + DRAW_SETUP_WORDS + room);
+    WriteDirtyState(context, push);
+    MarkTexturesUsed(context);
+    MarkAttachmentsUsed(context);
+    uint32_t formats[VERTEX_ATTRIBUTES];
+    std::fill(std::begin(formats), std::end(formats), VertexFormatWord(gpu::VertexFormat::FLOAT, 0, 0));
+    uint32_t offsets[VERTEX_ATTRIBUTES] = {};
+    uint32_t offsetSlots = 0;
+    for (uint32_t index = 0; index < ATTRIBUTES; index++) {
+        if ((setup.carried & MaskOf(static_cast<Attribute>(index))) == 0)
+            continue;
+        const ArraySource &source = setup.sources[index];
+        auto slot = static_cast<uint32_t>(SlotOf(static_cast<Attribute>(index)));
+        formats[slot] = VertexFormatWord(source.format, source.size, source.stride);
+        offsets[slot] = source.address;
+        offsetSlots |= 1u << slot;
+    }
+    WriteVertexSetup(context, push, formats, offsets, offsetSlots, context.state.current, setup.carried, unused);
+    // The vertex cache is keyed by index, and draws start at index 0 again (the NV2A keeps it from one draw to the next).
+    WriteVertexCacheBreak(push);
+    return DrawWriter(push, room);
+}
+
+// Draws setup's arrays as primitive in the passes of plan (emit/fixed_function.h), each pass's vertices written by
+// body(writer); bodyWords is the most words body writes.
+template <typename Body>
+void DrawInPasses(Context &context, gpu::Primitive primitive, const VertexSetup &setup, AttributeMask unused, const DrawPlan &plan, size_t bodyWords,
+                  Body body)
+{
+    DrawWriter writer = BeginDraw(context, setup, unused, DrawPlanWords(plan, bodyWords + 4));
+    for (uint32_t pass = 0; pass < plan.count; pass++) {
+        gpu::PushBuffer &push = writer.Room(DRAW_PASS_WORDS + 2);
+        WriteDrawPass(context, plan, pass, push);
+        push.Begin(primitive);
+        body(writer);
+        writer.Room(2).End();
+    }
+    EndDrawPlan(context, plan);
+    writer.Finish();
+}
+
+// NV097_DRAW_ARRAYS words for vertices start to start + count, several under each header.
+void WriteDrawArrays(DrawWriter &writer, uint32_t start, uint32_t count)
+{
+    uint32_t words = (count + VERTICES_PER_DRAW_WORD - 1) / VERTICES_PER_DRAW_WORD;
+    for (uint32_t word = 0; word < words; word += WORDS_PER_HEADER) {
+        uint32_t headerWords = std::min(WORDS_PER_HEADER, words - word);
+        gpu::PushBuffer &push = writer.Room(1 + headerWords);
+        push.Header(gpu::SameMethod(NV097_DRAW_ARRAYS), headerWords);
+        for (uint32_t index = word; index < word + headerWords; index++) {
+            uint32_t first = start + index * VERTICES_PER_DRAW_WORD;
+            uint32_t vertices = std::min(VERTICES_PER_DRAW_WORD, start + count - first);
+            push.Word(gpu::Field(NV097_DRAW_ARRAYS_COUNT, vertices - 1) | gpu::Field(NV097_DRAW_ARRAYS_START_INDEX, first));
+        }
+    }
+}
+
+size_t DrawArraysWords(uint32_t count)
+{
+    uint32_t words = (count + VERTICES_PER_DRAW_WORD - 1) / VERTICES_PER_DRAW_WORD;
+    return words + (words + WORDS_PER_HEADER - 1) / WORDS_PER_HEADER;
+}
+
+// The indices, lowered by base (each then below gpu::VERTEX_INDEX_LIMIT), as ARRAY_ELEMENT16 pairs and an ARRAY_ELEMENT32 for an
+// odd last one.
+// headerWords ARRAY_ELEMENT16 words of the 16-bit indices from pair first on, lowered by base: two indices in memory are
+// the word as it goes (low index first), and lowering both halves at once cannot borrow, as neither is below base.
+void WriteShortIndexPairs(gpu::PushBuffer &push, const uint8_t *indices, uint32_t first, uint32_t headerWords, uint32_t base)
+{
+    const uint8_t *pairs = indices + size_t{first} * 4;
+    if (base == 0) {
+        push.Words(reinterpret_cast<const uint32_t *>(pairs), headerWords);
+        return;
+    }
+    uint32_t lowered = base * 0x10001u;
+    for (uint32_t pair = 0; pair < headerWords; pair++) {
+        uint32_t word;
+        std::memcpy(&word, pairs + size_t{pair} * 4, sizeof(word));
+        push.Word(word - lowered);
+    }
+}
+
+// The same for indices of one other type (Index: uint8_t or uint32_t).
+template <typename Index>
+void WriteIndexPairs(gpu::PushBuffer &push, const uint8_t *indices, uint32_t first, uint32_t headerWords, uint32_t base)
+{
+    const auto *typed = reinterpret_cast<const Index *>(indices);
+    for (uint32_t pair = first; pair < first + headerWords; pair++) {
+        Index low;
+        Index high;
+        std::memcpy(&low, typed + size_t{pair} * 2, sizeof(low));
+        std::memcpy(&high, typed + size_t{pair} * 2 + 1, sizeof(high));
+        push.Word(((static_cast<uint32_t>(high) - base) << 16) | (static_cast<uint32_t>(low) - base));
+    }
+}
+
+void WriteIndices(DrawWriter &writer, const uint8_t *indices, GLenum type, uint32_t count, uint32_t base)
+{
+    uint32_t pairs = count / 2;
+    for (uint32_t first = 0; first < pairs; first += WORDS_PER_HEADER) {
+        uint32_t headerWords = std::min(WORDS_PER_HEADER, pairs - first);
+        gpu::PushBuffer &push = writer.Room(1 + headerWords);
+        push.Header(gpu::SameMethod(NV097_ARRAY_ELEMENT16), headerWords);
+        if (type == GL_UNSIGNED_SHORT)
+            WriteShortIndexPairs(push, indices, first, headerWords, base);
+        else if (type == GL_UNSIGNED_BYTE)
+            WriteIndexPairs<uint8_t>(push, indices, first, headerWords, base);
+        else
+            WriteIndexPairs<uint32_t>(push, indices, first, headerWords, base);
+    }
+    if (count % 2 != 0)
+        writer.Room(2).Method(NV097_ARRAY_ELEMENT32, IndexAt(indices, type, count - 1) - base);
+}
+
+size_t IndexWords(uint32_t count)
+{
+    uint32_t words = count / 2;
+    return words + (words + WORDS_PER_HEADER - 1) / WORDS_PER_HEADER + 2;
+}
+
+// Whether a draw can reach the framebuffer at all (complete, the scissor is not empty, something is written).
+bool CanDraw(Context &context)
+{
+    return SurfaceAcceptsDraws(context);
+}
+
+// The part of a list primitive or strip a split draw can take: whole primitives, an even count for strips.
+uint32_t SplitCount(GLenum mode, uint32_t most)
+{
+    switch (mode) {
+    case GL_POINTS:
+    case GL_LINE_STRIP:
+        return most;
+    case GL_LINES:
+    case GL_TRIANGLE_STRIP:
+    case GL_QUAD_STRIP:
+        return most - most % 2;
+    case GL_TRIANGLES:
+        return most - most % 3;
+    case GL_QUADS:
+        return most - most % 4;
+    default:
+        return 0;
+    }
+}
+
+// How many vertices a split strip or line strip repeats from one part to the next.
+uint32_t SplitOverlap(GLenum mode)
+{
+    switch (mode) {
+    case GL_LINE_STRIP:
+        return 1;
+    case GL_TRIANGLE_STRIP:
+    case GL_QUAD_STRIP:
+        return 2;
+    default:
+        return 0;
+    }
+}
+
+// The bytes a vertex of the enabled arrays takes in staging memory (every array's, for a gathered draw).
+size_t StagedVertexBytes(const ArraySet &set, bool gathered)
+{
+    size_t bytes = 0;
+    for (uint32_t index = 0; index < ATTRIBUTES; index++) {
+        if ((set.enabled & MaskOf(static_cast<Attribute>(index))) != 0 && DirectBuffer(set, index, gathered) == nullptr)
+            bytes += StagedStride(*set.arrays[index], set.arrays[index]->normalized) + STAGING_ALIGNMENT;
+    }
+    return bytes;
+}
+
+// The most vertices one draw (or one part of a split draw) takes: what the indices reach, and half the staging ring when
+// arrays are staged.
+uint32_t MostVerticesPerDraw(const Context &context, const ArraySet &set, bool gathered)
+{
+    size_t vertexBytes = StagedVertexBytes(set, gathered);
+    if (vertexBytes == 0)
+        return gpu::VERTEX_INDEX_LIMIT;
+    return static_cast<uint32_t>(std::min<size_t>(context.staging.bytes / 2 / vertexBytes, gpu::VERTEX_INDEX_LIMIT));
+}
+
+// Draws the vertices that count indices of type name, in their order, every array staged; count is at most
+// MostVerticesPerDraw(context, enabled, true).
+void DrawGathered(Context &context, GLenum mode, const ArraySet &set, const uint8_t *indices, GLenum type, uint32_t count)
+{
+    std::optional<gpu::Primitive> primitive = ToPrimitive(mode);
+    if (!primitive || count < MinimumVertices(mode))
+        return;
+    DrawPlan plan = PlanDraw(context, mode);
+    if (plan.count == 0)
+        return;
+    ClaimGpu(context);
+    VertexSetup setup;
+    if (!SetUpArrays(context, set, Elements{0, count, indices, type}, false, setup))
+        return;
+    DrawInPasses(context, *primitive, setup, set.unused, plan, DrawArraysWords(count), [count](DrawWriter &writer) {
+        WriteDrawArrays(writer, 0, count);
+    });
+}
+
+// A fan, polygon or line loop of more vertices than one draw takes (or whose indices span more than they reach), gathered
+// in parts: fans and polygons as parts that each start with the first vertex and go on from the previous part's last,
+// a line loop as line strips that share their ends and a last line back to the first vertex. vertexIndex(n) is the index
+// of the primitive's vertex n.
+template <typename VertexIndex>
+void DrawFanInParts(Context &context, GLenum mode, const ArraySet &set, uint32_t vertices, VertexIndex vertexIndex)
+{
+    uint32_t most = MostVerticesPerDraw(context, set, true);
+    if (most < 4) {
+        debug::output::Print("OpenGL: a draw of %u vertices of this mode is more than the staging memory holds\n", vertices);
+        RecordError(context, GL_OUT_OF_MEMORY);
+        return;
+    }
+    std::vector<uint32_t> part(most);
+    auto drawPart = [&context, &set, &part](GLenum partMode, uint32_t count) {
+        DrawGathered(context, partMode, set, reinterpret_cast<const uint8_t *>(part.data()), GL_UNSIGNED_INT, count);
+    };
+    if (mode == GL_LINE_LOOP) {
+        for (uint32_t start = 0; start + 1 < vertices; start += most - 1) {
+            uint32_t count = std::min(most, vertices - start);
+            for (uint32_t index = 0; index < count; index++)
+                part[index] = vertexIndex(start + index);
+            drawPart(GL_LINE_STRIP, count);
+        }
+        part[0] = vertexIndex(vertices - 1);
+        part[1] = vertexIndex(0);
+        drawPart(GL_LINES, 2);
+        return;
+    }
+    for (uint32_t next = 1; next + 1 < vertices; next += most - 2) {
+        uint32_t count = std::min(most - 1, vertices - next);
+        part[0] = vertexIndex(0);
+        for (uint32_t index = 0; index < count; index++)
+            part[index + 1] = vertexIndex(next + index);
+        drawPart(mode, count + 1);
+    }
+}
+
+void DrawIndexed(Context &context, GLenum mode, const ArraySet &set, const uint8_t *indices, GLenum type, uint32_t count, uint32_t lowest,
+                 uint32_t highest);
+
+// Indices whose vertices span more than gpu::VERTEX_INDEX_LIMIT, in parts of whole primitives: each part is drawn from its own
+// lowest index when its span fits, and gathered when it does not.
+void DrawIndexedInParts(Context &context, GLenum mode, const ArraySet &set, const uint8_t *indices, GLenum type, uint32_t count)
+{
+    uint32_t most = MostVerticesPerDraw(context, set, true);
+    uint32_t part = SplitCount(mode, most);
+    uint32_t overlap = SplitOverlap(mode);
+    if (part <= overlap) {
+        DrawFanInParts(context, mode, set, count, [indices, type](uint32_t vertex) {
+            return IndexAt(indices, type, vertex);
+        });
+        return;
+    }
+    uint32_t indexBytes = IndexBytes(type);
+    for (uint32_t start = 0; start + overlap < count; start += part - overlap) {
+        uint32_t partCount = std::min(part, count - start);
+        const uint8_t *partIndices = indices + size_t{start} * indexBytes;
+        auto [lowest, highest] = IndexRange(partIndices, type, partCount);
+        if (highest - lowest < gpu::VERTEX_INDEX_LIMIT)
+            DrawIndexed(context, mode, set, partIndices, type, partCount, lowest, highest);
+        else
+            DrawGathered(context, mode, set, partIndices, type, partCount);
+    }
+}
+
+// Draws count indices of type at indices (in CPU memory), lowest to highest; the indices are lowered by the lowest (and
+// the buffers' offsets moved to it) when arrays are staged or the highest is beyond gpu::VERTEX_INDEX_LIMIT.
+void DrawIndexed(Context &context, GLenum mode, const ArraySet &set, const uint8_t *indices, GLenum type, uint32_t count, uint32_t lowest,
+                 uint32_t highest)
+{
+    std::optional<gpu::Primitive> primitive = ToPrimitive(mode);
+    if (!primitive || count < MinimumVertices(mode))
+        return;
+    if (highest - lowest >= gpu::VERTEX_INDEX_LIMIT) {
+        DrawIndexedInParts(context, mode, set, indices, type, count);
+        return;
+    }
+    bool rebase = StagesAny(set) || highest >= gpu::VERTEX_INDEX_LIMIT;
+    uint32_t base = rebase ? lowest : 0;
+    uint32_t vertices = highest - base + 1;
+    DrawPlan plan = PlanDraw(context, mode);
+    if (plan.count == 0)
+        return;
+    ClaimGpu(context);
+    VertexSetup setup;
+    if (!SetUpArrays(context, set, Elements{static_cast<GLint>(base), vertices}, rebase, setup))
+        return;
+    DrawInPasses(context, *primitive, setup, set.unused, plan, IndexWords(count), [=](DrawWriter &writer) {
+        WriteIndices(writer, indices, type, count, base);
+    });
+}
+
+}  // namespace
+
+// --- Draws
+
+void DrawArrays(Context &context, GLenum mode, GLint first, GLsizei count)
+{
+    std::optional<gpu::Primitive> primitive = ToPrimitive(mode);
+    auto vertices = static_cast<uint32_t>(count);
+    ArraySet set = FindArrays(context);
+    if ((set.enabled & MaskOf(Attribute::POSITION)) == 0 || !primitive || vertices < MinimumVertices(mode) || !CanDraw(context))
+        return;
+    // More vertices than one draw takes (more than the indices reach, staged arrays larger than half the ring) go in parts.
+    uint32_t most = MostVerticesPerDraw(context, set, false);
+    if (vertices > most) {
+        uint32_t part = SplitCount(mode, most);
+        uint32_t overlap = SplitOverlap(mode);
+        if (part <= overlap) {
+            DrawFanInParts(context, mode, set, vertices, [first](uint32_t vertex) {
+                return static_cast<uint32_t>(first) + vertex;
+            });
+            return;
+        }
+        for (uint32_t start = 0; start + overlap < vertices; start += part - overlap)
+            DrawArrays(context, mode, first + static_cast<GLint>(start), static_cast<GLsizei>(std::min(part, vertices - start)));
+        return;
+    }
+    // A draw that reaches beyond gpu::VERTEX_INDEX_LIMIT starts at index 0, its buffers' offsets moved to its first vertex.
+    bool rebase = StagesAny(set) || static_cast<uint32_t>(first) + vertices > gpu::VERTEX_INDEX_LIMIT;
+    DrawPlan plan = PlanDraw(context, mode);
+    if (plan.count == 0)
+        return;
+    ClaimGpu(context);
+    VertexSetup setup;
+    if (!SetUpArrays(context, set, Elements{first, vertices}, rebase, setup))
+        return;
+    auto start = static_cast<uint32_t>(rebase ? 0 : first);
+    DrawInPasses(context, *primitive, setup, set.unused, plan, DrawArraysWords(vertices), [start, vertices](DrawWriter &writer) {
+        WriteDrawArrays(writer, start, vertices);
+    });
+}
+
+void DrawElements(Context &context, GLenum mode, GLsizei count, GLenum type, const void *indices, GLuint start, GLuint end)
+{
+    std::optional<gpu::Primitive> primitive = ToPrimitive(mode);
+    auto indexCount = static_cast<uint32_t>(count);
+    ArraySet set = FindArrays(context);
+    if ((set.enabled & MaskOf(Attribute::POSITION)) == 0 || !primitive || indexCount < MinimumVertices(mode) || !CanDraw(context))
+        return;
+    const uint8_t *indexData = static_cast<const uint8_t *>(indices);
+    BufferObject *elements = BoundBuffer(context, GL_ELEMENT_ARRAY_BUFFER);
+    if (elements != nullptr) {
+        if (elements->size == 0)
+            return;
+        indexData = ReadableData(*elements) + reinterpret_cast<uintptr_t>(indices);
+    }
+    if (indexData == nullptr)
+        return;
+    std::pair<uint32_t, uint32_t> range{start, end};
+    if (end < start && elements != nullptr)
+        range = BufferIndexRange(*elements, reinterpret_cast<uintptr_t>(indices), type, indexCount);
+    else if (end < start)
+        range = IndexRange(indexData, type, indexCount);
+    DrawIndexed(context, mode, set, indexData, type, indexCount, range.first, range.second);
+}
+
+void DrawStoredGeometry(Context &context, StoredGeometry &geometry)
+{
+    std::optional<gpu::Primitive> primitive = ToPrimitive(geometry.mode);
+    if (!primitive || geometry.memory == nullptr || geometry.count < MinimumVertices(geometry.mode) || !CanDraw(context))
+        return;
+    DrawPlan plan = PlanDraw(context, geometry.mode);
+    if (plan.count == 0)
+        return;
+    ClaimGpu(context);
+    VertexSetup setup;
+    setup.carried = geometry.carried;
+    uint32_t offset = 0;
+    uint32_t address = gpu::PhysicalAddressOf(geometry.memory);
+    for (uint32_t index = 0; index < ATTRIBUTES; index++) {
+        auto attribute = static_cast<Attribute>(index);
+        if ((geometry.carried & MaskOf(attribute)) == 0)
+            continue;
+        setup.sources[index] = ArraySource{gpu::VertexFormat::FLOAT, FloatsOf(attribute), geometry.vertexBytes, address + offset};
+        offset += FloatsOf(attribute) * sizeof(float);
+    }
+    MarkUsed(context, geometry.use);
+    uint32_t count = geometry.count;
+    DrawInPasses(context, *primitive, setup, UnusedAttributes(context), plan, DrawArraysWords(count), [count](DrawWriter &writer) {
+        WriteDrawArrays(writer, 0, count);
+    });
+}
+
+bool ReadArrayElement(Context &context, Attribute attribute, GLint index, float (&value)[4])
+{
+    const ClientArray &array = ArrayOf(context.state.arrays, attribute);
+    const uint8_t *data = ArrayData(context, array);
+    if (data == nullptr)
+        return false;
+    value[0] = 0.0f;
+    value[1] = 0.0f;
+    value[2] = 0.0f;
+    value[3] = 1.0f;
+    const uint8_t *element = data + static_cast<ptrdiff_t>(index) * SourceStride(array);
+    GLsizei componentBytes = ComponentBytes(array.type);
+    for (GLint component = 0; component < array.size && component < 4; component++)
+        value[component] = ReadComponent(array.type, element + component * componentBytes, IsNormalized(context, attribute));
+    return true;
+}
+
+}  // namespace xodk::graphics::gl

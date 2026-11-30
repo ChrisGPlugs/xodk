@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// Finding consoles: the broadcast scan on UDP 2161 and the xemu folders' status files.
+
+import * as dgram from 'dgram';
+import * as fs from 'fs';
+import * as path from 'path';
+import { Answer, DISCOVERY_PORT, DISCOVERY_QUESTIONS, parseAnswer } from './answers';
+import { Console, XemuStatus, xemuConsole } from './consoles';
+
+// Asks the three questions (the limited broadcast 255.255.255.255, which OXOS's debugger answers and a subnet broadcast
+// does not reach, and each HOST:PORT in direct) and collects the answers for milliseconds, each with where it came from.
+export function scanNetwork(milliseconds: number, direct: string[] = []): Promise<Array<{ answer: Answer; from: string }>> {
+    return new Promise((resolve) => {
+        const answers: Array<{ answer: Answer; from: string }> = [];
+        const socket = dgram.createSocket('udp4');
+        const finish = () => {
+            socket.close();
+            resolve(answers);
+        };
+        socket.on('error', finish);
+        socket.on('message', (message, sender) => {
+            const answer = parseAnswer(message.toString('latin1'), sender.address);
+            if (answer) {
+                answers.push({ answer, from: `${sender.address}:${sender.port}` });
+            }
+        });
+        socket.bind(0, () => {
+            socket.setBroadcast(true);
+            for (const question of DISCOVERY_QUESTIONS) {
+                socket.send(question, DISCOVERY_PORT, '255.255.255.255');
+                for (const address of direct) {
+                    const [host, port] = [address.replace(/:\d+$/, ''), Number(address.split(':').pop())];
+                    socket.send(question, port || DISCOVERY_PORT, host === 'localhost' ? '127.0.0.1' : host);
+                }
+            }
+            setTimeout(finish, milliseconds);
+        });
+    });
+}
+
+function processAlive(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+// An xemu folder (one `xodk xemu setup` made), running or not; undefined when the folder is not set up.
+export function readXemuFolder(folder: string): Console | undefined {
+    const resolved = folder.startsWith('~') ? path.join(process.env.HOME ?? '', folder.slice(1)) : folder;
+    if (!fs.existsSync(path.join(resolved, 'bios.bin'))) {
+        return undefined;
+    }
+    let status: XemuStatus | undefined;
+    try {
+        status = JSON.parse(fs.readFileSync(path.join(resolved, 'run', 'status.json'), 'utf8')) as XemuStatus;
+    } catch {
+        status = undefined;
+    }
+    return xemuConsole(resolved, status, status !== undefined && processAlive(status.pid));
+}

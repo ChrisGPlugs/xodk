@@ -1,0 +1,677 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// The OpenGL vertex path tests on the native context API: the same grid of coloured quads drawn by immediate mode,
+// client arrays (glDrawArrays, glDrawElements, glDrawRangeElements, glMultiDrawArrays, glInterleavedArrays), buffer
+// objects (with glBufferSubData and glMapBuffer), display lists, and arrays of every type GL converts (GL_DOUBLE,
+// GL_INT, GL_SHORT, GL_BYTE, GL_FIXED, three-byte colours) must give the same image, pixel for pixel; every primitive
+// mode drawn from arrays matches immediate mode; draws at and beyond vertex index 65535 (the NV2A rejects indices above
+// it) match immediate mode; a draw larger than the staging ring splits; and each path's frame rate on a heavy scene is
+// logged. Each check prints "gl_buffers: PASS ..." or "gl_buffers: FAIL ..." to the debug output; the title then keeps
+// drawing the grid. While the checks run the display shows the status screen (tests/common/test_status.hpp) in place of
+// the GPU's frames; the frames drawn afterwards carry the status's name, counts and verdict at the top.
+
+#include <GL/gl.h>
+#include <GL/glext.h>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <xodk.hpp>
+#include <vector>
+
+#include "test_status.hpp"
+
+namespace status = tests::status;
+using namespace xodk::graphics;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+
+constexpr int WIDTH = 640;
+constexpr int HEIGHT = 480;
+
+int passed = 0;
+int failed = 0;
+
+void Report(bool ok, const char *check, const char *detail = "")
+{
+    if (ok)
+        passed++;
+    else
+        failed++;
+    status::Report(ok ? status::Verdict::PASS : status::Verdict::FAIL, "gl_buffers: %s %s (%s)\n", ok ? "PASS" : "FAIL", check, detail);
+}
+
+// --- The grid: COLUMNS x ROWS quads of 14 pixels, 16 apart, each of one colour, as two triangles each
+
+constexpr int COLUMNS = 32;
+constexpr int ROWS = 24;
+constexpr int QUADS = COLUMNS * ROWS;
+constexpr int VERTICES = QUADS * 6;
+
+struct Vertex {
+    float position[3];
+    uint8_t color[4];
+};
+
+std::vector<Vertex> gridVertices;
+std::vector<uint16_t> gridIndices;
+// The four corners of each quad, for the indexed draws.
+std::vector<Vertex> gridCorners;
+
+void BuildGrid()
+{
+    for (int row = 0; row < ROWS; row++) {
+        for (int column = 0; column < COLUMNS; column++) {
+            auto x = static_cast<float>(column * 16 + 32);
+            auto y = static_cast<float>(row * 16 + 32);
+            Vertex corners[4] = {{{x, y, 0}, {}}, {{x + 14, y, 0}, {}}, {{x + 14, y + 14, 0}, {}}, {{x, y + 14, 0}, {}}};
+            for (Vertex &corner : corners) {
+                corner.color[0] = static_cast<uint8_t>(column * 8);
+                corner.color[1] = static_cast<uint8_t>(row * 10);
+                corner.color[2] = 160;
+                corner.color[3] = 255;
+            }
+            const int order[6] = {0, 1, 2, 0, 2, 3};
+            auto base = static_cast<uint16_t>(gridCorners.size());
+            for (int index : order) {
+                gridVertices.push_back(corners[index]);
+                gridIndices.push_back(static_cast<uint16_t>(base + index));
+            }
+            gridCorners.insert(gridCorners.end(), corners, corners + 4);
+        }
+    }
+}
+
+// A projection of window coordinates (x 0 to 640, y 0 to 480 up), cleared to dark grey.
+void BeginScene()
+{
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, WIDTH, 0.0, HEIGHT, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+}
+
+void DisableArrays()
+{
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
+// An FNV-1a hash of the scene's pixels (read with glReadPixels, which waits for the GPU).
+uint32_t HashScene()
+{
+    static std::vector<uint8_t> pixels(static_cast<size_t>(WIDTH) * HEIGHT * 4);
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    uint32_t hash = 2166136261u;
+    for (uint8_t byte : pixels) {
+        hash ^= byte;
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+uint32_t reference = 0;
+
+// Draws the grid with draw (after clearing) and checks the image against immediate mode's.
+template <typename Draw>
+void CheckPath(const char *path, Draw draw)
+{
+    BeginScene();
+    draw();
+    DisableArrays();
+    uint32_t hash = HashScene();
+    char detail[64];
+    std::snprintf(detail, sizeof(detail), "hash %08X, immediate mode %08X", hash, reference);
+    char check[96];
+    std::snprintf(check, sizeof(check), "%s draws the same image", path);
+    Report(hash == reference, check, detail);
+}
+
+// --- The paths
+
+void DrawImmediate()
+{
+    glBegin(GL_TRIANGLES);
+    for (const Vertex &vertex : gridVertices) {
+        glColor4ubv(vertex.color);
+        glVertex3fv(vertex.position);
+    }
+    glEnd();
+}
+
+void PointAtClientArrays(const Vertex *vertices)
+{
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(3, GL_FLOAT, sizeof(Vertex), vertices->position);
+    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(Vertex), vertices->color);
+}
+
+void DrawClientArrays()
+{
+    PointAtClientArrays(gridVertices.data());
+    glDrawArrays(GL_TRIANGLES, 0, VERTICES);
+}
+
+void DrawClientElements()
+{
+    PointAtClientArrays(gridCorners.data());
+    glDrawElements(GL_TRIANGLES, VERTICES, GL_UNSIGNED_SHORT, gridIndices.data());
+}
+
+void DrawClientRangeElements()
+{
+    PointAtClientArrays(gridCorners.data());
+    glDrawRangeElements(GL_TRIANGLES, 0, static_cast<GLuint>(gridCorners.size() - 1), VERTICES, GL_UNSIGNED_SHORT, gridIndices.data());
+}
+
+void DrawMultiArrays()
+{
+    PointAtClientArrays(gridVertices.data());
+    // One draw per row.
+    std::vector<GLint> firsts;
+    std::vector<GLsizei> counts;
+    for (int row = 0; row < ROWS; row++) {
+        firsts.push_back(row * COLUMNS * 6);
+        counts.push_back(COLUMNS * 6);
+    }
+    glMultiDrawArrays(GL_TRIANGLES, firsts.data(), counts.data(), ROWS);
+}
+
+void DrawInterleaved()
+{
+    // GL_C4UB_V3F is colour bytes then three floats: built from the grid.
+    static std::vector<uint8_t> interleaved;
+    if (interleaved.empty()) {
+        for (const Vertex &vertex : gridVertices) {
+            interleaved.insert(interleaved.end(), vertex.color, vertex.color + 4);
+            const auto *position = reinterpret_cast<const uint8_t *>(vertex.position);
+            interleaved.insert(interleaved.end(), position, position + sizeof(vertex.position));
+        }
+    }
+    glInterleavedArrays(GL_C4UB_V3F, 0, interleaved.data());
+    glDrawArrays(GL_TRIANGLES, 0, VERTICES);
+}
+
+GLuint vertexBuffer = 0;
+GLuint cornerBuffer = 0;
+GLuint indexBuffer = 0;
+
+void MakeBuffers()
+{
+    glGenBuffers(1, &vertexBuffer);
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(gridVertices.size() * sizeof(Vertex)), gridVertices.data(), GL_STATIC_DRAW);
+    glGenBuffers(1, &cornerBuffer);
+    glBindBuffer(GL_ARRAY_BUFFER, cornerBuffer);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(gridCorners.size() * sizeof(Vertex)), gridCorners.data(), GL_STATIC_DRAW);
+    glGenBuffers(1, &indexBuffer);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(gridIndices.size() * sizeof(uint16_t)), gridIndices.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
+// The arrays from buffer (offsets of a Vertex).
+void PointAtBuffer(GLuint buffer)
+{
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(3, GL_FLOAT, sizeof(Vertex), reinterpret_cast<const void *>(offsetof(Vertex, position)));
+    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(Vertex), reinterpret_cast<const void *>(offsetof(Vertex, color)));
+}
+
+void DrawBufferArrays()
+{
+    PointAtBuffer(vertexBuffer);
+    glDrawArrays(GL_TRIANGLES, 0, VERTICES);
+}
+
+void DrawBufferElements()
+{
+    PointAtBuffer(cornerBuffer);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glDrawElements(GL_TRIANGLES, VERTICES, GL_UNSIGNED_SHORT, nullptr);
+}
+
+// The grid drawn from a buffer of the wrong colours, then rewritten with glMapBuffer while the GPU may still read it,
+// then drawn again over the first (the second draw must see the new data).
+void DrawMappedBuffer()
+{
+    static GLuint buffer = 0;
+    if (buffer == 0)
+        glGenBuffers(1, &buffer);
+    std::vector<Vertex> wrong(gridVertices);
+    for (Vertex &vertex : wrong)
+        vertex.color[2] = 0;
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(wrong.size() * sizeof(Vertex)), wrong.data(), GL_DYNAMIC_DRAW);
+    PointAtBuffer(buffer);
+    glDrawArrays(GL_TRIANGLES, 0, VERTICES);
+    void *mapped = glMapBuffer(GL_ARRAY_BUFFER, GL_WRITE_ONLY);
+    if (mapped != nullptr)
+        std::memcpy(mapped, gridVertices.data(), gridVertices.size() * sizeof(Vertex));
+    glUnmapBuffer(GL_ARRAY_BUFFER);
+    glDrawArrays(GL_TRIANGLES, 0, VERTICES);
+}
+
+// The same with glBufferSubData of half the buffer, then the other half.
+void DrawSubDataBuffer()
+{
+    static GLuint buffer = 0;
+    if (buffer == 0)
+        glGenBuffers(1, &buffer);
+    std::vector<Vertex> wrong(gridVertices.size());
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(wrong.size() * sizeof(Vertex)), wrong.data(), GL_STREAM_DRAW);
+    PointAtBuffer(buffer);
+    glDrawArrays(GL_TRIANGLES, 0, VERTICES);
+    size_t half = gridVertices.size() / 2 * sizeof(Vertex);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(half), gridVertices.data());
+    glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(half), static_cast<GLsizeiptr>(gridVertices.size() * sizeof(Vertex) - half),
+                    reinterpret_cast<const uint8_t *>(gridVertices.data()) + half);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawArrays(GL_TRIANGLES, 0, VERTICES);
+}
+
+GLuint immediateList = 0;
+GLuint arrayList = 0;
+
+void MakeLists()
+{
+    immediateList = glGenLists(2);
+    arrayList = immediateList + 1;
+    glNewList(immediateList, GL_COMPILE);
+    DrawImmediate();
+    glEndList();
+    glNewList(arrayList, GL_COMPILE);
+    DrawClientArrays();
+    glEndList();
+    DisableArrays();
+}
+
+// --- Converted types
+
+// The positions as type (exact integers fit every type), the colours as given.
+template <typename Value>
+std::vector<Value> PositionsAs(double scale)
+{
+    std::vector<Value> positions;
+    for (const Vertex &vertex : gridVertices) {
+        for (float coordinate : vertex.position)
+            positions.push_back(static_cast<Value>(coordinate * scale));
+    }
+    return positions;
+}
+
+std::vector<uint8_t> ColorBytes(int components)
+{
+    std::vector<uint8_t> colors;
+    for (const Vertex &vertex : gridVertices)
+        colors.insert(colors.end(), vertex.color, vertex.color + components);
+    return colors;
+}
+
+std::vector<float> ColorFloats()
+{
+    std::vector<float> colors;
+    for (const Vertex &vertex : gridVertices) {
+        for (uint8_t channel : vertex.color)
+            colors.push_back(static_cast<float>(channel) / 255.0f);
+    }
+    return colors;
+}
+
+void DrawConverted(GLenum positionType, const void *positions, GLint colorSize, GLenum colorType, const void *colors)
+{
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(3, positionType, 0, positions);
+    glColorPointer(colorSize, colorType, 0, colors);
+    glDrawArrays(GL_TRIANGLES, 0, VERTICES);
+}
+
+void TestConversions()
+{
+    std::vector<double> doubles = PositionsAs<double>(1.0);
+    std::vector<int32_t> ints = PositionsAs<int32_t>(1.0);
+    std::vector<int16_t> shorts = PositionsAs<int16_t>(1.0);
+    std::vector<int32_t> fixed = PositionsAs<int32_t>(65536.0);
+    std::vector<uint8_t> bytes4 = ColorBytes(4);
+    std::vector<uint8_t> bytes3 = ColorBytes(3);
+    std::vector<float> floats = ColorFloats();
+    CheckPath("GL_DOUBLE positions", [&] {
+        DrawConverted(GL_DOUBLE, doubles.data(), 4, GL_UNSIGNED_BYTE, bytes4.data());
+    });
+    CheckPath("GL_INT positions", [&] {
+        DrawConverted(GL_INT, ints.data(), 4, GL_UNSIGNED_BYTE, bytes4.data());
+    });
+    CheckPath("GL_SHORT positions", [&] {
+        DrawConverted(GL_SHORT, shorts.data(), 4, GL_UNSIGNED_BYTE, bytes4.data());
+    });
+    CheckPath("GL_FIXED positions", [&] {
+        DrawConverted(GL_FIXED, fixed.data(), 4, GL_UNSIGNED_BYTE, bytes4.data());
+    });
+    CheckPath("three-byte colours", [&] {
+        DrawConverted(GL_FLOAT, PositionsAs<float>(1.0).data(), 3, GL_UNSIGNED_BYTE, bytes3.data());
+    });
+    CheckPath("float colours", [&] {
+        DrawConverted(GL_FLOAT, PositionsAs<float>(1.0).data(), 4, GL_FLOAT, floats.data());
+    });
+    // GL_BYTE positions (-128 to 127) through a scale matrix: the grid's corners divided by 4.
+    std::vector<int8_t> small;
+    for (const Vertex &vertex : gridVertices) {
+        for (float coordinate : vertex.position)
+            small.push_back(static_cast<int8_t>(coordinate / 4.0f - 64.0f));
+    }
+    bool exact = true;
+    for (const Vertex &vertex : gridVertices) {
+        for (float coordinate : vertex.position)
+            exact = exact && static_cast<int>(coordinate) % 4 == 0;
+    }
+    if (exact) {
+        CheckPath("GL_BYTE positions", [&] {
+            glMatrixMode(GL_MODELVIEW);
+            glScalef(4.0f, 4.0f, 1.0f);
+            glTranslatef(64.0f, 64.0f, 0.0f);
+            DrawConverted(GL_BYTE, small.data(), 4, GL_UNSIGNED_BYTE, bytes4.data());
+            glLoadIdentity();
+        });
+    }
+}
+
+// --- Primitive modes
+
+// count vertices of mode around a circle, drawn from client arrays or immediately; the two images must match.
+void TestModes()
+{
+    const GLenum modes[] = {GL_POINTS, GL_LINES, GL_LINE_LOOP, GL_LINE_STRIP, GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN, GL_QUADS, GL_QUAD_STRIP,
+                            GL_POLYGON};
+    const char *names[] = {"GL_POINTS", "GL_LINES", "GL_LINE_LOOP", "GL_LINE_STRIP", "GL_TRIANGLES", "GL_TRIANGLE_STRIP", "GL_TRIANGLE_FAN",
+                           "GL_QUADS", "GL_QUAD_STRIP", "GL_POLYGON"};
+    // A strip-friendly zig-zag of 24 vertices.
+    std::vector<float> positions;
+    for (int vertex = 0; vertex < 24; vertex++) {
+        positions.push_back(static_cast<float>(100 + vertex * 18));
+        positions.push_back(static_cast<float>(vertex % 2 == 0 ? 150 : 250 + (vertex % 4) * 10));
+    }
+    for (size_t mode = 0; mode < std::size(modes); mode++) {
+        BeginScene();
+        glColor3ub(250, 200, 40);
+        glBegin(modes[mode]);
+        for (size_t vertex = 0; vertex < positions.size(); vertex += 2)
+            glVertex2f(positions[vertex], positions[vertex + 1]);
+        glEnd();
+        uint32_t immediate = HashScene();
+        BeginScene();
+        glEnableClientState(GL_VERTEX_ARRAY);
+        glVertexPointer(2, GL_FLOAT, 0, positions.data());
+        glDrawArrays(modes[mode], 0, 24);
+        glDisableClientState(GL_VERTEX_ARRAY);
+        uint32_t arrays = HashScene();
+        char check[64];
+        std::snprintf(check, sizeof(check), "%s from arrays as immediately", names[mode]);
+        char detail[48];
+        std::snprintf(detail, sizeof(detail), "%08X, %08X", arrays, immediate);
+        Report(arrays == immediate, check, detail);
+    }
+}
+
+// --- A draw larger than half the staging ring (split into parts) against the same from a buffer
+
+void TestLargeDraw()
+{
+    // 120000 vertices of 3 floats and 4 colour bytes: 1.9 MB, more than half the 2 MB ring.
+    constexpr int TRIANGLES = 40000;
+    std::vector<Vertex> vertices;
+    vertices.reserve(TRIANGLES * 3);
+    for (int triangle = 0; triangle < TRIANGLES; triangle++) {
+        auto x = static_cast<float>(40 + (triangle % 200) * 3);
+        auto y = static_cast<float>(40 + (triangle / 200) * 2);
+        auto shade = static_cast<uint8_t>(triangle % 251);
+        Vertex corners[3] = {{{x, y, 0}, {shade, 255, 0, 255}}, {{x + 3, y, 0}, {shade, 255, 0, 255}}, {{x, y + 2, 0}, {shade, 255, 0, 255}}};
+        vertices.insert(vertices.end(), corners, corners + 3);
+    }
+    BeginScene();
+    GLuint buffer = 0;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(Vertex)), vertices.data(), GL_STATIC_DRAW);
+    PointAtBuffer(buffer);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size()));
+    DisableArrays();
+    uint32_t fromBuffer = HashScene();
+    BeginScene();
+    PointAtClientArrays(vertices.data());
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size()));
+    DisableArrays();
+    uint32_t fromClient = HashScene();
+    char detail[48];
+    std::snprintf(detail, sizeof(detail), "%08X, %08X", fromClient, fromBuffer);
+    Report(fromClient == fromBuffer && glGetError() == GL_NO_ERROR, "120000 client vertices drawn in parts as from a buffer", detail);
+    glDeleteBuffers(1, &buffer);
+}
+
+// --- The vertex index limit: the NV2A rejects a draw that names a vertex index above 0xFFFF, so draws that reach
+// further must start again at index 0. Each check prints "running" first: on a console that halts with a GPU error, the
+// last line names the draw.
+
+constexpr int MANY_VERTICES = 70000;
+
+// A zig-zag of small triangles over the screen (any three vertices in a row make one), each vertex of its own colour.
+std::vector<Vertex> ManyVertices()
+{
+    std::vector<Vertex> vertices(MANY_VERTICES);
+    for (int index = 0; index < MANY_VERTICES; index++) {
+        int column = index / 2 % 290;
+        int row = index / 580;
+        Vertex &vertex = vertices[static_cast<size_t>(index)];
+        vertex.position[0] = static_cast<float>(30 + column * 2);
+        vertex.position[1] = static_cast<float>(20 + (row % 110) * 4 + (index % 2) * 3);
+        vertex.position[2] = 0.0f;
+        vertex.color[0] = static_cast<uint8_t>(index % 251);
+        vertex.color[1] = static_cast<uint8_t>(index / 251 % 256);
+        vertex.color[2] = static_cast<uint8_t>(64 + index % 128);
+        vertex.color[3] = 255;
+    }
+    return vertices;
+}
+
+// The vertices order names, drawn as mode in immediate mode: the reference image.
+uint32_t HashImmediate(GLenum mode, const std::vector<Vertex> &vertices, const std::vector<uint32_t> &order)
+{
+    BeginScene();
+    glBegin(mode);
+    for (uint32_t index : order) {
+        glColor4ubv(vertices[index].color);
+        glVertex3fv(vertices[index].position);
+    }
+    glEnd();
+    return HashScene();
+}
+
+std::vector<uint32_t> Sequence(uint32_t first, uint32_t count)
+{
+    std::vector<uint32_t> order(count);
+    for (uint32_t index = 0; index < count; index++)
+        order[index] = first + index;
+    return order;
+}
+
+// Draws with draw (after clearing) and checks the image against mode drawn immediately from the vertices order names.
+template <typename Draw>
+void CheckAgainstImmediate(const char *check, GLenum mode, const std::vector<Vertex> &vertices, const std::vector<uint32_t> &order, Draw draw)
+{
+    std::printf("gl_buffers: running %s\n", check);
+    uint32_t expected = HashImmediate(mode, vertices, order);
+    BeginScene();
+    draw();
+    DisableArrays();
+    uint32_t hash = HashScene();
+    GLenum error = glGetError();
+    char detail[64];
+    std::snprintf(detail, sizeof(detail), "hash %08X, immediate mode %08X, error 0x%04X", hash, expected, error);
+    Report(hash == expected && error == GL_NO_ERROR, check, detail);
+}
+
+void TestIndexLimit()
+{
+    std::vector<Vertex> vertices = ManyVertices();
+    GLuint buffer = 0;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(Vertex)), vertices.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    struct ArraysDraw {
+        const char *check;
+        GLenum mode;
+        uint32_t first;
+        uint32_t count;
+    };
+    const ArraysDraw bufferDraws[] = {
+        {"buffer glDrawArrays from vertex 65534", GL_TRIANGLES, 65534, 6},
+        {"buffer glDrawArrays from vertex 65535", GL_TRIANGLES, 65535, 6},
+        {"buffer glDrawArrays from vertex 65536", GL_TRIANGLES, 65536, 6},
+        {"buffer glDrawArrays of vertices 65000 to 66199", GL_TRIANGLES, 65000, 1200},
+        {"buffer glDrawArrays of 69999 vertices", GL_TRIANGLES, 0, 69999},
+        {"buffer glDrawArrays of a 70000-vertex strip", GL_TRIANGLE_STRIP, 0, 70000},
+        {"buffer glDrawArrays of a 70000-vertex fan", GL_TRIANGLE_FAN, 0, 70000},
+        {"buffer glDrawArrays of a 70000-vertex line loop", GL_LINE_LOOP, 0, 70000},
+    };
+    for (const ArraysDraw &draw : bufferDraws) {
+        CheckAgainstImmediate(draw.check, draw.mode, vertices, Sequence(draw.first, draw.count), [&] {
+            PointAtBuffer(buffer);
+            glDrawArrays(draw.mode, static_cast<GLint>(draw.first), static_cast<GLsizei>(draw.count));
+        });
+    }
+    CheckAgainstImmediate("client glDrawArrays of 69999 vertices", GL_TRIANGLES, vertices, Sequence(0, 69999), [&] {
+        PointAtClientArrays(vertices.data());
+        glDrawArrays(GL_TRIANGLES, 0, 69999);
+    });
+
+    // 32-bit indices: all above 65535; in order over 0 to 69998 (parts, each from its own lowest index); and triangles
+    // from both ends of the buffer (gathered).
+    std::vector<uint32_t> high = Sequence(66000, 999);
+    std::vector<uint32_t> ordered = Sequence(0, 69999);
+    std::vector<uint32_t> bothEnds;
+    for (uint32_t triangle = 0; triangle < 300; triangle++) {
+        for (uint32_t corner = 0; corner < 3; corner++)
+            bothEnds.push_back(triangle % 2 == 0 ? triangle * 3 + corner : MANY_VERTICES - 3 - triangle * 3 + corner);
+    }
+    struct ElementsDraw {
+        const char *check;
+        const std::vector<uint32_t> *indices;
+    };
+    const ElementsDraw elementDraws[] = {
+        {"glDrawElements of 32-bit indices 66000 to 66998", &high},
+        {"glDrawElements of 32-bit indices 0 to 69998", &ordered},
+        {"glDrawElements of 32-bit indices at both ends", &bothEnds},
+    };
+    for (const ElementsDraw &draw : elementDraws) {
+        CheckAgainstImmediate(draw.check, GL_TRIANGLES, vertices, *draw.indices, [&] {
+            PointAtBuffer(buffer);
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(draw.indices->size()), GL_UNSIGNED_INT, draw.indices->data());
+        });
+    }
+    CheckAgainstImmediate("client glDrawElements of 32-bit indices at both ends", GL_TRIANGLES, vertices, bothEnds, [&] {
+        PointAtClientArrays(vertices.data());
+        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(bothEnds.size()), GL_UNSIGNED_INT, bothEnds.data());
+    });
+    glDeleteBuffers(1, &buffer);
+}
+
+// --- Frame rates: the grid drawn 8 times a frame for 30 frames, swap interval 0
+
+template <typename Draw>
+void LogFrameRate(const char *path, Draw draw)
+{
+    constexpr int FRAMES = 30;
+    static_cast<void>(gl::SetSwapInterval(0));
+    Clock::time_point start = Clock::now();
+    for (int frame = 0; frame < FRAMES; frame++) {
+        BeginScene();
+        for (int copy = 0; copy < 8; copy++)
+            draw();
+        DisableArrays();
+        gl::SwapBuffers();
+    }
+    float seconds = std::chrono::duration<float>(Clock::now() - start).count();
+    std::printf("gl_buffers: fps %s %.1f (%d triangles a frame)\n", path, static_cast<double>(FRAMES / seconds), QUADS * 2 * 8);
+    static_cast<void>(gl::SetSwapInterval(1));
+}
+
+}  // namespace
+
+int main()
+{
+    if (!video::SetMode(WIDTH, HEIGHT, 32, video::DEFAULT_REFRESH_HZ))
+        return 1;
+    gl::ContextResult result = gl::ContextResult::SUCCESS;
+    gl::Context *context = gl::CreateContext(gl::ContextAttributes{}, &result);
+    if (context == nullptr || !gl::MakeCurrent(context)) {
+        std::printf("gl_buffers: no context: %s\n", gl::DescribeContextResult(result));
+        return 1;
+    }
+    std::printf("gl_buffers: start\n");
+    status::Start("gl_buffers", 6, status::Display::OVER_GPU);
+    status::Begin("draw paths");
+    BuildGrid();
+    BeginScene();
+    DrawImmediate();
+    reference = HashScene();
+    MakeBuffers();
+    MakeLists();
+    CheckPath("client arrays (glDrawArrays)", DrawClientArrays);
+    CheckPath("client arrays (glDrawElements)", DrawClientElements);
+    CheckPath("client arrays (glDrawRangeElements)", DrawClientRangeElements);
+    CheckPath("glMultiDrawArrays", DrawMultiArrays);
+    CheckPath("glInterleavedArrays", DrawInterleaved);
+    CheckPath("buffer object (glDrawArrays)", DrawBufferArrays);
+    CheckPath("buffer objects (glDrawElements)", DrawBufferElements);
+    CheckPath("buffer rewritten with glMapBuffer", DrawMappedBuffer);
+    CheckPath("buffer rewritten with glBufferSubData", DrawSubDataBuffer);
+    CheckPath("display list of immediate mode", [] {
+        glCallList(immediateList);
+    });
+    CheckPath("display list of glDrawArrays", [] {
+        glCallList(arrayList);
+    });
+    status::Begin("conversions");
+    TestConversions();
+    status::Begin("modes");
+    TestModes();
+    status::Begin("index limit");
+    TestIndexLimit();
+    status::Begin("large draw");
+    TestLargeDraw();
+    status::Begin("bindings");
+    GLint binding = -1;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &binding);
+    Report(binding == 0 && glIsBuffer(vertexBuffer) == GL_TRUE && glIsList(immediateList) == GL_TRUE && glGetError() == GL_NO_ERROR,
+           "bindings, names and no error");
+    std::printf("gl_buffers: done, %d passed, %d failed\n", passed, failed);
+    status::Finish();
+
+    LogFrameRate("immediate", DrawImmediate);
+    LogFrameRate("client arrays", DrawClientArrays);
+    LogFrameRate("buffer object", DrawBufferElements);
+    LogFrameRate("display list", [] {
+        glCallList(immediateList);
+    });
+    for (;;) {
+        BeginScene();
+        DrawBufferElements();
+        DisableArrays();
+        status::DrawOverFrame();
+        gl::SwapBuffers();
+    }
+}

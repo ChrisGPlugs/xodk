@@ -1,0 +1,4 @@
+{
+    // XODK's extension (vscode_extension/xodk.vsix in the SDK zip) and the C/C++ extension it hands gdb to.
+    "recommendations": ["xodk.xodk", "ms-vscode.cpptools"]
+}

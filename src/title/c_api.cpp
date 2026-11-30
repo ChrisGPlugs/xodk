@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// The title area's C API (src/title/title.h): each function is one call into its C++ twin, which link-time
+// optimisation folds (docs/cpp_style.md section 8). The C enums carry the C++ enums' values, checked here.
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdio>
+#include <optional>
+#include <string>
+#include <xodk/title/title.h>
+#include <xodk/title/title.hpp>
+
+using namespace xodk;
+
+static_assert(XODK_TITLE_LAUNCH_DATA_BYTES == title::LAUNCH_DATA_BYTES);
+static_assert(XODK_TITLE_LAUNCH_KIND_BY_TITLE == static_cast<uint32_t>(title::LaunchKind::BY_TITLE));
+static_assert(XODK_TITLE_LAUNCH_KIND_BY_DASHBOARD == static_cast<uint32_t>(title::LaunchKind::BY_DASHBOARD));
+static_assert(XODK_TITLE_LAUNCH_KIND_UNKNOWN == static_cast<uint32_t>(title::LaunchKind::UNKNOWN));
+static_assert(XODK_TITLE_DASHBOARD_PAGE_MAIN == static_cast<uint32_t>(title::DashboardPage::MAIN));
+static_assert(XODK_TITLE_DASHBOARD_PAGE_ERROR == static_cast<uint32_t>(title::DashboardPage::ERROR));
+static_assert(XODK_TITLE_DASHBOARD_PAGE_SAVED_GAMES == static_cast<uint32_t>(title::DashboardPage::SAVED_GAMES));
+static_assert(XODK_TITLE_DASHBOARD_PAGE_SETTINGS == static_cast<uint32_t>(title::DashboardPage::SETTINGS));
+static_assert(XODK_TITLE_DASHBOARD_PAGE_MUSIC == static_cast<uint32_t>(title::DashboardPage::MUSIC));
+static_assert(XODK_TITLE_DASHBOARD_PAGE_NETWORK == static_cast<uint32_t>(title::DashboardPage::NETWORK));
+
+// The running title.
+
+static_assert(XODK_TITLE_NAME_CHARACTERS == title::TITLE_NAME_CHARACTERS);
+
+extern "C" uint32_t xodk_title_get_id(void)
+{
+    return title::GetTitleId();
+}
+
+extern "C" size_t xodk_title_get_name(uint16_t *name)
+{
+    std::u16string titleName = title::GetTitleName();
+    std::copy(titleName.begin(), titleName.end(), name);
+    name[titleName.size()] = 0;
+    return titleName.size();
+}
+
+extern "C" bool xodk_title_get_image_path(char *path, size_t size)
+{
+    return title::GetImagePath(path, size);
+}
+
+static_assert(sizeof(xodk_title_section) == sizeof(title::Section) && offsetof(xodk_title_section, size) == offsetof(title::Section, size));
+
+extern "C" bool xodk_title_find_section(const char *name, xodk_title_section *section)
+{
+    std::optional<title::Section> found = title::FindSection(name);
+    if (!found)
+        return false;
+    *section = {found->name, found->address, found->size};
+    return true;
+}
+
+extern "C" xodk_title_launch_kind xodk_title_get_launch_data(const uint8_t **data)
+{
+    return static_cast<xodk_title_launch_kind>(title::GetLaunchData(data));
+}
+
+extern "C" bool xodk_title_launch(const char *path, const void *data)
+{
+    return title::LaunchTitle(path, data);
+}
+
+extern "C" void xodk_title_launch_dashboard(xodk_title_dashboard_page page)
+{
+    title::LaunchDashboard(static_cast<title::DashboardPage>(page));
+}
+
+extern "C" void xodk_title_reboot(void)
+{
+    title::Reboot();
+}
+
+extern "C" void xodk_title_power_off(void)
+{
+    title::PowerOff();
+}

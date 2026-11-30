@@ -1,0 +1,117 @@
+{
+    // XODK's tasks (written by `make vscode`), used by launch.json; they pass the settings to make.
+    "version": "2.0.0",
+    "tasks": [
+        // The debug build: build/debug/ (the title's code at -O0, bin/main.elf for gdb).
+        {
+            "label": "xodk: build (debug)",
+            "type": "shell",
+            "command": "make",
+            "args": [
+                "-j8",
+                "XODK_DEBUG=yes"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "XODK_CONSOLE": "${config:xodk.consoleAddress}",
+                    "XODK_FTP": "${config:xodk.ftpAddress}",
+                    "XODK_FTP_ACTIVE": "${config:xodk.ftpActiveAddress}",
+                    "XODK_DEPLOY_FOLDER": "${config:xodk.deployFolder}",
+                    "XODK_GDB": "${config:xodk.gdbPath}"
+                }
+            },
+            "problemMatcher": [],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        },
+        // Builds, sends and starts the title on the console, waiting for gdb; returns once the debugger answers.
+        {
+            "label": "xodk: deploy to the console",
+            "type": "shell",
+            "command": "make",
+            "args": [
+                "-j8",
+                "XODK_DEBUG=yes",
+                "deploy"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "XODK_CONSOLE": "${config:xodk.consoleAddress}",
+                    "XODK_FTP": "${config:xodk.ftpAddress}",
+                    "XODK_FTP_ACTIVE": "${config:xodk.ftpActiveAddress}",
+                    "XODK_DEPLOY_FOLDER": "${config:xodk.deployFolder}",
+                    "XODK_GDB": "${config:xodk.gdbPath}"
+                }
+            },
+            "problemMatcher": []
+        },
+        // The same, talking to the debugger through the serial bridge.
+        {
+            "label": "xodk: deploy (debugger over serial)",
+            "type": "shell",
+            "command": "make",
+            "args": [
+                "-j8",
+                "XODK_DEBUG=yes",
+                "deploy"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "XODK_CONSOLE": "${config:xodk.serialBridge}",
+                    "XODK_FTP": "${config:xodk.ftpAddress}",
+                    "XODK_FTP_ACTIVE": "${config:xodk.ftpActiveAddress}",
+                    "XODK_DEPLOY_FOLDER": "${config:xodk.deployFolder}",
+                    "XODK_GDB": "${config:xodk.gdbPath}"
+                }
+            },
+            "problemMatcher": []
+        },
+        // Returns once the debugger answers, so gdb never connects before it listens.
+        {
+            "label": "xodk: wait for the console's debugger",
+            "type": "shell",
+            "command": "make",
+            "args": [
+                "-s",
+                "wait_for_console"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "XODK_CONSOLE": "${config:xodk.consoleAddress}",
+                    "XODK_FTP": "${config:xodk.ftpAddress}",
+                    "XODK_FTP_ACTIVE": "${config:xodk.ftpActiveAddress}",
+                    "XODK_DEPLOY_FOLDER": "${config:xodk.deployFolder}",
+                    "XODK_GDB": "${config:xodk.gdbPath}"
+                }
+            },
+            "problemMatcher": []
+        },
+        // The same through the serial bridge.
+        {
+            "label": "xodk: wait for the debugger over serial",
+            "type": "shell",
+            "command": "make",
+            "args": [
+                "-s",
+                "wait_for_console"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "XODK_CONSOLE": "${config:xodk.serialBridge}",
+                    "XODK_FTP": "${config:xodk.ftpAddress}",
+                    "XODK_FTP_ACTIVE": "${config:xodk.ftpActiveAddress}",
+                    "XODK_DEPLOY_FOLDER": "${config:xodk.deployFolder}",
+                    "XODK_GDB": "${config:xodk.gdbPath}"
+                }
+            },
+            "problemMatcher": []
+        }
+    ]
+}

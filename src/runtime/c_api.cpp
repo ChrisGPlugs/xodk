@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// The runtime area's C API (src/runtime/memory/memory.h): each function is one call into its C++ twin, which link-time
+// optimisation folds (docs/cpp_style.md section 8). The C enums carry the C++ enums' values, checked here.
+
+#include <cstddef>
+#include <cstdint>
+#include <xodk/runtime/memory.h>
+#include <xodk/runtime/memory.hpp>
+
+using namespace xodk::runtime;
+
+static_assert(XODK_RUNTIME_CACHE_MODE_CACHED == static_cast<uint32_t>(memory::CacheMode::CACHED));
+static_assert(XODK_RUNTIME_CACHE_MODE_UNCACHED == static_cast<uint32_t>(memory::CacheMode::UNCACHED));
+static_assert(XODK_RUNTIME_CACHE_MODE_WRITE_COMBINED == static_cast<uint32_t>(memory::CacheMode::WRITE_COMBINED));
+static_assert(XODK_RUNTIME_GPU_ADDRESS_LIMIT == memory::GPU_ADDRESS_LIMIT);
+
+// Memory for devices, and the memory sizes.
+
+extern "C" void *xodk_runtime_allocate_contiguous(size_t bytes, xodk_runtime_cache_mode mode, size_t alignment, uintptr_t highest_address)
+{
+    return memory::AllocateContiguous(bytes, static_cast<memory::CacheMode>(mode), alignment, highest_address);
+}
+
+extern "C" void xodk_runtime_free_contiguous(void *block)
+{
+    memory::FreeContiguous(block);
+}
+
+extern "C" uintptr_t xodk_runtime_get_physical_address(const void *address)
+{
+    return memory::GetPhysicalAddress(address);
+}
+
+extern "C" size_t xodk_runtime_get_total_memory_bytes(void)
+{
+    return memory::GetTotalMemoryBytes();
+}
+
+extern "C" size_t xodk_runtime_get_available_memory_bytes(void)
+{
+    return memory::GetAvailableMemoryBytes();
+}

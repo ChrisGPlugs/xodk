@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 XODK contributors
+
+# The GP DSP frame runner: runs XODK's GP program (src/audio/dsp/effects.a56) frame by frame on the build machine, on
+# Matt Borgerson's DSP56300 emulator (MIT, github.com/mborgerson/dsp56300), with the GP's frame handshake, MIXBUF, DMA
+# engine, scratch memory and output FIFO modelled on the GP DSP's documented behaviour. Used by tests/apu_effects_host.
+
+[package]
+name = "dsp_frame_runner"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+dsp56300-core = "=1.0.0"
+dsp56300-emu = { version = "=1.0.0", default-features = false }
+
+[profile.release]
+opt-level = 2

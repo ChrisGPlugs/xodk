@@ -1,0 +1,139 @@
+# XODK, the Xbox Open Development Kit
+
+The SDK as it ships: headers, prebuilt libraries, the host tools that make an XBE, one make fragment and the samples.
+Unzip it anywhere, include `xodk.mk` from your title's Makefile, and build. Nothing in it needs building.
+
+## What you need
+
+- **Linux x86-64, or WSL on Windows.** The host tools in `bin/` are Linux x86-64 builds (macOS and native Windows are planned).
+- **LLVM 21** (21.1.8 recommended): `clang`, `clang++`, `lld-link` and the `llvm-*` tools.
+  - Ubuntu 26.04: `sudo apt install clang-21 lld-21 llvm-21 make python3 binutils gdb-multiarch` (LLVM is found in
+    `/usr/lib/llvm-21`; binutils and gdb-multiarch are for debugging).
+  - Elsewhere: unpack `LLVM-21.1.8-Linux-X64.tar.xz` (github.com/llvm/llvm-project/releases/tag/llvmorg-21.1.8) to
+    `/opt/llvm-21.1.8`, or set `XODK_LLVM` to the folder that holds `bin/clang`.
+- **GNU make** and **Python 3** (the link step's kernel import check).
+
+## Your first title
+
+```
+my_title/
+  Makefile
+  main.cpp
+```
+
+```make
+XODK_TITLE := My Title
+XODK_TITLE_ID := AB-001
+XODK_SOURCES := main.cpp
+include /path/to/xodk/xodk.mk
+```
+
+```cpp
+#include <chrono>
+#include <xodk.hpp>
+#include <thread>
+
+int main()
+{
+    if (!xodk::graphics::video::SetMode(640, 480, 32, xodk::graphics::video::DEFAULT_REFRESH_HZ))
+        return 1;
+    for (;;) {
+        xodk::debug::screen::Print("Hello XODK!\n");
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+    }
+}
+```
+
+| Command | Writes |
+|---|---|
+| `make` | `build/xbox/default.xbe` beside the title's data files: copy `build/xbox/` to the console, or run it in xemu |
+| | `build/bin/`: the objects and `main.exe` (the same image with DWARF debug information) |
+| `make iso` | `build/<XODK_TITLE>.iso` of everything in `build/xbox/`, spaces as underscores (`build/My_Title.iso`) |
+| `make XODK_DEBUG=yes` | the debug build in `build/debug/` ([debugging](docs/debugging.md)) |
+
+- Assets: copy or symlink them into `build/xbox/`, or list them in `XODK_DISC_FILES`.
+- `XODK_TITLE_ID` is the title's own ID, used for its saves ([system](docs/system.md)).
+- Every setting (data files, C++ exceptions, extra flags and libraries) is listed at the top of `xodk.mk`.
+
+## What is in it
+
+```
+xodk/
+  xodk.mk         the one file a title's Makefile includes
+  include/
+    xodk.hpp      the whole C++23 API: xodk::runtime, console, title, debug, graphics, audio, input, network, math, media
+    xodk.h        the same features for C: xodk_<area>_<verb>
+    xodk/         one folder per area (include a single area's header if you prefer)
+    SDL3/  GL/  GLES/          SDL3 (with SDL_image, SDL_ttf, SDL_mixer, SDL_net), OpenGL 1.5, OpenGL ES 1.1
+    zlib.h  png.h  jpeglib.h   the bundled libraries, with their own headers
+    stdlib/       the C and C++ standard libraries' headers (picolibc, LLVM's libc++); xodk.mk points the compiler at them
+  lib/
+    libxodk.a     everything above in one library; only what a title uses ends up in its XBE
+    libc.a  libc++.a  libc++abi.a  libunwind.a  libclang_rt.builtins.a   the standard libraries
+  bin/            cxbe (EXE to XBE), extract-xiso (disc images), vertex_program_assembler,
+                  check_kernel_imports.py, xodk-cc / xodk-c++ / xodk-link / xodk-ar, xodk
+  make/           toolchain.mk and rules.mk (xodk.mk includes them), print_flags.mk (for bin/xodk-cc)
+  samples/        one complete title per folder; make in its folder builds it
+  tools/          XODK Dash, the debug dashboard (source and its prebuilt xodk_dash.xbe)
+  docs/           the topic pages ("More" below)
+  README.md  PERFORMANCE.md  THIRD_PARTY.md  LICENSES/
+```
+
+## The API at a glance
+
+A title uses `xodk.hpp` (or `xodk.h`), SDL3, OpenGL, OpenGL ES, the bundled libraries and the standard libraries. The other
+open-source libraries inside XODK (`THIRD_PARTY.md`) are private: titles never include them.
+
+Every area follows one pattern:
+
+- a namespace `xodk::<area>::<part>`;
+- functions named verb first (`SetMode`, `CreateVoice`, `Listen`);
+- results as `[[nodiscard]]` enums with a `Describe...` function;
+- the same features in C through `<xodk.h>`.
+
+| Area | Headers (all in `<xodk.hpp>`) | What it does |
+|---|---|---|
+| system | `xodk/console/`: `storage`, `saves`, `system`, `title`, `memory`, `front_panel`, `console_settings`, `debug_screen`, `debug_output` | drives and free space, dashboard saves, kernel version, the running title and launching others, contiguous memory, LED, language, region, TV standard, locale, time zone, text on screen, debug output |
+| graphics | `xodk/graphics/`: `video`, `gpu`, `gpu/push_buffer`, `image`, `swizzle` | video modes, the NV2A (push buffer, framebuffers, vertical blank, GPU memory), PNG/JPEG/BMP/TGA into textures |
+| math | `xodk/math/math.hpp` | vectors, matrices, quaternions in the GPU's layout; perspective, look-at, viewport |
+| audio | `xodk/audio/`: `apu`, `effects` | hardware voices (static, streamed, envelopes, 3D HRTF); DSP effects ([audio](docs/audio.md)) |
+| input | `xodk/input/`: `usb`, `xid` | the USB host, controllers and other Xbox input devices |
+| network | `xodk/network/`: `network`, `sockets`, `tls`, `settings`, `nic`; `<sys/socket.h>`, `<netdb.h>`, `<winsock2.h>`, ... | DHCP or the console's settings, TCP/UDP, DNS, POSIX and Winsock sockets, TLS 1.2/1.3, HTTPS ([networking](docs/networking.md)) |
+| media | `xodk/media/video.hpp` | MPEG-1/2 `.mpg` files played full screen with sound, or decoded frame by frame ([media](docs/media.md)) |
+| OpenGL 1.5 | `GL/gl.h`, `GL/glext.h`, `xodk/graphics/gl.hpp` | fixed function, vertex programs, register combiners, texture shaders, FBOs, shadow maps, multisampling ([OpenGL](docs/opengl.md)) |
+| OpenGL ES 1.1 | `GLES/gl.h` | on the same core as OpenGL 1.5, started with `glContextInit` |
+| SDL3 | `SDL3/SDL.h`, `SDL_image.h`, `SDL_ttf.h`, `SDL_mixer.h`, `SDL_net.h` | XODK's video, NV2A renderer, audio, gamepad, thread and file backends ([SDL3](docs/sdl3.md)) |
+
+The C and C++ standard libraries are complete: threads, `std::chrono`, `<cstdio>`, `<fstream>`, `<filesystem>`, `std::format`,
+and exceptions when the Makefile sets `XODK_EXCEPTIONS := yes` ([porting](docs/porting.md)).
+
+## Rules a title is held to
+
+- **Retail kernel only:** the link fails if the title imports a kernel export the stock retail kernel lacks.
+  `XODK_DEBUG_KERNEL := yes` allows the debug kernel's, for a debug kit.
+- **C++23 and C17 for the Pentium III:** `xodk.mk` sets every target and ABI flag; add yours with `XODK_CXXFLAGS_EXTRA`.
+- **D: is the title's own folder or disc**, whatever started it ([system](docs/system.md)).
+- **Its own title ID:** titles without `XODK_TITLE_ID` share FFFF0002 and the build warns.
+- **One copy of each bundled library:** a second zlib, libpng or libjpeg is a duplicate symbol at link time
+  ([porting](docs/porting.md)).
+
+## More
+
+| Page | Covers |
+|---|---|
+| [`docs/sdl3.md`](docs/sdl3.md) | SDL3 on the console: modes, hints, message boxes, the on-screen keyboard, toasts, the renderer's GPU properties, SDL_image, SDL_mixer, SDL_net |
+| [`docs/opengl.md`](docs/opengl.md) | OpenGL 1.5 and ES 1.1: what is there, context attributes, memory per mode, 16-bit colour, draw costs, S3TC |
+| [`docs/audio.md`](docs/audio.md) | the DSP effects: I3DL2 reverb, effect chains, speaker mode, measured costs |
+| [`docs/networking.md`](docs/networking.md) | POSIX and Winsock sockets, `xodk::network`, limits, TLS and HTTPS |
+| [`docs/system.md`](docs/system.md) | drives, D:, saves the dashboard lists |
+| [`docs/media.md`](docs/media.md) | video files: formats, playback, seeking |
+| [`docs/debugging.md`](docs/debugging.md) | gdb and VS Code on a console and in xemu, deploying, debug builds |
+| [`docs/porting.md`](docs/porting.md) | building libraries, what ported code sees, bundled libraries, the main thread's stack, title size |
+| [`PERFORMANCE.md`](PERFORMANCE.md) | making titles fast: measuring, 16-bit colour, the combiners, draw costs, the NV2A's rules |
+| [`samples/README.md`](samples/README.md) | every sample with its screenshot; each sample's own README says what it shows |
+| `tools/xodk_dash/README.md` | XODK Dash, the debug dashboard |
+
+## Licence
+
+XODK's own code is MIT (`LICENSES/MIT.txt`), so titles may use any licence. Third-party components keep theirs:
+`THIRD_PARTY.md` lists each one with its licence.

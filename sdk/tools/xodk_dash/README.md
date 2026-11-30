@@ -1,0 +1,128 @@
+XODK Dash
+=========
+
+The debug dashboard of an OXOS development console: the builds XODK's deploy tool sends, FTP to the drives, the network
+settings, and the console's state at a glance, in the look of OXOS's other screens. OXOS installs it as
+`C:\OXOS\apps\xodk_dash.xbe`; it also runs as a plain title on stock kernels (the two OXOS-only SITE commands then say so).
+
+```
+make dash                                  # at the top of XODK's source tree: build/sdk/xodk/tools/xodk_dash/xodk_dash.xbe
+make -C sdk/tools/xodk_dash [iso]           # in the tree, as a sample builds: build/sdk/xodk/tools/xodk_dash/build/xbox/
+```
+
+## The screen
+
+720p when the console offers it, else 480p.
+
+- **Header:** the OXOS logo and DEBUG DASHBOARD banner, the debugger's LAN name (while it is loaded) and the console's
+  address, or a flashing WAITING FOR DHCP... (APPLYING STATIC ADDRESS... for a fixed address).
+- **CONSOLE card** (left, on every tab): NETWORK, FTP and DEBUGGER with status lamps, the kernel, the MAC address and each
+  drive's free space, or, while files move, the transfers with speed, progress and time left. Lamps: green working; amber
+  waiting (for an address or the network); red an error with its reason under it (DHCP TIMED OUT, RETRYING, NO CABLE),
+  back to amber or green when it recovers; dark not there.
+- **Tabs** (right; IP, EXTENSIONS and LOG are the short names at 480p):
+  - **TITLES:** the builds in the dev folder (`E:\XODK-DEV\<title>\default.xbe` and its data), newest deploy first, with
+    size and deploy time. A starts one; B deletes one after a box asks (DELETE NAME?, its size and folder; A yes, B no),
+    then its whole folder goes and the log says so. The dash's own folder is never deleted. The list is read again a
+    moment after a client stops changing files.
+  - **ADDRESS INFO:** DHCP or STATIC, and for STATIC the address, subnet mask, gateway and two DNS servers. A opens an
+    address: left and right pick the octet, up and down change it (repeating when held), A keeps it, B puts it back. SAVE
+    AND APPLY writes them as the console's own network settings (the hard disk's network config sector, signed as the
+    dashboard expects, through `xodk::network::SaveNetworkSettings`), so titles get them too, and restarts the dash's
+    network. The debugger's own address is set in `C:\OXOS\extensions\oxos_gdb.ini`, not here.
+  - **EXTENSIONS:** OXOS's kernel extensions for this launch, one row each: a lamp (green loaded, amber oxos_gdb loaded
+    with no gdb, red failed, dark not on), name, version, state (LOADED, DISABLED, NOT LISTED, FAILED: and why, NOT
+    INSTALLED), oxos_gdb's bits in words (NETWORK, SERIAL, WAITS FOR GDB, GDB CONNECTED) and another extension's in hex,
+    and a loaded one's address and size. Up and down scroll. On a kernel without the list it shows what
+    `C:\OXOS\oxos_extensions.ini` and the extensions folder say. Status only, no help text: an empty list is just empty.
+  - **ACTIVITY LOG:** every command and what it did.
+  - **EXIT:** DASHBOARD, REBOOT and POWER OFF, each asked again.
+
+| Button | Does |
+|---|---|
+| LT, RT | the tab before or after |
+| D-pad | moves within the tab (in the log, left and right by a page) |
+| A | selects: starts a build, opens an address, saves, exits |
+| B | deletes the selected build (asked first: A yes, B no); puts an address being edited back as it was |
+| BACK | reboots the console at once |
+
+### The DEBUGGER line
+
+It follows oxos_gdb's entry in OXOS's extension list (kernel exports 440 and 441), read every frame:
+
+| oxos_gdb's entry | Lamp | Text | SITE INFO |
+|---|---|---|---|
+| none, or no INSTALLED | dark | NOT INSTALLED | `debugger=none` |
+| INSTALLED, not ENABLED | dark | DISABLED (enabled with `[oxos_gdb]` `enabled = yes` in `C:\OXOS\oxos_extensions.ini`) | `debugger=disabled` |
+| FAILED | red | FAILED TO LOAD (the reason is in the EXTENSIONS tab and OXOS's logs) | `debugger=failed` |
+| LOADED, not ATTACHED | dark (grey text) | GDB NOT CONNECTED | `debugger=installed` |
+| LOADED and ATTACHED | green | GDB CONNECTED | `debugger=connected` |
+
+Without the list (a stock kernel, an older OXOS) the files on C: decide: no `oxos_gdb.xos`, NOT INSTALLED; not turned on,
+DISABLED; turned on (or offering the network card's frame interface), INSTALLED in green. Waiting for gdb at a title's
+start is the debugger's setting (`wait_for_gdb` in `oxos_gdb.ini`, or gdb's `monitor wait on`), not the dash's.
+
+## Settings: `xodk_dash.ini`
+
+Beside the XBE, read as `D:\xodk_dash.ini` (written with the default when missing). Other names are ignored; the network
+settings are the console's own (ADDRESS INFO).
+
+```ini
+dev_folder = E:\XODK-DEV               ; one folder per title: default.xbe and its data
+```
+
+## FTP
+
+- Port 21, any user name and password, up to 8 clients; passive (lwIP's ports 49152-65535) and active; always binary.
+- `/` lists the drives that exist (C E F G X Y Z): `/F/games/demo` is `F:\games\demo`.
+- Commands: USER PASS SYST FEAT OPTS PWD CWD CDUP TYPE MODE STRU PASV EPSV PORT LIST NLST MLSD MLST RETR STOR APPE REST SIZE
+  MDTM DELE MKD RMD RNFR RNTO NOOP ABOR QUIT ALLO SITE.
+- **REST** works for RETR and STOR (a STOR after REST writes from that offset); **APPE** appends.
+- **ALLO bytes** before a STOR gives the upload's size, for its progress and time left on screen.
+- **LIST** lines are ls's: `-rw-rw-rw- 1 xbox xbox          1234 Nov 28 14:05 name`, with the time of day for files from
+  the last six months and the year for older ones (UTC). **MLSD**, **MLST**: `type=file;size=1234;modify=YYYYMMDDHHMMSS; name`.
+- **RNTO** to another drive copies the file or folder, then deletes the original.
+
+### SITE commands
+
+| Command | Does |
+|---|---|
+| `SITE LAUNCH PATH` | starts an XBE, or a folder's `default.xbe`; the reply (`200 Launching PATH`) comes first |
+| `SITE INFO` | `200 ` and the facts below |
+| `SITE REBOOT`, `SITE POWEROFF` | restarts the console (cold) or switches it off |
+| `SITE DASHBOARD` | leaves for the dashboard |
+| `SITE FORMAT-EXFAT YES` | OXOS only: the hard disk becomes one exFAT volume, **erasing everything**; the dash starts again from it. Without `YES` it only says what it would do |
+| `SITE DELETE-ALL-PARTITIONS YES [SECONDS]` | OXOS only: deletes every partition and reboots; OXOS formats the blank disk after SECONDS |
+
+SITE INFO's facts, on one line, separated by `;` as MLST's are, in this order (no value holds a `;`):
+
+```
+200 dash=xodk_dash;version=1.0.0;build=2026-11-28T14:05:31;console=oxos-gdb.local;ip=192.168.1.79;mac=00:50:f2:12:34:56;
+kernel=1.0.5838.1;oxos=yes;dev_folder=E:\XODK-DEV;dev_folder_ftp=/E/XODK-DEV;debugger=installed;debugger_name=oxos-gdb;
+debugger_port=2159;wait_for_gdb=no;clients=1
+```
+
+`debugger` is as in the DEBUGGER table; `console` is the debugger's LAN name (`oxos_gdb.ini`'s `name` with `.local`) when
+it is turned on, else empty.
+
+## Discovery: UDP 2161
+
+| Datagram | Answer |
+|---|---|
+| `OXOS?` | `oxos_ftp MAC IP`, e.g. `oxos_ftp 00:50:f2:12:34:56 192.168.1.79`: the network card's MAC, as OXOS's deploy tool expects (unchanged) |
+| `XODK?` | `xodk_dash ` and SITE INFO's facts |
+
+OXOS's debugger's MAC is the console's with bit 0 of the last byte set, so a tool that knows the debugger finds its dash.
+
+## Launches
+
+A launch (the pad, SITE LAUNCH, SITE DASHBOARD) stops the FTP server, the network card, the renderer (GPU) and SDL (with it
+the USB host) before the quick reboot, so the next title starts on stopped hardware. If a title cannot start, the dash
+starts itself again and its log says so.
+
+## Origin and licence
+
+MIT. The FTP server, its transfers and SITE commands come from OXOS's `apps/oxos_ftp` (with `tools/sdl_screen` and
+`tools/nxdk_app.mk`), and the look, the drawing helpers and the logo's OXOS letters from OXOS's trainers menu
+(`kernel/extensions/oxos_trainers/app`), all in github.com/kooscode/oxos; their author, the only one, relicensed them under
+MIT for XODK on 2026-11-28. Rewritten for XODK's SDK (SDL3, XODK's network, sockets, title and storage APIs).

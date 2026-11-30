@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// OpenGL contexts on the NV2A: the native API behind SDL_GL_CreateContext and
+// friends. A context draws into the GPU's framebuffers, full screen at the video mode; the gl* functions of <GL/gl.h>
+// work on the current one. Most titles use SDL's functions instead (SDL_GL_CreateContext, SDL_GL_SwapWindow, ...); this
+// API is for titles without SDL. The C API is <xodk/graphics/gl.h>.
+//
+//     xodk::graphics::video::SetMode(640, 480, 32, xodk::graphics::video::DEFAULT_REFRESH_HZ);
+//     xodk::graphics::gl::Context *context = xodk::graphics::gl::CreateContext({});
+//     xodk::graphics::gl::MakeCurrent(context);
+//     for (;;) {
+//         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+//         ...
+//         xodk::graphics::gl::SwapBuffers();
+//     }
+
+#pragma once
+
+#include <cstdint>
+
+namespace xodk::graphics::gl {
+
+// A context: its state, the GPU memory it holds, its swap interval.
+struct Context;
+
+// What a context's framebuffer has. CreateContext takes the framebuffer count as asked and the bits as the title asks,
+// picking the smaller format where the hardware has one (sdk/docs/opengl.md lists what each costs); GetAttributes says what
+// the context got. A GPU that runs already (SDL's renderer) keeps its own formats.
+struct ContextAttributes {
+    // Colour bits: R5G6B5 (5, 6, 5, no alpha) for at most 5, 6 and 5 bits of red, green and blue, whatever the alpha
+    // bits, which makes a 32-bit video mode the 16-bit one of its size (the GPU scans its colour buffers out); else the
+    // video mode's depth decides (A8R8G8B8 at 32 bits a pixel, R5G6B5 at 16).
+    int redBits = 8;
+    int greenBits = 8;
+    int blueBits = 8;
+    int alphaBits = 0;
+    // Depth and stencil: at most 16 bits of depth and no stencil give a 16-bit depth buffer (Z16); more give 24 bits of
+    // depth with 8 of stencil (Z24S8); none give no depth buffer.
+    int depthBits = 24;
+    int stencilBits = 8;
+    // 3: triple buffering (the default), 2: double buffering, 1: drawing into the buffer on screen.
+    int framebufferCount = 3;
+    // Multisampling (ARB_multisample): 0 or 1 for none, 2 or 4 (3 and more) samples a pixel, drawn into buffers of their
+    // own (2 or 4 times the colour and depth buffers' memory, in the formats above) and reduced into the back buffer at
+    // each swap. Where there is no memory for them CreateContext fails with OUT_OF_MEMORY (the debug output says how much
+    // they need).
+    int samples = 0;
+    // The GPU memory client vertex arrays are copied into for the GPU to read (glDrawArrays and glDrawElements without a
+    // buffer object): a ring the CPU fills while the GPU draws from earlier parts of it. Rounded up to 64 KB, from 64 KB
+    // to 16 MB; 0 takes the default. A smaller ring saves memory and splits large draws into more parts; the CPU waits for the GPU once it
+    // has written a whole ring's worth of vertices the GPU has not drawn yet. 512 KB serves titles that stage a few
+    // thousand vertices a frame; the default 2 MB suits ones that stream tens of thousands.
+    int stagingBytes = 2 * 1024 * 1024;
+};
+
+enum class ContextResult : uint8_t {
+    SUCCESS,
+    CONTEXT_EXISTS,          // there is one context at a time (one window)
+    NO_VIDEO_MODE,           // graphics::video::SetMode first
+    GPU_NOT_STARTED,         // gpu::Acquire failed (the debug output says why)
+    FRAMEBUFFER_IN_USE,      // the GPU already runs (SDL's renderer, a title's own drawing) without the depth buffer asked for
+    UNSUPPORTED_ATTRIBUTES,  // a framebuffer count other than 1 to 3, or more bits than the hardware has
+    OUT_OF_MEMORY,
+};
+
+[[nodiscard]] const char *DescribeContextResult(ContextResult result);
+
+// Makes a context for the GPU's framebuffers at the current video mode, starting the GPU (gpu::Acquire) with the
+// framebuffers attributes asks for unless it runs already, and gives the video mode's own framebuffer back while the
+// GPU's frames show (graphics::video::ReleaseFramebuffer). Null on failure, with the reason in *result when result is
+// not null. The new context is not current yet.
+[[nodiscard]] Context *CreateContext(const ContextAttributes &attributes, ContextResult *result = nullptr);
+
+// Waits for the GPU to finish with the context's memory, frees it and releases the GPU (gpu::Release). The context is
+// no longer current.
+void DestroyContext(Context *context);
+
+// Makes context the one the gl* functions use (null: none); false for a context that does not exist.
+[[nodiscard]] bool MakeCurrent(Context *context);
+[[nodiscard]] Context *GetCurrentContext();
+
+// What context's framebuffer has.
+[[nodiscard]] ContextAttributes GetAttributes(const Context *context);
+
+// Shows the frame drawn since the last swap: queues it for the screen at a vertical blank (after waiting as the swap
+// interval says) and starts the next one in the next back buffer. Does nothing without a current context.
+void SwapBuffers();
+
+// The vertical blanks each frame stays on screen at least: 0 queues the frame for the next vertical blank without
+// waiting (no tearing; with every back buffer queued the swap still waits for one), 1 waits for the next vertical blank
+// (the default), N for N of them; -1 (adaptive, in SDL) counts as 1. False for less than -1 or without a context.
+[[nodiscard]] bool SetSwapInterval(int interval);
+[[nodiscard]] int GetSwapInterval();
+
+// The address of a GL or GL ES entry point (glClear, glBindBufferARB, ...) by name, or null when XODK has no such
+// function; what SDL_GL_GetProcAddress returns.
+using Procedure = void (*)();
+[[nodiscard]] Procedure GetProcAddress(const char *name);
+
+}  // namespace xodk::graphics::gl

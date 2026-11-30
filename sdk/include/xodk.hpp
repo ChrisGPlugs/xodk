@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// XODK, the Xbox Open Development Kit: every area of its C++23 API. A title
+// includes this one header; one area alone is <xodk/<area>/...hpp>. The C API is <xodk.h>.
+#pragma once
+
+#include <xodk/audio/apu.hpp>
+#include <xodk/audio/effects.hpp>
+#include <xodk/graphics/gl.hpp>
+#include <xodk/graphics/gpu.hpp>
+#include <xodk/graphics/gpu/push_buffer.hpp>
+#include <xodk/graphics/image.hpp>
+#include <xodk/graphics/shader.hpp>
+#include <xodk/graphics/swizzle.hpp>
+#include <xodk/graphics/video.hpp>
+#include <xodk/input/usb.hpp>
+#include <xodk/input/xid.hpp>
+#include <xodk/math/math.hpp>
+#include <xodk/media/video.hpp>
+#include <xodk/network/network.hpp>
+#include <xodk/network/nic.hpp>
+#include <xodk/network/settings.hpp>
+#include <xodk/network/sockets.hpp>
+#include <xodk/network/tls.hpp>
+#include <xodk/console/settings.hpp>
+#include <xodk/debug/output.hpp>
+#include <xodk/debug/screen.hpp>
+#include <xodk/console/front_panel.hpp>
+#include <xodk/runtime/memory.hpp>
+#include <xodk/console/saves.hpp>
+#include <xodk/console/storage.hpp>
+#include <xodk/console/system.hpp>
+#include <xodk/title/title.hpp>

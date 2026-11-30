@@ -1,0 +1,22 @@
+XODK_TITLE := Network test
+XODK_TITLE_ID := XO-950
+XODK_SOURCES := main.cpp posix_checks.cpp winsock_checks.cpp tls_checks.cpp cryptography_benchmark.cpp
+XODK_CA_BUNDLE := yes
+# The test authority and the RSA server's certificate, as D:\certificates\... Throwaway keys, never committed:
+# make_certificates.py makes them (with openssl) the first time the test is built.
+XODK_DISC_FILES := certificates/test_ca.pem certificates/server_rsa.pem
+# The benchmark calls Mbed TLS itself, with the SDK's configuration (its headers are not in the SDK).
+XODK_CXXFLAGS_EXTRA := -isystem $(CURDIR)/../../third_party/mbedtls/include -I$(CURDIR)/../../make/mbedtls \
+    -DMBEDTLS_CONFIG_FILE='"xodk_mbedtls_config.h"'
+# On a console the PC is at its LAN address: make NETWORK_TEST_HOST=192.168.1.10 (host_servers.py --bind 192.168.1.10).
+ifneq ($(NETWORK_TEST_HOST),)
+XODK_CXXFLAGS_EXTRA += -DNETWORK_TEST_HOST='"$(NETWORK_TEST_HOST)"'
+endif
+include ../console_test.mk
+
+# The test's keys and certificates (after the include, so `make` keeps its default goal).
+# One run makes them all: the other files wait for the first.
+$(CURDIR)/certificates/server_rsa.pem: $(CURDIR)/certificates/test_ca.pem
+$(CURDIR)/certificates/test_ca.pem:
+	@echo "[ CERT ] the test's throwaway certificates (make_certificates.py)"
+	$(QUIET)timeout 300 python3 -I make_certificates.py $(if $(NETWORK_TEST_HOST),--address $(NETWORK_TEST_HOST))

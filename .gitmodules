@@ -1,0 +1,72 @@
+[submodule "third_party/picolibc"]
+	path = third_party/picolibc
+	url = https://github.com/picolibc/picolibc.git
+	shallow = true
+[submodule "third_party/lwip"]
+	path = third_party/lwip
+	url = https://github.com/kooscode/lwip.git
+	shallow = true
+[submodule "third_party/SDL"]
+	path = third_party/SDL
+	url = https://github.com/libsdl-org/SDL.git
+	shallow = true
+[submodule "third_party/SDL_image"]
+	path = third_party/SDL_image
+	url = https://github.com/libsdl-org/SDL_image.git
+	shallow = true
+[submodule "third_party/SDL_ttf"]
+	path = third_party/SDL_ttf
+	url = https://github.com/libsdl-org/SDL_ttf.git
+	shallow = true
+[submodule "third_party/zlib"]
+	path = third_party/zlib
+	url = https://github.com/madler/zlib.git
+	shallow = true
+[submodule "third_party/libpng"]
+	path = third_party/libpng
+	url = https://github.com/glennrp/libpng.git
+	shallow = true
+[submodule "third_party/libjpeg-turbo"]
+	path = third_party/libjpeg-turbo
+	url = https://github.com/libjpeg-turbo/libjpeg-turbo.git
+	shallow = true
+[submodule "third_party/cglm"]
+	path = third_party/cglm
+	url = https://github.com/recp/cglm.git
+	shallow = true
+[submodule "third_party/stb"]
+	path = third_party/stb
+	url = https://github.com/nothings/stb.git
+	shallow = true
+[submodule "third_party/arena"]
+	path = third_party/arena
+	url = https://github.com/Ryzee119/arena.git
+	shallow = true
+[submodule "third_party/extract-xiso"]
+	path = third_party/extract-xiso
+	url = https://github.com/XboxDev/extract-xiso.git
+	shallow = true
+[submodule "third_party/freetype"]
+	path = third_party/freetype
+	url = https://github.com/libsdl-org/freetype.git
+	shallow = true
+[submodule "third_party/SDL_mixer"]
+	path = third_party/SDL_mixer
+	url = https://github.com/libsdl-org/SDL_mixer.git
+	shallow = true
+[submodule "third_party/SDL_net"]
+	path = third_party/SDL_net
+	url = https://github.com/libsdl-org/SDL_net.git
+	shallow = true
+[submodule "third_party/TinySoundFont"]
+	path = third_party/TinySoundFont
+	url = https://github.com/schellingb/TinySoundFont.git
+	shallow = true
+[submodule "third_party/pl_mpeg"]
+	path = third_party/pl_mpeg
+	url = https://github.com/phoboslab/pl_mpeg.git
+	shallow = true
+[submodule "third_party/mbedtls"]
+	path = third_party/mbedtls
+	url = https://github.com/Mbed-TLS/mbedtls.git
+	shallow = true

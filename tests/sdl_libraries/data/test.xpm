@@ -1,0 +1,16 @@
+/* XPM */
+static char *test[] = {
+"8 8 4 1",
+"r c #FF0000",
+"g c #00FF00",
+"b c #0000FF",
+"w c #FFFFFF",
+"rrrrgggg",
+"rrrrgggg",
+"rrrrgggg",
+"rrrrgggg",
+"bbbbwwww",
+"bbbbwwww",
+"bbbbwwww",
+"bbbbwwww"
+};

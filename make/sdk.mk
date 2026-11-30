@@ -1,0 +1,171 @@
+# The SDK as it ships. build/sdk/ is the package, zipped as it is by `make package`:
+#
+#     build/sdk/
+#         README.md          what each folder is, building Hello World, installing the VS Code extension (package/README.md)
+#         xodk/              the SDK (below)
+#         vscode_extension/  xodk.vsix, XODK's VS Code extension (make vscode_extension)
+#         hello_world/       the smallest title, built against ../xodk (package/hello_world)
+#
+# build/sdk/xodk/ holds everything a title needs
+# and nothing it does not. A user unzips it, includes xodk.mk and never builds XODK's source. XODK's own build stages the
+# headers before compiling anything, so its libraries are built against the very headers that ship.
+#
+#     build/sdk/xodk/
+#         xodk.mk  README.md  PERFORMANCE.md  THIRD_PARTY.md  LICENSES/  docs/ (the topic pages)
+#         make/      toolchain.mk, rules.mk (included by xodk.mk), print_flags.mk (for bin/xodk-cc and friends)
+#         include/   what a title reads: <xodk.hpp>, <xodk.h>, <xodk/...>, and the standard engines <SDL3/...> (SDL with
+#                    SDL_image, SDL_ttf, SDL_mixer and SDL_net), <GLES/...>; the bundled libraries' <zlib.h>, <png.h>
+#                    and <jpeglib.h>;
+#                    stdlib/ holds the C and C++ standard libraries' headers (XODK's additions, the socket headers
+#                    <sys/socket.h>, <netdb.h>, <winsock2.h>, ...; c/ picolibc, c++/v1 libc++)
+#         lib/       libxodk.a: XODK with SDL3, GLES and the third-party code XODK uses inside; the standard libraries
+#         bin/       cxbe, extract-xiso, vertex_program_assembler, the kernel import check, compiler wrappers,
+#                    xodk (deploying to a console, xemu for debugging, the VS Code files)
+#         data/      data files titles put on their discs: certificates/mozilla_ca_bundle.pem (MPL-2.0, from
+#                    third_party/ca_certificates; xodk.mk's XODK_CA_BUNDLE = yes copies it)
+#         vscode/    the VS Code files `make vscode` copies into a title's .vscode/ (launch, tasks and settings for debugging)
+#         samples/   the samples by section (basics/, system/, graphics_opengl/, ...), each built with make in its folder
+#         tools/     the console-side tools, built like the samples: xodk_dash/ (XODK Dash, the debug dashboard), with its
+#                    XBE prebuilt as tools/xodk_dash/xodk_dash.xbe (make dash)
+
+XODK_PACKAGE := $(XODK_BUILD)/sdk
+XODK_SDK := $(XODK_PACKAGE)/xodk
+XODK_INCLUDE := $(XODK_SDK)/include
+XODK_STDLIB_INCLUDE := $(XODK_INCLUDE)/stdlib
+XODK_HOST_TOOLS := $(XODK_SDK)/bin
+# Each library is built on its own here, then the SDK's archives are made from them (below).
+LIBRARIES := $(XODK_BUILD)/libraries
+
+# What XODK's own libraries see beyond what titles see: XODK's private headers, named from src with their folder
+# ("runtime/kernel/kernel.h", beside the code they declare), the Win32 subset (standard names, src/runtime/win32/include),
+# and the public headers of the third-party code inside libxodk.a.
+XODK_PRIVATE_INCLUDES := \
+    -I$(XODK)/src \
+    -isystem $(XODK)/src/runtime/win32/include \
+    -isystem $(XODK)/src/network/lwip_port/include \
+    -isystem $(XODK)/third_party/lwip/src/include \
+    -isystem $(XODK)/third_party/cglm/include \
+    -isystem $(XODK)/third_party/zlib \
+    -isystem $(XODK)/third_party/libpng \
+    -isystem $(XODK)/make/libpng \
+    -isystem $(XODK)/third_party/libjpeg-turbo \
+    -isystem $(XODK)/make/libjpeg
+
+# rsync copies only what changed and keeps the sources' times, so staging again rebuilds nothing.
+STAGE := rsync -a --exclude CMakeLists.txt --exclude meson.build --exclude '*.in' --exclude module.modulemap
+
+# --- Headers
+
+XODK_STAGED_HEADERS := $(XODK_SDK)/.xodk_staged_headers
+# The public headers sit beside their code in src/<area> (XODK_PUBLIC_HEADERS, "source:path in include/", set by each
+# area's fragment); the umbrella headers in sdk/include; the standard engines' headers in their include folders.
+XODK_PUBLIC_HEADERS :=
+XODK_HEADER_SOURCES := $(shell find $(XODK)/sdk/include $(XODK)/src/engines/opengl/include $(XODK)/src/runtime/c/include $(XODK)/src/network/include \
+    $(XODK)/make/picolibc/picolibc.h \
+    $(XODK)/src/engines/sdl3/include -name '*.h*' 2>/dev/null) $(wildcard $(XODK)/third_party/SDL_mixer/include/SDL3_mixer/*.h $(XODK)/third_party/SDL_net/include/SDL3_net/*.h)
+# The bundled libraries inside libxodk.a that titles use as they are (sdk/docs/porting.md "Bundled libraries"): their public
+# headers as the libraries were built with them. zconf.h says unistd.h is there, as zlib's build does (z_off_t is off_t).
+XODK_BUNDLED_HEADERS := $(addprefix $(XODK)/,third_party/zlib/zlib.h third_party/libpng/png.h third_party/libpng/pngconf.h make/libpng/pnglibconf.h \
+    third_party/libjpeg-turbo/jpeglib.h third_party/libjpeg-turbo/jmorecfg.h third_party/libjpeg-turbo/jerror.h make/libjpeg/jconfig.h)
+XODK_HEADER_SOURCES += $(XODK_BUNDLED_HEADERS) $(XODK)/third_party/zlib/zconf.h
+
+$(XODK_STAGED_HEADERS): $(XODK_HEADER_SOURCES) $(XODK)/make/sdk.mk
+	@echo "[ HDR  ] SDK headers"
+	$(QUIET)mkdir -p $(XODK_INCLUDE) $(XODK_STDLIB_INCLUDE)/c
+	$(QUIET)rm -rf $(XODK_INCLUDE)/xodk
+	$(QUIET)$(STAGE) $(XODK)/sdk/include/ $(XODK)/src/engines/opengl/include/ $(XODK_INCLUDE)/
+	$(QUIET)$(foreach header,$(XODK_PUBLIC_HEADERS),mkdir -p $(dir $(XODK_INCLUDE)/$(lastword $(subst :, ,$(header)))) \
+	    && cp -p $(XODK)/$(firstword $(subst :, ,$(header))) $(XODK_INCLUDE)/$(lastword $(subst :, ,$(header))) &&) true
+	$(QUIET)rm -rf $(XODK_INCLUDE)/SDL3_image $(XODK_INCLUDE)/SDL3_ttf $(XODK_INCLUDE)/SDL3_mixer $(XODK_INCLUDE)/SDL3_net
+	$(QUIET)$(STAGE) --exclude SDL_platform_defines.h --exclude SDL_opengl.h $(XODK)/third_party/SDL/include/SDL3 $(XODK_INCLUDE)/
+	$(QUIET)$(STAGE) $(XODK)/src/engines/sdl3/include/SDL3 $(XODK_INCLUDE)/
+	$(QUIET)$(STAGE) $(XODK)/third_party/SDL_image/include/SDL3_image/ $(XODK)/third_party/SDL_ttf/include/SDL3_ttf/ \
+	    $(XODK)/third_party/SDL_mixer/include/SDL3_mixer/ $(XODK)/third_party/SDL_net/include/SDL3_net/ $(XODK_INCLUDE)/SDL3/
+	$(QUIET)sed -i 's|<SDL3_image/|<SDL3/|g; s|<SDL3_ttf/|<SDL3/|g; s|<SDL3_mixer/|<SDL3/|g; s|<SDL3_net/|<SDL3/|g' \
+	    $(XODK_INCLUDE)/SDL3/SDL_image.h $(XODK_INCLUDE)/SDL3/SDL_ttf.h $(XODK_INCLUDE)/SDL3/SDL_textengine.h \
+	    $(XODK_INCLUDE)/SDL3/SDL_mixer.h $(XODK_INCLUDE)/SDL3/SDL_net.h
+	$(QUIET)$(STAGE) $(XODK)/src/runtime/c/include/ $(XODK)/src/network/include/ $(XODK_STDLIB_INCLUDE)/
+	$(QUIET)$(STAGE) $(XODK)/make/picolibc/picolibc.h $(XODK)/third_party/picolibc/libc/include/ $(XODK_STDLIB_INCLUDE)/c/
+	$(QUIET)cp -p $(XODK_BUNDLED_HEADERS) $(XODK_INCLUDE)/
+	$(QUIET)sed 's|^#ifdef HAVE_UNISTD_H .*|#if 1    /* XODK: zlib is built with HAVE_UNISTD_H */|' $(XODK)/third_party/zlib/zconf.h >$(XODK_INCLUDE)/zconf.h
+	$(QUIET)touch $@
+
+# --- The archives
+
+# The C and C++ standard libraries ship as they are, beside it in lib/; everything else becomes the one libxodk.a. llvm-ar
+# merges the archives member by member (an MRI script), the kernel's import library included.
+XODK_STANDARD_ARCHIVES := $(addprefix $(LIBRARIES)/,libc.a libc++.a libc++abi.a libunwind.a libclang_rt.builtins.a)
+XODK_SDK_ARCHIVES := $(XODK_SDK)/lib/libxodk.a $(patsubst $(LIBRARIES)/%,$(XODK_SDK)/lib/%,$(XODK_STANDARD_ARCHIVES))
+
+# (The rule for libxodk.a is in the Makefile, after every fragment has added its archive to XODK_ARCHIVES.)
+$(XODK_SDK)/lib/%.a: $(LIBRARIES)/%.a
+	@mkdir -p $(@D)
+	$(QUIET)cp -p $< $@
+
+# --- The fragment, the documents and the samples
+
+XODK_SDK_DOCS := $(patsubst $(XODK)/sdk/%,$(XODK_SDK)/%,$(wildcard $(XODK)/sdk/docs/*.md))
+XODK_SDK_FILES := \
+    $(XODK_SDK)/xodk.mk \
+    $(XODK_SDK)/README.md \
+    $(XODK_SDK)/PERFORMANCE.md \
+    $(XODK_SDK_DOCS) \
+    $(XODK_SDK)/THIRD_PARTY.md \
+    $(XODK_SDK)/make/toolchain.mk \
+    $(XODK_SDK)/make/rules.mk \
+    $(XODK_SDK)/make/print_flags.mk \
+    $(XODK_HOST_TOOLS)/check_kernel_imports.py \
+    $(XODK_HOST_TOOLS)/compact_unwind_tables.py \
+    $(XODK_HOST_TOOLS)/xodk \
+    $(addprefix $(XODK_HOST_TOOLS)/,xodk-cc xodk-c++ xodk-link xodk-ar)
+
+$(XODK_SDK)/xodk.mk $(XODK_SDK)/README.md $(XODK_SDK)/PERFORMANCE.md $(XODK_SDK_DOCS): $(XODK_SDK)/%: $(XODK)/sdk/%
+	@mkdir -p $(@D)
+	$(QUIET)cp -p $< $@
+$(XODK_SDK)/THIRD_PARTY.md: $(XODK)/THIRD_PARTY.md
+	@mkdir -p $(@D)
+	$(QUIET)cp -p $< $@
+$(XODK_SDK)/make/%.mk: $(XODK)/make/%.mk
+	@mkdir -p $(@D)
+	$(QUIET)cp -p $< $@
+$(XODK_SDK)/make/print_flags.mk: $(XODK)/sdk/print_flags.mk
+	@mkdir -p $(@D)
+	$(QUIET)cp -p $< $@
+$(XODK_HOST_TOOLS)/check_kernel_imports.py $(XODK_HOST_TOOLS)/compact_unwind_tables.py: $(XODK_HOST_TOOLS)/%: $(XODK)/tools/%
+	@mkdir -p $(@D)
+	$(QUIET)cp -p $< $@
+$(XODK_HOST_TOOLS)/xodk: $(XODK)/tools/xodk/xodk.py
+	@mkdir -p $(@D)
+	$(QUIET)cp -p $< $@
+$(XODK_HOST_TOOLS)/xodk-%: $(XODK)/sdk/bin/xodk-%
+	@mkdir -p $(@D)
+	$(QUIET)cp -p $< $@
+
+# The licences, the data files and the samples are whole folders; rsync keeps them in step (a sample's own build/ stays out).
+.PHONY: sdk_folders
+sdk_folders:
+	$(QUIET)mkdir -p $(XODK_SDK)
+	$(QUIET)rsync -a --delete $(XODK)/LICENSES/ $(XODK_SDK)/LICENSES/
+	$(QUIET)mkdir -p $(XODK_SDK)/data/certificates
+	$(QUIET)cp -p $(XODK)/third_party/ca_certificates/cacert.pem $(XODK_SDK)/data/certificates/mozilla_ca_bundle.pem
+	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ $(XODK)/sdk/samples/ $(XODK_SDK)/samples/
+	$(QUIET)rsync -a --delete $(XODK)/sdk/vscode/ $(XODK_SDK)/vscode/
+	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ --exclude xodk_dash.xbe $(XODK)/sdk/tools/ $(XODK_SDK)/tools/
+	$(QUIET)rm -rf $(XODK_SDK)/vscode_extension
+	$(QUIET)cp -p $(XODK)/package/README.md $(XODK_PACKAGE)/README.md
+	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ $(XODK)/package/hello_world/ $(XODK_PACKAGE)/hello_world/
+
+# --- The package
+
+# make package VERSION=X.Y.Z writes build/sdk/xodk_vX.Y.Z_<host>.zip: README.md, xodk/, vscode_extension/ and hello_world/
+# in one folder of the zip's name, without any build output.
+# The host tools are built for this machine, so a package is for one host system.
+XODK_HOST_SYSTEM := $(shell uname -s | tr A-Z a-z)_$(shell uname -m)
+
+.PHONY: package
+package: sdk dash vscode_extension
+ifeq ($(VERSION),)
+	$(error make package needs VERSION=X.Y.Z)
+endif
+	@echo "[ ZIP  ] xodk_v$(VERSION)_$(XODK_HOST_SYSTEM).zip"
+	$(QUIET)python3 -I $(XODK)/tools/make_sdk_package.py $(XODK_PACKAGE) $(XODK_PACKAGE)/xodk_v$(VERSION)_$(XODK_HOST_SYSTEM).zip

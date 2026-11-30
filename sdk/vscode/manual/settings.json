@@ -1,0 +1,20 @@
+{
+    // XODK's debugging settings (written by `make vscode`; sdk/docs/debugging.md). xemu is a console at the addresses
+    // `make xemu` prints (`make xemu_settings` writes them here).
+    // The console's debugger, HOST:PORT: NAME.local from C:\OXOS\extensions\oxos_gdb.ini, or its debug IP, and port 2159
+    // (xemu: localhost:12159). make and bin/xodk take HOST alone too; VS Code needs the port.
+    "xodk.consoleAddress": "oxos-gdb.local:2159",
+    // The console's FTP server, HOST[:PORT]; empty: found by broadcast (xemu: localhost:12121).
+    "xodk.ftpAddress": "",
+    // Active-mode FTP: the address the console connects back to; empty: passive (xemu: 10.0.2.2).
+    "xodk.ftpActiveAddress": "",
+    // The console's folder for titles, a drive path (E:\XODK-DEV); empty: the one the console names, else E:\XODK-DEV.
+    // The title goes into its own folder there, named after the title's folder.
+    "xodk.deployFolder": "",
+    // The serial bridge's address for the serial configurations.
+    "xodk.serialBridge": "localhost:2159",
+    // Optional: folders with OXOS's kernel and debugger symbols (oxoskrnl.elf, oxos_gdb.xos), joined with ':'; gdb loads
+    // them from the debugger's library list. Empty: the title's symbols only.
+    "xodk.oxosSymbols": "",
+    "xodk.gdbPath": "/usr/bin/gdb-multiarch"
+}

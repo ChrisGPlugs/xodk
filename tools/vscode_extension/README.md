@@ -1,0 +1,27 @@
+# XODK for VS Code
+
+Debug XODK titles on original Xbox consoles and in xemu through OXOS's debugger (`oxos_gdb`), from one place.
+
+- **XODK Consoles** (in Run and Debug): the consoles on the network (XODK Dash and OXOS's debugger answer on UDP 2161),
+  the xemus `xodk xemu setup` made, and consoles added by hand (a debug IP, `NAME.local`, a serial bridge's
+  `localhost:2159`). Each shows what runs, its debugger, its kernel and its dev builds. Click one to make it the active
+  console (the status bar shows it). It works with no folder open.
+- **On a console:** Attach, Attach (no symbols) (any title, a retail one too: registers, threads, the call stack,
+  disassembly, memory, gdb commands in the Debug Console), Deploy & Launch, Launch XBE..., Start XODK Debug Dash,
+  Show activity, Reboot, Start/Stop xemu; on a dev build: Launch, Delete. One action at a time per console: another one
+  waits until the first ends.
+- **+ Add a console:** on the network, or on a serial port of this PC (the extension runs the bridge and shows the serial
+  log). Serial has so far been tried only on a Modxo modchip's serial port.
+- **Debug over a serial port…:** per console, for titles that hold the network card for themselves; gdb goes through the
+  serial port you pick, files still over the network.
+- **Stop or detach:** while a session runs, the debug toolbar has **Stop the title** (gdb detaches and XODK Debug Dash
+  replaces the title) and **Detach** (the title keeps running). The red Stop button stops a title F5 launched and only
+  detaches from one you attached to.
+- **F5:** a launch configuration of type `xodk` builds the open title's debug version (`make XODK_DEBUG=yes`), sends it
+  to the active console, which starts it waiting for gdb, and attaches gdb with the title's symbols. `make vscode` in a
+  title writes it.
+
+Needs the C/C++ extension (`ms-vscode.cpptools`), `gdb-multiarch`, Python 3, and for titles the XODK SDK. Install:
+`code --install-extension vscode_extension/xodk.vsix` (in the SDK zip). The SDK's `docs/debugging.md` has the rest.
+
+MIT licence.

@@ -1,0 +1,31 @@
+The file streams' explicit instantiations (basic_filebuf, basic_ifstream and basic_ofstream of char) move from
+ios.instantiations.cpp to fstream.cpp. ios.instantiations.cpp also holds basic_ios and basic_ostream, so every title
+that prints with iostreams linked the file streams too (36 KB of a title's image; titles link whole objects). In
+fstream.cpp only a title that uses them links them. Applied to libc++'s unpacked sources (make/llvm_runtimes.mk).
+
+--- a/src/ios.instantiations.cpp
++++ b/src/ios.instantiations.cpp
+@@ -37,7 +37,8 @@
+ template class _LIBCPP_CLASS_TEMPLATE_INSTANTIATION_VIS basic_ostringstream<char>;
+ template class _LIBCPP_CLASS_TEMPLATE_INSTANTIATION_VIS basic_istringstream<char>;
+
+-#if _LIBCPP_HAS_FILESYSTEM
++// XODK: the file streams are instantiated in fstream.cpp, so that a title that does not use them does not link them.
++#if _LIBCPP_HAS_FILESYSTEM && !defined(XODK)
+ template class _LIBCPP_CLASS_TEMPLATE_INSTANTIATION_VIS basic_ifstream<char>;
+ template class _LIBCPP_CLASS_TEMPLATE_INSTANTIATION_VIS basic_ofstream<char>;
+ template class _LIBCPP_CLASS_TEMPLATE_INSTANTIATION_VIS basic_filebuf<char>;
+--- a/src/fstream.cpp
++++ b/src/fstream.cpp
+@@ -34,4 +34,11 @@
+
+ #endif
+
++// XODK: the file streams' instantiations, from ios.instantiations.cpp.
++#if defined(XODK)
++template class _LIBCPP_CLASS_TEMPLATE_INSTANTIATION_VIS basic_ifstream<char>;
++template class _LIBCPP_CLASS_TEMPLATE_INSTANTIATION_VIS basic_ofstream<char>;
++template class _LIBCPP_CLASS_TEMPLATE_INSTANTIATION_VIS basic_filebuf<char>;
++#endif
++
+ _LIBCPP_END_NAMESPACE_STD

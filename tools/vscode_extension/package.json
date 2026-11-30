@@ -1,0 +1,491 @@
+{
+    "name": "xodk",
+    "displayName": "XODK",
+    "description": "Debug XODK titles on original Xbox consoles and xemu through OXOS's debugger: the consoles, their dev builds, F5.",
+    "version": "0.1.0",
+    "publisher": "xodk",
+    "license": "MIT",
+    "engines": {
+        "vscode": "^1.85.0"
+    },
+    "categories": [
+        "Debuggers"
+    ],
+    "extensionDependencies": [
+        "ms-vscode.cpptools"
+    ],
+    "main": "./out/extension.js",
+    "activationEvents": [
+        "onStartupFinished",
+        "onDebugResolve:xodk",
+        "onDebugDynamicConfigurations:xodk",
+        "onView:xodkConsoles"
+    ],
+    "contributes": {
+        "views": {
+            "debug": [
+                {
+                    "id": "xodkConsoles",
+                    "name": "XODK Consoles"
+                }
+            ]
+        },
+        "commands": [
+            {
+                "command": "xodk.refreshConsoles",
+                "title": "Refresh the consoles",
+                "category": "XODK",
+                "icon": "$(refresh)"
+            },
+            {
+                "command": "xodk.addConsole",
+                "title": "Add a console",
+                "category": "XODK",
+                "icon": "$(add)"
+            },
+            {
+                "command": "xodk.removeConsole",
+                "title": "Remove the console",
+                "category": "XODK"
+            },
+            {
+                "command": "xodk.selectConsole",
+                "title": "Make it the active console",
+                "category": "XODK"
+            },
+            {
+                "command": "xodk.pickConsole",
+                "title": "Choose the active console",
+                "category": "XODK"
+            },
+            {
+                "command": "xodk.attach",
+                "title": "Attach",
+                "category": "XODK",
+                "icon": "$(debug-alt)"
+            },
+            {
+                "command": "xodk.attachWithoutSymbols",
+                "title": "Attach (no symbols)",
+                "category": "XODK"
+            },
+            {
+                "command": "xodk.deployAndLaunch",
+                "title": "Deploy & Launch",
+                "category": "XODK",
+                "icon": "$(debug-start)"
+            },
+            {
+                "command": "xodk.launchBuild",
+                "title": "Launch the dev build",
+                "category": "XODK",
+                "icon": "$(play)"
+            },
+            {
+                "command": "xodk.launchXbe",
+                "title": "Launch XBE\u2026",
+                "category": "XODK",
+                "icon": "$(rocket)"
+            },
+            {
+                "command": "xodk.deleteBuild",
+                "title": "Delete the dev build",
+                "category": "XODK",
+                "icon": "$(trash)"
+            },
+            {
+                "command": "xodk.useSerial",
+                "title": "Debug over a serial port\u2026",
+                "category": "XODK"
+            },
+            {
+                "command": "xodk.useNetwork",
+                "title": "Debug over the network",
+                "category": "XODK"
+            },
+            {
+                "command": "xodk.startDash",
+                "title": "Start XODK Debug Dash",
+                "category": "XODK"
+            },
+            {
+                "command": "xodk.reboot",
+                "title": "Reboot",
+                "category": "XODK"
+            },
+            {
+                "command": "xodk.showActivity",
+                "title": "Show activity (SITE INFO)",
+                "category": "XODK"
+            },
+            {
+                "command": "xodk.startXemu",
+                "title": "Start xemu",
+                "category": "XODK",
+                "icon": "$(play)"
+            },
+            {
+                "command": "xodk.stopXemu",
+                "title": "Stop xemu",
+                "category": "XODK",
+                "icon": "$(debug-stop)"
+            },
+            {
+                "command": "xodk.stopTitle",
+                "title": "Stop the title (back to XODK Debug Dash)",
+                "category": "XODK",
+                "icon": "$(stop-circle)"
+            },
+            {
+                "command": "xodk.detach",
+                "title": "Detach (the title keeps running)",
+                "category": "XODK",
+                "icon": "$(debug-disconnect)"
+            }
+        ],
+        "menus": {
+            "view/title": [
+                {
+                    "command": "xodk.refreshConsoles",
+                    "when": "view == xodkConsoles",
+                    "group": "navigation"
+                },
+                {
+                    "command": "xodk.addConsole",
+                    "when": "view == xodkConsoles",
+                    "group": "navigation"
+                }
+            ],
+            "view/item/context": [
+                {
+                    "command": "xodk.deployAndLaunch",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "group": "inline"
+                },
+                {
+                    "command": "xodk.attach",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "group": "1_debug@1"
+                },
+                {
+                    "command": "xodk.attachWithoutSymbols",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "group": "1_debug@2"
+                },
+                {
+                    "command": "xodk.deployAndLaunch",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "group": "1_debug@3"
+                },
+                {
+                    "command": "xodk.useSerial",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual)?$/",
+                    "group": "3_transport@1"
+                },
+                {
+                    "command": "xodk.useNetwork",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual)?\\.serial$/",
+                    "group": "3_transport@1"
+                },
+                {
+                    "command": "xodk.startDash",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "group": "2_console@0"
+                },
+                {
+                    "command": "xodk.showActivity",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "group": "2_console@1"
+                },
+                {
+                    "command": "xodk.reboot",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "group": "2_console@2"
+                },
+                {
+                    "command": "xodk.startXemu",
+                    "when": "view == xodkConsoles && viewItem == xodkConsole.xemuStopped",
+                    "group": "inline"
+                },
+                {
+                    "command": "xodk.startXemu",
+                    "when": "view == xodkConsoles && viewItem == xodkConsole.xemuStopped",
+                    "group": "3_xemu"
+                },
+                {
+                    "command": "xodk.stopXemu",
+                    "when": "view == xodkConsoles && viewItem == xodkConsole.xemuRunning",
+                    "group": "3_xemu"
+                },
+                {
+                    "command": "xodk.removeConsole",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole\\.manual(\\.serial|\\.port)?$/",
+                    "group": "4_list"
+                },
+                {
+                    "command": "xodk.launchBuild",
+                    "when": "view == xodkConsoles && viewItem == xodkBuild",
+                    "group": "inline"
+                },
+                {
+                    "command": "xodk.launchBuild",
+                    "when": "view == xodkConsoles && viewItem == xodkBuild",
+                    "group": "1_build@1"
+                },
+                {
+                    "command": "xodk.deleteBuild",
+                    "when": "view == xodkConsoles && viewItem == xodkBuild",
+                    "group": "1_build@2"
+                },
+                {
+                    "command": "xodk.launchXbe",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "group": "2_console@0"
+                }
+            ],
+            "commandPalette": [
+                {
+                    "command": "xodk.removeConsole",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.selectConsole",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.attach",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.attachWithoutSymbols",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.deployAndLaunch",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.launchBuild",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.deleteBuild",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.reboot",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.showActivity",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.startXemu",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.stopXemu",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.launchXbe",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.startDash",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.stopTitle",
+                    "when": "xodk.debugging"
+                },
+                {
+                    "command": "xodk.detach",
+                    "when": "xodk.debugging"
+                },
+                {
+                    "command": "xodk.useSerial",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.useNetwork",
+                    "when": "false"
+                }
+            ],
+            "debug/toolBar": [
+                {
+                    "command": "xodk.stopTitle",
+                    "when": "xodk.debugging"
+                },
+                {
+                    "command": "xodk.detach",
+                    "when": "xodk.debugging"
+                }
+            ]
+        },
+        "debuggers": [
+            {
+                "type": "xodk",
+                "label": "XODK",
+                "languages": [
+                    "c",
+                    "cpp"
+                ],
+                "configurationAttributes": {
+                    "launch": {
+                        "properties": {
+                            "console": {
+                                "type": "string",
+                                "description": "The console: its name, its id or its debugger's HOST:PORT (default: the active console)."
+                            },
+                            "title": {
+                                "type": "string",
+                                "description": "The title's folder (its Makefile); default: the workspace folder."
+                            }
+                        }
+                    },
+                    "attach": {
+                        "properties": {
+                            "console": {
+                                "type": "string",
+                                "description": "The console: its name, its id or its debugger's HOST:PORT (default: the active console)."
+                            },
+                            "title": {
+                                "type": "string",
+                                "description": "The title's folder (its Makefile); default: the workspace folder."
+                            },
+                            "symbols": {
+                                "type": "boolean",
+                                "default": true,
+                                "description": "false: attach without the title's symbols (whatever runs; registers, memory, disassembly)."
+                            }
+                        }
+                    }
+                },
+                "initialConfigurations": [
+                    {
+                        "type": "xodk",
+                        "request": "launch",
+                        "name": "XODK: debug on the console"
+                    }
+                ],
+                "configurationSnippets": [
+                    {
+                        "label": "XODK: debug on the console",
+                        "body": {
+                            "type": "xodk",
+                            "request": "launch",
+                            "name": "XODK: debug on the console"
+                        }
+                    },
+                    {
+                        "label": "XODK: attach to the console",
+                        "body": {
+                            "type": "xodk",
+                            "request": "attach",
+                            "name": "XODK: attach to the console"
+                        }
+                    }
+                ]
+            }
+        ],
+        "configuration": {
+            "title": "XODK",
+            "properties": {
+                "xodk.consoles": {
+                    "type": "array",
+                    "default": [],
+                    "description": "Consoles added by hand: {name, debugger: HOST[:PORT] or serial: DEVICE (baud), ftp: HOST[:PORT], ftpActiveAddress}.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {
+                                "type": "string"
+                            },
+                            "debugger": {
+                                "type": "string"
+                            },
+                            "serial": {
+                                "type": "string"
+                            },
+                            "baud": {
+                                "type": "number"
+                            },
+                            "ftp": {
+                                "type": "string"
+                            },
+                            "ftpActiveAddress": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "xodk.xemuFolders": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [
+                        "~/.xodk/xemu"
+                    ],
+                    "description": "Folders `xodk xemu setup` made: each is a console, running or not."
+                },
+                "xodk.xemuPath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "xemu (empty: xemu on the PATH)."
+                },
+                "xodk.discoveryMilliseconds": {
+                    "type": "number",
+                    "default": 1500,
+                    "description": "How long a scan waits for answers."
+                },
+                "xodk.consoleAddress": {
+                    "type": "string",
+                    "default": "",
+                    "description": "With no console found or chosen: the debugger, HOST:PORT."
+                },
+                "xodk.ftpAddress": {
+                    "type": "string",
+                    "default": "",
+                    "description": "With xodk.consoleAddress: its FTP server, HOST[:PORT]."
+                },
+                "xodk.ftpActiveAddress": {
+                    "type": "string",
+                    "default": "",
+                    "description": "With xodk.consoleAddress: active-mode FTP back to this address."
+                },
+                "xodk.deployFolder": {
+                    "type": "string",
+                    "default": "",
+                    "description": "The console's folder for titles (empty: the console's, else E:\\XODK-DEV)."
+                },
+                "xodk.oxosSymbols": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Folders with OXOS's oxoskrnl.elf and oxos_gdb.xos (':'-separated), for kernel names."
+                },
+                "xodk.gdbPath": {
+                    "type": "string",
+                    "default": "/usr/bin/gdb-multiarch",
+                    "description": "gdb for the i386."
+                },
+                "xodk.sdkPath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "The SDK's folder (empty: what the open title builds against)."
+                }
+            }
+        }
+    },
+    "scripts": {
+        "compile": "tsc -p .",
+        "test": "node --test test/"
+    },
+    "devDependencies": {
+        "@types/node": "18.19.130",
+        "@types/vscode": "1.85.0",
+        "typescript": "5.6.3"
+    }
+}

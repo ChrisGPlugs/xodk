@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 XODK contributors
+# xodk-cc: clang with the flags titles get, for ports with their own build (./configure, ...): add the SDK's bin
+# folder to PATH and set CC=xodk-cc CXX=xodk-c++ LD=xodk-link AR=xodk-ar. Set XODK_LLVM as for xodk.mk.
+sdk=$(cd "$(dirname "$0")/.." && pwd)
+query() {
+    make -s --no-print-directory -f "$sdk/make/print_flags.mk" "$1"
+}
+exec $(query cc) $(query cflags) "$@"

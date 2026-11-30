@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2005 Robin Mulloy
+// SPDX-FileCopyrightText: 2006 Tom Burns
+// SPDX-FileCopyrightText: 2006 Guillaume Lamonoca
+// SPDX-FileCopyrightText: 2006 Richard Osborne
+// SPDX-FileCopyrightText: 2017-2020 Jannik Vogel
+// SPDX-FileCopyrightText: 2019 Lucas Jansson
+// SPDX-FileCopyrightText: 2021 Kosmas Raptis
+// SPDX-FileCopyrightText: 2021 GXTX
+// SPDX-FileCopyrightText: 2021 Stefan Schmidt
+// SPDX-FileCopyrightText: 2022 Ryan Wendland
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// The video output on the kernel's AV calls (AvSetDisplayMode, AvSendTVEncoderOption) and the NV2A's CRTC and DAC
+// registers: the modes each AV pack and TV standard allow, the framebuffer, the encoder's filters, the gamma ramp, and
+// the vertical blank interrupt.
+
+#include <cassert>
+#include <cstring>
+#include <mutex>
+#include <xodk/graphics/video.hpp>
+#include "runtime/kernel/kernel.h"
+
+namespace xodk::graphics::video {
+
+namespace {
+
+// --- The NV2A's registers
+
+constexpr uintptr_t GPU_REGISTERS = 0xFD000000;
+constexpr uint32_t PMC_INTERRUPT_ENABLE = 0x00000140;
+constexpr uint32_t PMC_INTERRUPT_ENABLE_DISABLED = 0;
+constexpr uint32_t PMC_INTERRUPT_ENABLE_HARDWARE = 1;
+constexpr uint32_t PCRTC_INTERRUPT = 0x00600100;
+constexpr uint32_t PCRTC_INTERRUPT_VERTICAL_BLANK_RESET = 1;
+constexpr uint32_t PCRTC_INTERRUPT_ENABLE = 0x00600140;
+constexpr uint32_t PCRTC_INTERRUPT_ENABLE_VERTICAL_BLANK = 1;
+constexpr uint32_t PCRTC_START = 0x00600800;
+constexpr uint32_t DAC_WRITE_ADDRESS = 0x006813C8;
+constexpr uint32_t DAC_PALETTE_DATA = 0x006813C9;
+
+// The interrupt line of the NV2A (the vertical blank among its sources).
+constexpr ULONG GPU_INTERRUPT_LINE = 3;
+
+// The framebuffer address the CRTC takes: physical, so the top bit of the contiguous mapping is dropped.
+constexpr uintptr_t PHYSICAL_ADDRESS_MASK = 0x7FFFFFFF;
+
+volatile uint32_t &Register32(uint32_t offset)
+{
+    return *reinterpret_cast<volatile uint32_t *>(GPU_REGISTERS + offset);
+}
+
+volatile uint8_t &Register8(uint32_t offset)
+{
+    return *reinterpret_cast<volatile uint8_t *>(GPU_REGISTERS + offset);
+}
+
+PVOID GpuRegisters()
+{
+    return reinterpret_cast<PVOID>(GPU_REGISTERS);
+}
+
+// --- The TV encoder
+
+// AvSendTVEncoderOption's options.
+constexpr ULONG ENCODER_GET_SETTINGS = 6;
+constexpr ULONG ENCODER_VIDEO_DISABLE = 9;
+constexpr ULONG ENCODER_FLICKER_FILTER = 11;
+constexpr ULONG ENCODER_SOFTEN_FILTER = 14;
+
+// TV standards in the settings word.
+constexpr uint32_t STANDARD_NTSC_M = 0x00000100;
+constexpr uint32_t STANDARD_NTSC_J = 0x00000200;
+constexpr uint32_t STANDARD_PAL = 0x00000300;
+
+// The kernel's framebuffer formats.
+constexpr ULONG FORMAT_A1R5G5B5 = 0x10;
+constexpr ULONG FORMAT_R5G6B5 = 0x11;
+constexpr ULONG FORMAT_A8R8G8B8 = 0x12;
+
+// A mode a TV standard and AV pack allow, with the kernel's AV mode for it. The top bit of an HDTV pack's AV mode marks
+// a progressive (or 1080i) HD mode.
+struct ModeSetting {
+    uint32_t avMode;
+    int width;
+    int height;
+    int refreshHz;
+    uint32_t standard;
+    uint32_t avPack;
+};
+
+constexpr uint32_t AV_MODE_HD = 0x80000000;
+
+// clang-format off
+constexpr ModeSetting MODES[] = {
+    {0x44030307, 640, 480, 50, STANDARD_PAL, AV_PACK_STANDARD},
+    {0x44040408, 720, 480, 50, STANDARD_PAL, AV_PACK_STANDARD},
+    {0x0401010B, 640, 480, 60, STANDARD_PAL, AV_PACK_STANDARD},
+    {0x0402020C, 720, 480, 60, STANDARD_PAL, AV_PACK_STANDARD},
+    {0x04010101, 640, 480, 60, STANDARD_NTSC_M, AV_PACK_STANDARD},
+    {0x04020202, 720, 480, 60, STANDARD_NTSC_M, AV_PACK_STANDARD},
+    {0x04010103, 640, 480, 60, STANDARD_NTSC_J, AV_PACK_STANDARD},
+    {0x04020204, 720, 480, 60, STANDARD_NTSC_J, AV_PACK_STANDARD},
+
+    {0x44030307, 640, 480, 50, STANDARD_PAL, AV_PACK_RFU},
+    {0x44040408, 720, 480, 50, STANDARD_PAL, AV_PACK_RFU},
+    {0x0401010B, 640, 480, 60, STANDARD_PAL, AV_PACK_RFU},
+    {0x0402020C, 720, 480, 60, STANDARD_PAL, AV_PACK_RFU},
+    {0x04010101, 640, 480, 60, STANDARD_NTSC_M, AV_PACK_RFU},
+    {0x04020202, 720, 480, 60, STANDARD_NTSC_M, AV_PACK_RFU},
+    {0x04010103, 640, 480, 60, STANDARD_NTSC_J, AV_PACK_RFU},
+    {0x04020204, 720, 480, 60, STANDARD_NTSC_J, AV_PACK_RFU},
+
+    {0x60030307, 640, 480, 50, STANDARD_PAL, AV_PACK_SCART},
+    {0x60040408, 720, 480, 50, STANDARD_PAL, AV_PACK_SCART},
+    {0x2001010B, 640, 480, 60, STANDARD_PAL, AV_PACK_SCART},
+    {0x2002020C, 720, 480, 60, STANDARD_PAL, AV_PACK_SCART},
+    {0x20010101, 640, 480, 60, STANDARD_NTSC_M, AV_PACK_SCART},
+    {0x20020202, 720, 480, 60, STANDARD_NTSC_M, AV_PACK_SCART},
+    {0x20010103, 640, 480, 60, STANDARD_NTSC_J, AV_PACK_SCART},
+    {0x20020204, 720, 480, 60, STANDARD_NTSC_J, AV_PACK_SCART},
+
+    {0x48030314, 640, 480, 50, STANDARD_PAL, AV_PACK_HDTV},       // 480i
+    {0x48040415, 720, 480, 50, STANDARD_PAL, AV_PACK_HDTV},       // 480i
+    {0x08010119, 640, 480, 60, STANDARD_PAL, AV_PACK_HDTV},       // 480i
+    {0x0802021A, 720, 480, 60, STANDARD_PAL, AV_PACK_HDTV},       // 480i
+    {0x0801010D, 640, 480, 60, STANDARD_NTSC_M, AV_PACK_HDTV},    // 480i
+    {0x0802020E, 720, 480, 60, STANDARD_NTSC_M, AV_PACK_HDTV},    // 480i
+    {0x88070701, 640, 480, 60, STANDARD_NTSC_M, AV_PACK_HDTV},    // 480p
+    {0x88080801, 720, 480, 60, STANDARD_NTSC_M, AV_PACK_HDTV},    // 480p
+    {0x880B0A02, 1280, 720, 60, STANDARD_NTSC_M, AV_PACK_HDTV},   // 720p
+    {0x880E0C03, 1920, 1080, 60, STANDARD_NTSC_M, AV_PACK_HDTV},  // 1080i
+    {0x0801010D, 640, 480, 60, STANDARD_NTSC_J, AV_PACK_HDTV},    // 480i
+    {0x0802020E, 720, 480, 60, STANDARD_NTSC_J, AV_PACK_HDTV},    // 480i
+    {0x88070701, 640, 480, 60, STANDARD_NTSC_J, AV_PACK_HDTV},    // 480p
+    {0x88080801, 720, 480, 60, STANDARD_NTSC_J, AV_PACK_HDTV},    // 480p
+    {0x880B0A02, 1280, 720, 60, STANDARD_NTSC_J, AV_PACK_HDTV},   // 720p
+    {0x880E0C03, 1920, 1080, 60, STANDARD_NTSC_J, AV_PACK_HDTV},  // 1080i
+
+    {0xC0060601, 640, 480, 60, STANDARD_NTSC_M, AV_PACK_VGA},
+    {0xC0030303, 800, 600, 60, STANDARD_NTSC_M, AV_PACK_VGA},
+    {0xC0040404, 1024, 768, 60, STANDARD_NTSC_M, AV_PACK_VGA},
+
+    {0x44030307, 640, 480, 50, STANDARD_PAL, AV_PACK_SVIDEO},
+    {0x44040408, 720, 480, 50, STANDARD_PAL, AV_PACK_SVIDEO},
+    {0x0401010B, 640, 480, 60, STANDARD_PAL, AV_PACK_SVIDEO},
+    {0x0402020C, 720, 480, 60, STANDARD_PAL, AV_PACK_SVIDEO},
+    {0x04010101, 640, 480, 60, STANDARD_NTSC_M, AV_PACK_SVIDEO},
+    {0x04020202, 720, 480, 60, STANDARD_NTSC_M, AV_PACK_SVIDEO},
+    {0x04010103, 640, 480, 60, STANDARD_NTSC_J, AV_PACK_SVIDEO},
+    {0x04020204, 720, 480, 60, STANDARD_NTSC_J, AV_PACK_SVIDEO},
+};
+// clang-format on
+
+constexpr size_t MODE_COUNT = sizeof(MODES) / sizeof(MODES[0]);
+
+// --- State
+
+// The framebuffer StartMode made (null after ReleaseFramebuffer), and the one the display scans out (a title's own after
+// SetFramebuffer); released, the mode's framebuffer is made again when GetFramebuffer is called.
+uint8_t *framebufferMemory = nullptr;
+uint8_t *framebuffer = nullptr;
+bool framebufferReleased = false;
+// Held while the mode's framebuffer is released or made again (the debug screen may draw from another thread).
+std::mutex releaseLock;
+uint32_t encoderSettings = 0;
+uint32_t currentAvMode = 0;
+VideoMode currentMode = {};
+int flickerLevel = 5;
+bool flickerSet = false;
+bool softenEnabled = false;
+bool softenSet = false;
+GammaRampEntry gammaRamp[GAMMA_RAMP_ENTRIES];
+
+// The vertical blank interrupt: its service routine queues a DPC that pulses the event the waiters wait on.
+KINTERRUPT verticalBlankInterrupt;
+KDPC verticalBlankDpc;
+HANDLE verticalBlankEvent;
+bool verticalBlankConnected = false;
+
+void __stdcall WakeVerticalBlankWaiters(PKDPC, PVOID, PVOID, PVOID)
+{
+    NtPulseEvent(verticalBlankEvent, nullptr);
+}
+
+BOOLEAN __stdcall ServiceVerticalBlank(PKINTERRUPT, PVOID)
+{
+    if (Register32(PMC_INTERRUPT_ENABLE) == 0)
+        return FALSE;
+    Register32(PCRTC_INTERRUPT) = PCRTC_INTERRUPT_VERTICAL_BLANK_RESET;
+    KeInsertQueueDpc(&verticalBlankDpc, nullptr, nullptr);
+    return TRUE;
+}
+
+// Connects the vertical blank interrupt, with the vertical blank itself still masked. False when the interrupt is
+// taken.
+bool ConnectVerticalBlank()
+{
+    Register32(PMC_INTERRUPT_ENABLE) = PMC_INTERRUPT_ENABLE_DISABLED;
+    Register32(PCRTC_INTERRUPT_ENABLE) = 0;
+    Register32(PCRTC_INTERRUPT) = PCRTC_INTERRUPT_VERTICAL_BLANK_RESET;
+    KIRQL irql;
+    ULONG vector = HalGetInterruptVector(GPU_INTERRUPT_LINE, &irql);
+    NtCreateEvent(&verticalBlankEvent, nullptr, NotificationEvent, FALSE);
+    KeInitializeDpc(&verticalBlankDpc, WakeVerticalBlankWaiters, nullptr);
+    KeInitializeInterrupt(&verticalBlankInterrupt, ServiceVerticalBlank, nullptr, vector, irql, LevelSensitive, TRUE);
+    bool connected = KeConnectInterrupt(&verticalBlankInterrupt) != FALSE;
+    Register32(PMC_INTERRUPT_ENABLE) = PMC_INTERRUPT_ENABLE_HARDWARE;
+    return connected;
+}
+
+// The refresh to use for DEFAULT_REFRESH_HZ: PAL consoles have a 50/60 Hz setting, the others are 60 Hz.
+int DefaultRefreshHz(uint32_t settings)
+{
+    bool pal = (settings & ENCODER_STANDARD) == STANDARD_PAL;
+    if (pal && (settings & ENCODER_60HZ) == 0)
+        return 50;
+    return 60;
+}
+
+// Whether the console's settings allow mode on its HDTV pack: with 480p on, the 480i modes are left out (so a 480p
+// one is picked); each HD mode needs its setting.
+bool HdtvAllows(const ModeSetting &mode, uint32_t settings)
+{
+    bool hd = (mode.avMode & AV_MODE_HD) != 0;
+    bool allow480p = (settings & ENCODER_480P) != 0;
+    if (mode.height == 480)
+        return hd == allow480p;
+    if (mode.height == 720 && hd)
+        return (settings & ENCODER_720P) != 0;
+    if (mode.height == 1080 && hd)
+        return (settings & ENCODER_1080I) != 0;
+    return true;
+}
+
+// The index of the next mode from first on that settings allow at refreshHz; MODE_COUNT when there is none.
+size_t FindMode(size_t first, uint32_t settings, int refreshHz)
+{
+    uint32_t avPack = settings & ENCODER_AV_PACK;
+    uint32_t standard = settings & ENCODER_STANDARD;
+    bool pal = standard == STANDARD_PAL;
+    for (size_t index = first; index < MODE_COUNT; index++) {
+        const ModeSetting &mode = MODES[index];
+        if (mode.avPack != avPack || mode.standard != standard || mode.refreshHz != refreshHz)
+            continue;
+        if (!pal && avPack == AV_PACK_HDTV && !HdtvAllows(mode, settings))
+            continue;
+        return index;
+    }
+    return MODE_COUNT;
+}
+
+ULONG FormatOf(int bitsPerPixel)
+{
+    switch (bitsPerPixel) {
+    case 15:
+        return FORMAT_A1R5G5B5;
+    case 16:
+        return FORMAT_R5G6B5;
+    default:
+        assert(bitsPerPixel == 32);
+        return FORMAT_A8R8G8B8;
+    }
+}
+
+// The bytes of a framebuffer of width x height at bitsPerPixel.
+size_t ScreenBytes(int width, int height, int bitsPerPixel)
+{
+    return static_cast<size_t>(width) * ((bitsPerPixel + 7) / 8) * height;
+}
+
+// A new, black framebuffer of bytes, or null when there is no contiguous memory for it.
+uint8_t *MakeFramebuffer(size_t bytes)
+{
+    auto *memory = static_cast<uint8_t *>(MmAllocateContiguousMemoryEx(bytes, 0, PHYSICAL_ADDRESS_MASK, PAGE_SIZE, PAGE_READWRITE | PAGE_WRITECOMBINE));
+    if (memory == nullptr)
+        return nullptr;
+    memset(memory, 0, bytes);
+    FlushFramebuffer();
+    return memory;
+}
+
+// Switches the display to avMode with a new, black framebuffer. The framebuffer the boot animation or the previous
+// title left (kept across the reboot) is freed first.
+void StartMode(uint32_t avMode, int width, int height, int bitsPerPixel)
+{
+    int pitch = width * ((bitsPerPixel + 7) / 8);
+    currentAvMode = avMode;
+    SetOutputEnabled(false);
+
+    PVOID previous = AvGetSavedDataAddress();
+    if (previous != nullptr) {
+        MmPersistContiguousMemory(previous, MmQueryAllocationSize(previous), FALSE);
+        MmFreeContiguousMemory(previous);
+        AvSetSavedDataAddress(nullptr);
+    }
+    if (framebufferMemory != nullptr)
+        MmFreeContiguousMemory(framebufferMemory);
+    framebufferMemory = MakeFramebuffer(ScreenBytes(width, height, bitsPerPixel));
+    assert(framebufferMemory != nullptr);
+    framebufferReleased = false;
+
+    ULONG step = 0;
+    do {
+        step = AvSetDisplayMode(GpuRegisters(), step, avMode, FormatOf(bitsPerPixel), pitch,
+                                reinterpret_cast<uintptr_t>(framebufferMemory) & PHYSICAL_ADDRESS_MASK);
+    } while (step != 0);
+    framebuffer = framebufferMemory;
+
+    // The flicker filter blends each line with its neighbours, which only helps interlaced output (480i, 576i, 1080i);
+    // on progressive modes (480p, 720p) it only blurs.
+    bool progressive = (avMode & AV_MODE_HD) != 0 && height != 1080;
+    SetFlickerFilter(progressive ? 0 : 5);
+    SetSoftenFilter(false);
+    GammaRampEntry linear[GAMMA_RAMP_ENTRIES];
+    for (size_t index = 0; index < GAMMA_RAMP_ENTRIES; index++) {
+        auto value = static_cast<uint8_t>(index);
+        linear[index] = GammaRampEntry{value, value, value};
+    }
+    SetGammaRamp(0, linear);
+    SetOutputEnabled(true);
+}
+
+}  // namespace
+
+uint32_t GetEncoderSettings()
+{
+    if (encoderSettings == 0) {
+        ULONG settings = 0;
+        AvSendTVEncoderOption(GpuRegisters(), ENCODER_GET_SETTINGS, 0, &settings);
+        encoderSettings = settings;
+    }
+    return encoderSettings;
+}
+
+AvPack GetAvPack()
+{
+    auto pack = static_cast<AvPack>(GetEncoderSettings() & ENCODER_AV_PACK);
+    if (pack > AvPack::S_VIDEO)
+        return AvPack::NONE;
+    return pack;
+}
+
+const char *DescribeAvPack(AvPack pack)
+{
+    switch (pack) {
+    case AvPack::COMPOSITE:
+        return "Composite";
+    case AvPack::RF:
+        return "RF";
+    case AvPack::SCART:
+        return "SCART";
+    case AvPack::COMPONENT:
+        return "Component";
+    case AvPack::VGA:
+        return "VGA";
+    case AvPack::S_VIDEO:
+        return "S-Video";
+    case AvPack::NONE:
+        break;
+    }
+    return "None";
+}
+
+bool NextMode(ModeListPosition &position, int bitsPerPixel, int refreshHz, VideoMode *mode)
+{
+    if (position.next >= MODE_COUNT)
+        return false;
+    uint32_t settings = GetEncoderSettings();
+    if (bitsPerPixel == DEFAULT_BITS_PER_PIXEL)
+        bitsPerPixel = 32;
+    if (refreshHz == DEFAULT_REFRESH_HZ)
+        refreshHz = DefaultRefreshHz(settings);
+    size_t index = FindMode(position.next, settings, refreshHz);
+    position.next = index + 1;
+    if (index >= MODE_COUNT)
+        return false;
+    *mode = VideoMode{MODES[index].width, MODES[index].height, bitsPerPixel, refreshHz};
+    return true;
+}
+
+bool SetMode(int width, int height, int bitsPerPixel, int refreshHz)
+{
+    ModeListPosition position;
+    VideoMode mode;
+    while (NextMode(position, bitsPerPixel, refreshHz, &mode)) {
+        if (mode.width != width || mode.height != height)
+            continue;
+        StartMode(MODES[position.next - 1].avMode, mode.width, mode.height, mode.bitsPerPixel);
+        currentMode = mode;
+        return true;
+    }
+    currentMode = VideoMode{};
+    return false;
+}
+
+VideoMode GetMode()
+{
+    return currentMode;
+}
+
+uint32_t GetAvMode()
+{
+    return currentAvMode;
+}
+
+uint8_t *GetFramebuffer()
+{
+    // Made again once released, except where the kernel cannot allocate (a DPC: the GPU's error report).
+    if (framebufferReleased && currentMode.width != 0 && KeGetCurrentIrql() < DISPATCH_LEVEL) {
+        std::lock_guard locked(releaseLock);
+        if (framebufferReleased)
+            framebufferMemory = MakeFramebuffer(ScreenBytes(currentMode.width, currentMode.height, currentMode.bitsPerPixel));
+        if (framebufferReleased && framebufferMemory != nullptr) {
+            framebuffer = framebufferMemory;
+            framebufferReleased = false;
+        }
+    }
+    return framebuffer;
+}
+
+void ReleaseFramebuffer()
+{
+    std::lock_guard locked(releaseLock);
+    if (framebufferMemory == nullptr || framebuffer != framebufferMemory)
+        return;
+    if ((Register32(PCRTC_START) & PHYSICAL_ADDRESS_MASK) == (reinterpret_cast<uintptr_t>(framebufferMemory) & PHYSICAL_ADDRESS_MASK))
+        return;
+    MmFreeContiguousMemory(framebufferMemory);
+    framebufferMemory = nullptr;
+    framebuffer = nullptr;
+    framebufferReleased = true;
+}
+
+void SetFramebuffer(uint8_t *newFramebuffer)
+{
+    assert((reinterpret_cast<uintptr_t>(newFramebuffer) & ~PHYSICAL_ADDRESS_MASK) == 0);
+    framebuffer = newFramebuffer;
+    Register32(PCRTC_START) = reinterpret_cast<uintptr_t>(newFramebuffer) & PHYSICAL_ADDRESS_MASK;
+}
+
+void FlushFramebuffer()
+{
+    __asm__ __volatile__("sfence" ::: "memory");
+}
+
+void SetFlickerFilter(int level)
+{
+    int filter = level & 0x07;
+    if (flickerSet && filter == flickerLevel)
+        return;
+    AvSendTVEncoderOption(GpuRegisters(), ENCODER_FLICKER_FILTER, filter, nullptr);
+    flickerSet = true;
+    flickerLevel = filter;
+}
+
+void SetSoftenFilter(bool enabled)
+{
+    if (softenSet && enabled == softenEnabled)
+        return;
+    AvSendTVEncoderOption(GpuRegisters(), ENCODER_SOFTEN_FILTER, enabled ? TRUE : FALSE, nullptr);
+    softenSet = true;
+    softenEnabled = enabled;
+}
+
+void SetOutputEnabled(bool enabled)
+{
+    AvSendTVEncoderOption(GpuRegisters(), ENCODER_VIDEO_DISABLE, enabled ? FALSE : TRUE, nullptr);
+}
+
+// The DAC's palette takes the whole ramp from its first entry: changing the write address part-way sometimes garbles
+// the table, so the whole cached ramp is written each time.
+void SetGammaRamp(size_t first, std::span<const GammaRampEntry> entries)
+{
+    assert(first + entries.size() <= GAMMA_RAMP_ENTRIES);
+    memcpy(&gammaRamp[first], entries.data(), entries.size_bytes());
+    Register8(DAC_WRITE_ADDRESS) = 0;
+    for (const GammaRampEntry &entry : gammaRamp) {
+        Register8(DAC_PALETTE_DATA) = entry.red;
+        Register8(DAC_PALETTE_DATA) = entry.green;
+        Register8(DAC_PALETTE_DATA) = entry.blue;
+    }
+}
+
+void WaitForVerticalBlank()
+{
+    if (!verticalBlankConnected) {
+        // Another driver may have the interrupt; then there is nothing to wait on.
+        if (!ConnectVerticalBlank())
+            return;
+        verticalBlankConnected = true;
+    }
+    Register32(PCRTC_INTERRUPT) = PCRTC_INTERRUPT_VERTICAL_BLANK_RESET;
+    Register32(PCRTC_INTERRUPT_ENABLE) = PCRTC_INTERRUPT_ENABLE_VERTICAL_BLANK;
+    NtWaitForSingleObject(verticalBlankEvent, FALSE, nullptr);
+    Register32(PCRTC_INTERRUPT_ENABLE) = 0;
+    Register32(PCRTC_INTERRUPT) = PCRTC_INTERRUPT_VERTICAL_BLANK_RESET;
+}
+
+}  // namespace xodk::graphics::video

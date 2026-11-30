@@ -1,0 +1,31 @@
+std::filesystem::canonical on the console. libc++'s Windows realpath() asks GetFinalPathNameByHandleW for the name of
+the file it opened, which the Xbox kernel cannot give: its file systems keep no name for an open file that they hand
+back. They have no links either, so under XODK the canonical form of a path that exists is its full path, which
+GetFullPathNameW (src/runtime/win32/paths.cpp) gives. Applied to libc++'s unpacked sources (make/llvm_runtimes.mk).
+
+--- a/src/filesystem/posix_compat.h
++++ b/src/filesystem/posix_compat.h
+@@ -339,6 +339,15 @@
+   if (!h) {
+     return nullptr;
+   }
++#  if defined(XODK)
++  // XODK: the console's file systems have no links and the kernel cannot name an open file, so the canonical form of a
++  // path that exists is its full path.
++  std::unique_ptr<wchar_t, decltype(&::free)> full(static_cast<wchar_t*>(malloc(MAX_PATH * sizeof(wchar_t))), &::free);
++  if (!full || GetFullPathNameW(path, MAX_PATH, full.get(), nullptr) == 0) {
++    return nullptr;
++  }
++  return full.release();
++#  else
+   size_t buff_size = MAX_PATH + 10;
+   std::unique_ptr<wchar_t, decltype(&::free)> buff(static_cast<wchar_t*>(malloc(buff_size * sizeof(wchar_t))), &::free);
+   DWORD retval = GetFinalPathNameByHandleW(h, buff.get(), buff_size, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+@@ -360,6 +369,7 @@
+     }
+   }
+   return buff.release();
++#  endif
+ }
+
+ #  define AT_FDCWD -1

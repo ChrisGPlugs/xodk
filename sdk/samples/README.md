@@ -1,0 +1,133 @@
+XODK samples
+============
+
+Each folder is a complete title. Build one with `make` in its folder (its Makefile includes the SDK's `xodk.mk`), or all of
+them with `make samples` at the top of XODK's source tree. The XBE lands in `build/xbox/`; `make iso` makes an ISO.
+
+## Showcase
+
+<table>
+<tr>
+<td align="left" valign="top" width="33%"><a href="showcase/neon_alley/"><img src="showcase/neon_alley/screenshot.png" alt="neon_alley" width="300" height="225"></a><br><b><a href="showcase/neon_alley/">neon_alley</a></b><br><sub>the tech demo: bump-mapped alley, shadows, reflections, rain</sub></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+</tr>
+</table>
+
+## Graphics: OpenGL
+
+<table>
+<tr>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_envmap/"><img src="graphics_opengl/gl_envmap/screenshot.png" alt="gl_envmap" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_envmap/">gl_envmap</a></b><br><sub>cube-map reflections and bloom through FBOs</sub></td>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_shadow/"><img src="graphics_opengl/gl_shadow/screenshot.png" alt="gl_shadow" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_shadow/">gl_shadow</a></b><br><sub>shadow mapping with depth textures</sub></td>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_bump/"><img src="graphics_opengl/gl_bump/screenshot.png" alt="gl_bump" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_bump/">gl_bump</a></b><br><sub>dot3 bump mapping with register combiners</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_lighting/"><img src="graphics_opengl/gl_lighting/screenshot.png" alt="gl_lighting" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_lighting/">gl_lighting</a></b><br><sub>fixed-function lights and fog</sub></td>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_mesh/"><img src="graphics_opengl/gl_mesh/screenshot.png" alt="gl_mesh" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_mesh/">gl_mesh</a></b><br><sub>the gpu_mesh model in OpenGL: buffer objects, mipmaps</sub></td>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_triangle/"><img src="graphics_opengl/gl_triangle/screenshot.png" alt="gl_triangle" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_triangle/">gl_triangle</a></b><br><sub>OpenGL 1.5 through SDL</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/video_modes/"><img src="graphics_opengl/video_modes/screenshot.png" alt="video_modes" width="300" height="225"></a><br><b><a href="graphics_opengl/video_modes/">video_modes</a></b><br><sub>480p to 1080i, 32- and 16-bit</sub></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+</tr>
+</table>
+
+## Graphics: GPU
+
+<table>
+<tr>
+<td align="left" valign="top" width="33%"><a href="graphics_gpu/gpu_mesh/"><img src="graphics_gpu/gpu_mesh/screenshot.png" alt="gpu_mesh" width="300" height="225"></a><br><b><a href="graphics_gpu/gpu_mesh/">gpu_mesh</a></b><br><sub>a model lit by a vertex program, straight on the push buffer</sub></td>
+<td align="left" valign="top" width="33%"><a href="graphics_gpu/gpu_bumpenv_ripple/"><img src="graphics_gpu/gpu_bumpenv_ripple/screenshot.png" alt="gpu_bumpenv_ripple" width="300" height="225"></a><br><b><a href="graphics_gpu/gpu_bumpenv_ripple/">gpu_bumpenv_ripple</a></b><br><sub>a ps.1.1 bump-environment ripple</sub></td>
+<td align="left" valign="top" width="33%"><a href="graphics_gpu/gpu_triangle/"><img src="graphics_gpu/gpu_triangle/screenshot.png" alt="gpu_triangle" width="300" height="225"></a><br><b><a href="graphics_gpu/gpu_triangle/">gpu_triangle</a></b><br><sub>the push buffer API and shader text</sub></td>
+</tr>
+</table>
+
+## Graphics: SDL
+
+<table>
+<tr>
+<td align="left" valign="top" width="33%"><a href="graphics_sdl/sdl_game/"><img src="graphics_sdl/sdl_game/screenshot.png" alt="sdl_game" width="300" height="225"></a><br><b><a href="graphics_sdl/sdl_game/">sdl_game</a></b><br><sub>a complete small 2D title on SDL3</sub></td>
+<td align="left" valign="top" width="33%"><a href="graphics_sdl/sdl3_shader/"><img src="graphics_sdl/sdl3_shader/screenshot.png" alt="sdl3_shader" width="300" height="225"></a><br><b><a href="graphics_sdl/sdl3_shader/">sdl3_shader</a></b><br><sub>SDL drawing mixed with GPU programs</sub></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+</tr>
+</table>
+
+## Media
+
+<table>
+<tr>
+<td align="left" valign="top" width="33%"><a href="media/video_player/"><img src="media/video_player/screenshot.png" alt="video_player" width="300" height="225"></a><br><b><a href="media/video_player/">video_player</a></b><br><sub>MPEG-1/2 video with sound, seeking</sub></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+</tr>
+</table>
+
+## Audio
+
+<table>
+<tr>
+<td align="left" valign="top" width="33%"><a href="audio/audio_effects/"><img src="audio/audio_effects/screenshot.png" alt="audio_effects" width="300" height="225"></a><br><b><a href="audio/audio_effects/">audio_effects</a></b><br><sub>I3DL2 reverb and DSP effects</sub></td>
+<td align="left" valign="top" width="33%"><a href="audio/audio_spatial/"><img src="audio/audio_spatial/screenshot.png" alt="audio_spatial" width="300" height="225"></a><br><b><a href="audio/audio_spatial/">audio_spatial</a></b><br><sub>3D sound through the APU's HRTF</sub></td>
+<td align="left" valign="top" width="33%"><a href="audio/audio_midi/"><img src="audio/audio_midi/screenshot.png" alt="audio_midi" width="300" height="225"></a><br><b><a href="audio/audio_midi/">audio_midi</a></b><br><sub>MIDI with a SoundFont via SDL_mixer</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top" width="33%"><a href="audio/audio_stream/"><img src="audio/audio_stream/screenshot.png" alt="audio_stream" width="300" height="225"></a><br><b><a href="audio/audio_stream/">audio_stream</a></b><br><sub>an ADPCM stream on an APU voice</sub></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+</tr>
+</table>
+
+## Input
+
+<table>
+<tr>
+<td align="left" valign="top" width="33%"><a href="input/gamepad/"><img src="input/gamepad/screenshot.png" alt="gamepad" width="300" height="225"></a><br><b><a href="input/gamepad/">gamepad</a></b><br><sub>every controller, pressures, rumble</sub></td>
+<td align="left" valign="top" width="33%"><a href="input/text_input/"><img src="input/text_input/screenshot.png" alt="text_input" width="300" height="225"></a><br><b><a href="input/text_input/">text_input</a></b><br><sub>the on-screen keyboard</sub></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+</tr>
+</table>
+
+## Network
+
+<table>
+<tr>
+<td align="left" valign="top" width="33%"><a href="network/lan/"><img src="network/lan/screenshot.png" alt="lan" width="300" height="225"></a><br><b><a href="network/lan/">lan</a></b><br><sub>consoles finding each other on the LAN</sub></td>
+<td align="left" valign="top" width="33%"><a href="network/https_client/"><img src="network/https_client/screenshot.png" alt="https_client" width="300" height="225"></a><br><b><a href="network/https_client/">https_client</a></b><br><sub>HTTPS with TLS 1.3</sub></td>
+<td align="left" valign="top" width="33%"><a href="network/http_server/"><img src="network/http_server/screenshot.png" alt="http_server" width="300" height="225"></a><br><b><a href="network/http_server/">http_server</a></b><br><sub>a web server on the console</sub></td>
+</tr>
+</table>
+
+## System
+
+<table>
+<tr>
+<td align="left" valign="top" width="33%"><a href="system/console_info/"><img src="system/console_info/screenshot.png" alt="console_info" width="300" height="225"></a><br><b><a href="system/console_info/">console_info</a></b><br><sub>what the console reports</sub></td>
+<td align="left" valign="top" width="33%"><a href="system/saves/"><img src="system/saves/screenshot.png" alt="saves" width="300" height="225"></a><br><b><a href="system/saves/">saves</a></b><br><sub>saves the dashboard lists by name</sub></td>
+<td align="left" valign="top" width="33%"><a href="system/threads/"><img src="system/threads/screenshot.png" alt="threads" width="300" height="225"></a><br><b><a href="system/threads/">threads</a></b><br><sub>loading on a worker thread</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top" width="33%"><a href="system/files/"><img src="system/files/screenshot.png" alt="files" width="300" height="225"></a><br><b><a href="system/files/">files</a></b><br><sub>drives and files with stdio</sub></td>
+<td align="left" valign="top" width="33%"><a href="system/gamma/"><img src="system/gamma/screenshot.png" alt="gamma" width="300" height="225"></a><br><b><a href="system/gamma/">gamma</a></b><br><sub>gamma ramps and fades</sub></td>
+<td align="left" valign="top" width="33%"><a href="system/usb/"><img src="system/usb/screenshot.png" alt="usb" width="300" height="225"></a><br><b><a href="system/usb/">usb</a></b><br><sub>USB devices coming and going</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top" width="33%"><b><a href="system/led/">led</a></b><br><sub>the front panel LED</sub></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+</tr>
+</table>
+
+## Basics
+
+<table>
+<tr>
+<td align="left" valign="top" width="33%"><a href="basics/hello/"><img src="basics/hello/screenshot.png" alt="hello" width="300" height="225"></a><br><b><a href="basics/hello/">hello</a></b><br><sub>the smallest title</sub></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+</tr>
+</table>
+
+`system/led` (the front panel LED) has no screenshot. Each sample's README says what it shows and its controls;
+`THIRD_PARTY.md` (beside the SDK's README) lists the licences of the fonts, music and other data they use.

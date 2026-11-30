@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// The C API of <xodk/graphics/gl.hpp>: OpenGL contexts on the NV2A. Each function calls its C++ twin.
+
+#pragma once
+
+#include <stdint.h>
+
+#ifndef __cplusplus
+#include <stdbool.h>
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct xodk_gl_context xodk_gl_context;
+
+typedef struct xodk_gl_context_attributes {
+    int red_bits;
+    int green_bits;
+    int blue_bits;
+    int alpha_bits;
+    int depth_bits;
+    int stencil_bits;
+    int framebuffer_count;
+    int samples;
+    int staging_bytes;
+} xodk_gl_context_attributes;
+
+typedef enum xodk_gl_context_result {
+    XODK_GL_CONTEXT_SUCCESS,
+    XODK_GL_CONTEXT_EXISTS,
+    XODK_GL_CONTEXT_NO_VIDEO_MODE,
+    XODK_GL_CONTEXT_GPU_NOT_STARTED,
+    XODK_GL_CONTEXT_FRAMEBUFFER_IN_USE,
+    XODK_GL_CONTEXT_UNSUPPORTED_ATTRIBUTES,
+    XODK_GL_CONTEXT_OUT_OF_MEMORY,
+} xodk_gl_context_result;
+
+typedef void (*xodk_gl_procedure)(void);
+
+// The attributes CreateContext takes by default: 8-bit colour, 24-bit depth with 8-bit stencil, triple buffering, no
+// multisampling, 2 MB of staging memory for client arrays (staging_bytes: see gl::ContextAttributes::stagingBytes).
+xodk_gl_context_attributes xodk_gl_default_context_attributes(void);
+const char *xodk_gl_describe_context_result(xodk_gl_context_result result);
+// Null on failure, with the reason in *result when result is not null.
+xodk_gl_context *xodk_gl_create_context(const xodk_gl_context_attributes *attributes, xodk_gl_context_result *result);
+void xodk_gl_destroy_context(xodk_gl_context *context);
+bool xodk_gl_make_current(xodk_gl_context *context);
+xodk_gl_context *xodk_gl_get_current_context(void);
+xodk_gl_context_attributes xodk_gl_get_attributes(const xodk_gl_context *context);
+void xodk_gl_swap_buffers(void);
+bool xodk_gl_set_swap_interval(int interval);
+int xodk_gl_get_swap_interval(void);
+xodk_gl_procedure xodk_gl_get_proc_address(const char *name);
+
+// XODK's OpenGL extension for vertex programs assembled offline (tools/vertex_program_assembler): loads count words of
+// NV2A microcode (four per instruction slot) into program object id of target GL_VERTEX_PROGRAM_ARB. The program reads
+// c0-c95 as the environment parameters (glProgramEnvParameter4fARB), as NV_vertex_program programs do.
+#define XODK_GL_PROGRAM_MICROCODE 1
+void __stdcall glProgramMicrocodeXODK(unsigned int target, unsigned int id, const unsigned int *words, int count);
+
+#ifdef __cplusplus
+}
+#endif

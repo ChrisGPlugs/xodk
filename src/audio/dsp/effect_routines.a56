@@ -1,0 +1,524 @@
+; SPDX-License-Identifier: MIT
+; SPDX-FileCopyrightText: 2026 XODK contributors
+
+; The effects other than the reverb (included by effects.a56), XODK's own designs after the DirectX 8 effects'
+; parameters: echo, modulated delay (chorus and flanger), compressor,
+; distortion, parametric equalizer and gargle. Each processes WORK_LEFT and WORK_RIGHT in place, its parameters at r4,
+; its state at r5 (the host computes the parameters: src/audio/apu/effect_design.cpp).
+
+; --- Echo: each side through a delay line in scratch memory, fed back into its own line or (ping-pong) the other's.
+
+ECHO_PARAMETER_DRY             equ 0
+ECHO_PARAMETER_WET             equ 1
+ECHO_PARAMETER_FEEDBACK_SAME   equ 2    ; into the side's own line
+ECHO_PARAMETER_FEEDBACK_CROSS  equ 3    ; into the other side's line
+ECHO_PARAMETER_DISTANCE_LEFT   equ 4    ; read distances (LINE_...)
+ECHO_PARAMETER_DISTANCE_RIGHT  equ 5
+ECHO_PARAMETER_WORDS           equ 6
+ECHO_STATE_LEFT_LINE           equ 0
+ECHO_STATE_RIGHT_LINE          equ 16
+ECHO_STATE_LEFT_BUFFER         equ 32
+ECHO_STATE_RIGHT_BUFFER        equ 64
+ECHO_STATE_WORDS               equ 96
+
+effect_echo
+    move r5,b
+    add #>ECHO_STATE_LEFT_BUFFER,b
+    move b,r0
+    add #>32,b
+    move b,r1
+    move #WORK_LEFT,r2
+    move #WORK_RIGHT,r3
+    do #FRAME_SAMPLES,echo_end
+        ; y0, y1: the delayed left and right; x0 the input.
+        move x:(r0),y0
+        move x:(r1),y1
+        ; Left: its line gets in + same dL + cross dR, the output dry in + wet dL.
+        move x:(r2),x0
+        move x0,a
+        move x:(r4+2),x1
+        mac x1,y0,a
+        move x:(r4+3),x1
+        mac y1,x1,a
+        move a,x:(r0)+
+        move x:(r4+0),x1
+        mpy x1,x0,b
+        move x:(r4+1),x1
+        mac x1,y0,b
+        move b,x:(r2)+
+        ; Right.
+        move x:(r3),x0
+        move x0,a
+        move x:(r4+2),x1
+        mac y1,x1,a
+        move x:(r4+3),x1
+        mac x1,y0,a
+        move a,x:(r1)+
+        move x:(r4+0),x1
+        mpy x1,x0,b
+        move x:(r4+1),x1
+        mac y1,x1,b
+        move b,x:(r3)+
+echo_end
+    move x:(r4+4),x0
+    move r5,r0
+    jsr advance_line
+    move x:(r4+5),x0
+    move r5,b
+    add #>ECHO_STATE_RIGHT_LINE,b
+    move b,r0
+    jsr advance_line
+    rts
+
+; --- Modulated delay (chorus and flanger): each side through a delay ring in Y whose delay a low-frequency oscillator
+; sweeps (triangle or sine), read between samples (linear interpolation), with feedback. The ring addresses are worked
+; out with AND and OR (the ring is aligned to its size), not with modulo addressing.
+
+MODULATION_PARAMETER_DRY          equ 0
+MODULATION_PARAMETER_WET          equ 1
+MODULATION_PARAMETER_FEEDBACK     equ 2
+MODULATION_PARAMETER_CENTRE       equ 3    ; the delay in the middle of the sweep, in 1/256 samples
+MODULATION_PARAMETER_SWING        equ 4    ; the sweep's half width, in 1/256 samples
+MODULATION_PARAMETER_STEP         equ 5    ; the oscillator's phase step a sample (a full cycle is 2)
+MODULATION_PARAMETER_RIGHT_PHASE  equ 6    ; the right side's phase ahead of the left's
+MODULATION_PARAMETER_SINE         equ 7    ; 0: triangle, $7FFFFF: sine
+MODULATION_PARAMETER_RING_MASK    equ 8    ; the ring's size - 1
+MODULATION_PARAMETER_WORDS        equ 9
+MODULATION_STATE_PHASE            equ 0    ; the oscillator's phase (-1 to 1, wrapping)
+MODULATION_STATE_LEFT_POSITION    equ 1    ; the rings' write positions (Y addresses)
+MODULATION_STATE_RIGHT_POSITION   equ 2
+MODULATION_STATE_LEFT_RING        equ 3    ; the rings' first addresses (aligned to their size)
+MODULATION_STATE_RIGHT_RING       equ 4
+MODULATION_STATE_WORDS            equ 5
+
+effect_modulated_delay
+    ; The left side from the frame's first phase, the right side from it plus the offset.
+    move #WORK_LEFT,r0
+    move x:(r5+1),r1
+    move x:(r5+3),x0
+    move x0,x:SCRATCH_WORDS+1
+    move x:(r5+0),a
+    move a1,x:SCRATCH_WORDS
+    jsr modulate_side
+    move r1,x:(r5+1)
+    move #WORK_RIGHT,r0
+    move x:(r5+2),r1
+    move x:(r5+4),x0
+    move x0,x:SCRATCH_WORDS+1
+    move x:(r5+0),a
+    move x:(r4+6),x0
+    add x0,a
+    move a1,x:SCRATCH_WORDS
+    jsr modulate_side
+    move r1,x:(r5+2)
+    ; The phase a frame on (32 steps; the sum wraps in a1).
+    move x:(r5+0),a
+    move x:(r4+5),b
+    asl #5,b,b
+    add b,a
+    move a1,x:(r5+0)
+    rts
+
+; One side: WORK at r0, its ring's write position r1, its first phase in SCRATCH_WORDS and its ring's first address
+; in SCRATCH_WORDS + 1.
+modulate_side
+    do #FRAME_SAMPLES,modulate_side_end
+        ; The oscillator: triangle 2 (0.5 - |p|), sine about 8 p (0.5 - |p| / 2) (4 p (1 - |p|)), mixed by the
+        ; waveform word; then the delay centre + swing x value, in 1/256 samples.
+        move x:SCRATCH_WORDS,a
+        abs a
+        move a,x1
+        move #>$400000,b
+        sub x1,b
+        asl b
+        move b,y0
+        move #>$400000,b
+        move #>$400000,x0
+        mac -x1,x0,b
+        move b,x1
+        move x:SCRATCH_WORDS,x0
+        mpy x0,x1,a
+        asl a
+        asl a
+        asl a
+        move a,x0
+        move y0,b
+        sub y0,a
+        move a,x1
+        move x:(r4+7),x0
+        mac x1,x0,b
+        move b,x1
+        move x:(r4+3),a
+        move x:(r4+4),x0
+        mac x1,x0,a
+        ; Whole samples (the delay / 256) and the fraction (its low 8 bits, as a 24-bit fraction in y1).
+        move a,x1
+        move x1,b
+        and #>$0000FF,b
+        asl #15,b,b
+        move b,y1
+        move x1,b
+        asr #8,b,b
+        move b,x0
+        ; The two samples' addresses: ring | ((position - whole) & mask), and one before.
+        move r1,b
+        sub x0,b
+        move #>1,y0
+        move x:(r4+8),x0
+        move x:SCRATCH_WORDS+1,x1
+        tfr b,a
+        and x0,b
+        or x1,b
+        move b1,r2
+        sub y0,a
+        and x0,a
+        or x1,a
+        move a1,r3
+        move y:(r2),b
+        move y:(r3),a
+        sub b,a
+        move a,x1
+        mac x1,y1,b
+        move b,y0
+        ; y0 the delayed sample: the ring gets in + feedback y, WORK dry in + wet y.
+        move x:(r0),x0
+        move x0,a
+        move x:(r4+2),x1
+        mac x1,y0,a
+        move a,y:(r1)
+        ; The write position a sample on, inside the ring.
+        move r1,a
+        move #>1,x1
+        add x1,a
+        move x:(r4+8),x1
+        and x1,a
+        move x:SCRATCH_WORDS+1,x1
+        or x1,a
+        move a1,r1
+        move x:(r4+0),x1
+        mpy x1,x0,a
+        move x:(r4+1),x1
+        mac x1,y0,a
+        move a,x:(r0)+
+        ; The phase a sample on.
+        move x:SCRATCH_WORDS,a
+        move x:(r4+5),x0
+        add x0,a
+        move a1,x:SCRATCH_WORDS
+modulate_side_end
+    rts
+
+; --- Compressor: the peak of the frame (both sides) followed by an envelope (attack and release per frame); above the
+; threshold, the level in log2 cut by the ratio; the gain ramps over the frame and is applied to the frame before
+; (one frame of look-ahead). Levels are log2 / 32 (0 at full scale, -1 at 2^-32); the gain is held as gain / 16.
+
+COMPRESSOR_PARAMETER_ATTACK      equ 0    ; the envelope's step towards a higher peak, a frame
+COMPRESSOR_PARAMETER_RELEASE     equ 1    ; towards a lower one
+COMPRESSOR_PARAMETER_THRESHOLD   equ 2    ; log2 / 32
+COMPRESSOR_PARAMETER_SLOPE       equ 3    ; 1 / ratio - 1
+COMPRESSOR_PARAMETER_MAKEUP      equ 4    ; the gain's log2 / 32, less 4 / 32 (the gain is held / 16)
+COMPRESSOR_PARAMETER_WORDS       equ 5
+COMPRESSOR_STATE_ENVELOPE        equ 0
+COMPRESSOR_STATE_GAIN            equ 1    ; the gain at the end of the frame before, / 16
+COMPRESSOR_STATE_DELAYED         equ 2    ; the frame before, left then right (64 words)
+COMPRESSOR_STATE_WORDS           equ 66
+; log2(m) / 32 for m in [0.5, 1): c0 + c1 m + c2 m^2 (least squares; within 0.009 of log2).
+COMPRESSOR_LOG_C0                equ $F5672B
+COMPRESSOR_LOG_C1                equ $0FF647
+COMPRESSOR_LOG_C2                equ $FA9BA8
+; 2^-f / 2 for f in [0, 1): d0 + d1 f + d2 f^2 (least squares; within 0.001).
+COMPRESSOR_EXP_D0                equ $3FDE06
+COMPRESSOR_EXP_D1                equ $D549B2
+COMPRESSOR_EXP_D2                equ $0AF710
+
+effect_compressor
+    ; The peak.
+    clr b
+    move #WORK_LEFT,r0
+    do #(2*FRAME_SAMPLES),compressor_peak_end
+        move x:(r0)+,a
+        abs a
+        cmp a,b
+        tlt a,b
+compressor_peak_end
+    ; The envelope: e += attack (peak - e) above it, release (peak - e) below.
+    move x:(r5+0),x0
+    sub x0,b
+    move b,x1
+    move x:(r4+0),y0
+    tst b
+    jgt compressor_rising
+    move x:(r4+1),y0
+compressor_rising
+    move x0,a
+    mac x1,y0,a
+    move a,x:(r5+0)
+    ; log2 / 32 of the envelope: doubled into [0.5, 1) (r1 counts the doublings down), then the polynomial; -1 for
+    ; an envelope of 0.
+    move a,b
+    tst b
+    jgt compressor_normalize
+    move #>$800000,a
+    jmp compressor_level_done
+compressor_normalize
+    move #0,r1
+    move #>$400000,x0
+    do #23,compressor_normalize_end
+        ; Doubled while under 0.5 (tlt moves both the doubled value and the count less one).
+        tfr b,a
+        asl a
+        lua (r1)-,r0
+        cmp x0,b
+        tlt a,b r0,r1
+compressor_normalize_end
+    move b,x0
+    move #>COMPRESSOR_LOG_C2,y0
+    mpy x0,y0,a
+    move #>COMPRESSOR_LOG_C1,y1
+    add y1,a
+    move a,y1
+    mpy x0,y1,a
+    move #>COMPRESSOR_LOG_C0,y1
+    add y1,a
+    move r1,b
+    asl #18,b,b
+    add b,a
+compressor_level_done
+    ; The gain's log: (level - threshold) x slope above the threshold, plus the makeup, at most 0 (a gain of 16).
+    move x:(r4+2),x0
+    sub x0,a
+    jle compressor_below
+    move a,x1
+    move x:(r4+3),y0
+    mpy x1,y0,a
+    jmp compressor_over
+compressor_below
+    clr a
+compressor_over
+    move x:(r4+4),x0
+    add x0,a
+    jle compressor_exponent
+    clr a
+compressor_exponent
+    ; 2^(32 z) for z <= 0: -32 z split into whole i (the word's bits 18 up) and fraction f (its low 18 bits); the
+    ; gain 2 (2^-f / 2) / 2^i. (Shifts of positive values only: xemu's arithmetic shift right does not keep the sign.)
+    neg a
+    move a,y1
+    move y1,b
+    asr #18,b,b
+    move b,x1
+    move y1,b
+    and #>$03FFFF,b
+    asl #5,b,b
+    move b,x0
+    move #>COMPRESSOR_EXP_D2,y0
+    mpy x0,y0,b
+    move #>COMPRESSOR_EXP_D1,y1
+    add y1,b
+    move b,y1
+    mpy x0,y1,b
+    move #>COMPRESSOR_EXP_D0,y1
+    add y1,b
+    asl b
+    move x1,a
+    tst a
+    jeq compressor_gain_found
+    rep x1
+    asr b
+compressor_gain_found
+    move b,a
+    ; The ramp from the last gain (y0, stepped by y1) over the delayed frame, gain x 16; the frame is kept for the next.
+    move a,b
+    move x:(r5+1),x0
+    move x0,a
+    sub a,b
+    move b,x0
+    move #>$040000,y1
+    mpy x0,y1,b
+    move b,y1
+    move #WORK_LEFT,r0
+    move #WORK_RIGHT,r2
+    move r5,b
+    add #>COMPRESSOR_STATE_DELAYED,b
+    move b,r1
+    add #>32,b
+    move b,r3
+    do #FRAME_SAMPLES,compressor_apply_end
+        add y1,a
+        move a,y0
+        move x:(r1),x0
+        mpy x0,y0,b
+        asl #4,b,b
+        move x:(r0),x1
+        move x1,x:(r1)+
+        move b,x:(r0)+
+        move x:(r3),x0
+        mpy x0,y0,b
+        asl #4,b,b
+        move x:(r2),x1
+        move x1,x:(r3)+
+        move b,x:(r2)+
+compressor_apply_end
+    move a,x:(r5+1)
+    rts
+
+; --- Biquads (distortion's band-pass, the equalizer): a direct form I section with coefficients / 8, in place over a
+; side's frame: r0 the side, r1 its state (x1, x2, y1, y2), r2 the coefficients (b0, b1, b2, a1, a2).
+
+run_biquad
+    do #FRAME_SAMPLES,run_biquad_end
+        move x:(r0),x0
+        move x:(r2),y0
+        mpy x0,y0,a
+        move x:(r1),x1
+        move x:(r2+1),y0
+        mac x1,y0,a
+        move x:(r1+1),x1
+        move x:(r2+2),y0
+        mac x1,y0,a
+        move x:(r1+2),x1
+        move x:(r2+3),y0
+        mac -x1,y0,a
+        move x:(r1+3),x1
+        move x:(r2+4),y0
+        mac -x1,y0,a
+        asl #3,a,a
+        move x:(r1),x1
+        move x1,x:(r1+1)
+        move x0,x:(r1)
+        move x:(r1+2),x1
+        move x1,x:(r1+3)
+        move a,x:(r1+2)
+        move a,x:(r0)+
+run_biquad_end
+    rts
+
+; --- Distortion: a one-pole low-pass, the drive (gain / 32 applied x 32, clipped), the soft clip 1.5 x - 0.5 x^3,
+; the band-pass, the output level.
+
+DISTORTION_PARAMETER_LOWPASS     equ 0    ; y += k (x - y)
+DISTORTION_PARAMETER_DRIVE       equ 1    ; drive / 32
+DISTORTION_PARAMETER_BANDPASS    equ 2    ; 5 biquad coefficients / 8
+DISTORTION_PARAMETER_GAIN        equ 7
+DISTORTION_PARAMETER_WORDS       equ 8
+DISTORTION_STATE_LOWPASS         equ 0    ; left, right
+DISTORTION_STATE_BANDPASS        equ 2    ; left (4), right (4)
+DISTORTION_STATE_WORDS           equ 10
+
+effect_distortion
+    move #WORK_LEFT,r0
+    move r5,r1
+    jsr distort_side
+    move #WORK_RIGHT,r0
+    lua (r5+1),r1
+    jsr distort_side
+    lua (r4+2),r2
+    move #WORK_LEFT,r0
+    lua (r5+2),r1
+    jsr run_biquad
+    lua (r4+2),r2
+    move #WORK_RIGHT,r0
+    lua (r5+6),r1
+    jsr run_biquad
+    move x:(r4+7),y0
+    move #WORK_LEFT,r0
+    do #(2*FRAME_SAMPLES),distortion_gain_end
+        move x:(r0),x0
+        mpy x0,y0,a
+        move a,x:(r0)+
+distortion_gain_end
+    rts
+
+; One side at r0, its low-pass state at r1.
+distort_side
+    move x:(r4+0),y0
+    move x:(r4+1),y1
+    move x:(r1),b
+    do #FRAME_SAMPLES,distort_side_end
+        move x:(r0),a
+        sub b,a
+        move a,x0
+        mac x0,y0,b
+        move b,x0
+        mpy x0,y1,a
+        asl #5,a,a
+        move a,x0
+        ; 2 d (0.75 - 0.25 d^2).
+        mpy x0,x0,a
+        move a,x1
+        move #>$600000,a
+        move #>$200000,y1
+        mac -x1,y1,a
+        move a,x1
+        mpy x0,x1,a
+        asl a
+        move a,x:(r0)+
+        move x:(r4+1),y1
+distort_side_end
+    move b,x:(r1)
+    rts
+
+; --- Parametric equalizer: one peaking biquad on each side.
+
+EQUALIZER_PARAMETER_COEFFICIENTS equ 0    ; 5 biquad coefficients / 8
+EQUALIZER_PARAMETER_WORDS        equ 5
+EQUALIZER_STATE_WORDS            equ 8    ; left (4), right (4)
+
+effect_parametric_equalizer
+    move r4,r2
+    move #WORK_LEFT,r0
+    move r5,r1
+    jsr run_biquad
+    move r4,r2
+    move #WORK_RIGHT,r0
+    lua (r5+4),r1
+    jsr run_biquad
+    rts
+
+; --- Gargle: amplitude modulation, triangle (1 - |p|) or square (1 while p >= 0, else 0).
+
+GARGLE_PARAMETER_STEP            equ 0    ; the phase step a sample (a full cycle is 2)
+GARGLE_PARAMETER_SQUARE          equ 1    ; 0: triangle, $7FFFFF: square
+GARGLE_PARAMETER_WORDS           equ 2
+GARGLE_STATE_PHASE               equ 0
+GARGLE_STATE_WORDS               equ 1
+
+effect_gargle
+    move #WORK_LEFT,r0
+    move #WORK_RIGHT,r1
+    move x:(r5+0),a
+    move x:(r4+0),y1
+    do #FRAME_SAMPLES,gargle_end
+        ; m / 2: the triangle's 0.5 - |p| / 2, or the square's 0.5 or 0, mixed by the shape word.
+        move a,b
+        abs b
+        move b,x1
+        move #>$400000,b
+        move #>$400000,y0
+        mac -x1,y0,b
+        move b,y0
+        clr b
+        tst a
+        jlt gargle_negative
+        move #>$400000,b
+gargle_negative
+        sub y0,b
+        move b,x1
+        move y0,b
+        move x:(r4+1),y0
+        mac x1,y0,b
+        move b,y0
+        ; Both sides x 2 m / 2.
+        move x:(r0),x1
+        mpy x1,y0,b
+        asl b
+        move b,x:(r0)+
+        move x:(r1),x1
+        mpy x1,y0,b
+        asl b
+        move b,x:(r1)+
+        add y1,a
+        move a1,a
+gargle_end
+    move a1,x:(r5+0)
+    rts

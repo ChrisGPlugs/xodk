@@ -1,0 +1,30 @@
+{
+    "compilerOptions": {
+        "target": "ES2022",
+        "module": "commonjs",
+        "lib": [
+            "ES2022"
+        ],
+        "outDir": "../../build/vscode_extension/out",
+        "rootDir": "src",
+        "strict": true,
+        "sourceMap": false,
+        "types": [
+            "node",
+            "vscode"
+        ],
+        "typeRoots": [
+            "../../build/vscode_extension/node_modules/@types"
+        ],
+        "baseUrl": ".",
+        "paths": {
+            "*": [
+                "../../build/vscode_extension/node_modules/@types/*",
+                "../../build/vscode_extension/node_modules/*"
+            ]
+        }
+    },
+    "include": [
+        "src"
+    ]
+}

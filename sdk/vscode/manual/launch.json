@@ -1,0 +1,143 @@
+{
+    // XODK's debugging configurations (written by `make vscode`; sdk/docs/debugging.md). Needs the C/C++ extension (ms-vscode.cpptools)
+    // and gdb-multiarch. The console is an address (settings.json), so xemu is just another console.
+    "version": "0.2.0",
+    "configurations": [
+        // F5: builds the debug version, sends it to the console's development folder through its launcher's FTP server, starts it waiting
+        // for gdb and attaches (xodk.consoleAddress; xemu is a console at the addresses `make xemu` prints).
+        {
+            "name": "XODK: debug on the console",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "@DEBUG_BUILD@/main.elf",
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "miDebuggerPath": "${config:xodk.gdbPath}",
+            "miDebuggerServerAddress": "${config:xodk.consoleAddress}",
+            "useExtendedRemote": true,
+            "stopAtEntry": false,
+            "setupCommands": [
+                {
+                    "text": "set confirm off"
+                },
+                {
+                    "text": "set remotetimeout 10"
+                },
+                {
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "text": "set sysroot"
+                },
+                {
+                    "text": "set solib-search-path ${config:xodk.oxosSymbols}",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "xodk: deploy to the console"
+        },
+        // Attaches to whatever runs on the console; nothing is built or sent. Detaching leaves it running. With another title running, all
+        // titles share the base 0x10000, so tell the debugger which one is yours first (`monitor title NAME` in the Debug Console, or
+        // `title =` in oxos_gdb.ini).
+        {
+            "name": "XODK: attach to the console",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "@DEBUG_BUILD@/main.elf",
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "miDebuggerPath": "${config:xodk.gdbPath}",
+            "miDebuggerServerAddress": "${config:xodk.consoleAddress}",
+            "useExtendedRemote": true,
+            "stopAtEntry": false,
+            "setupCommands": [
+                {
+                    "text": "set confirm off"
+                },
+                {
+                    "text": "set remotetimeout 10"
+                },
+                {
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "text": "set sysroot"
+                },
+                {
+                    "text": "set solib-search-path ${config:xodk.oxosSymbols}",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "xodk: wait for the console's debugger"
+        },
+        // F5 over the console's serial port, through a bridge on this PC at xodk.serialBridge (OXOS's tools/gdb_bridge.py, or
+        // tools/modxo/console.py log SERIAL --gdb 2159); the files still go over the network.
+        {
+            "name": "XODK: debug on the console over serial",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "@DEBUG_BUILD@/main.elf",
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "miDebuggerPath": "${config:xodk.gdbPath}",
+            "miDebuggerServerAddress": "${config:xodk.serialBridge}",
+            "useExtendedRemote": true,
+            "stopAtEntry": false,
+            "setupCommands": [
+                {
+                    "text": "set confirm off"
+                },
+                {
+                    "text": "set remotetimeout 10"
+                },
+                {
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "text": "set sysroot"
+                },
+                {
+                    "text": "set solib-search-path ${config:xodk.oxosSymbols}",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "xodk: deploy (debugger over serial)"
+        },
+        // Attaches over the serial bridge to whatever runs; nothing is built or sent.
+        {
+            "name": "XODK: attach to the console over serial",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "@DEBUG_BUILD@/main.elf",
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "miDebuggerPath": "${config:xodk.gdbPath}",
+            "miDebuggerServerAddress": "${config:xodk.serialBridge}",
+            "useExtendedRemote": true,
+            "stopAtEntry": false,
+            "setupCommands": [
+                {
+                    "text": "set confirm off"
+                },
+                {
+                    "text": "set remotetimeout 10"
+                },
+                {
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "text": "set sysroot"
+                },
+                {
+                    "text": "set solib-search-path ${config:xodk.oxosSymbols}",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "xodk: wait for the debugger over serial"
+        }
+    ]
+}

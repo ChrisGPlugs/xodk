@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// What the dash tells about the console: its name, the kernel, OXOS's network debugger, and the drives' free space.
+// The main thread refreshes it every few seconds; the FTP server reads it for SITE INFO.
+
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "extensions.hpp"
+
+namespace dash::console_status {
+
+// OXOS's debugger (oxos_gdb), as the dash can see it: from its entry in the kernel's extension list (extensions.hpp),
+// or, on a kernel without one, from the files on C:. A probe of gdb's port would not do: the debugger keeps the newest
+// connection, so it would take the place of the gdb attached.
+enum class DebuggerState : uint8_t {
+    NONE,       // no oxos_gdb.xos (no entry, or not INSTALLED)
+    DISABLED,   // there, but oxos_extensions.ini does not turn it on
+    FAILED,     // turned on, but it did not load (failure says why)
+    INSTALLED,  // a kernel without the list: turned on (or offering the card's frame interface), state unknown
+    WAITING,    // LOADED, no gdb attached
+    CONNECTED,  // LOADED, gdb attached
+};
+
+// SITE INFO's name for a state: none, disabled, failed, installed (also WAITING) or connected.
+[[nodiscard]] const char *NameDebuggerState(DebuggerState state);
+
+// Where the debugger is turned on.
+inline constexpr const char *EXTENSIONS_SETTINGS_PATH = "C:\\OXOS\\oxos_extensions.ini";
+
+struct Debugger {
+    DebuggerState state;
+    std::string name;  // the debug name the debugger answers to on the LAN (mDNS NAME.local)
+    uint16_t port;     // the TCP port gdb connects to
+    bool waitForGdb;   // titles stop at their start until gdb attaches (its WAIT_FOR_GDB bit, else wait_for_gdb = yes)
+    std::string staticAddress;  // its own address when set ("A.B.C.D[/BITS] [gateway G]"), empty for DHCP
+    std::string failure;        // FAILED: why, in words
+};
+
+// Where the debugger's own network settings are changed (the dash only shows them).
+inline constexpr const char *DEBUGGER_SETTINGS_PATH = "C:\\OXOS\\extensions\\oxos_gdb.ini";
+
+struct DriveSpace {
+    char letter;
+    uint64_t freeBytes;
+    uint64_t totalBytes;
+};
+
+struct ConsoleStatus {
+    std::string consoleName;  // the debugger's name on the LAN ("oxos-gdb.local") when it is turned on, else empty
+    std::string kernel;       // "1.0.5838.1", with " (OXOS)" on OXOS
+    bool oxosKernel;          // the kernel has OXOS's own exports (SITE FORMAT-EXFAT and DELETE-ALL-PARTITIONS)
+    Debugger debugger;
+    bool extensionsReported;  // the kernel reports its extensions (else extensions is what the files on C: say)
+    std::vector<extensions::Extension> extensions;
+    std::vector<DriveSpace> drives;  // C, E, F and G, those that are mapped
+};
+
+// Reads everything again; the main thread calls it at start and every few seconds.
+void Refresh();
+
+// Reads the kernel's extension list again (cheap, no side effects), and with it the debugger's state: the main thread
+// calls it every frame, so gdb attaching and detaching show at once.
+void RefreshExtensions();
+
+[[nodiscard]] ConsoleStatus Get();
+
+// The OXOS kernel exports SITE FORMAT-EXFAT and SITE DELETE-ALL-PARTITIONS call: null on
+// other kernels.
+inline constexpr uint32_t OXOS_FORMAT_DISK_ORDINAL = 400;
+inline constexpr uint32_t OXOS_DELETE_ALL_PARTITIONS_ORDINAL = 401;
+
+}  // namespace dash::console_status

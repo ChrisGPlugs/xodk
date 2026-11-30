@@ -1,0 +1,98 @@
+# Networking
+
+IPv4 over the console's NIC, with DHCP or the dashboard's settings, DNS and `localhost`. Three ways in:
+
+1. the standard POSIX socket functions;
+2. Winsock's names, for Windows and XDK-era code;
+3. `xodk::network` (`sockets.hpp`): move-only socket objects with timeouts on every call, and `WaitForSockets`.
+
+## POSIX sockets
+
+POSIX and Windows code builds without changes.
+
+- Headers: `<sys/socket.h>`, `<netinet/in.h>`, `<netinet/tcp.h>`, `<arpa/inet.h>`, `<netdb.h>`, `<sys/select.h>`,
+  `<poll.h>`, `<sys/ioctl.h>`.
+- Functions: `socket` to `getpeername`, `select`, `poll`, `getaddrinfo`/`freeaddrinfo`/`gai_strerror`/`getnameinfo`,
+  `gethostbyname`, `getservbyname`, `inet_pton`/`inet_ntop`/`inet_addr`/`inet_aton`/`inet_ntoa`, `htons` and family,
+  `gethostname`.
+- Options: `SO_REUSEADDR`, `SO_RCVTIMEO`/`SO_SNDTIMEO`, `SO_KEEPALIVE`, `SO_BROADCAST`, `SO_LINGER`, `SO_RCVBUF`,
+  `SO_ERROR`, `TCP_NODELAY`, `TCP_KEEPIDLE`/`KEEPINTVL`/`KEEPCNT`, `IP_TTL`.
+- A socket is a descriptor in the same table as files: `close`, `read`, `write`, `fcntl(F_SETFL, O_NONBLOCK)`,
+  `ioctl(FIONBIO)`, `ioctl(FIONREAD)` and `fstat` work on it. `SOCK_NONBLOCK` in `socket`'s type works too.
+- errno has the usual names (`EWOULDBLOCK`, `EINPROGRESS`, `ECONNREFUSED`, ...).
+- `select` and `poll` treat files and the console as always ready.
+
+## Winsock
+
+- `<winsock2.h>` and `<ws2tcpip.h>`: `WSAStartup`/`WSACleanup`, `WSAGetLastError`/`WSASetLastError` (errno as `WSAE`
+  codes), `SOCKET`, `INVALID_SOCKET`, `SOCKET_ERROR`, `closesocket`, `ioctlsocket`, `WSAPoll`, `SO_EXCLUSIVEADDRUSE`,
+  `SO_DONTLINGER`, and the socket functions with their Winsock types.
+- `SO_RCVTIMEO` takes Winsock's millisecond `DWORD` as well as a `timeval`.
+- They are the same functions as the POSIX ones. No `ws2_32` and no `#pragma comment(lib, ...)` needed.
+- A source file includes either the POSIX socket headers or `<winsock2.h>`, not both (same functions, different types;
+  the build says so).
+- `fd_set` is shared: laid out as Winsock's (`fd_count`, `fd_array`) and used through the `FD_` macros as POSIX says.
+  `FD_SETSIZE` (64) is how many sockets a set holds, whatever their numbers; `select` ignores its first argument.
+- A failed non-blocking connect shows in `select`'s write set (POSIX) and its except set (Winsock).
+
+## Starting and stopping
+
+- No call needed: the first `socket()`, `getaddrinfo()`, `WSAStartup()` or TLS connection starts the network with the
+  console's settings, waiting up to 10 s for DHCP.
+- If it does not start: `ENETDOWN`, `EAI_AGAIN` or `WSASYSNOTREADY`; the next use tries again.
+- `xodk::network::Initialize` first, for a fixed address or other DNS servers. While the network runs it returns
+  `SUCCESS`; after a failure nothing is left running, so it can be called again.
+- `xodk::network::Shutdown` stops it; close every socket first.
+
+## Limits
+
+- IPv6 is parked: its types and `inet_pton`/`inet_ntop` text exist, but an `AF_INET6` socket fails with `EAFNOSUPPORT`
+  and `getaddrinfo` answers IPv4 only.
+- At most 32 sockets at once.
+- One thread at a time per socket (any socket on any thread); closing it from another thread wakes the one waiting.
+- No reverse DNS (`getnameinfo` gives numbers), no `MSG_OOB`, no `sendmsg`/`recvmsg`, no `AF_UNIX`.
+- No signals: `MSG_NOSIGNAL` is accepted; nothing raises `SIGPIPE`.
+
+## TLS and HTTPS
+
+`xodk::network::tls` (`tls.hpp`, C: `tls.h`): TLS 1.2 and 1.3 client connections, Mbed TLS 3.6 inside.
+
+- `Connect(connection, "example.com", 443, settings)`, or `Secure` over a socket you connected.
+- `Send`, `Receive`, `Close`, `GetSessionInfo`.
+- `HttpsGet(url, settings, &response)` fetches a whole page.
+- It verifies the server's certificate chain and name against the authorities you load.
+
+**Certificate authorities**
+
+- The SDK ships Mozilla's root certificates as `data/certificates/mozilla_ca_bundle.pem`.
+- `XODK_CA_BUNDLE := yes` in the Makefile puts it on the disc as `D:\ca_bundle.pem` (`tls::DISC_CA_BUNDLE_PATH`).
+- `tls::LoadCertificateAuthorities` reads it (about 140 certificates).
+- The file is MPL 2.0 (`LICENSES/MPL-2.0.txt`): a data file beside the title, never compiled in; ship it unchanged.
+- A title talking to its own server can load only its own authority, from a file or memory (`AddCertificateAuthorities`).
+
+**The clock**
+
+- A console's clock can be wrong: one whose clock capacitor ran down starts in 2000.
+- Default `ValidityDates::CHECK_WHEN_CLOCK_SET`: dates are checked only when the clock reads later than 2026-01-01.
+- The chain and the name are always checked.
+- `ALWAYS_CHECK` refuses expired certificates whatever the clock says; set the clock (dashboard or time server) to rely on it.
+
+**Randomness**
+
+- The console has no random-number hardware. XODK seeds one CTR_DRBG (AES-256) for TLS from:
+  - the processor's timing jitter: the time-stamp counter around a walk over 256 KB of memory, 4096 times, through
+    SHA-256, counted at one bit per 16 gaps, with a health check that refuses a stuck counter;
+  - a seed file, `E:\UDATA\<title ID>\xodk_random_seed.bin`, rewritten from the generator on each run so entropy carries over;
+  - the serial number, MAC address and clocks, to tell consoles apart (not secret).
+- As good as the hardware allows, not a certified source. On a title's first run, with no seed file, keys rest on the
+  jitter alone.
+- `tls::SetRandomSeedFile` moves or turns off the seed file. `tls::GenerateRandom` gives the generator's bytes to the title.
+
+**Speed and memory**
+
+- The Pentium III has no AES instructions: ChaCha20-Poly1305 is offered first, X25519 is the first key exchange.
+- About 40 KB per connection, plus the loaded certificates (Mozilla's bundle takes about 300 KB parsed).
+
+**Testing only:** `Verification::DO_NOT_VERIFY` turns verification off; anyone can then pretend to be the server.
+
+Samples: `samples/network/https_client`, `http_server`, `lan`.
