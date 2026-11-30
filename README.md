@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> This repository containts the SDK's source code - Get the pre-built SDK from [XODK releases](https://github.com/kooscode/xodk/releases).
+> This repository contains the SDK's source code - Get the pre-built SDK from [XODK releases](https://github.com/kooscode/xodk/releases).
 
 <p align="center"><img src="docs/images/xodk_lineage.svg" alt="nxdk, nxdk-pdclib, xgu, nxdk-sdl3, nxdk-gles11, nxdk-audio, LLVM 21, picolibc, SDL 3.4, lwIP, Mbed TLS and OXOS flowing into XODK" width="100%"></p>
 
