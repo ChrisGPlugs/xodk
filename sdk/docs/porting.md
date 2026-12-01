@@ -84,6 +84,15 @@ extern "C" const unsigned long xodk_main_thread_stack_size = 1024 * 1024;  // 1 
 
 - A stack overflow shows as bug check 0x1E (an access violation) inside `__chkstk`, the stack probe.
 
+## Other threads' stacks
+
+- Every other thread made without a size (`std::thread`, SDL's threads, C11 threads) gets **128 KB**. A stack is memory
+  the thread holds from its start to its end (the PE default of 1 MB would cost 1 MB a thread).
+- A port whose threads need more sets it in its Makefile, before including `xodk.mk`:
+  `XODK_THREAD_STACK_SIZE := 262144`. SDL threads can also be given their own size (`SDL_CreateThreadWithStackSize`).
+- Priorities: `xodk::runtime::threads::SetPriority(thread.native_handle(), Priority::ABOVE_NORMAL)` or
+  `SetCurrentThreadPriority`, with Win32's levels.
+
 ## Title size
 
 A title carries only the code it reaches:

@@ -94,7 +94,7 @@ Every area follows one pattern:
 
 | Area | Headers (all in `<xodk.hpp>`) | What it does |
 |---|---|---|
-| system | `xodk/console/`: `storage`, `saves`, `system`, `title`, `memory`, `front_panel`, `console_settings`, `debug_screen`, `debug_output` | drives and free space, dashboard saves, kernel version, the running title and launching others, contiguous memory, LED, language, region, TV standard, locale, time zone, text on screen, debug output |
+| system | `xodk/console/`: `storage`, `saves`, `system`, `title`, `memory`, `threads`, `front_panel`, `console_settings`, `debug_screen`, `debug_output` | drives and free space, dashboard saves, kernel version, CPU and board temperatures, CPU use, the running title and launching others, rebooting and switching off, contiguous memory, thread priorities, LED, language, region, TV standard, locale, time zone, text on screen, debug output |
 | graphics | `xodk/graphics/`: `video`, `gpu`, `gpu/push_buffer`, `image`, `swizzle` | video modes, the NV2A (push buffer, framebuffers, vertical blank, GPU memory), PNG/JPEG/BMP/TGA into textures |
 | math | `xodk/math/math.hpp` | vectors, matrices, quaternions in the GPU's layout; perspective, look-at, viewport |
 | audio | `xodk/audio/`: `apu`, `effects` | hardware voices (static, streamed, envelopes, 3D HRTF); DSP effects ([audio](docs/audio.md)) |
