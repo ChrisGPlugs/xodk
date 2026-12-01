@@ -87,7 +87,8 @@ Removed on the way in, and not to come back:
 | adpcm_stereo.wav (audio_stream sample): Xbox ADPCM, 22 kHz stereo, as nxdk-audio's example ships it, credited there to https://mauvecloud.net/sounds/ (sound test files made from a public-domain sound bite) | Public domain (as nxdk-audio credits it; the page itself states no licence) | sample only: built into the XBE |
 | The gpu_mesh sample's `texture.h` (256 x 256 RGBA brushed steel; the gl_mesh sample uses it too): made by `gen_texture.py` from seeded noise | MIT (XODK's own; replaced nxdk's mesh texture, 2026-11-27) | sample only |
 | The gpu_mesh sample's `verts.h` (the gl_mesh sample uses it too): "XODK" in block letters drawn by `gen_text_mesh.py` from lines and ellipse arcs, no font | MIT (XODK's own; replaced the DejaVu-glyph model, 2026-11-27) | sample only |
-| Voxel9's xbox-xgu-examples (80a98aa): `xgu.png` and `waves.png` | CC0-1.0 | sample `gpu_bumpenv_ripple` only |
+| Voxel9's xbox-xgu-examples (80a98aa): `waves.png` | CC0-1.0 | sample `gpu_bumpenv_ripple` only |
+| The gpu_bumpenv_ripple sample's `media/xodk.png`: "XODK" drawn by `gen_logo.py` with Noto Sans Black (the picture only; no font ships) | MIT (XODK's own; replaced xgu.png, 2026-12-01) | sample only |
 | "Cyberpunk Moonlight Sonata" by Joth, https://opengameart.org/content/cyberpunk-moonlight-sonata (its "v2" file, re-encoded to OGG Vorbis 96 kbit/s as `sdk/samples/showcase/neon_alley/music/cyberpunk_moonlight_sonata.ogg`) | CC0-1.0 (as the page lists it, 2026-11-26) | samples `neon_alley`, `sdl_game` and `audio_effects` (a copy in each one's `music` folder) only: on their discs, streamed at run time |
 
 ## Host tools
