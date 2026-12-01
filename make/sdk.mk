@@ -14,8 +14,8 @@
 #         xodk.mk  README.md  PERFORMANCE.md  THIRD_PARTY.md  LICENSES/  docs/ (the topic pages)
 #         make/      toolchain.mk, rules.mk (included by xodk.mk), print_flags.mk (for bin/xodk-cc and friends)
 #         include/   what a title reads: <xodk.hpp>, <xodk.h>, <xodk/...>, and the standard engines <SDL3/...> (SDL with
-#                    SDL_image, SDL_ttf, SDL_mixer and SDL_net), <GLES/...>; the bundled libraries' <zlib.h>, <png.h>
-#                    and <jpeglib.h>;
+#                    SDL_image, SDL_ttf, SDL_mixer and SDL_net), <GLES/...>; the bundled libraries' <zlib.h>, <png.h>,
+#                    <jpeglib.h> and FreeType's <ft2build.h> with <freetype/...>;
 #                    stdlib/ holds the C and C++ standard libraries' headers (XODK's additions, the socket headers
 #                    <sys/socket.h>, <netdb.h>, <winsock2.h>, ...; c/ picolibc, c++/v1 libc++)
 #         lib/       libxodk.a: XODK with SDL3, GLES and the third-party code XODK uses inside; the standard libraries
@@ -68,6 +68,8 @@ XODK_HEADER_SOURCES := $(shell find $(XODK)/sdk/include $(XODK)/src/engines/open
 XODK_BUNDLED_HEADERS := $(addprefix $(XODK)/,third_party/zlib/zlib.h third_party/libpng/png.h third_party/libpng/pngconf.h make/libpng/pnglibconf.h \
     third_party/libjpeg-turbo/jpeglib.h third_party/libjpeg-turbo/jmorecfg.h third_party/libjpeg-turbo/jerror.h make/libjpeg/jconfig.h)
 XODK_HEADER_SOURCES += $(XODK_BUNDLED_HEADERS) $(XODK)/third_party/zlib/zconf.h
+# FreeType's public headers as SDL_ttf's FreeType is built (its own configuration, unchanged); internal/ is FreeType's own.
+XODK_HEADER_SOURCES += $(shell find $(XODK)/third_party/freetype/include -name '*.h' -not -path '*/internal/*')
 
 $(XODK_STAGED_HEADERS): $(XODK_HEADER_SOURCES) $(XODK)/make/sdk.mk
 	@echo "[ HDR  ] SDK headers"
@@ -87,6 +89,8 @@ $(XODK_STAGED_HEADERS): $(XODK_HEADER_SOURCES) $(XODK)/make/sdk.mk
 	$(QUIET)$(STAGE) $(XODK)/src/runtime/c/include/ $(XODK)/src/network/include/ $(XODK_STDLIB_INCLUDE)/
 	$(QUIET)$(STAGE) $(XODK)/make/picolibc/picolibc.h $(XODK)/third_party/picolibc/libc/include/ $(XODK_STDLIB_INCLUDE)/c/
 	$(QUIET)cp -p $(XODK_BUNDLED_HEADERS) $(XODK_INCLUDE)/
+	$(QUIET)rm -rf $(XODK_INCLUDE)/freetype
+	$(QUIET)$(STAGE) --exclude internal $(XODK)/third_party/freetype/include/ $(XODK_INCLUDE)/
 	$(QUIET)sed 's|^#ifdef HAVE_UNISTD_H .*|#if 1    /* XODK: zlib is built with HAVE_UNISTD_H */|' $(XODK)/third_party/zlib/zconf.h >$(XODK_INCLUDE)/zconf.h
 	$(QUIET)touch $@
 

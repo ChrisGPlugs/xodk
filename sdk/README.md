@@ -65,7 +65,7 @@ xodk/
     xodk.h        the same features for C: xodk_<area>_<verb>
     xodk/         one folder per area (include a single area's header if you prefer)
     SDL3/  GL/  GLES/          SDL3 (with SDL_image, SDL_ttf, SDL_mixer, SDL_net), OpenGL 1.5, OpenGL ES 1.1
-    zlib.h  png.h  jpeglib.h   the bundled libraries, with their own headers
+    zlib.h  png.h  jpeglib.h   the bundled libraries, with their own headers (FreeType: ft2build.h and freetype/)
     stdlib/       the C and C++ standard libraries' headers (picolibc, LLVM's libc++); xodk.mk points the compiler at them
   lib/
     libxodk.a     everything above in one library; only what a title uses ends up in its XBE
@@ -115,7 +115,7 @@ and exceptions when the Makefile sets `XODK_EXCEPTIONS := yes` ([porting](docs/p
 - **C++23 and C17 for the Pentium III:** `xodk.mk` sets every target and ABI flag; add yours with `XODK_CXXFLAGS_EXTRA`.
 - **D: is the title's own folder or disc**, whatever started it ([system](docs/system.md)).
 - **Its own title ID:** titles without `XODK_TITLE_ID` share FFFF0002 and the build warns.
-- **One copy of each bundled library:** a second zlib, libpng or libjpeg is a duplicate symbol at link time
+- **One copy of each bundled library:** a second zlib, libpng, libjpeg or FreeType is a duplicate symbol at link time
   ([porting](docs/porting.md)).
 
 ## More

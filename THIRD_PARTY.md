@@ -4,7 +4,7 @@ XODK's own code is MIT (`LICENSES/MIT.txt`). This file lists everything else in 
 version, under which licence, and what it is linked into. Code that ends up in a title is marked **title**; host tools
 that only run on the build machine are marked **host**. All **title** code is inside the SDK's `lib/` (libxodk.a and
 the standard libraries); of the third-party headers, only SDL3's, SDL_image's, SDL_ttf's, SDL_mixer's and SDL_net's, and
-zlib's, libpng's and libjpeg-turbo's (the bundled libraries, sdk/docs/porting.md), ship for titles to include.
+zlib's, libpng's, libjpeg-turbo's and FreeType's (the bundled libraries, sdk/docs/porting.md), ship for titles to include.
 
 For OXOS (GPLv2), whose apps link XODK: every **title** component must be GPLv2-compatible. The exceptions still open are
 marked **open** below.
@@ -29,7 +29,7 @@ marked **open** below.
 | Mbed TLS | 3.6.8 LTS (`third_party/mbedtls`, unchanged) | Apache-2.0 OR GPL-2.0-or-later (dual; its `LICENSE`) | title | XODK's TLS (`src/network/tls`), built with plain make and XODK's configuration (`make/mbedtls`); its headers stay private. Under the dual licence each user picks one: MIT titles may take it under Apache-2.0; OXOS and other GPLv2 code take it under GPL-2.0-or-later, since plain Apache-2.0 is not GPLv2-compatible |
 | Mozilla's root certificates | curl's extraction of Mozilla's `certdata.txt` as of 2026-11-05 (`third_party/ca_certificates/cacert.pem`, SHA-256 427c0642...7285, from curl.se/ca/cacert.pem) | MPL-2.0 (`LICENSES/MPL-2.0.txt`) | data | Not compiled into any code: shipped as the data file `share/certificates/mozilla_ca_bundle.pem`, which a title puts on its disc as it is (`XODK_CA_BUNDLE = yes`), so MPL-2.0 covers only that file. A title that ships it passes it on unmodified with its notice |
 | SDL_net | release-3.2.0 (`third_party/SDL_net`) | Zlib | title | On lwIP's sockets through `src/engines/sdl3/net` (XODK, MIT) |
-| FreeType | 9973564 (`third_party/freetype`) | FTL or GPL-2.0 (dual) | title | Used under the FTL with SDL_ttf |
+| FreeType | 9973564 (`third_party/freetype`) | FTL or GPL-2.0 (dual) | title | Used under the FTL, by SDL_ttf and titles. Public headers ship (not `internal/`) |
 | zlib | 1.3.1 (`third_party/zlib`) | Zlib | title | Headers ship (`zconf.h` with `HAVE_UNISTD_H` set, as the library is built) |
 | libpng | 1.6.37 (`third_party/libpng`) | libpng licence | title | Old pin; to update. Headers ship |
 | libjpeg-turbo | 2.0.4 (`third_party/libjpeg-turbo`) | IJG + BSD-3-Clause + Zlib | title | Old pin; to update. Headers ship |
