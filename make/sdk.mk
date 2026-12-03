@@ -196,7 +196,7 @@ sdk_folders:
 
 # --- The package
 
-# make package VERSION=X.Y.Z writes build/sdk/xodk_vX.Y.Z_<host>.zip: README.md, xodk/, vscode_extension/ and hello_world/
+# make package VERSION=X.Y.Z writes build/sdk/xodk_vX.Y.Z_<host>.zip: README.md, LICENSE, xodk/, vscode_extension/ and hello_world/
 # in one folder of the zip's name, without any build output.
 # The host tools are built for this machine, so a package is for one host system.
 XODK_HOST_SYSTEM := $(shell uname -s | tr A-Z a-z)_$(shell uname -m)
