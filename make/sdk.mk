@@ -70,7 +70,10 @@ XODK_HEADER_SOURCES := $(shell find $(XODK)/sdk/include $(XODK)/src/engines/open
 # headers as the libraries were built with them. zconf.h says unistd.h is there, as zlib's build does (z_off_t is off_t).
 XODK_BUNDLED_HEADERS := $(addprefix $(XODK)/,third_party/zlib/zlib.h third_party/libpng/png.h third_party/libpng/pngconf.h make/libpng/pnglibconf.h \
     third_party/libjpeg-turbo/jpeglib.h third_party/libjpeg-turbo/jmorecfg.h third_party/libjpeg-turbo/jerror.h make/libjpeg/jconfig.h)
-XODK_HEADER_SOURCES += $(XODK_BUNDLED_HEADERS) $(XODK)/third_party/zlib/zconf.h
+# picolibc's libc.a is built with its x86 machine/fenv.h (picolibc.mk puts libc/machine/x86 first), so titles get that one, not the generic
+# stub whose fenv_t is an int and whose fe* functions do nothing.
+XODK_FENV_HEADER := $(XODK)/third_party/picolibc/libc/machine/x86/machine/fenv.h
+XODK_HEADER_SOURCES += $(XODK_FENV_HEADER) $(XODK_BUNDLED_HEADERS) $(XODK)/third_party/zlib/zconf.h
 # FreeType's public headers as SDL_ttf's FreeType is built (its own configuration, unchanged); internal/ is FreeType's own.
 XODK_HEADER_SOURCES += $(shell find $(XODK)/third_party/freetype/include -name '*.h' -not -path '*/internal/*')
 
@@ -91,6 +94,7 @@ $(XODK_STAGED_HEADERS): $(XODK_HEADER_SOURCES) $(XODK)/make/sdk.mk
 	    $(XODK_INCLUDE)/SDL3/SDL_mixer.h $(XODK_INCLUDE)/SDL3/SDL_net.h
 	$(QUIET)$(STAGE) $(XODK)/src/runtime/c/include/ $(XODK)/src/network/include/ $(XODK_STDLIB_INCLUDE)/
 	$(QUIET)$(STAGE) $(XODK)/make/picolibc/picolibc.h $(XODK)/third_party/picolibc/libc/include/ $(XODK_STDLIB_INCLUDE)/c/
+	$(QUIET)cp -p $(XODK_FENV_HEADER) $(XODK_STDLIB_INCLUDE)/c/machine/fenv.h
 	$(QUIET)cp -p $(XODK_BUNDLED_HEADERS) $(XODK_INCLUDE)/
 	$(QUIET)rm -rf $(XODK_INCLUDE)/freetype
 	$(QUIET)$(STAGE) --exclude internal $(XODK)/third_party/freetype/include/ $(XODK_INCLUDE)/
