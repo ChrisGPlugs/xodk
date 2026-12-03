@@ -1,10 +1,13 @@
 # Third-party code in XODK
 
-XODK's own code is MIT (`LICENSES/MIT.txt`). This file lists everything else in the tree: where it comes from, at which
+XODK's own code is MIT (`LICENSE`, with its copyright holders). This file lists everything else in the tree: where it comes from, at which
 version, under which licence, and what it is linked into. Code that ends up in a title is marked **title**; host tools
 that only run on the build machine are marked **host**. All **title** code is inside the SDK's `lib/` (libxodk.a and
 the standard libraries); of the third-party headers, only SDL3's, SDL_image's, SDL_ttf's, SDL_mixer's and SDL_net's, and
 zlib's, libpng's, libjpeg-turbo's and FreeType's (the bundled libraries, sdk/docs/porting.md), ship for titles to include.
+
+The SDK ships each component's own licence and copyright notice in `LICENSES/third_party/`, and the licence texts in
+`LICENSES/`.
 
 For OXOS (GPLv2), whose apps link XODK: every **title** component must be GPLv2-compatible. The exceptions still open are
 marked **open** below.
@@ -77,7 +80,7 @@ Removed on the way in, and not to come back:
 |---|---|---|
 | unscii-16 font (debug screen) | Public domain | title |
 | pbkit's 8 x 8 overlay font | MIT | title |
-| HRTF filter tables (`src/audio/apu/hrtf_*.inc`): SONICOM measurements, converted by Ryzee119 | CC-BY-4.0 (attribution in the files) | title; **open**: compatibility with GPLv2 OXOS apps to confirm |
+| HRTF filter tables (`src/audio/apu/hrtf_*.inc`): SONICOM measurements, converted by Ryzee119 | CC-BY-4.0, https://creativecommons.org/licenses/by/4.0/ (attribution in the files) | title; **open**: compatibility with GPLv2 OXOS apps to confirm |
 | GP DSP effects program (`src/audio/dsp/effects.out`) | MIT (XODK, assembled from `effects.a56`) | title |
 | nxdk-audio's GP pass-through program (`tests/apu_effects_host/passthrough.a56`, Ryzee119) | MIT | test only: the reference the effects program's output is compared with |
 | Roboto-Regular.ttf, version 3.015 ("Copyright 2011 The Roboto Project Authors", https://github.com/googlefonts/roboto-classic), as nxdk-sdl3's example ships it (tests/sdl_renderer_compare; the neon_alley, saves, sdl_game and video_modes samples) | OFL-1.1 (`LICENSES/OFL-1.1.txt`; the font's own name table says so) | sample only: built into those XBEs |
@@ -95,6 +98,6 @@ Removed on the way in, and not to come back:
 
 | Tool | Licence | Notes |
 |---|---|---|
-| cxbe (`tools/cxbe`) | GPL-2.0-or-later (from Cxbx) | Turns the linked EXE into an XBE; host only, never linked into a title |
+| cxbe (`tools/cxbe`) | GPL-2.0-or-later (from Cxbx) | Turns the linked EXE into an XBE; host only, never linked into a title. Its source ships in the SDK's `source/cxbe` |
 | dsp56300-asm 1.0.0 (Matt Borgerson, https://github.com/mborgerson/dsp56300; cargo installs it into `build/tools/cargo`) | MIT | Assembles the GP DSP program (`make dsp`, tests/apu_effects_host) |
 | dsp56300-emu 1.0.0 (Matt Borgerson, the same repository; a dependency of `tools/dsp_frame_runner`, MIT, XODK's) | MIT | The frame runner's DSP56300 emulator: tests/apu_effects_host runs the GP program on it |

@@ -2,6 +2,7 @@
 #
 #     build/sdk/
 #         README.md          what each folder is, building Hello World, installing the VS Code extension (package/README.md)
+#         LICENSE            XODK's licence (MIT) and its copyright holders
 #         xodk/              the SDK (below)
 #         vscode_extension/  xodk.vsix, XODK's VS Code extension (make vscode_extension)
 #         hello_world/       the smallest title, built against ../xodk (package/hello_world)
@@ -11,7 +12,9 @@
 # headers before compiling anything, so its libraries are built against the very headers that ship.
 #
 #     build/sdk/xodk/
-#         xodk.mk  README.md  PERFORMANCE.md  THIRD_PARTY.md  LICENSES/  docs/ (the topic pages)
+#         xodk.mk  README.md  PERFORMANCE.md  LICENSE  THIRD_PARTY.md  docs/ (the topic pages)
+#         LICENSES/  the licence texts; third_party/ each component's own licence and copyright notice
+#         source/    cxbe's source (GPL-2.0-or-later), which ships beside its binary in bin/
 #         make/      toolchain.mk, rules.mk (included by xodk.mk), print_flags.mk (for bin/xodk-cc and friends)
 #         include/   what a title reads: <xodk.hpp>, <xodk.h>, <xodk/...>, and the standard engines <SDL3/...> (SDL with
 #                    SDL_image, SDL_ttf, SDL_mixer and SDL_net), <GLES/...>; the bundled libraries' <zlib.h>, <png.h>,
@@ -145,11 +148,43 @@ $(XODK_HOST_TOOLS)/xodk-%: $(XODK)/sdk/bin/xodk-%
 	@mkdir -p $(@D)
 	$(QUIET)cp -p $< $@
 
+# Each third-party component's own licence and copyright notice, as SOURCE=NAME: shipped as LICENSES/third_party/NAME, since
+# their licences ask for the notice to go with the binaries built from them (THIRD_PARTY.md lists what each covers).
+XODK_THIRD_PARTY_NOTICES := \
+    third_party/picolibc/COPYING.picolibc=picolibc.txt \
+    build/llvm/source/libcxx/LICENSE.TXT=llvm_runtimes.txt \
+    third_party/lwip/COPYING=lwip.txt \
+    third_party/libusbohci/LICENSE.txt=libusbohci.txt \
+    third_party/SDL/LICENSE.txt=SDL.txt \
+    third_party/SDL_image/LICENSE.txt=SDL_image.txt \
+    third_party/SDL_ttf/LICENSE.txt=SDL_ttf.txt \
+    third_party/SDL_mixer/LICENSE.txt=SDL_mixer.txt \
+    third_party/SDL_net/LICENSE.txt=SDL_net.txt \
+    third_party/TinySoundFont/LICENSE=TinySoundFont.txt \
+    third_party/mbedtls/LICENSE=mbedtls.txt \
+    third_party/freetype/docs/FTL.TXT=freetype_FTL.txt \
+    third_party/zlib/LICENSE=zlib.txt \
+    third_party/libpng/LICENSE=libpng.txt \
+    third_party/libjpeg-turbo/LICENSE.md=libjpeg-turbo.md \
+    third_party/libjpeg-turbo/README.ijg=libjpeg-turbo_IJG.txt \
+    third_party/cglm/LICENSE=cglm.txt \
+    third_party/stb/LICENSE=stb.txt \
+    third_party/extract-xiso/LICENSE.TXT=extract-xiso.txt
+
 # The licences, the data files and the samples are whole folders; rsync keeps them in step (a sample's own build/ stays out).
+# cxbe (GPL-2.0-or-later) ships its source beside its binary, in source/cxbe.
 .PHONY: sdk_folders
 sdk_folders:
 	$(QUIET)mkdir -p $(XODK_SDK)
 	$(QUIET)rsync -a --delete $(XODK)/LICENSES/ $(XODK_SDK)/LICENSES/
+	$(QUIET)cp -p $(XODK)/LICENSE $(XODK_SDK)/LICENSE
+	$(QUIET)cp -p $(XODK)/LICENSE $(XODK_PACKAGE)/LICENSE
+	$(QUIET)mkdir -p $(XODK_SDK)/LICENSES/third_party
+	$(QUIET)for notice in $(XODK_THIRD_PARTY_NOTICES); do \
+	    cp -p $(XODK)/$${notice%%=*} $(XODK_SDK)/LICENSES/third_party/$${notice##*=} || exit 1; \
+	done
+	$(QUIET)mkdir -p $(XODK_SDK)/source
+	$(QUIET)rsync -a --delete $(XODK)/tools/cxbe/ $(XODK_SDK)/source/cxbe/
 	$(QUIET)mkdir -p $(XODK_SDK)/share/certificates
 	$(QUIET)cp -p $(XODK)/third_party/ca_certificates/cacert.pem $(XODK_SDK)/share/certificates/mozilla_ca_bundle.pem
 	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ $(XODK)/sdk/samples/ $(XODK_SDK)/samples/
