@@ -64,20 +64,25 @@ xodk/
     xodk.hpp      the whole C++23 API: xodk::runtime, console, title, debug, graphics, audio, input, network, math, media
     xodk.h        the same features for C: xodk_<area>_<verb>
     xodk/         one folder per area (include a single area's header if you prefer)
-    SDL3/  GL/  GLES/          SDL3 (with SDL_image, SDL_ttf, SDL_mixer, SDL_net), OpenGL 1.5, OpenGL ES 1.1
+    SDL3/  GL/  GLES/  KHR/    SDL3 (with SDL_image, SDL_ttf, SDL_mixer, SDL_net), OpenGL 1.5, OpenGL ES 1.1
     zlib.h  png.h  jpeglib.h   the bundled libraries, with their own headers (FreeType: ft2build.h and freetype/)
     stdlib/       the C and C++ standard libraries' headers (picolibc, LLVM's libc++); xodk.mk points the compiler at them
   lib/
     libxodk.a     everything above in one library; only what a title uses ends up in its XBE
     libc.a  libc++.a  libc++abi.a  libunwind.a  libclang_rt.builtins.a   the standard libraries
+    sdl_opengl.o  links SDL's OpenGL support into titles that use OpenGL with SDL (xodk.mk decides)
   bin/            cxbe (EXE to XBE), extract-xiso (disc images), vertex_program_assembler,
-                  check_kernel_imports.py, xodk-cc / xodk-c++ / xodk-link / xodk-ar, xodk
+                  check_kernel_imports.py, compact_unwind_tables.py, xodk-cc / xodk-c++ / xodk-link / xodk-ar, xodk
   make/           toolchain.mk and rules.mk (xodk.mk includes them), print_flags.mk (for bin/xodk-cc)
   share/          certificates/mozilla_ca_bundle.pem: the certificate authorities for HTTPS (XODK_CA_BUNDLE = yes puts it on the disc)
+  vscode/         the VS Code files `make vscode` puts in a title's .vscode/ (manual/: `make vscode_manual`, without the extension)
   samples/        one complete title per folder; make in its folder builds it
   tools/          XODK Dash, the debug dashboard (source and its prebuilt xodk_dash.xbe)
   docs/           the topic pages ("More" below)
-  README.md  PERFORMANCE.md  THIRD_PARTY.md  LICENSES/
+  source/         cxbe's source (GPL-2.0-or-later), shipped beside its binary
+  LICENSE         XODK's licence (MIT) and its copyright holders
+  LICENSES/       the licence texts; third_party/ holds each bundled component's own licence and notice
+  README.md  PERFORMANCE.md  THIRD_PARTY.md
 ```
 
 ## The API at a glance
