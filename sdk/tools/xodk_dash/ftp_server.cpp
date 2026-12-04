@@ -138,7 +138,7 @@ std::string FactValue(std::string value)
 }
 
 // The dash and the console as NAME=VALUE facts separated by ';' (as MLST's facts are), in this order:
-// dash=xodk_dash;version=1.0.0;build=2026-11-28T14:05:31;console=NAME;ip=A.B.C.D;mac=aa:bb:cc:dd:ee:ff;kernel=1.0.5838.1;
+// dash=xodk_dash;version=1.0.2;build=2026-11-28T14:05:31;console=NAME;ip=A.B.C.D;mac=aa:bb:cc:dd:ee:ff;kernel=1.0.5838.1;
 // oxos=yes|no;dev_folder=E:\XODK-DEV;dev_folder_ftp=/E/XODK-DEV;debugger=none|disabled|failed|installed|connected;debugger_name=NAME;
 // debugger_port=2159;wait_for_gdb=yes|no;clients=N
 std::string DescribeDash()

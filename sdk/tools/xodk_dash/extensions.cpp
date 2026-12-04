@@ -22,7 +22,8 @@ constexpr const char *FOLDER = "C:\\OXOS\\extensions";
 constexpr size_t MAX_EXTENSIONS = 32;
 
 // OXOS_EXTENSION_INFO as oxos_extension_info fills it (OXOS's kernel extensions design), its fields in their order with
-// their natural alignment, none needing padding.
+// their natural alignment, none needing padding. statusText came with OXOS's extension interface 1.2 (the extension's own
+// status line, set with export 442); an older kernel fills only the 144 bytes before it and leaves it as it was.
 struct ExtensionInfo {
     uint32_t size;  // set by the caller: the kernel fills this many bytes
     char name[32];
@@ -33,8 +34,10 @@ struct ExtensionInfo {
     int32_t status;
     uint32_t base;
     uint32_t imageSize;
+    char statusText[64];
 };
-static_assert(sizeof(ExtensionInfo) == 144);
+static_assert(sizeof(ExtensionInfo) == 208);
+static_assert(offsetof(ExtensionInfo, statusText) == 144);
 static_assert(offsetof(ExtensionInfo, state) == 124);
 static_assert(offsetof(ExtensionInfo, imageSize) == 140);
 
@@ -97,7 +100,7 @@ std::vector<Extension> ReadSections()
         if (!text.empty() && text.front() == '[') {
             std::string name = LowerCase(Trim(text.substr(1, text.find(']') - 1)));
             if (!name.empty() && sections.size() < MAX_EXTENSIONS)
-                sections.push_back(Extension{name, name + ".xos", {}, LISTED, 0, 0, 0, 0});
+                sections.push_back(Extension{name, name + ".xos", {}, LISTED, 0, 0, 0, 0, {}});
             continue;
         }
         size_t equals = text.find('=');
@@ -133,12 +136,13 @@ std::vector<Extension> ListReported()
     const Exports &exports = FindExports();
     unsigned long count = exports.count();
     for (unsigned long index = 0; index < count && index < MAX_EXTENSIONS; index++) {
-        ExtensionInfo info{};
+        ExtensionInfo info{};  // zeroed: a kernel older than interface 1.2 leaves statusText empty
         info.size = sizeof(info);
         if (exports.info(index, &info) == 0)
             break;
         list.push_back(Extension{Text(info.name, sizeof(info.name)), Text(info.file, sizeof(info.file)), Text(info.version, sizeof(info.version)),
-                                 info.state, info.reason, info.status, info.base, info.imageSize});
+                                 info.state, info.reason, info.status, info.base, info.imageSize,
+                                 Text(info.statusText, sizeof(info.statusText))});
     }
     return list;
 }
@@ -161,7 +165,7 @@ std::vector<Extension> ListFromFiles()
         for (const Extension &extension : list)
             named = named || LowerCase(extension.file) == lower;
         if (!named)
-            list.push_back(Extension{lower.substr(0, lower.size() - 4), entry.name, {}, INSTALLED, 0, 0, 0, 0});
+            list.push_back(Extension{lower.substr(0, lower.size() - 4), entry.name, {}, INSTALLED, 0, 0, 0, 0, {}});
     }
     return list;
 }

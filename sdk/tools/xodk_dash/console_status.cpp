@@ -117,6 +117,14 @@ DebuggerState DescribeDebugger(const std::vector<extensions::Extension> &list, b
     return DebuggerState::DISABLED;
 }
 
+// The debugger's status line and own bits from its entry (empty and 0 when it has none).
+void ReadEntry(const std::vector<extensions::Extension> &list, Debugger *debugger)
+{
+    const extensions::Extension *entry = extensions::Find(list, extensions::DEBUGGER_NAME);
+    debugger->statusText = entry == nullptr ? "" : entry->statusText;
+    debugger->ownBits = entry == nullptr ? 0 : entry->state & extensions::OWN_BITS;
+}
+
 std::string NameOf(const Debugger &debugger)
 {
     bool turnedOn = debugger.state == DebuggerState::INSTALLED || debugger.state == DebuggerState::WAITING || debugger.state == DebuggerState::CONNECTED;
@@ -125,9 +133,10 @@ std::string NameOf(const Debugger &debugger)
 
 Debugger FindDebugger(const std::vector<extensions::Extension> &list, bool reported)
 {
-    Debugger debugger{DebuggerState::NONE, DEFAULT_DEBUGGER_NAME, DEFAULT_DEBUGGER_PORT, false, {}, {}};
+    Debugger debugger{DebuggerState::NONE, DEFAULT_DEBUGGER_NAME, DEFAULT_DEBUGGER_PORT, false, {}, {}, {}, 0};
     ReadDebuggerSettings(&debugger);
     debugger.state = DescribeDebugger(list, reported, &debugger.failure, &debugger.waitForGdb);
+    ReadEntry(list, &debugger);
     return debugger;
 }
 
@@ -172,6 +181,7 @@ void RefreshExtensions()
     std::vector<extensions::Extension> list = extensions::ListReported();
     std::lock_guard lock(statusLock);
     status.debugger.state = DescribeDebugger(list, true, &status.debugger.failure, &status.debugger.waitForGdb);
+    ReadEntry(list, &status.debugger);
     status.consoleName = NameOf(status.debugger);
     status.extensions = std::move(list);
 }

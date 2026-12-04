@@ -23,6 +23,7 @@
 #include "canvas.hpp"
 #include "console_status.hpp"
 #include "dash_settings.hpp"
+#include "debugger_line.hpp"
 #include "ftp_server.hpp"
 
 namespace dash::screen {
@@ -80,6 +81,8 @@ struct State {
     float selectedY = -1;       // the selection bar's y, sliding to the selected row
     float scroll = 0;           // the list's scroll, sliding to keep the selection in view
     float extensionScroll = 0;  // the same for the EXTENSIONS tab
+    xodk::network::InterfaceAddresses addresses{};  // NetworkAddresses' last reading
+    Clock::time_point addressesReadAt{};            // and when it was read
     size_t logLinesShown = 20;
 };
 
@@ -560,13 +563,49 @@ std::string FormatMac(const std::array<uint8_t, 6> &mac)
     return text;
 }
 
+// The console's addresses and link while the network runs, read at most once a second (zero while it does not run, the
+// MAC address kept): reading them asks the network card's PHY for the link, and the network's own start (DHCP) talks
+// to the PHY too, so the screen stays away from it then and asks rarely otherwise.
+const xodk::network::InterfaceAddresses &NetworkAddresses()
+{
+    constexpr auto INTERVAL = std::chrono::seconds(1);
+    ftp::NetworkState network = ftp::GetNetworkStatus().state;
+    bool running = network == ftp::NetworkState::RUNNING || network == ftp::NetworkState::SERVER_FAILED;
+    if (!running) {
+        std::array<uint8_t, 6> mac = state.addresses.macAddress;
+        state.addresses = {};
+        state.addresses.macAddress = mac;
+        state.addressesReadAt = {};
+        return state.addresses;
+    }
+    Clock::time_point now = Clock::now();
+    if (state.addressesReadAt == Clock::time_point{} || now - state.addressesReadAt >= INTERVAL) {
+        state.addresses = xodk::network::GetAddresses();
+        state.addressesReadAt = now;
+    }
+    return state.addresses;
+}
+
+// Whether the network runs and its card has no cable (unknown, so false, while it does not run).
+bool IsCableOut()
+{
+    const xodk::network::InterfaceAddresses &addresses = NetworkAddresses();
+    return addresses.address != xodk::network::Ipv4Address{} && !addresses.linkUp;
+}
+
+// What the screen knows of the debugger, for debugger_line.
+debugger_line::Facts DebuggerFacts(const console_status::Debugger &debugger, bool loaded)
+{
+    return debugger_line::Facts{loaded, debugger.statusText, debugger.name, debugger.staticAddress, debugger.ownBits, IsCableOut()};
+}
+
 // The console's address while the network runs, else empty.
 std::string CurrentAddress()
 {
     ftp::NetworkState network = ftp::GetNetworkStatus().state;
     if (network != ftp::NetworkState::RUNNING && network != ftp::NetworkState::SERVER_FAILED)
         return "";
-    return xodk::network::FormatAddress(xodk::network::GetAddresses().address);
+    return xodk::network::FormatAddress(NetworkAddresses().address);
 }
 
 const char *ExitActionName(ExitAction action)
@@ -613,19 +652,32 @@ Rect RightBox()
     return Rect{x, PANEL_Y, state.width - CARD_X - x, PANEL_H};
 }
 
-// One service: its lamp and name, and a line under them (slanted to tell a state that waits for someone); returns the y
-// after it.
-float DrawService(float x, float y, float width, const char *name, Lamp lamp, const std::string &detail, Colour detailColour, float t,
-                  bool slanted = false)
+// A line under a service's name, in its colour.
+struct ServiceLine {
+    std::string text;
+    Colour colour;
+};
+
+// One service: its lamp and name, and its lines under them; a line too long for the card ("CONNECTION: 192.0.2.10" at
+// 480p) breaks after its label. Returns the y after it.
+float DrawService(float x, float y, float width, const std::string &name, Lamp lamp, const std::vector<ServiceLine> &lines, float t)
 {
     DrawLamp(x + 6, y + 8, lamp, t);
     DrawShadowedText(x + 20, y + 4, 1, lamp == Lamp::OFF ? DIM_TEXT : TEXT, name);
-    std::string shown = ShortenText(detail, static_cast<size_t>((width - 22) / 8));
-    if (slanted)
-        DrawSlantedText(x + 20, y + 18, detailColour, shown);
-    else
-        DrawText(x + 20, y + 18, 1, detailColour, shown);
-    return y + 34;
+    size_t room = static_cast<size_t>((width - 22) / 8);
+    float lineY = y + 18;
+    for (const ServiceLine &line : lines) {
+        size_t label = line.text.find(": ");
+        if (line.text.size() > room && label != std::string::npos) {
+            DrawText(x + 20, lineY, 1, line.colour, line.text.substr(0, label + 1));
+            lineY += 12;
+            DrawText(x + 20, lineY, 1, line.colour, ShortenText(line.text.substr(label + 2), room));
+        } else {
+            DrawText(x + 20, lineY, 1, line.colour, ShortenText(line.text, room));
+        }
+        lineY += 12;
+    }
+    return lineY + 6;
 }
 
 void DrawTransfer(float x, float *y, float width, const char *label, const TransferView &transfer)
@@ -663,63 +715,74 @@ void DrawCard(const View &view, const console_status::ConsoleStatus &console, fl
     DrawHeading(inner, CARD_Y + 4, innerWidth, "CONSOLE");
     float y = CARD_Y + 32;
 
-    // Green: working; amber: waiting; red: an error, with its reason (it goes back as the network retries).
+    // The FTP server, which runs while the network does. Green: working; amber: waiting; red: an error, with its reason
+    // (it goes back as the network retries).
     ftp::NetworkStatus network = ftp::GetNetworkStatus();
     bool up = network.state == ftp::NetworkState::RUNNING || network.state == ftp::NetworkState::SERVER_FAILED;
-    bool linkUp = xodk::network::GetAddresses().linkUp;
-    Lamp networkLamp = Lamp::AMBER;
-    std::string networkDetail;
-    if (up && !linkUp) {
-        networkLamp = Lamp::RED;
-        networkDetail = "NO CABLE";
-    } else if (up) {
-        networkLamp = Lamp::ON;
-        networkDetail = std::string(network.manualAddress ? "STATIC " : "DHCP ") + CurrentAddress();
-    } else if (!network.detail.empty() && network.state != ftp::NetworkState::STOPPED) {
-        networkLamp = Lamp::RED;
-        networkDetail = network.detail + ", RETRYING";
-    } else if (network.state == ftp::NetworkState::STOPPED) {
-        networkLamp = Lamp::OFF;
-        networkDetail = "STOPPED";
-    } else {
-        networkDetail = network.manualAddress ? "APPLYING STATIC ADDRESS" : "WAITING FOR DHCP";
-    }
-    y = DrawService(inner, y, innerWidth, "NETWORK", networkLamp, networkDetail, LampTextColour(networkLamp), t);
-
+    bool linkUp = !IsCableOut();
     size_t clients = GetClients().size();
     Lamp ftpLamp = Lamp::AMBER;
-    std::string ftpDetail = "WAITING FOR THE NETWORK";
-    if (network.state == ftp::NetworkState::SERVER_FAILED) {
+    std::vector<ServiceLine> ftpLines;
+    if (up)
+        ftpLines.push_back(ServiceLine{"IP: " + CurrentAddress(), TEXT});
+    if (up && !linkUp) {
         ftpLamp = Lamp::RED;
-        ftpDetail = network.detail;
-    } else if (network.state == ftp::NetworkState::RUNNING) {
+        ftpLines.push_back(ServiceLine{"NO CABLE", RED});
+    } else if (network.state == ftp::NetworkState::SERVER_FAILED) {
+        ftpLamp = Lamp::RED;
+        ftpLines.push_back(ServiceLine{network.detail, RED});
+    } else if (up) {
         ftpLamp = Lamp::ON;
-        ftpDetail = "PORT 21  " + (clients == 0 ? std::string("NO CLIENTS") : std::to_string(clients) + (clients == 1 ? " CLIENT" : " CLIENTS"));
+        std::string clientText = clients == 0 ? "NO CLIENTS" : std::to_string(clients) + (clients == 1 ? " CLIENT" : " CLIENTS");
+        ftpLines.push_back(ServiceLine{"PORT 21  " + clientText, clients == 0 ? DIM_TEXT : LIGHT_GREEN});
     } else if (network.state == ftp::NetworkState::STOPPED) {
         ftpLamp = Lamp::OFF;
-        ftpDetail = "STOPPED";
+        ftpLines.push_back(ServiceLine{"STOPPED", DIM_TEXT});
+    } else if (IsCableOut()) {
+        ftpLamp = Lamp::RED;
+        ftpLines.push_back(ServiceLine{"NO CABLE, RETRYING", RED});
+    } else if (!network.detail.empty()) {
+        ftpLamp = Lamp::RED;
+        ftpLines.push_back(ServiceLine{network.detail + ", RETRYING", RED});
+    } else {
+        ftpLines.push_back(ServiceLine{network.manualAddress ? "APPLYING STATIC ADDRESS" : "WAITING FOR DHCP", AMBER});
     }
-    y = DrawService(inner, y, innerWidth, "FTP", ftpLamp, ftpDetail, ftpLamp == Lamp::ON && clients == 0 ? DIM_TEXT : LampTextColour(ftpLamp), t);
+    y = DrawService(inner, y, innerWidth, "FTP SERVER", ftpLamp, ftpLines, t);
 
+    // The debugger: its address on the LAN (white, as the FTP server's, while it has one) and its serial port (green while gdb is attached over
+    // it), and whether gdb is attached and over which (green lamp; amber while it waits for gdb); greyed out when disabled.
     const console_status::Debugger &debugger = console.debugger;
+    debugger_line::Transports transports = debugger_line::DescribeTransports(DebuggerFacts(debugger, true));
+    bool cableOut = IsCableOut();
+    // The serial port is connected while a PC talks on it (VS Code's serial bridge, gdb); with the serial transport on but
+    // nothing talking, not connected.
+    bool serialInUse = transports.serialHost;
+    std::vector<ServiceLine> debuggerLines{
+        ServiceLine{"IP: " + (cableOut ? std::string("NO CABLE") : transports.address.empty() ? std::string("NOT CONNECTED") : transports.address),
+                    cableOut || transports.address.empty() ? DIM_TEXT : TEXT},
+        ServiceLine{std::string("SERIAL: ") + (serialInUse ? "CONNECTED" : transports.serial ? "NOT CONNECTED" : "OFF"), serialInUse ? LIGHT_GREEN : DIM_TEXT},
+    };
     switch (debugger.state) {
     case console_status::DebuggerState::NONE:
-        y = DrawService(inner, y, innerWidth, "DEBUGGER", Lamp::OFF, "NOT INSTALLED", LampTextColour(Lamp::OFF), t);
+        y = DrawService(inner, y, innerWidth, "DEBUGGER", Lamp::OFF, {ServiceLine{"NOT INSTALLED", DIM_TEXT}}, t);
         break;
     case console_status::DebuggerState::DISABLED:
-        y = DrawService(inner, y, innerWidth, "DEBUGGER", Lamp::OFF, "DISABLED", METAL, t);
+        y = DrawService(inner, y, innerWidth, "DEBUGGER (DISABLED)", Lamp::OFF, {}, t);
         break;
     case console_status::DebuggerState::FAILED:
-        y = DrawService(inner, y, innerWidth, "DEBUGGER", Lamp::RED, "FAILED TO LOAD", LampTextColour(Lamp::RED), t);
+        y = DrawService(inner, y, innerWidth, "DEBUGGER", Lamp::RED, {ServiceLine{"FAILED TO LOAD", RED}}, t);
         break;
     case console_status::DebuggerState::INSTALLED:
-        y = DrawService(inner, y, innerWidth, "DEBUGGER", Lamp::ON, "INSTALLED", LampTextColour(Lamp::ON), t);
+        debuggerLines.push_back(ServiceLine{"INSTALLED", LIGHT_GREEN});
+        y = DrawService(inner, y, innerWidth, "DEBUGGER", Lamp::ON, debuggerLines, t);
         break;
     case console_status::DebuggerState::WAITING:
-        y = DrawService(inner, y, innerWidth, "DEBUGGER", Lamp::OFF, "GDB NOT CONNECTED", DIM_TEXT, t);
+        debuggerLines.push_back(ServiceLine{"GDB NOT ATTACHED", DIM_TEXT});
+        y = DrawService(inner, y, innerWidth, "DEBUGGER", Lamp::AMBER, debuggerLines, t);
         break;
     case console_status::DebuggerState::CONNECTED:
-        y = DrawService(inner, y, innerWidth, "DEBUGGER", Lamp::ON, "GDB CONNECTED", LampTextColour(Lamp::ON), t);
+        debuggerLines.push_back(ServiceLine{transports.attachedOver.empty() ? "GDB ATTACHED" : "GDB ATTACHED: " + transports.attachedOver, LIGHT_GREEN});
+        y = DrawService(inner, y, innerWidth, "DEBUGGER", Lamp::ON, debuggerLines, t);
         break;
     }
 
@@ -732,11 +795,9 @@ void DrawCard(const View &view, const console_status::ConsoleStatus &console, fl
             DrawTransfer(inner, &y, innerWidth, "DOWNLOAD", view.download);
         return;
     }
-    std::string version = std::string("XODK DASH ") + VERSION;
-    DrawText(inner + (innerWidth - MeasureText(version, 1)) / 2, CARD_Y + CARD_H - 16, 1, FadeColour(GREEN, 0.6f), version);
     DrawText(inner, y, 1, DIM_TEXT, ShortenText("KERNEL " + console.kernel, static_cast<size_t>(innerWidth / 8)));
     y += 12;
-    DrawText(inner, y, 1, DIM_TEXT, "MAC " + FormatMac(xodk::network::GetAddresses().macAddress));
+    DrawText(inner, y, 1, DIM_TEXT, "MAC " + FormatMac(NetworkAddresses().macAddress));
     y += 18;
     for (const console_status::DriveSpace &drive : console.drives) {
         if (y > CARD_Y + CARD_H - 16)
@@ -884,7 +945,9 @@ void DrawDeleteConfirmation(const View &view, float t)
     }
 }
 
-// A question over the tab (EXIT's actions ask first): its words in a framed box, A YES and B NO under them.
+// A question over the tab (EXIT's actions ask first), as the delete box shows its: the question on one line, what
+// follows from it under it in small text, A YES and B NO at the bottom; or a notice (why settings were not saved) with A
+// OK.
 void DrawQuestion(const View &view, float t)
 {
     Rect panel = RightBox();
@@ -895,12 +958,26 @@ void DrawQuestion(const View &view, float t)
     DrawGlow(box, 10, FadeColour(AMBER, 0.22f * pulse), 14);
     FillRounded(box, 10, MakeColour(0x1A140B, 0.97f), MakeColour(0x0A0804, 0.97f));
     StrokeRounded(box, 10, 2, FadeColour(AMBER, 0.85f));
+    // Large, a little smaller when a long name needs it (at 480p), shortened only past that.
+    std::string question = UpperCase(view.question);
+    float scale = std::clamp((box.w - 24) / MeasureText(question, 1), 1.5f, 2.0f);
+    question = ShortenText(question, static_cast<size_t>((box.w - 24) / (8 * scale)));
     float y = box.y + 14;
-    for (const std::string &line : WrapText(UpperCase(view.question), static_cast<size_t>((box.w - 24) / 16))) {
-        DrawShadowedText(box.x + (box.w - MeasureText(line, 2)) / 2, y, 2, PALE_GREEN, line);
-        y += 22;
+    DrawShadowedText(box.x + (box.w - MeasureText(question, scale)) / 2, y, scale, PALE_GREEN, question);
+    // The detail in small text, on a second line when it is too long for one.
+    if (!view.questionDetail.empty()) {
+        float lineY = y + 26;
+        std::vector<std::string> lines = WrapText(UpperCase(view.questionDetail), static_cast<size_t>((box.w - 24) / 8));
+        for (size_t index = 0; index < lines.size() && index < 2; index++) {
+            DrawText(box.x + (box.w - MeasureText(lines[index], 1)) / 2, lineY, 1, DIM_TEXT, lines[index]);
+            lineY += 11;
+        }
     }
     float buttonsY = box.y + box.h - 30;
+    if (view.questionIsNotice) {
+        DrawHint(box.x + (box.w - 18 - 6 - MeasureText("OK", 1)) / 2, "A", "OK", buttonsY);
+        return;
+    }
     float buttonsWidth = 18 + 6 + MeasureText("YES", 1) + 18 + 18 + 6 + MeasureText("NO", 1);
     float x = DrawHint(box.x + (box.w - buttonsWidth) / 2, "A", "YES", buttonsY);
     DrawHint(x, "B", "NO", buttonsY);
@@ -908,22 +985,36 @@ void DrawQuestion(const View &view, float t)
 
 // --- The subtitle, the tabs and the legend
 
-// Under the logo: the debugger's name on the LAN (when one is installed) and the console's address; until there is an
-// address, what the network is doing, flashing amber.
+// Under the logo, two lines: the console's own address, which FTP and titles use ("FTP: A.B.C.D"), and the debugger's,
+// which has a network card address of its own ("DEBUGGER: oxos-gdb.local / A.B.C.D", or why there is none). Until the console
+// has an address, what its network is doing instead, flashing amber.
 void DrawSubtitle(const console_status::ConsoleStatus &console, float t)
 {
     float appear = SmoothStep((t - 0.2f) / 0.5f);
     std::string address = CurrentAddress();
-    if (address.empty()) {
+    ftp::NetworkStatus network = ftp::GetNetworkStatus();
+    // No address: why, steady, when a start failed (it goes on retrying), else what it waits for, flashing.
+    bool failed = address.empty() && (!network.detail.empty() || IsCableOut());
+    if (address.empty() && !failed) {
         float blink = 0.55f + 0.45f * std::sin(t * 5);
-        const char *text = ftp::GetNetworkStatus().manualAddress ? "APPLYING STATIC ADDRESS..." : "WAITING FOR DHCP...";
+        const char *text = network.manualAddress ? "APPLYING STATIC ADDRESS..." : "WAITING FOR DHCP...";
         DrawGlowingText((state.width - MeasureText(text, 2)) / 2, LOGO_HEIGHT + 6, 2, FadeColour(AMBER, appear * blink),
                         FadeColour(AMBER, 0.12f * appear * blink), text);
         return;
     }
-    std::string text = console.consoleName.empty() ? address : console.consoleName + "  " + address;
-    float width = MeasureText(text, 2);
-    DrawGlowingText((state.width - width) / 2, LOGO_HEIGHT + 6, 2, FadeColour(PALE_GREEN, appear), FadeColour(GREEN, 0.12f * appear), text);
+    constexpr float SCALE = 1.5f;
+    const console_status::Debugger &debugger = console.debugger;
+    bool loaded = debugger.state == console_status::DebuggerState::WAITING || debugger.state == console_status::DebuggerState::CONNECTED
+                  || debugger.state == console_status::DebuggerState::INSTALLED;
+    std::string ftpLine = "FTP: " + (!failed ? address : IsCableOut() ? std::string("NO CABLE") : network.detail);
+    std::string lines[] = {ftpLine, debugger_line::Describe(DebuggerFacts(debugger, loaded))};
+    float y = LOGO_HEIGHT + 3;
+    for (const std::string &line : lines) {
+        bool first = &line == &lines[0];
+        Colour colour = first && failed ? AMBER : loaded || first ? PALE_GREEN : DIM_TEXT;
+        DrawGlowingText((state.width - MeasureText(line, SCALE)) / 2, y, SCALE, FadeColour(colour, appear), FadeColour(GREEN, 0.12f * appear), line);
+        y += 14;
+    }
 }
 
 // A tab's name; at 480p the shorter ones, so five fit.
@@ -934,7 +1025,7 @@ const char *TabName(Tab tab)
     case Tab::TITLES:
         return "TITLES";
     case Tab::ADDRESS:
-        return wide ? "ADDRESS INFO" : "IP";
+        return "IP ADDRESS";
     case Tab::EXTENSIONS:
         return "EXTENSIONS";
     case Tab::LOG:
@@ -990,15 +1081,23 @@ void DrawTabs(const View &view, float t)
     }
 }
 
-// The legend: the triggers switch tabs, A selects, BACK reboots; while an address is edited, how to edit it.
+// The legend: the triggers switch tabs, A selects, BACK reboots; while an address is edited, how to edit it. The dash's
+// version at the right, under the tabs' box.
 void DrawLegend(const View &view)
 {
+    std::string version = std::string("XODK DASH ") + VERSION;
+    Rect box = RightBox();
+    DrawText(box.x + box.w - MeasureText(version, 1), HINTS_Y + 5, 1, FadeColour(GREEN, 0.6f), version);
     float x = 30;
     if (view.tab == Tab::ADDRESS && view.address.editing) {
         x = DrawHint(x, "LEFT RIGHT", "OCTET");
         x = DrawHint(x, "UP DOWN", "VALUE");
         x = DrawHint(x, "A", "DONE");
         DrawHint(x, "B", "CANCEL");
+        return;
+    }
+    if (!view.question.empty() && view.questionIsNotice) {
+        DrawHint(x, "A", "OK");
         return;
     }
     if (!view.question.empty()) {
@@ -1019,7 +1118,7 @@ void DrawLegend(const View &view)
     DrawHint(x, "BACK", "REBOOT");
 }
 
-// --- The ADDRESS INFO tab
+// --- The IP ADDRESS tab
 
 constexpr const char *ADDRESS_LABELS[] = {"ADDRESS", "MASK", "GATEWAY", "DNS 1", "DNS 2"};
 
@@ -1031,57 +1130,47 @@ std::string FormatPaddedAddress(const xodk::network::Ipv4Address &address)
     return text;
 }
 
-// One labelled row of the console's settings; the selected one carries the bar.
-void DrawAddressRow(const AddressEditor &editor, int row, float x, float y, float width, float t)
+// A section's heading at the left, a rule fading out to its right.
+void DrawSectionHeading(float x, float y, float width, const std::string &heading)
 {
-    bool selected = editor.row == row;
-    if (selected && !editor.editing && row != SAVE_ROW)
-        DrawSelectionBar(x, y, width, ROW_H, t);
-    float valueX = x + 80;
-    bool manual = editor.values.manual;
-    if (row == MODE_ROW) {
-        DrawText(x + 12, y + 9, 1, selected ? PALE_GREEN : DIM_TEXT, "MODE");
-        float pillX = valueX;
-        for (bool fixed : {false, true}) {
-            const char *name = fixed ? "STATIC" : "DHCP";
-            Rect pill{pillX, y + 3, MeasureText(name, 1) + 20, 18};
-            if (fixed == manual) {
-                FillRounded(pill, 9, LIGHT_GREEN, DARK_GREEN);
-                DrawText(pill.x + 10, y + 8, 1, MakeColour(0x061204), name);
-            } else {
-                FillRounded(pill, 9, MakeColour(0x1E261C), MakeColour(0x2C3829));
-                StrokeRounded(pill, 9, 1, FadeColour(METAL, 0.8f));
-                DrawText(pill.x + 10, y + 8, 1, DIM_TEXT, name);
-            }
-            pillX += pill.w + 8;
+    float textWidth = MeasureText(heading, 1);
+    DrawText(x, y, 1, LIGHT_GREEN, heading);
+    FillAcross(Rect{x + textWidth + 8, y + 4, width - textWidth - 8, 1}, FadeColour(GREEN, 0.5f), FadeColour(GREEN, 0));
+}
+
+// Two choices as pills at x, y (a row's top): the chosen one lit green, the highlighted one (A chooses it; -1 for none)
+// ringed. Returns the x after them.
+float DrawChoicePills(float x, float y, const char *first, const char *second, int chosen, int highlighted, float t)
+{
+    const char *names[] = {first, second};
+    for (int index = 0; index < 2; index++) {
+        Rect pill{x, y + 3, MeasureText(names[index], 1) + 20, 18};
+        if (index == highlighted) {
+            float pulse = 0.6f + 0.4f * std::sin(t * 4);
+            Rect ring{pill.x - 3, pill.y - 3, pill.w + 6, pill.h + 6};
+            DrawGlow(ring, 12, FadeColour(GREEN, 0.3f * pulse), 8);
+            StrokeRounded(ring, 12, 2, FadeColour(PALE_GREEN, pulse));
         }
-        if (selected)
-            DrawText(pillX + 6, y + 8, 1, FadeColour(GREEN, 0.7f), "LEFT/RIGHT");
-        return;
-    }
-    if (row == SAVE_ROW) {
-        Rect button{x, y + 2, width, ROW_H + 4};
-        const char *label = editor.changed ? "SAVE AND APPLY" : "APPLY AGAIN";
-        if (selected) {
-            float pulse = 0.7f + 0.3f * std::sin(t * 3.2f);
-            DrawGlow(button, 8, FadeColour(GREEN, 0.28f * pulse), 12);
-            FillRounded(button, 8, LIGHT_GREEN, DARK_GREEN);
-            FillRounded(Rect{button.x + 2, button.y + 2, button.w - 4, button.h / 2 - 2}, 7, MakeColour(0xFFFFFF, 0.28f), MakeColour(0xFFFFFF, 0.06f));
-            DrawText(x + (width - MeasureText(label, 2)) / 2, y + 8, 2, MakeColour(0x061204), label);
+        if (index == chosen) {
+            FillRounded(pill, 9, LIGHT_GREEN, DARK_GREEN);
+            DrawText(pill.x + 10, y + 8, 1, MakeColour(0x061204), names[index]);
         } else {
-            FillRounded(button, 8, MakeColour(0x14301A), MakeColour(0x0A1A0E));
-            StrokeRounded(button, 8, 2, FadeColour(GREEN, 0.7f));
-            DrawGlowingText(x + (width - MeasureText(label, 2)) / 2, y + 8, 2, LIGHT_GREEN, FadeColour(GREEN, 0.15f), label);
+            FillRounded(pill, 9, MakeColour(0x1E261C), MakeColour(0x2C3829));
+            StrokeRounded(pill, 9, 1, FadeColour(METAL, 0.8f));
+            DrawText(pill.x + 10, y + 8, 1, DIM_TEXT, names[index]);
         }
-        return;
+        x += pill.w + 12;
     }
-    int index = row - FIRST_ADDRESS_ROW;
-    DrawText(x + 12, y + 9, 1, selected ? PALE_GREEN : DIM_TEXT, ADDRESS_LABELS[index]);
-    std::string text = FormatPaddedAddress(editor.values.addresses[static_cast<size_t>(index)]);
-    Colour colour = manual ? (selected ? PALE_GREEN : TEXT) : DIM_TEXT;
-    if (selected && editor.editing) {
-        // The octet being edited lit on a green plate, with arrows above and below it.
-        float octetX = valueX + MeasureText("000.", 2) * static_cast<float>(editor.octet);
+    return x;
+}
+
+// An address in the editor's padded form; while it is edited, the octet being changed lit on a green plate with arrows
+// above and below it.
+void DrawAddressValue(const xodk::network::Ipv4Address &address, float x, float y, bool manual, bool selected, bool editing, int editedOctet)
+{
+    std::string text = FormatPaddedAddress(address);
+    if (selected && editing) {
+        float octetX = x + MeasureText("000.", 2) * static_cast<float>(editedOctet);
         Rect plate{octetX - 3, y + 1, MeasureText("000", 2) + 6, ROW_H - 2};
         DrawGlow(plate, 4, FadeColour(GREEN, 0.3f), 8);
         FillRounded(plate, 4, LIGHT_GREEN, DARK_GREEN);
@@ -1090,45 +1179,137 @@ void DrawAddressRow(const AddressEditor &editor, int row, float x, float y, floa
         FillOutline({{arrowX - 5, y + ROW_H + 1}, {arrowX + 5, y + ROW_H + 1}, {arrowX, y + ROW_H + 5}}, LIGHT_GREEN, LIGHT_GREEN);
         for (int octet = 0; octet < 4; octet++) {
             std::string part = text.substr(static_cast<size_t>(octet) * 4, octet < 3 ? 4 : 3);
-            float partX = valueX + MeasureText("000.", 2) * static_cast<float>(octet);
-            DrawShadowedText(partX, y + 4, 2, octet == editor.octet ? MakeColour(0x061204) : PALE_GREEN, part);
+            float partX = x + MeasureText("000.", 2) * static_cast<float>(octet);
+            DrawShadowedText(partX, y + 4, 2, octet == editedOctet ? MakeColour(0x061204) : PALE_GREEN, part);
         }
         return;
     }
-    DrawShadowedText(valueX, y + 4, 2, colour, text);
+    DrawShadowedText(x, y + 4, 2, manual ? (selected ? PALE_GREEN : TEXT) : DIM_TEXT, text);
 }
 
-void DrawAddressTab(const View &view, const console_status::ConsoleStatus &console, float t)
+// A button in the trainers' START GAME style: lit and pulsing while highlighted, else a green frame.
+void DrawBoxButton(const Rect &button, const char *label, bool lit, float t)
+{
+    float scale = MeasureText(label, 2) <= button.w - 16 ? 2 : 1;
+    float labelX = button.x + (button.w - MeasureText(label, scale)) / 2;
+    float labelY = button.y + (button.h - 8 * scale) / 2;
+    if (lit) {
+        float pulse = 0.7f + 0.3f * std::sin(t * 3.2f);
+        DrawGlow(button, 8, FadeColour(GREEN, 0.28f * pulse), 12);
+        FillRounded(button, 8, LIGHT_GREEN, DARK_GREEN);
+        FillRounded(Rect{button.x + 2, button.y + 2, button.w - 4, button.h / 2 - 2}, 7, MakeColour(0xFFFFFF, 0.28f), MakeColour(0xFFFFFF, 0.06f));
+        DrawText(labelX, labelY, scale, MakeColour(0x061204), label);
+    } else {
+        FillRounded(button, 8, MakeColour(0x14301A), MakeColour(0x0A1A0E));
+        StrokeRounded(button, 8, 2, FadeColour(GREEN, 0.7f));
+        DrawGlowingText(labelX, labelY, scale, LIGHT_GREEN, FadeColour(GREEN, 0.15f), label);
+    }
+}
+
+// APPLY and RESET side by side while changes are pending, else the button alone names (none when it is empty);
+// highlighted is the lit column, -1 for none.
+void DrawButtonRow(float x, float y, float width, const char *alone, bool pending, int highlighted, float t)
+{
+    constexpr float HEIGHT_OF_BUTTON = ROW_H + 4;
+    if (!pending) {
+        if (alone[0] != '\0')
+            DrawBoxButton(Rect{x, y, width, HEIGHT_OF_BUTTON}, alone, highlighted >= 0, t);
+        return;
+    }
+    float half = (width - 10) / 2;
+    DrawBoxButton(Rect{x, y, half, HEIGHT_OF_BUTTON}, "APPLY", highlighted == FIRST_COLUMN, t);
+    DrawBoxButton(Rect{x + half + 10, y, half, HEIGHT_OF_BUTTON}, "RESET", highlighted == SECOND_COLUMN, t);
+}
+
+// One labelled row of the tab; the selected one carries the bar.
+void DrawAddressRow(const AddressEditor &editor, int row, float x, float y, float width, float t)
+{
+    bool selected = editor.row == row;
+    if (row == BUTTONS_ROW) {
+        DrawButtonRow(x, y + 2, width, "RESTART NETWORK", IsChanged(editor), selected ? editor.column : -1, t);
+        return;
+    }
+    if (selected && !editor.editing)
+        DrawSelectionBar(x, y, width, ROW_H, t);
+    float valueX = x + 80;
+    Colour labelColour = selected ? PALE_GREEN : DIM_TEXT;
+    if (row == MODE_ROW || row == DEBUGGER_MODE_ROW) {
+        bool manual = row == MODE_ROW ? editor.values.manual : editor.debugger.manual;
+        DrawText(x + 12, y + 9, 1, labelColour, "MODE");
+        DrawChoicePills(valueX, y, "DHCP", "STATIC", manual ? SECOND_COLUMN : FIRST_COLUMN, selected ? editor.column : -1, t);
+        return;
+    }
+    if (row == DEBUGGER_ADDRESS_ROW) {
+        DrawText(x + 12, y + 9, 1, labelColour, "ADDRESS");
+        DrawAddressValue(editor.debugger.address, valueX, y, editor.debugger.manual, selected, editor.editing, editor.octet);
+        return;
+    }
+    int index = row - FIRST_ADDRESS_ROW;
+    DrawText(x + 12, y + 9, 1, labelColour, ADDRESS_LABELS[index]);
+    DrawAddressValue(editor.values.addresses[static_cast<size_t>(index)], valueX, y, editor.values.manual, selected, editor.editing, editor.octet);
+}
+
+}  // namespace
+
+bool IsAddressRowShown(const AddressEditor &editor, int row)
+{
+    return editor.showDebugger || (row != DEBUGGER_MODE_ROW && row != DEBUGGER_ADDRESS_ROW);
+}
+
+bool IsAddressRowSelectable(const AddressEditor &editor, int row)
+{
+    if (!IsAddressRowShown(editor, row))
+        return false;
+    if (row == DEBUGGER_ADDRESS_ROW)
+        return editor.debugger.manual;
+    if (row >= FIRST_ADDRESS_ROW && row < FIRST_ADDRESS_ROW + address_settings::ADDRESS_COUNT)
+        return editor.values.manual;
+    return true;
+}
+
+bool IsWantedOn(const View &view, const extensions::Extension &extension)
+{
+    auto choice = view.extensionChoices.find(extension.name);
+    return choice != view.extensionChoices.end() ? choice->second : extensions::IsEnabled(extension);
+}
+
+bool HasExtensionChanges(const View &view, const std::vector<extensions::Extension> &list)
+{
+    for (const extensions::Extension &extension : list) {
+        if (extensions::CanSwitch(extension) && IsWantedOn(view, extension) != extensions::IsEnabled(extension))
+            return true;
+    }
+    return false;
+}
+
+namespace {
+
+// Two sections: the FTP server's address (the console's own, which titles use too) and, when oxos_gdb is installed, the
+// debugger's; then APPLY and RESET while changes are pending, else RESTART NETWORK.
+void DrawAddressTab(const View &view, float t)
 {
     constexpr float ROW_STEP = 22;
     const AddressEditor &editor = view.address;
     Rect box = RightBox();
     DrawPanel(box);
-    float inner = box.x + 14;
-    float innerWidth = box.w - 28;
-    size_t room = static_cast<size_t>(innerWidth / 8);
-    DrawHeading(inner, PANEL_Y + 4, innerWidth, "THIS CONSOLE");
-    float y = PANEL_Y + 30;
+    float inner = box.x + 22;
+    float innerWidth = box.w - 36;
+    DrawSectionHeading(inner, PANEL_Y + 10, innerWidth, "FTP SERVER");
+    float y = PANEL_Y + 24;
     for (int row = 0; row < ADDRESS_ROW_COUNT; row++) {
-        DrawAddressRow(editor, row, inner + 8, y, innerWidth - 8, t);
-        // The SAVE AND APPLY button is taller than a row: a little room above it.
-        y += row == SAVE_ROW - 1 ? ROW_STEP + 8 : ROW_STEP;
+        if (!IsAddressRowShown(editor, row))
+            continue;
+        if (row == DEBUGGER_MODE_ROW) {
+            y += 6;
+            DrawSectionHeading(inner, y, innerWidth, "DEBUGGER");
+            y += 14;
+        }
+        // The buttons are taller than a row: a little room above them.
+        if (row == BUTTONS_ROW)
+            y += 10;
+        DrawAddressRow(editor, row, inner, y, innerWidth, t);
+        y += ROW_STEP;
     }
-    y += 12;
-    // What runs now, and the outcome of the last save.
-    ftp::NetworkStatus network = ftp::GetNetworkStatus();
-    xodk::network::InterfaceAddresses addresses = xodk::network::GetAddresses();
-    std::string now = network.state == ftp::NetworkState::RUNNING
-                          ? std::string("NOW: ") + (network.manualAddress ? "STATIC " : "DHCP ") + xodk::network::FormatAddress(addresses.address)
-                                + (addresses.linkUp ? "" : ", CABLE OUT")
-                          : "NOW: NO ADDRESS YET";
-    DrawText(inner + 8, y, 1, network.state == ftp::NetworkState::RUNNING ? LIGHT_GREEN : AMBER, ShortenText(now, room - 1));
-    y += 11;
-    std::string note = !editor.status.empty() ? editor.status
-                       : editor.changed       ? "NOT SAVED YET"
-                                              : "";
-    Colour noteColour = editor.statusIsProblem || (editor.status.empty() && editor.changed) ? AMBER : DIM_TEXT;
-    DrawText(inner + 8, y, 1, noteColour, ShortenText(note, room - 1));
 }
 
 // --- The EXTENSIONS tab
@@ -1182,16 +1363,46 @@ std::string DescribeOwnBits(const extensions::Extension &extension)
         add("NETWORK");
     if ((own & extensions::GDB_SERIAL) != 0)
         add("SERIAL");
+    if ((own & extensions::GDB_SERIAL_HOST) != 0)
+        add("PC ON SERIAL");
     if ((own & extensions::GDB_WAIT_FOR_GDB) != 0)
         add("WAITS FOR GDB");
     if ((own & extensions::GDB_ATTACHED) != 0)
-        add("GDB CONNECTED");
+        add((own & extensions::GDB_ON_SERIAL) != 0    ? "GDB ATTACHED OVER SERIAL"
+            : (own & extensions::GDB_ON_NETWORK) != 0 ? "GDB ATTACHED OVER LAN"
+                                                      : "GDB ATTACHED");
     return words;
 }
 
+// A radio button at x, y with its label after it: filled when on (green for a choice that turns something on, grey for
+// one that turns it off), ringed while highlighted (A picks it). Returns the x after it.
+float DrawRadio(float x, float y, const char *label, bool on, bool green, bool highlighted, bool usable, float t)
+{
+    constexpr float RADIUS = 6;
+    float centreX = x + RADIUS;
+    float centreY = y + 4;
+    if (highlighted) {
+        float pulse = 0.6f + 0.4f * std::sin(t * 4);
+        FillCircle(centreX, centreY, RADIUS + 6, FadeColour(GREEN, 0.25f * pulse), Blend::ADD);
+        FillCircle(centreX, centreY, RADIUS + 3, FadeColour(PALE_GREEN, pulse));
+        FillCircle(centreX, centreY, RADIUS + 1.5f, MakeColour(0x0E140D));
+    }
+    Colour rim = usable ? (on && green ? GREEN : METAL) : MakeColour(0x2A3326);
+    FillCircle(centreX, centreY, RADIUS, rim);
+    FillCircle(centreX, centreY, RADIUS - 1.5f, MakeColour(0x0E140D));
+    if (on)
+        FillCircle(centreX, centreY, RADIUS - 3, usable && green ? LIGHT_GREEN : METAL);
+    Colour labelColour = !usable ? FadeColour(DIM_TEXT, 0.5f) : on && green ? PALE_GREEN : on ? TEXT : DIM_TEXT;
+    DrawText(x + 2 * RADIUS + 5, y, 1, labelColour, label);
+    return x + 2 * RADIUS + 5 + MeasureText(label, 1) + 14;
+}
+
+// The extensions in the kernel's order, each with its lamp, state and ON and OFF radio buttons (not for one whose file
+// is missing); APPLY and RESET under them while a radio button differs from oxos_extensions.ini.
 void DrawExtensionsTab(const View &view, const console_status::ConsoleStatus &console, float t)
 {
     constexpr float ROW = 36;
+    constexpr float BUTTONS_H = ROW_H + 4;
     Rect box = RightBox();
     DrawPanel(box);
     float inner = box.x + 14;
@@ -1202,11 +1413,17 @@ void DrawExtensionsTab(const View &view, const console_status::ConsoleStatus &co
     float top = PANEL_Y + 6 + HEADING_H + 4;
     if (list.empty())
         return;
-    float visible = PANEL_Y + PANEL_H - 8 - top;
-    int selected = std::clamp(view.extensionSelected, 0, static_cast<int>(list.size()) - 1);
+    bool pending = HasExtensionChanges(view, list);
+    float bottom = PANEL_Y + PANEL_H - 8 - (pending ? BUTTONS_H + 10 : 0);
+    float visible = bottom - top;
+    int count = static_cast<int>(list.size());
+    int selected = std::clamp(view.extensionSelected, 0, pending ? count : count - 1);
     float contentHeight = ROW * static_cast<float>(list.size());
-    float wanted = std::clamp(ROW * static_cast<float>(selected) - visible / 2 + ROW, 0.0f, std::max(0.0f, contentHeight - visible));
+    float wanted = std::clamp(ROW * static_cast<float>(std::min(selected, count - 1)) - visible / 2 + ROW, 0.0f,
+                              std::max(0.0f, contentHeight - visible));
     state.extensionScroll += (wanted - state.extensionScroll) * 0.25f;
+    float radiosWidth = 2 * (12 + 5 + 14) + MeasureText("ON", 1) + MeasureText("OFF", 1);
+    float radiosX = inner + innerWidth - radiosWidth + 10;
     canvas::ClipRect clip{static_cast<int>(box.x), static_cast<int>(top), static_cast<int>(box.w), static_cast<int>(visible)};
     canvas::SetClip(&clip);
     for (size_t index = 0; index < list.size(); index++) {
@@ -1214,15 +1431,24 @@ void DrawExtensionsTab(const View &view, const console_status::ConsoleStatus &co
         float y = top + ROW * static_cast<float>(index) - state.extensionScroll;
         if (y < top - ROW || y > top + visible)
             continue;
-        if (static_cast<int>(index) == selected)
+        bool rowSelected = static_cast<int>(index) == selected;
+        if (rowSelected)
             DrawSelectionBar(inner, y, innerWidth, ROW - 2, t);
         Lamp lamp = Lamp::OFF;
         std::string status = DescribeExtension(extension, console.extensionsReported, &lamp);
         DrawLamp(inner + 16, y + 9, lamp, t);
         std::string version = extension.version.empty() ? "" : "V" + UpperCase(extension.version);
-        float nameRoom = innerWidth - 32 - MeasureText(version, 1) - 8;
-        DrawShadowedText(inner + 28, y + 2, 2, lamp == Lamp::OFF ? DIM_TEXT : TEXT, ShortenText(extension.name, static_cast<size_t>(nameRoom / 16)));
-        DrawText(inner + innerWidth - MeasureText(version, 1), y + 6, 1, DIM_TEXT, version);
+        float versionRoom = version.empty() ? 0 : MeasureText(version, 1) + 8;
+        float nameRoom = radiosX - (inner + 28) - versionRoom - 8;
+        std::string name = ShortenText(extension.name, static_cast<size_t>(std::max(1.0f, nameRoom / 16)));
+        DrawShadowedText(inner + 28, y + 2, 2, lamp == Lamp::OFF ? DIM_TEXT : TEXT, name);
+        if (!version.empty())
+            DrawText(inner + 28 + MeasureText(name, 2) + 8, y + 8, 1, DIM_TEXT, version);
+        bool usable = extensions::CanSwitch(extension);
+        bool on = IsWantedOn(view, extension);
+        int highlighted = rowSelected && usable ? view.extensionColumn : -1;
+        float x = DrawRadio(radiosX, y + 4, "ON", on, true, highlighted == FIRST_COLUMN, usable, t);
+        DrawRadio(x, y + 4, "OFF", !on, false, highlighted == SECOND_COLUMN, usable, t);
         std::string detail = status;
         std::string bits = DescribeOwnBits(extension);
         if (!bits.empty())
@@ -1233,9 +1459,11 @@ void DrawExtensionsTab(const View &view, const console_status::ConsoleStatus &co
                           static_cast<unsigned long>((extension.imageSize + 1023) / 1024));
             detail += where;
         }
-        DrawText(inner + 28, y + 21, 1, LampTextColour(lamp == Lamp::OFF ? Lamp::OFF : lamp), ShortenText(detail, room - 4));
+        DrawText(inner + 28, y + 21, 1, LampTextColour(lamp), ShortenText(detail, room - 4));
     }
     canvas::SetClip(nullptr);
+    if (pending)
+        DrawButtonRow(inner + 8, bottom + 6, innerWidth - 8, "", true, selected == count ? view.extensionColumn : -1, t);
 }
 
 // --- The ACTIVITY LOG and EXIT tabs
@@ -1398,7 +1626,7 @@ void Draw(const View &view)
         if (view.confirmingDelete)
             DrawDeleteConfirmation(view, t);
     } else if (view.tab == Tab::ADDRESS) {
-        DrawAddressTab(view, console, t);
+        DrawAddressTab(view, t);
     } else if (view.tab == Tab::EXTENSIONS) {
         DrawExtensionsTab(view, console, t);
     } else if (view.tab == Tab::LOG) {

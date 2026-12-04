@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // OXOS's kernel extensions for this launch, as the kernel reports them: exports 440 (oxos_extension_count) and 441
-// (oxos_extension_info), with a state bitmask for each (OXOS's kernel extensions design, and the debugger's own
-// bits in OXOS's debugger design). On a kernel without them the dash reads C:\OXOS\oxos_extensions.ini and the
+// (oxos_extension_info), with a state bitmask and a status line for each (OXOS's kernel extensions design, and the
+// debugger's own bits and status line in OXOS's debugger design). On a kernel without them the dash reads C:\OXOS\oxos_extensions.ini and the
 // extensions folder itself, which tells less (no LOADED, FAILED or own bits).
 
 #pragma once
@@ -28,6 +28,9 @@ inline constexpr uint32_t GDB_ATTACHED = 0x00010000;      // gdb is attached
 inline constexpr uint32_t GDB_WAIT_FOR_GDB = 0x00020000;  // titles wait for gdb at their start
 inline constexpr uint32_t GDB_NETWORK = 0x00040000;       // the network transport runs
 inline constexpr uint32_t GDB_SERIAL = 0x00080000;        // the serial transport is on
+inline constexpr uint32_t GDB_ON_NETWORK = 0x00100000;    // gdb is attached over the network transport
+inline constexpr uint32_t GDB_ON_SERIAL = 0x00200000;     // gdb is attached over the serial port
+inline constexpr uint32_t GDB_SERIAL_HOST = 0x00400000;   // a PC sent a byte on the serial port in the last 10 seconds
 
 struct Extension {
     std::string name;     // its section's name, or its file's name without .xos when no section names it
@@ -38,7 +41,20 @@ struct Extension {
     int32_t status;       // FAILED to read: the read's NTSTATUS
     uint32_t base;        // LOADED: where its image is
     uint32_t imageSize;   // LOADED: its size in bytes
+    std::string statusText;  // the extension's own status line, empty when it sets none or the kernel is older than 1.2
 };
+
+// Whether the EXTENSIONS tab can turn it on or off: its file is there.
+[[nodiscard]] inline bool CanSwitch(const Extension &extension)
+{
+    return (extension.state & INSTALLED) != 0;
+}
+
+// Whether oxos_extensions.ini turns it on (LISTED, with enabled = yes).
+[[nodiscard]] inline bool IsEnabled(const Extension &extension)
+{
+    return (extension.state & ENABLED) != 0;
+}
 
 // Whether the running kernel reports its extensions (has exports 440 and 441).
 [[nodiscard]] bool IsReported();

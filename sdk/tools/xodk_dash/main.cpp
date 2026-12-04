@@ -12,8 +12,10 @@
 // runs on threads of its own. A launch stops the server and the network, the screen (with it the GPU) and the USB host
 // first, so the next title finds the network card, the GPU and the USB controllers stopped.
 //
-// Pad: LT and RT switch tabs (TITLES, ADDRESS INFO, EXTENSIONS, ACTIVITY LOG, EXIT); the D-pad moves within a tab (held
-// up or down, it repeats); A selects; B deletes the selected build (after asking: A yes, B no) and cancels an address
+// Pad: LT and RT switch tabs (TITLES, IP ADDRESS, EXTENSIONS, ACTIVITY LOG, EXIT); the D-pad moves within a tab (held
+// up or down, it repeats; left and right pick between two choices or buttons); A selects (on IP ADDRESS and EXTENSIONS
+// it picks the highlighted choice, and APPLY saves the changes: on EXTENSIONS the dash then starts again so the kernel
+// loads or leaves the extensions); B deletes the selected build (after asking: A yes, B no) and cancels an address
 // being edited; BACK reboots the console at once.
 
 #include <array>
@@ -31,6 +33,7 @@
 #include "ftp_server.hpp"
 #include "pad.hpp"
 #include "screen.hpp"
+#include "settings_file.hpp"
 #include "titles.hpp"
 
 using namespace dash;
@@ -98,6 +101,20 @@ void StopEverything()
     xodk::title::Reboot();
 }
 
+// Starts the dash again (a quick reboot): the kernel loads the extensions oxos_extensions.ini turns on before each title,
+// and extensions read their settings as they load, so a change to either takes effect this way. Reboots when the dash
+// cannot find its own XBE.
+[[noreturn]] void RestartDash(screen::View &view, const char *why)
+{
+    Log(LogKind::INFO, "starting XODK Dash again: %s", why);
+    char self[260];
+    if (!xodk::title::GetImagePath(self, sizeof(self))) {
+        StopEverything();
+        xodk::title::Reboot();
+    }
+    Launch(view, self, "XODK Dash", true);
+}
+
 [[noreturn]] void GoToDashboard()
 {
     Log(LogKind::INFO, "going to the dashboard");
@@ -130,16 +147,19 @@ void CarryOut(screen::View &view, const Request &request)
 
 // --- The pad
 
-// Asks question over the tab until A (yes, true) or B (no) is pressed; meanwhile the screen goes on drawing.
-bool Confirm(screen::View &view, const char *question)
+// Asks question (with detail under it in small text, when given) over the tab until A (yes, true) or B (no) is pressed;
+// meanwhile the screen goes on drawing.
+bool Confirm(screen::View &view, const std::string &question, const std::string &detail = {})
 {
     view.question = question;
+    view.questionDetail = detail;
     for (;;) {
         pad::Event event;
         while (pad::NextEvent(&event)) {
             if (!event.pressed || (event.button != Button::A && event.button != Button::B))
                 continue;
             view.question.clear();
+            view.questionDetail.clear();
             return event.button == Button::A;
         }
         if (screen::IsOpen())
@@ -147,6 +167,14 @@ bool Confirm(screen::View &view, const char *question)
         else
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+}
+
+// Shows text (with detail under it) over the tab until A or B closes it.
+void Notify(screen::View &view, const std::string &text, const std::string &detail = {})
+{
+    view.questionIsNotice = true;
+    static_cast<void>(Confirm(view, text, detail));
+    view.questionIsNotice = false;
 }
 
 // Reads the development builds again, keeping the selected one selected where it is still there.
@@ -250,32 +278,63 @@ void PressOnTitles(screen::View &view, Button button)
     }
 }
 
-// Saves the edited settings as the console's, and starts the network again with them.
-void SaveAndApply(screen::AddressEditor &editor)
+// What APPLY asks before XODK Dash starts again (the debugger and the kernel's extensions take new settings at a launch).
+constexpr const char *RESTART_QUESTION = "Restart XODK Dash?";
+constexpr const char *RESTART_DETAIL = "XODK Dash needs to restart to apply new settings.";
+
+// APPLY: saves what changed: the console's settings (then the network starts again with them) and the debugger's
+// (offering to start the dash again so the debugger takes them). A problem is shown and nothing more is saved.
+void Apply(screen::View &view)
 {
-    std::string problem = address_settings::Save(editor.values);
-    editor.statusIsProblem = !problem.empty();
+    screen::AddressEditor &editor = view.address;
+    const auto &addresses = editor.values.addresses;
+    bool consoleChanged = editor.values != editor.saved;
+    bool debuggerChanged = editor.debugger != editor.savedDebugger;
+    std::string problem;
+    if (debuggerChanged && editor.debugger.manual && editor.values.manual && editor.debugger.address == addresses[0])
+        problem = "The debugger needs an address of its own.";
+    if (problem.empty() && consoleChanged)
+        problem = address_settings::Save(editor.values);
+    if (problem.empty() && debuggerChanged)
+        problem = address_settings::SaveDebugger(editor.debugger);
     if (!problem.empty()) {
-        editor.status = problem;
         Log(LogKind::FAILURE, "network settings: %s", problem.c_str());
+        Notify(view, "Not saved", problem);
         return;
     }
-    const auto &addresses = editor.values.addresses;
-    if (editor.values.manual)
-        Log(LogKind::SUCCESS, "network settings saved: static %s, mask %s, gateway %s", xodk::network::FormatAddress(addresses[0]).c_str(),
-            xodk::network::FormatAddress(addresses[1]).c_str(), xodk::network::FormatAddress(addresses[2]).c_str());
-    else
-        Log(LogKind::SUCCESS, "network settings saved: DHCP");
-    editor.changed = false;
-    editor.status = "SAVED; THE NETWORK STARTS AGAIN WITH THEM";
-    ftp::Restart();
+    if (consoleChanged) {
+        if (editor.values.manual)
+            Log(LogKind::SUCCESS, "network settings saved: static %s, mask %s, gateway %s", xodk::network::FormatAddress(addresses[0]).c_str(),
+                xodk::network::FormatAddress(addresses[1]).c_str(), xodk::network::FormatAddress(addresses[2]).c_str());
+        else
+            Log(LogKind::SUCCESS, "network settings saved: DHCP");
+        editor.saved = editor.values;
+        ftp::Restart();
+    }
+    editor.row = screen::BUTTONS_ROW;
+    editor.column = screen::FIRST_COLUMN;
+    if (!debuggerChanged)
+        return;
+    Log(LogKind::SUCCESS, "debugger address saved: %s",
+        editor.debugger.manual ? xodk::network::FormatAddress(editor.debugger.address).c_str() : "DHCP");
+    editor.savedDebugger = editor.debugger;
+    if (Confirm(view, RESTART_QUESTION, RESTART_DETAIL))
+        RestartDash(view, "the debugger's address changed");
+}
+
+// The address on an address row.
+xodk::network::Ipv4Address &AddressOnRow(screen::AddressEditor &editor)
+{
+    if (editor.row == screen::DEBUGGER_ADDRESS_ROW)
+        return editor.debugger.address;
+    return editor.values.addresses[static_cast<size_t>(editor.row - screen::FIRST_ADDRESS_ROW)];
 }
 
 // An address row being edited: left and right pick the octet, up and down change it (wrapping), A keeps it, B puts it
 // back as it was.
 void PressWhileEditing(screen::AddressEditor &editor, Button button)
 {
-    xodk::network::Ipv4Address &address = editor.values.addresses[static_cast<size_t>(editor.row - screen::FIRST_ADDRESS_ROW)];
+    xodk::network::Ipv4Address &address = AddressOnRow(editor);
     uint8_t &octet = address.octets[static_cast<size_t>(editor.octet)];
     if (button == Button::DPAD_LEFT) {
         editor.octet = std::max(0, editor.octet - 1);
@@ -287,41 +346,105 @@ void PressWhileEditing(screen::AddressEditor &editor, Button button)
         octet = static_cast<uint8_t>(octet - 1);
     } else if (button == Button::A) {
         editor.editing = false;
-        if (address != editor.before) {
-            editor.changed = true;
-            editor.status.clear();
-        }
     } else if (button == Button::B) {
         address = editor.before;
         editor.editing = false;
     }
 }
 
-void PressOnAddress(screen::AddressEditor &editor, Button button)
+bool IsModeRow(int row)
 {
+    return row == screen::MODE_ROW || row == screen::DEBUGGER_MODE_ROW;
+}
+
+// Selects row, highlighting its current mode on a mode row and the first button on the buttons row.
+void SelectRow(screen::AddressEditor &editor, int row)
+{
+    editor.row = row;
+    editor.column = screen::FIRST_COLUMN;
+    bool manual = row == screen::DEBUGGER_MODE_ROW ? editor.debugger.manual : editor.values.manual;
+    if (IsModeRow(row) && manual)
+        editor.column = screen::SECOND_COLUMN;
+}
+
+// The next row up (step -1) or down (+1) that can be selected, or row itself at the end.
+int MoveRow(const screen::AddressEditor &editor, int row, int step)
+{
+    for (int next = row + step; next >= 0 && next < screen::ADDRESS_ROW_COUNT; next += step) {
+        if (screen::IsAddressRowSelectable(editor, next))
+            return next;
+    }
+    return row;
+}
+
+// The buttons: APPLY or RESET while changes are pending, else RESTART NETWORK (the network starts again with the saved
+// settings).
+void PressOnButtons(screen::View &view)
+{
+    screen::AddressEditor &editor = view.address;
+    if (!screen::IsChanged(editor)) {
+        Log(LogKind::INFO, "restarting the network");
+        ftp::Restart();
+    } else if (editor.column == screen::FIRST_COLUMN) {
+        Apply(view);
+    } else {
+        editor.values = editor.saved;
+        editor.debugger = editor.savedDebugger;
+        editor.column = screen::FIRST_COLUMN;
+    }
+}
+
+void PressOnAddress(screen::View &view, Button button)
+{
+    screen::AddressEditor &editor = view.address;
     if (editor.editing) {
         PressWhileEditing(editor, button);
         return;
     }
+    bool twoColumns = IsModeRow(editor.row) || (editor.row == screen::BUTTONS_ROW && screen::IsChanged(editor));
     if (button == Button::DPAD_UP) {
-        editor.row = std::max(0, editor.row - 1);
+        SelectRow(editor, MoveRow(editor, editor.row, -1));
     } else if (button == Button::DPAD_DOWN) {
-        editor.row = std::min(screen::ADDRESS_ROW_COUNT - 1, editor.row + 1);
-    } else if (editor.row == screen::MODE_ROW && (button == Button::DPAD_LEFT || button == Button::DPAD_RIGHT
-                                                  || button == Button::A)) {
-        editor.values.manual = !editor.values.manual;
-        editor.changed = true;
-        editor.status.clear();
-    } else if (button == Button::A && editor.row == screen::SAVE_ROW) {
-        SaveAndApply(editor);
-    } else if (button == Button::A && !editor.values.manual) {
-        editor.status = "DHCP GIVES THESE: SET THE MODE TO STATIC TO EDIT THEM";
-        editor.statusIsProblem = true;
+        SelectRow(editor, MoveRow(editor, editor.row, 1));
+    } else if (button == Button::DPAD_LEFT && twoColumns) {
+        editor.column = screen::FIRST_COLUMN;
+    } else if (button == Button::DPAD_RIGHT && twoColumns) {
+        editor.column = screen::SECOND_COLUMN;
+    } else if (button == Button::A && IsModeRow(editor.row)) {
+        bool manual = editor.column == screen::SECOND_COLUMN;
+        if (editor.row == screen::DEBUGGER_MODE_ROW)
+            editor.debugger.manual = manual;
+        else
+            editor.values.manual = manual;
+    } else if (button == Button::A && editor.row == screen::BUTTONS_ROW) {
+        PressOnButtons(view);
     } else if (button == Button::A) {
         editor.editing = true;
         editor.octet = 0;
-        editor.before = editor.values.addresses[static_cast<size_t>(editor.row - screen::FIRST_ADDRESS_ROW)];
+        editor.before = AddressOnRow(editor);
     }
+}
+
+// Shows the IP ADDRESS tab's debugger rows while oxos_gdb is installed (moving the selection off them otherwise).
+void ShowDebuggerRows(screen::AddressEditor &editor)
+{
+    editor.showDebugger = console_status::Get().debugger.state != console_status::DebuggerState::NONE;
+    if (!screen::IsAddressRowShown(editor, editor.row))
+        SelectRow(editor, screen::BUTTONS_ROW);
+}
+
+// The IP ADDRESS tab's settings read again (unless changes are pending), with whether the debugger's rows show.
+void LoadAddresses(screen::AddressEditor &editor)
+{
+    ShowDebuggerRows(editor);
+    if (screen::IsChanged(editor))
+        return;
+    editor.saved = address_settings::Load();
+    editor.values = editor.saved;
+    editor.savedDebugger = address_settings::LoadDebugger();
+    editor.debugger = editor.savedDebugger;
+    if (!screen::IsAddressRowSelectable(editor, editor.row))
+        SelectRow(editor, screen::MODE_ROW);
 }
 
 void ScrollLog(screen::View &view, int lines)
@@ -347,13 +470,79 @@ void PressOnLog(screen::View &view, Button button)
         ScrollLog(view, -page);
 }
 
+// The file name alone from an extension's file: "oxos_gdb.xos" from a full path.
+std::string FileNameOf(const std::string &file)
+{
+    size_t slash = file.find_last_of("\\/");
+    return slash == std::string::npos ? file : file.substr(slash + 1);
+}
+
+// APPLY on EXTENSIONS: after asking, turns the extensions whose radio buttons changed on or off in oxos_extensions.ini,
+// then starts the dash again, which is when the kernel loads or leaves them. Extensions are never loaded or unloaded while a title
+// runs: their hooks bind to the title's imports as it loads.
+void ApplyExtensions(screen::View &view, const std::vector<extensions::Extension> &list)
+{
+    if (!Confirm(view, RESTART_QUESTION, RESTART_DETAIL))
+        return;
+    std::optional<std::string> text = settings_file::ReadFile(console_status::EXTENSIONS_SETTINGS_PATH, true);
+    if (!text) {
+        Log(LogKind::FAILURE, "extensions: %s could not be read", console_status::EXTENSIONS_SETTINGS_PATH);
+        Notify(view, "Not saved", "oxos_extensions.ini could not be read.");
+        return;
+    }
+    std::string changed = *text;
+    for (const extensions::Extension &extension : list) {
+        bool on = screen::IsWantedOn(view, extension);
+        if (extensions::CanSwitch(extension) && on != extensions::IsEnabled(extension)) {
+            changed = settings_file::SetExtensionEnabled(changed, extension.name, FileNameOf(extension.file), on);
+            Log(LogKind::INFO, "%s %s", on ? "enabling" : "disabling", extension.name.c_str());
+        }
+    }
+    if (!settings_file::WriteFile(console_status::EXTENSIONS_SETTINGS_PATH, changed)) {
+        Log(LogKind::FAILURE, "extensions: %s could not be written", console_status::EXTENSIONS_SETTINGS_PATH);
+        Notify(view, "Not saved", "oxos_extensions.ini could not be written.");
+        return;
+    }
+    Log(LogKind::SUCCESS, "extensions saved");
+    RestartDash(view, "the extensions changed");
+}
+
+// Selects an extension's row (or, one past the list, the buttons), highlighting its radio button that is on.
+void SelectExtension(screen::View &view, const std::vector<extensions::Extension> &list, int row)
+{
+    view.extensionSelected = row;
+    view.extensionColumn = screen::FIRST_COLUMN;
+    if (row < static_cast<int>(list.size()) && !screen::IsWantedOn(view, list[static_cast<size_t>(row)]))
+        view.extensionColumn = screen::SECOND_COLUMN;
+}
+
 void PressOnExtensions(screen::View &view, Button button)
 {
-    int count = static_cast<int>(console_status::Get().extensions.size());
-    if (button == Button::DPAD_UP)
-        view.extensionSelected = std::max(0, view.extensionSelected - 1);
-    else if (button == Button::DPAD_DOWN)
-        view.extensionSelected = std::max(0, std::min(count - 1, view.extensionSelected + 1));
+    std::vector<extensions::Extension> list = console_status::Get().extensions;
+    int count = static_cast<int>(list.size());
+    if (count == 0)
+        return;
+    bool pending = screen::HasExtensionChanges(view, list);
+    int last = pending ? count : count - 1;
+    int row = std::clamp(view.extensionSelected, 0, std::max(0, last));
+    bool onButtons = pending && row == count;
+    bool usable = onButtons || (row < count && extensions::CanSwitch(list[static_cast<size_t>(row)]));
+    if (button == Button::DPAD_UP) {
+        SelectExtension(view, list, std::max(0, row - 1));
+    } else if (button == Button::DPAD_DOWN) {
+        SelectExtension(view, list, std::min(last, row + 1));
+    } else if (button == Button::DPAD_LEFT && usable) {
+        view.extensionColumn = screen::FIRST_COLUMN;
+    } else if (button == Button::DPAD_RIGHT && usable) {
+        view.extensionColumn = screen::SECOND_COLUMN;
+    } else if (button == Button::A && onButtons && view.extensionColumn == screen::FIRST_COLUMN) {
+        ApplyExtensions(view, list);
+    } else if (button == Button::A && onButtons) {
+        view.extensionChoices.clear();
+        SelectExtension(view, list, std::min(row, count - 1));
+    } else if (button == Button::A && usable) {
+        view.extensionChoices[list[static_cast<size_t>(row)].name] = view.extensionColumn == screen::FIRST_COLUMN;
+    }
 }
 
 void PressOnExit(screen::View &view, Button button)
@@ -384,7 +573,7 @@ void PressButton(screen::View &view, Button button)
         PressOnTitles(view, button);
         break;
     case screen::Tab::ADDRESS:
-        PressOnAddress(view.address, button);
+        PressOnAddress(view, button);
         break;
     case screen::Tab::EXTENSIONS:
         PressOnExtensions(view, button);
@@ -405,10 +594,8 @@ void PullTrigger(screen::View &view, Button trigger)
     if (!view.address.editing && !view.confirmingDelete) {
         int tab = (static_cast<int>(view.tab) + (left ? screen::TAB_COUNT - 1 : 1)) % screen::TAB_COUNT;
         view.tab = static_cast<screen::Tab>(tab);
-        if (view.tab == screen::Tab::ADDRESS && !view.address.changed) {
-            view.address.values = address_settings::Load();
-            view.address.status.clear();
-        }
+        if (view.tab == screen::Tab::ADDRESS)
+            LoadAddresses(view.address);
     }
 }
 
@@ -476,7 +663,7 @@ int main()
 
     screen::View view;
     RefreshTitles(view);
-    view.address.values = address_settings::Load();
+    LoadAddresses(view.address);
     Repeater repeater;
     SpeedMeter uploads;
     SpeedMeter downloads;
@@ -510,6 +697,7 @@ int main()
         if (now - lastRefresh >= CONSOLE_REFRESH_MS) {
             console_status::Refresh();
             lastRefresh = now;
+            ShowDebuggerRows(view.address);
         }
         console_status::RefreshExtensions();
         // The lists are read again once a client has stopped changing files for a moment, not while files move.

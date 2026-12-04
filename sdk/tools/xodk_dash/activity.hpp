@@ -18,7 +18,7 @@ namespace dash {
 // --- Name and version
 
 // The version is MAJOR.MINOR.PATCH: raise it when what clients see changes (commands, replies, the discovery answer).
-inline constexpr const char *VERSION = "1.0.0";
+inline constexpr const char *VERSION = "1.0.2";
 
 // When this build was made, "2026-11-28 14:05:31", so a client can tell which build answers.
 [[nodiscard]] const char *GetBuildTime();

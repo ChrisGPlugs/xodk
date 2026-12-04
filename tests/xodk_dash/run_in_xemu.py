@@ -4,7 +4,7 @@
 
 """Drives XODK Dash in xemu from the PC, one boot per suite (--suite; several run at once, each on free ports with its
 own copy of the disk): main boots an OXOS serial kernel and checks the FTP server (active mode: xemu's nat network
-forwards no passive ports), the SITE commands, the UDP 2161 discovery answers, a fixed address set in the ADDRESS INFO
+forwards no passive ports), the SITE commands, the UDP 2161 discovery answers, a fixed address set in the IP ADDRESS
 tab with the pad and applied, the tabs, deleting a build on the TITLES tab, and that SITE LAUNCH starts an XODK
 sample; delete checks only deleting a build; fallback a kernel without the extension list; debugger-on/off/broken the
 extension list with oxos_gdb (OXOS's build files, --oxos-artifacts); no-dhcp a network without a DHCP server. The dev
@@ -379,6 +379,8 @@ def debugger_checks(xemu_pid, pad, shots, mode):
         check("turned off: debugger=disabled, no console name", facts.get("debugger") == "disabled" and facts.get("console") == "", str(facts))
         shoot("11_debugger_disabled.png")
         show_extensions("11_extensions_disabled.png")
+        debugger_address_checks(pad, shoot)
+        switch_extension_checks(pad, shoot)
         return
     if mode == "broken":
         check("turned on, not an extension: debugger=failed", facts.get("debugger") == "failed", str(facts))
@@ -409,6 +411,91 @@ def debugger_checks(xemu_pid, pad, shots, mode):
         gdb.close()
     time.sleep(3)
     check("after the detach: debugger=installed", site_info().get("debugger") == "installed")
+
+
+def read_console_file(path):
+    """A file's text over FTP (PATH as /C/OXOS/...), or None when it cannot be read."""
+    ftp = connect()
+    data = io.BytesIO()
+    try:
+        ftp.retrbinary(f"RETR {path}", data.write)
+        return data.getvalue().decode(errors="replace")
+    except ftplib.error_perm:
+        return None
+    finally:
+        ftp.quit()
+
+
+def debugger_address_checks(pad, shoot):
+    """IP ADDRESS's debugger section (oxos_gdb installed): STATIC, 10.0.2.250 typed with the pad, applied without starting
+    the dash again; oxos_gdb.ini gets static_ip and keeps its other lines."""
+    before = read_console_file("/C/OXOS/extensions/oxos_gdb.ini")
+    press(pad, "RT")
+    time.sleep(1)
+    press(pad, "DOWN")  # the console is on DHCP: its addresses are skipped, to the debugger's mode
+    press(pad, "RIGHT")
+    press(pad, "A")  # STATIC
+    press(pad, "DOWN")
+    press(pad, "A")  # edit the address, 0.0.0.0: 10, 0, 2, 250 (down from 0 wraps)
+    for _ in range(10):
+        press(pad, "UP")
+    press(pad, "RIGHT")
+    press(pad, "RIGHT")
+    for _ in range(2):
+        press(pad, "UP")
+    press(pad, "RIGHT")
+    for _ in range(6):
+        press(pad, "DOWN")
+    press(pad, "A")
+    time.sleep(0.5)
+    shoot("15_debugger_address.png")
+    press(pad, "DOWN")
+    press(pad, "A")  # APPLY: it asks whether to start the dash again
+    time.sleep(1)
+    shoot("16_debugger_restart_question.png")
+    press(pad, "B")  # not now
+    time.sleep(1)
+    after = read_console_file("/C/OXOS/extensions/oxos_gdb.ini")
+    expected = before.replace("wait_for_gdb = no\r\n", "wait_for_gdb = no\r\nstatic_ip = 10.0.2.250\r\n") if before else None
+    check("the debugger's static address goes into oxos_gdb.ini, other lines kept", after is not None and after == expected, repr(after))
+    check("saving only the debugger's address leaves the console's network running", site_info().get("ip") == "10.0.2.15")
+    press(pad, "LT")
+    time.sleep(1)
+
+
+def switch_extension_checks(pad, shoot):
+    """EXTENSIONS: ON picked for oxos_gdb (disabled, the third in the kernel's list, as oxos_extensions.ini orders it),
+    then APPLY under the list and A to the restart question enable it in oxos_extensions.ini (every other line kept) and
+    the dash starts again with the debugger loaded."""
+    before = read_console_file("/C/OXOS/oxos_extensions.ini")
+    press(pad, "RT")
+    press(pad, "RT")
+    time.sleep(1)
+    press(pad, "DOWN")
+    press(pad, "DOWN")
+    press(pad, "LEFT")
+    press(pad, "A")  # ON
+    for _ in range(6):  # past the list to the buttons, APPLY highlighted
+        press(pad, "DOWN")
+    time.sleep(1)
+    shoot("17_extension_pending.png")
+    press(pad, "A")  # APPLY: it asks before the dash starts again
+    time.sleep(1)
+    shoot("17_extension_restart_question.png")
+    press(pad, "A")
+    time.sleep(3)
+    up = wait_for_ftp(180)
+    check("after enabling, the dash starts again", up)
+    if not up:
+        return
+    after = read_console_file("/C/OXOS/oxos_extensions.ini")
+    head, _, rest = (before or "").partition("[oxos_gdb]")
+    expected = head + "[oxos_gdb]" + rest.replace("enabled = no", "enabled = yes", 1)
+    check("ON, APPLY: oxos_gdb enabled in oxos_extensions.ini, other lines kept", before is not None and after == expected, repr(after))
+    time.sleep(6)
+    facts = site_info()
+    check("after the restart the debugger is loaded: debugger=installed", facts.get("debugger") == "installed", str(facts))
+    shoot("18_debugger_enabled.png")
 
 
 def build_exists(name):
@@ -542,10 +629,11 @@ def main_checks(xemu_pid, pad, serial, shoot, arguments):
     check("a 96 MB upload with ALLO", not upload.is_alive())
     time.sleep(4)  # the lists are read again after the files stop changing
     shoot("03_titles.png")
-    # ADDRESS INFO: STATIC, an octet edited and cancelled, then the current addresses saved and applied.
+    # IP ADDRESS: STATIC, an octet edited and cancelled, then the current addresses applied.
     press(pad, "RT")
     time.sleep(1)
     shoot("04_address_info.png")
+    press(pad, "RIGHT")
     press(pad, "A")
     time.sleep(0.5)
     shoot("05_address_static.png")
@@ -562,7 +650,7 @@ def main_checks(xemu_pid, pad, serial, shoot, arguments):
     mark = len(serial.text())
     press(pad, "A")
     saved = serial.wait_for("ftp: network settings saved: static 10.0.2.15, mask 255.255.255.0, gateway 10.0.2.2", 20, after=mark)
-    check("ADDRESS INFO saves the static settings (the cancelled edit left 10.0.2.15)", saved)
+    check("IP ADDRESS saves the static settings (the cancelled edit left 10.0.2.15)", saved)
     restarted = serial.wait_for("ftp: ftp://10.0.2.15/ (fixed address", 60, after=mark)
     check("the network starts again with the fixed address", restarted)
     time.sleep(2)

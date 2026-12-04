@@ -1,24 +1,27 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// The dash's screen, in the look of OXOS's trainers menu (the OXOS logo over "DEBUG DASHBOARD", a green CRT style with a
+// The dash's screen, in the look of OXOS's trainers menu (the XODK logo over "DEBUG DASHBOARD", a green CRT style with a
 // sliding grid and sparks, rounded panels, status lamps and the button legend at the bottom), drawn on the GPU with the
 // dash's canvas (canvas.hpp) in SDL's debug font, on a canvas 480 units tall: 640 wide at 480p, 854 at 720p (when the
 // console offers it).
 //
-// Under the logo, the console's name and address; under them four tabs, each with the rest of the screen to itself:
-// TITLES (the development builds), ADDRESS INFO (the console's network settings, edited with the pad, and the debugger's
-// address), EXTENSIONS (OXOS's kernel extensions and their states), ACTIVITY LOG and EXIT (dashboard, reboot, power
-// off); the console card with its lamps beside them all.
+// Under the logo, the console's address (FTP) and the debugger's (DEBUGGER); under them five tabs, each with the rest of the
+// screen to itself: TITLES (the development builds), IP ADDRESS (the console's network settings and the debugger's
+// address, edited with the pad), EXTENSIONS (OXOS's kernel extensions and their states, each turned on or off with its
+// radio buttons), ACTIVITY LOG and EXIT (dashboard, reboot, power off); the console card with its lamps beside them all,
+// and the dash's version under the tabs' box.
 
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
 #include <xodk/network/network.hpp>
 #include "address_settings.hpp"
+#include "extensions.hpp"
 #include "titles.hpp"
 
 namespace dash::screen {
@@ -40,23 +43,39 @@ enum class ExitAction : uint8_t {
 };
 inline constexpr int EXIT_ACTION_COUNT = 3;
 
-// The ADDRESS INFO tab's rows: the mode, the five addresses (address_settings::Address, one row each), SAVE AND APPLY.
+// The IP ADDRESS tab's rows: the console's mode and its five addresses (address_settings::Address, one row each), the
+// debugger's mode and address (shown only when oxos_gdb is installed), the buttons.
 inline constexpr int MODE_ROW = 0;
 inline constexpr int FIRST_ADDRESS_ROW = 1;
-inline constexpr int SAVE_ROW = FIRST_ADDRESS_ROW + address_settings::ADDRESS_COUNT;
-inline constexpr int ADDRESS_ROW_COUNT = SAVE_ROW + 1;
+inline constexpr int DEBUGGER_MODE_ROW = FIRST_ADDRESS_ROW + address_settings::ADDRESS_COUNT;
+inline constexpr int DEBUGGER_ADDRESS_ROW = DEBUGGER_MODE_ROW + 1;
+inline constexpr int BUTTONS_ROW = DEBUGGER_ADDRESS_ROW + 1;
+inline constexpr int ADDRESS_ROW_COUNT = BUTTONS_ROW + 1;
 
-// What the ADDRESS INFO tab shows and edits.
+// The columns of a row with two choices: a mode row's DHCP and STATIC, an extension's ON and OFF, and the buttons'
+// APPLY and RESET (with no change pending, the IP ADDRESS tab's one button, RESTART NETWORK).
+inline constexpr int FIRST_COLUMN = 0;
+inline constexpr int SECOND_COLUMN = 1;
+
+// What the IP ADDRESS tab shows and edits.
 struct AddressEditor {
-    address_settings::Editable values{};  // as edited, saved by SAVE AND APPLY
-    bool changed = false;                 // values differ from what was saved
+    address_settings::Editable values{};                // the console's, as edited
+    address_settings::Editable saved{};                 // the console's as saved
+    address_settings::DebuggerAddress debugger{};       // the debugger's, as edited
+    address_settings::DebuggerAddress savedDebugger{};  // the debugger's as its settings file has it
+    bool showDebugger = false;            // oxos_gdb is installed: its rows are shown
     int row = MODE_ROW;
+    int column = FIRST_COLUMN;            // the highlighted choice on a mode row or the buttons row
     bool editing = false;                 // an address row is open: left and right pick an octet, up and down change it
     int octet = 0;
     xodk::network::Ipv4Address before{};  // the address being edited as it was, for B
-    std::string status;                   // the last save's outcome
-    bool statusIsProblem = false;
 };
+
+// Whether the tab holds changes not applied yet.
+[[nodiscard]] inline bool IsChanged(const AddressEditor &editor)
+{
+    return editor.values != editor.saved || editor.debugger != editor.savedDebugger;
+}
 
 // One direction's transfers as the screen shows them.
 struct TransferView {
@@ -75,10 +94,14 @@ struct View {
     int selected = 0;      // the selected development build
     AddressEditor address;
     size_t logScroll = 0;  // log lines scrolled back from the newest
-    int extensionSelected = 0;  // the selected row of the EXTENSIONS tab
+    int extensionSelected = 0;  // the selected row of the EXTENSIONS tab (one past the list: its buttons)
+    int extensionColumn = FIRST_COLUMN;  // ON or OFF on an extension's row, APPLY or RESET on the buttons
+    std::map<std::string, bool> extensionChoices;  // by name, the extensions whose radio buttons were changed: on or off
     int exitSelected = 0;       // the selected ExitAction
     bool confirmingDelete = false;  // the TITLES tab asks whether to delete the selected build
     std::string question;           // a question answered with A (yes) or B (no) over the tab, empty when none
+    bool questionIsNotice = false;  // the question is a notice: A or B closes it
+    std::string questionDetail;     // a line under it in small text, empty when none
     std::string deleteRefusal;      // why it cannot be deleted (the dash runs from it), empty when it can
     bool launching = false;
     std::string message;   // what is starting, while launching
@@ -97,6 +120,16 @@ void Close();
 
 // How many lines the ACTIVITY LOG tab shows, for scrolling by a page.
 [[nodiscard]] size_t GetLogLinesShown();
+
+// Whether row is shown on the IP ADDRESS tab, and whether it can be selected (an address only while its mode is STATIC).
+[[nodiscard]] bool IsAddressRowShown(const AddressEditor &editor, int row);
+[[nodiscard]] bool IsAddressRowSelectable(const AddressEditor &editor, int row);
+
+// Whether extension is to be on: as its radio buttons were set, else as oxos_extensions.ini has it.
+[[nodiscard]] bool IsWantedOn(const View &view, const extensions::Extension &extension);
+
+// Whether any extension's radio buttons differ from oxos_extensions.ini.
+[[nodiscard]] bool HasExtensionChanges(const View &view, const std::vector<extensions::Extension> &list);
 
 // Draws view (animated: call it every frame) and shows it at the next vertical blank.
 void Draw(const View &view);

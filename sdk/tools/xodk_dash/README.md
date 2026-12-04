@@ -14,35 +14,51 @@ make -C sdk/tools/xodk_dash [iso]           # in the tree, as a sample builds: b
 
 720p when the console offers it, else 480p.
 
-- **Header:** the OXOS logo and DEBUG DASHBOARD banner, the debugger's LAN name (while it is loaded) and the console's
-  address, or a flashing WAITING FOR DHCP... (APPLYING STATIC ADDRESS... for a fixed address).
-- **CONSOLE card** (left, on every tab): NETWORK, FTP and DEBUGGER with status lamps, the kernel, the MAC address and each
-  drive's free space, or, while files move, the transfers with speed, progress and time left. Lamps: green working; amber
-  waiting (for an address or the network); red an error with its reason under it (DHCP TIMED OUT, RETRYING, NO CABLE),
-  back to amber or green when it recovers; dark not there.
-- **Tabs** (right; IP, EXTENSIONS and LOG are the short names at 480p):
+- **Header:** the XODK logo and DEBUG DASHBOARD banner, then two lines: `FTP: ADDRESS`, the console's own address, and
+  `DEBUGGER: NAME.local / ADDRESS`, the debugger's (it has a network card address of its own), `DEBUGGER: SERIAL` without
+  its network transport, or `DEBUGGER: DISABLED` when oxos_gdb is not loaded. Until the console has an address, a flashing WAITING
+  FOR DHCP... (APPLYING STATIC ADDRESS... for a fixed address) instead. The debugger's address comes from its status line
+  in OXOS's extension list (OXOS's extension interface 1.2); with an older kernel the line shows its name from
+  `oxos_gdb.ini`, and its `static_ip` when one is set.
+- **CONSOLE card** (left, on every tab): FTP SERVER (its IP address, port and clients) and DEBUGGER (IP: its address, NOT
+  CONNECTED in grey without one; SERIAL: CONNECTED in green while a PC talks on it (VS Code's serial bridge or gdb, in the
+  last 10 seconds), else NOT CONNECTED, or OFF without the serial transport; then GDB NOT ATTACHED or GDB ATTACHED: LAN or SERIAL; DEBUGGER (DISABLED) when it is
+  off) with status lamps, the kernel,
+  the MAC address and each drive's free space, or, while files move, the transfers with speed, progress and time left.
+  Lamps: green working; amber waiting (for an address, the network or gdb); red an error with its reason under it (DHCP
+  TIMED OUT, RETRYING, NO CABLE), back to amber or green when it recovers; dark not there. The dash's version is at the
+  bottom right.
+- **Tabs** (right; LOG is the short name at 480p):
   - **TITLES:** the builds in the dev folder (`E:\XODK-DEV\<title>\default.xbe` and its data), newest deploy first, with
     size and deploy time. A starts one; B deletes one after a box asks (DELETE NAME?, its size and folder; A yes, B no),
     then its whole folder goes and the log says so. The dash's own folder is never deleted. The list is read again a
     moment after a client stops changing files.
-  - **ADDRESS INFO:** DHCP or STATIC, and for STATIC the address, subnet mask, gateway and two DNS servers. A opens an
-    address: left and right pick the octet, up and down change it (repeating when held), A keeps it, B puts it back. SAVE
-    AND APPLY writes them as the console's own network settings (the hard disk's network config sector, signed as the
-    dashboard expects, through `xodk::network::SaveNetworkSettings`), so titles get them too, and restarts the dash's
-    network. The debugger's own address is set in `C:\OXOS\extensions\oxos_gdb.ini`, not here.
+  - **IP ADDRESS:** FTP SERVER: DHCP or STATIC (left and right highlight one, A picks it), and for STATIC the address,
+    subnet mask, gateway and two DNS servers. A opens an address: left and right pick the octet, up and down change it
+    (repeating when held), A keeps it, B puts it back. With changes pending, APPLY writes them as the console's own
+    network settings (the hard disk's network config sector, signed as the dashboard expects, through
+    `xodk::network::SaveNetworkSettings`), so titles get them too, and restarts the dash's network; RESET puts back the
+    saved ones. Without changes the button is RESTART NETWORK. When oxos_gdb is installed, a DEBUGGER section
+    sets the debugger's own address, independently: DHCP or STATIC with one address (written as `static_ip` in
+    `C:\OXOS\extensions\oxos_gdb.ini`, every other line kept). The debugger takes it at the next launch, so applying it
+    offers to start the dash again.
   - **EXTENSIONS:** OXOS's kernel extensions for this launch, one row each: a lamp (green loaded, amber oxos_gdb loaded
     with no gdb, red failed, dark not on), name, version, state (LOADED, DISABLED, NOT LISTED, FAILED: and why, NOT
-    INSTALLED), oxos_gdb's bits in words (NETWORK, SERIAL, WAITS FOR GDB, GDB CONNECTED) and another extension's in hex,
+    INSTALLED), oxos_gdb's bits in words (NETWORK, SERIAL, WAITS FOR GDB, GDB ATTACHED OVER LAN or SERIAL) and another extension's in hex,
     and a loaded one's address and size. Up and down scroll. On a kernel without the list it shows what
-    `C:\OXOS\oxos_extensions.ini` and the extensions folder say. Status only, no help text: an empty list is just empty.
+    `C:\OXOS\oxos_extensions.ini` and the extensions folder say. An installed extension has ON and OFF radio buttons
+    (left and right highlight one, A picks it). With changes pending, APPLY and RESET appear under the list: APPLY asks
+    (RESTART XODK DASH?), then sets `enabled = yes` or `no` in each changed extension's section of `oxos_extensions.ini`
+    (adding the section for one no section names; every other line kept) and starts the dash again: the kernel loads extensions before each title and
+    unloads them when it ends, never while one runs, because their hooks bind to a title's imports as it loads.
   - **ACTIVITY LOG:** every command and what it did.
   - **EXIT:** DASHBOARD, REBOOT and POWER OFF, each asked again.
 
 | Button | Does |
 |---|---|
 | LT, RT | the tab before or after |
-| D-pad | moves within the tab (in the log, left and right by a page) |
-| A | selects: starts a build, opens an address, saves, exits |
+| D-pad | moves within the tab (left and right: between two choices or buttons; in the log, by a page) |
+| A | selects: starts a build, picks a choice, opens an address, presses a button, exits |
 | B | deletes the selected build (asked first: A yes, B no); puts an address being edited back as it was |
 | BACK | reboots the console at once |
 
@@ -53,10 +69,10 @@ It follows oxos_gdb's entry in OXOS's extension list (kernel exports 440 and 441
 | oxos_gdb's entry | Lamp | Text | SITE INFO |
 |---|---|---|---|
 | none, or no INSTALLED | dark | NOT INSTALLED | `debugger=none` |
-| INSTALLED, not ENABLED | dark | DISABLED (enabled with `[oxos_gdb]` `enabled = yes` in `C:\OXOS\oxos_extensions.ini`) | `debugger=disabled` |
+| INSTALLED, not ENABLED | dark | DEBUGGER (DISABLED), turned on in the EXTENSIONS tab | `debugger=disabled` |
 | FAILED | red | FAILED TO LOAD (the reason is in the EXTENSIONS tab and OXOS's logs) | `debugger=failed` |
-| LOADED, not ATTACHED | dark (grey text) | GDB NOT CONNECTED | `debugger=installed` |
-| LOADED and ATTACHED | green | GDB CONNECTED | `debugger=connected` |
+| LOADED, not ATTACHED | amber | IP:, SERIAL: and GDB NOT ATTACHED | `debugger=installed` |
+| LOADED and ATTACHED | green | IP:, SERIAL: and GDB ATTACHED: LAN or SERIAL (its ON_NETWORK and ON_SERIAL bits) | `debugger=connected` |
 
 Without the list (a stock kernel, an older OXOS) the files on C: decide: no `oxos_gdb.xos`, NOT INSTALLED; not turned on,
 DISABLED; turned on (or offering the network card's frame interface), INSTALLED in green. Waiting for gdb at a title's
@@ -65,7 +81,7 @@ start is the debugger's setting (`wait_for_gdb` in `oxos_gdb.ini`, or gdb's `mon
 ## Settings: `xodk_dash.ini`
 
 Beside the XBE, read as `D:\xodk_dash.ini` (written with the default when missing). Other names are ignored; the network
-settings are the console's own (ADDRESS INFO).
+settings are the console's own (IP ADDRESS).
 
 ```ini
 dev_folder = E:\XODK-DEV               ; one folder per title: default.xbe and its data
@@ -97,7 +113,7 @@ dev_folder = E:\XODK-DEV               ; one folder per title: default.xbe and i
 SITE INFO's facts, on one line, separated by `;` as MLST's are, in this order (no value holds a `;`):
 
 ```
-200 dash=xodk_dash;version=1.0.0;build=2026-11-28T14:05:31;console=oxos-gdb.local;ip=192.0.2.10;mac=00:50:f2:12:34:56;
+200 dash=xodk_dash;version=1.0.2;build=2026-11-28T14:05:31;console=oxos-gdb.local;ip=192.0.2.10;mac=00:50:f2:12:34:56;
 kernel=1.0.5838.1;oxos=yes;dev_folder=E:\XODK-DEV;dev_folder_ftp=/E/XODK-DEV;debugger=installed;debugger_name=oxos-gdb;
 debugger_port=2159;wait_for_gdb=no;clients=1
 ```

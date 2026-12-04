@@ -38,6 +38,8 @@ struct Debugger {
     bool waitForGdb;   // titles stop at their start until gdb attaches (its WAIT_FOR_GDB bit, else wait_for_gdb = yes)
     std::string staticAddress;  // its own address when set ("A.B.C.D[/BITS] [gateway G]"), empty for DHCP
     std::string failure;        // FAILED: why, in words
+    std::string statusText;     // its status line from the kernel (OXOS 1.2: "NAME.local ADDRESS:PORT"), empty when none
+    uint32_t ownBits;           // its own bits in the extension list (extensions::GDB_*), 0 when none
 };
 
 // Where the debugger's own network settings are changed (the dash only shows them).

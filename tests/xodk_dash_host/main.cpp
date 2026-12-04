@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// XODK Dash's settings-file editing and debugger line (sdk/tools/xodk_dash/settings_file.cpp, debugger_line.cpp), on the
+// build machine: turning extensions on and off in oxos_extensions.ini and setting the debugger's address in oxos_gdb.ini,
+// keeping every other line, comment and line ending; and the DBG line under the logo from oxos_gdb's status line. Each
+// check prints "xodk_dash_host: PASS name" or "xodk_dash_host: FAIL name" with the text it got; the exit status is the
+// number of failures.
+
+#include "debugger_line.hpp"
+#include "extensions.hpp"
+#include "settings_file.hpp"
+
+#include <cstdio>
+#include <string>
+
+using namespace dash::settings_file;
+
+namespace {
+
+int failures = 0;
+
+void Check(const std::string &name, const std::string &got, const std::string &wanted)
+{
+    if (got == wanted) {
+        std::printf("xodk_dash_host: PASS %s\n", name.c_str());
+        return;
+    }
+    failures++;
+    std::printf("xodk_dash_host: FAIL %s\n--- got:\n%s\n--- wanted:\n%s\n", name.c_str(), got.c_str(), wanted.c_str());
+}
+
+void Check(const std::string &name, bool passed)
+{
+    Check(name, passed ? "yes" : "no", "yes");
+}
+
+// oxos_extensions.ini as OXOS ships it, in its shape: a comment block, then one section per extension.
+const std::string EXTENSIONS = "; OXOS kernel extensions\n"
+                               "; enabled = yes loads it before each title\n"
+                               "\n"
+                               "[oxos_gdb]\n"
+                               "extension = oxos_gdb.xos\n"
+                               "enabled = no   ; the debugger\n"
+                               "logging_enabled = no\n"
+                               "\n"
+                               "[oxos_trainers]\n"
+                               "extension = oxos_trainers.xos\n"
+                               "enabled = yes\n"
+                               "logging_enabled = no\n";
+
+void CheckExtensions()
+{
+    std::string on = SetExtensionEnabled(EXTENSIONS, "oxos_gdb", "oxos_gdb.xos", true);
+    Check("enable keeps everything else", on,
+          "; OXOS kernel extensions\n; enabled = yes loads it before each title\n\n[oxos_gdb]\nextension = oxos_gdb.xos\n"
+          "enabled = yes ; the debugger\nlogging_enabled = no\n\n[oxos_trainers]\nextension = oxos_trainers.xos\nenabled = yes\n"
+          "logging_enabled = no\n");
+    std::string off = SetExtensionEnabled(EXTENSIONS, "OXOS_Trainers", "oxos_trainers.xos", false);
+    Check("disable by name in any case", GetValue(off, "oxos_trainers", "enabled").value_or("missing"), "no");
+    Check("disable leaves the other section", GetValue(off, "oxos_gdb", "enabled").value_or("missing"), "no");
+    Check("on and off again is the file as it was",
+          SetExtensionEnabled(SetExtensionEnabled(EXTENSIONS, "oxos_trainers", "oxos_trainers.xos", false), "oxos_trainers", "oxos_trainers.xos", true),
+          EXTENSIONS);
+
+    std::string added = SetExtensionEnabled(EXTENSIONS, "my_hook", "my_hook.xos", true);
+    Check("an unlisted extension gets a section at the end", added,
+          EXTENSIONS + "\n[my_hook]\nextension = my_hook.xos\nenabled = yes\n");
+
+    std::string noEnabledLine = "[oxos_gdb]\nextension = oxos_gdb.xos\n\n[other]\nextension = other.xos\n";
+    Check("a section without an enabled line gets one after its settings", SetExtensionEnabled(noEnabledLine, "oxos_gdb", "oxos_gdb.xos", true),
+          "[oxos_gdb]\nextension = oxos_gdb.xos\nenabled = yes\n\n[other]\nextension = other.xos\n");
+
+    std::string windows = "[oxos_gdb]\r\nextension = oxos_gdb.xos\r\nenabled = no\r\n";
+    Check("Windows line endings stay", SetExtensionEnabled(windows, "oxos_gdb", "oxos_gdb.xos", true),
+          "[oxos_gdb]\r\nextension = oxos_gdb.xos\r\nenabled = yes\r\n");
+    Check("new lines take the file's endings", SetExtensionEnabled(windows, "my_hook", "my_hook.xos", true),
+          windows + "\r\n[my_hook]\r\nextension = my_hook.xos\r\nenabled = yes\r\n");
+    Check("an unfinished last line is finished first", SetExtensionEnabled("[a]\nenabled = no", "b", "b.xos", true),
+          "[a]\nenabled = no\n\n[b]\nextension = b.xos\nenabled = yes\n");
+    Check("an empty file gets the section", SetExtensionEnabled("", "oxos_gdb", "oxos_gdb.xos", true),
+          "[oxos_gdb]\nextension = oxos_gdb.xos\nenabled = yes\n");
+}
+
+// oxos_gdb.ini: settings with no section.
+const std::string DEBUGGER = "; oxos_gdb settings\nname = oxos-gdb\nport = 2159\nstatic_ip =\nwait_for_gdb = no\n";
+
+void CheckDebuggerAddress()
+{
+    Check("a static address", SetValue(DEBUGGER, "", "static_ip", "192.0.2.10"),
+          "; oxos_gdb settings\nname = oxos-gdb\nport = 2159\nstatic_ip = 192.0.2.10\nwait_for_gdb = no\n");
+    Check("back to DHCP", SetValue(SetValue(DEBUGGER, "", "static_ip", "192.0.2.10"), "", "static_ip", ""),
+          "; oxos_gdb settings\nname = oxos-gdb\nport = 2159\nstatic_ip =\nwait_for_gdb = no\n");
+    Check("the value reads back", GetValue(SetValue(DEBUGGER, "", "static_ip", "192.0.2.10"), "", "static_ip").value_or("missing"), "192.0.2.10");
+    Check("a missing line goes after the last setting", SetValue("; comment\nname = kit\n", "", "static_ip", "192.0.2.10"),
+          "; comment\nname = kit\nstatic_ip = 192.0.2.10\n");
+    Check("an empty file gets the line", SetValue("", "", "static_ip", "192.0.2.10"), "static_ip = 192.0.2.10\n");
+    Check("a section's key is not the top's", !GetValue("[other]\nstatic_ip = 192.0.2.1\n", "", "static_ip").has_value());
+}
+
+void CheckDebuggerLine()
+{
+    using dash::debugger_line::Describe;
+    using dash::debugger_line::Facts;
+    Check("not loaded", Describe(Facts{false, "oxos-gdb.local 192.0.2.10:2159", "oxos-gdb", ""}), "DEBUGGER: DISABLED");
+    Check("an address", Describe(Facts{true, "oxos-gdb.local 192.0.2.10:2159", "oxos-gdb", ""}), "DEBUGGER: oxos-gdb.local / 192.0.2.10");
+    Check("another port", Describe(Facts{true, "kit.local 192.0.2.10:3000", "kit", ""}), "DEBUGGER: kit.local / 192.0.2.10:3000");
+    Check("no address yet", Describe(Facts{true, "oxos-gdb.local", "oxos-gdb", ""}), "DEBUGGER: oxos-gdb.local");
+    Check("serial only", Describe(Facts{true, "serial", "oxos-gdb", ""}), "DEBUGGER: SERIAL");
+    Check("an older kernel: the name", Describe(Facts{true, "", "kit", ""}), "DEBUGGER: kit.local");
+    Check("an older kernel: the fixed address", Describe(Facts{true, "", "kit", "192.0.2.10/24 gateway 192.0.2.1"}), "DEBUGGER: kit.local / 192.0.2.10");
+}
+
+// A Transports in one line, for comparing: "ADDRESS|serial|attached OVER".
+std::string Summarise(const dash::debugger_line::Transports &transports)
+{
+    return transports.address + "|" + (transports.serial ? "serial" : "") + "|" + (transports.attached ? "attached " : "") + transports.attachedOver;
+}
+
+void CheckDebuggerTransports()
+{
+    using dash::debugger_line::DescribeTransports;
+    using dash::debugger_line::Facts;
+    namespace bits = dash::extensions;
+    const std::string status = "oxos-gdb.local 192.0.2.10:2159";
+    Check("network only, waiting", Summarise(DescribeTransports(Facts{true, status, "oxos-gdb", "", bits::GDB_NETWORK})), "192.0.2.10||");
+    Check("network only, attached: LAN", Summarise(DescribeTransports(Facts{true, status, "oxos-gdb", "", bits::GDB_NETWORK | bits::GDB_ATTACHED})),
+          "192.0.2.10||attached LAN");
+    Check("serial only, attached: SERIAL", Summarise(DescribeTransports(Facts{true, "serial", "oxos-gdb", "", bits::GDB_SERIAL | bits::GDB_ATTACHED})),
+          "|serial|attached SERIAL");
+    uint32_t both = bits::GDB_NETWORK | bits::GDB_SERIAL | bits::GDB_ATTACHED;
+    Check("both, over serial", Summarise(DescribeTransports(Facts{true, status, "oxos-gdb", "", both | bits::GDB_ON_SERIAL})),
+          "192.0.2.10|serial|attached SERIAL");
+    Check("both, over the network", Summarise(DescribeTransports(Facts{true, status, "oxos-gdb", "", both | bits::GDB_ON_NETWORK})),
+          "192.0.2.10|serial|attached LAN");
+    Check("both, a kernel that does not tell", Summarise(DescribeTransports(Facts{true, status, "oxos-gdb", "", both})), "192.0.2.10|serial|attached ");
+    Check("another port", DescribeTransports(Facts{true, "kit.local 192.0.2.10:3000", "kit", "", bits::GDB_NETWORK}).address, "192.0.2.10:3000");
+    Check("no address yet", Summarise(DescribeTransports(Facts{true, "oxos-gdb.local", "oxos-gdb", "", bits::GDB_NETWORK})), "||");
+    Check("an older kernel: the fixed address", DescribeTransports(Facts{true, "", "kit", "192.0.2.10/24", 0}).address, "192.0.2.10");
+    uint32_t serialHost = bits::GDB_NETWORK | bits::GDB_SERIAL | bits::GDB_SERIAL_HOST;
+    Check("a PC on the serial port", DescribeTransports(Facts{true, status, "oxos-gdb", "", serialHost}).serialHost);
+    Check("serial on, nobody talking", !DescribeTransports(Facts{true, status, "oxos-gdb", "", bits::GDB_NETWORK | bits::GDB_SERIAL}).serialHost);
+    Check("cable out: no address", DescribeTransports(Facts{true, status, "oxos-gdb", "", bits::GDB_NETWORK, true}).address, "");
+    Check("cable out, the line", dash::debugger_line::Describe(Facts{true, status, "oxos-gdb", "", bits::GDB_NETWORK, true}), "DEBUGGER: NO CABLE");
+    Check("cable out, serial on, the line", dash::debugger_line::Describe(Facts{true, status, "oxos-gdb", "", bits::GDB_NETWORK | bits::GDB_SERIAL, true}),
+          "DEBUGGER: SERIAL");
+}
+
+}  // namespace
+
+int main()
+{
+    CheckExtensions();
+    CheckDebuggerAddress();
+    CheckDebuggerLine();
+    CheckDebuggerTransports();
+    std::printf("xodk_dash_host: %d failed\n", failures);
+    return failures;
+}
