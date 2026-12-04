@@ -3,7 +3,8 @@
 # SPDX-FileCopyrightText: 2026 XODK contributors
 """The xodk tool's serial bridge on the build machine (tools/xodk/xodk.py serial-bridge): a pseudo-terminal stands in
 for the console's serial port. The splitter's cases (packets, acks, log text, O packets, broken packets), then the
-bridge itself: gdb's bytes reach the port, the console's packets reach gdb, its log lines are printed."""
+bridge itself: gdb's bytes reach the port, the console's packets reach gdb, its log lines are printed, and a keepalive
+NUL goes to the console every few seconds between gdb's packets."""
 import importlib.util
 import os
 import pty
@@ -50,6 +51,18 @@ output = packet(b"O" + b"hello\n".hex().encode())
 check(splitter.feed(output) == [("gdb", output), ("log", "hello")], "an O packet goes to gdb and is logged")
 check(splitter.feed(b"par") == [] and splitter.feed(b"tial\n") == [("log", "partial")], "a line split across reads")
 
+# The keepalive goes only between gdb's packets: the tracker follows packets split across reads.
+tracker = tool.PacketTracker()
+tracker.feed(b"$qSupp")
+inside = not tracker.between_packets()
+tracker.feed(b"orted#3")
+still_inside = not tracker.between_packets()
+tracker.feed(b"7")
+check(inside and still_inside and tracker.between_packets(), "the tracker sees a packet's end only after its two checksum digits")
+tracker.feed(b"+")
+check(tracker.between_packets(), "an ack is between packets")
+check(tool.KEEPALIVE not in (b"\xfd", b"P"), "the keepalive is never a Modxo power-button byte")
+
 # The bridge on a pseudo-terminal, gdb's side on a free local port.
 console, name = serial_port()
 bridge = subprocess.Popen([sys.executable, "-I", TOOL, "serial-bridge", name, "--port", "0"],
@@ -72,13 +85,14 @@ try:
             answer += gdb.recv(64)
         check(answer == b"+" + packet(b"S05"), "the console's ack and packet reach gdb, without the log line")
     check(bridge.stdout.readline().strip() == "console: booting", "the console's log line is printed")
-    time.sleep(1.5)
+    # The keepalive: a NUL every few seconds, nothing else of the bridge's own.
+    time.sleep(tool.KEEPALIVE_SECONDS * 2 + 0.5)
     os.set_blocking(console, False)
     try:
         extra = os.read(console, 64)
     except BlockingIOError:
         extra = b""
-    check(extra == b"", "the bridge sends the console nothing of its own")
+    check(len(extra) >= 2 and extra == tool.KEEPALIVE * len(extra), f"the bridge sends the console only its keepalive ({extra!r})")
 finally:
     bridge.terminate()
     bridge.wait(timeout=10)
@@ -118,7 +132,7 @@ try:
         deadline = time.monotonic() + 5
         while len(late) < len(packet(b"qSupported")) and time.monotonic() < deadline:
             late += os.read(console, 256)
-        check(late == packet(b"qSupported"), "the held packet goes once the debugger is ready")
+        check(late.rstrip(tool.KEEPALIVE) == packet(b"qSupported"), "the held packet goes once the debugger is ready")
 finally:
     bridge.terminate()
     bridge.wait(timeout=10)

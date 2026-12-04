@@ -40,8 +40,9 @@ does not answer, `dash` starts XODK Debug Dash the same way (ending the title th
 dash is not installed), `delete` removes a dev build, `list` lists a folder as JSON, `reboot` restarts the console.
 serial-bridge: gdb over the console's serial port (a USB serial adapter on a debug kit's or a Super I/O's COM1, 115200 8N1),
 for titles that hold the network card for themselves: gdb connects to 127.0.0.1:PORT (0: a free one, printed); the
-debugger's packets go to gdb and the console's log lines are printed here. --status asks once at the start what runs
-(`monitor info`; the title pauses for a moment and resumes).
+debugger's packets go to gdb and the console's log lines are printed here; a NUL every 3 seconds between gdb's packets
+tells the console's debugger a PC is on the port. --status asks once at the start what runs (`monitor info`; the title
+pauses for a moment and resumes).
 wait: returns once the debugger answers a packet: gdb connecting before that can stall in xemu's port forward.
 monitor: sends gdb's `monitor COMMAND` to the debugger and prints its answer (e.g. `xodk monitor oxos-gdb.local wait on`).
 vscode: the SDK's VS Code files (TEMPLATE, the SDK's vscode/) into OUT (a title's .vscode/) with the SDK's path and the
@@ -902,6 +903,35 @@ def ask_status(port):
     say(f"status: {line}")
 
 
+# While the bridge runs, a NUL every few seconds, so the console's debugger knows a PC is on its serial port (oxos_gdb's
+# SERIAL_HOST bit: a byte in the last 10 seconds). The debugger drops a NUL between packets; inside one it would break
+# the packet, so it goes only between gdb's packets, and not while a booting console's debugger does not read yet.
+# Never 0xFD or 'P': a Modxo chip takes 0xFD 'P' anywhere in the stream as a press of the power button.
+KEEPALIVE = b"\x00"
+KEEPALIVE_SECONDS = 3
+
+
+class PacketTracker:
+    """Follows gdb's bytes to the console: whether they stopped between packets (not inside `$...#xx`)."""
+
+    def __init__(self):
+        self.inside = False
+        self.checksum_left = 0
+
+    def feed(self, data):
+        for byte in data:
+            if not self.inside:
+                self.inside = byte == ord("$")
+            elif self.checksum_left:
+                self.checksum_left -= 1
+                self.inside = self.checksum_left > 0
+            elif byte == ord("#"):
+                self.checksum_left = 2
+
+    def between_packets(self):
+        return not self.inside
+
+
 # The kernel's first line at each boot, and its debugger's line once it reads the serial port.
 KERNEL_BANNER = "OXOS kernel ("
 DEBUGGER_READY = "gdb: stub ready"
@@ -927,6 +957,15 @@ def serial_bridge(arguments):
         threading.Thread(target=ask_status, args=(server.getsockname()[1],), daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     splitter = SerialSplitter()
+    tracker = PacketTracker()
+    last_written = time.monotonic()
+
+    def write_to_console(data):
+        nonlocal last_written
+        tracker.feed(data)
+        write_all(port, data)
+        last_written = time.monotonic()
+
     client = None
     # gdb's bytes wait while the console boots: from the kernel's banner until its debugger says it reads the port again
     # (a packet sent into a boot is lost, and gdb would wait out its timeout).
@@ -938,8 +977,10 @@ def serial_bridge(arguments):
         if not debugger_ready and time.monotonic() - boot_seen > READY_WAIT_SECONDS:
             debugger_ready = True
             if client and held:
-                write_all(port, held)
+                write_to_console(held)
             held = b""
+        if debugger_ready and not held and tracker.between_packets() and time.monotonic() - last_written >= KEEPALIVE_SECONDS:
+            write_to_console(KEEPALIVE)
         readable, _, _ = select.select([port, server] + ([client] if client else []), [], [], 1.0)
         if server in readable:
             connection, _ = server.accept()
@@ -963,7 +1004,7 @@ def serial_bridge(arguments):
                     elif DEBUGGER_READY in payload and not debugger_ready:
                         debugger_ready = True
                         if client and held:
-                            write_all(port, held)
+                            write_to_console(held)
                         held = b""
                 elif client:
                     try:
@@ -983,7 +1024,7 @@ def serial_bridge(arguments):
                 continue
             splitter.sent_packet(data)
             if debugger_ready:
-                write_all(port, data)
+                write_to_console(data)
             else:
                 held += data
 
