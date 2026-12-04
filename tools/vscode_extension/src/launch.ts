@@ -10,7 +10,7 @@ import { ConsoleState } from './registry';
 // The most recent paths kept for a console.
 export const RECENT_PATHS = 10;
 
-// The typed text as a drive path with backslashes (F:\Games\Halo 2\default.xbe, E:\Apps\x for a folder), from F:\...,
+// The typed text as a drive path with backslashes (F:\Games\Sample Title\default.xbe, E:\Apps\x for a folder), from F:\...,
 // F:/..., /F/... or a quoted path; or an error saying what is wrong.
 export function consolePath(text: string): { path?: string; error?: string } {
     let path = text.trim().replace(/^"(.*)"$/, '$1').replace(/\//g, '\\');

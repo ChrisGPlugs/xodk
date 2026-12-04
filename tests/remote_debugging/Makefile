@@ -4,7 +4,7 @@ XODK_TITLE := Remote debugging test
 XODK_TITLE_ID := XO-936
 XODK_SOURCES := main.cpp
 XODK_DEBUG := yes
-# On a console the PC is at its LAN address: make ECHO_HOST=192.168.1.10.
+# On a console the PC is at its LAN address: make ECHO_HOST=192.0.2.1.
 ifneq ($(ECHO_HOST),)
 XODK_CXXFLAGS_EXTRA += -DREMOTE_DEBUGGING_ECHO_HOST='"$(ECHO_HOST)"'
 endif

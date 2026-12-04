@@ -97,7 +97,7 @@ dev_folder = E:\XODK-DEV               ; one folder per title: default.xbe and i
 SITE INFO's facts, on one line, separated by `;` as MLST's are, in this order (no value holds a `;`):
 
 ```
-200 dash=xodk_dash;version=1.0.0;build=2026-11-28T14:05:31;console=oxos-gdb.local;ip=192.168.1.79;mac=00:50:f2:12:34:56;
+200 dash=xodk_dash;version=1.0.0;build=2026-11-28T14:05:31;console=oxos-gdb.local;ip=192.0.2.10;mac=00:50:f2:12:34:56;
 kernel=1.0.5838.1;oxos=yes;dev_folder=E:\XODK-DEV;dev_folder_ftp=/E/XODK-DEV;debugger=installed;debugger_name=oxos-gdb;
 debugger_port=2159;wait_for_gdb=no;clients=1
 ```
@@ -109,7 +109,7 @@ it is turned on, else empty.
 
 | Datagram | Answer |
 |---|---|
-| `OXOS?` | `oxos_ftp MAC IP`, e.g. `oxos_ftp 00:50:f2:12:34:56 192.168.1.79`: the network card's MAC, as OXOS's deploy tool expects (unchanged) |
+| `OXOS?` | `oxos_ftp MAC IP`, e.g. `oxos_ftp 00:50:f2:12:34:56 192.0.2.10`: the network card's MAC, as OXOS's deploy tool expects (unchanged) |
 | `XODK?` | `xodk_dash ` and SITE INFO's facts |
 
 OXOS's debugger's MAC is the console's with bit 0 of the last byte set, so a tool that knows the debugger finds its dash.

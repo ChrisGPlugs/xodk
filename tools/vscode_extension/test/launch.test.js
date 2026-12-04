@@ -8,8 +8,8 @@ const { addRecent, childPath, consolePath, isXbe, launchArguments, launchWay, pa
     require(process.env.XODK_EXTENSION_OUT + '/launch.js');
 
 test('paths as the user types them become drive paths', () => {
-    assert.deepEqual(consolePath('F:\\Games\\Halo 2\\default.xbe'), { path: 'F:\\Games\\Halo 2\\default.xbe' });
-    assert.deepEqual(consolePath('e:\\TDATA\\4d530064\\$u\\default.xbe'), { path: 'E:\\TDATA\\4d530064\\$u\\default.xbe' });
+    assert.deepEqual(consolePath('F:\\Games\\Sample Title\\default.xbe'), { path: 'F:\\Games\\Sample Title\\default.xbe' });
+    assert.deepEqual(consolePath('e:\\TDATA\\58440001\\$u\\default.xbe'), { path: 'E:\\TDATA\\58440001\\$u\\default.xbe' });
     assert.deepEqual(consolePath('/F/Games/Title/'), { path: 'F:\\Games\\Title' });
     assert.deepEqual(consolePath('"E:/Apps/x"'), { path: 'E:\\Apps\\x' });
     assert.deepEqual(consolePath('F:'), { path: 'F:\\' });
@@ -20,7 +20,7 @@ test('paths as the user types them become drive paths', () => {
 });
 
 const base = { id: 'n', name: 'oxos-gdb', source: 'network', label: '', details: [], stale: false, builds: [], dashAnswering: false,
-    ftpAnswering: false, debuggerAnswering: false, ftpAddress: '192.168.1.79:21', debuggerAddress: '192.168.1.80:2159' };
+    ftpAnswering: false, debuggerAnswering: false, ftpAddress: '192.0.2.10:21', debuggerAddress: '192.0.2.11:2159' };
 
 test('the launcher while it answers, else the debugger, else nothing', () => {
     assert.equal(launchWay({ ...base, dashAnswering: true, debuggerAnswering: true }), 'launcher');
@@ -33,9 +33,9 @@ test('the launcher while it answers, else the debugger, else nothing', () => {
 
 test("the tool's arguments: the FTP server with the launcher, the debugger always", () => {
     assert.deepEqual(launchArguments({ ...base, dashAnswering: true, ftpActiveAddress: '10.0.2.2' }, 'E:\\Apps\\x'),
-        ['console', 'launch', 'E:\\Apps\\x', '--ftp', '192.168.1.79:21', '--active-address', '10.0.2.2', '--console', '192.168.1.80:2159']);
-    assert.deepEqual(launchArguments({ ...base, debuggerAnswering: true }, 'F:\\Games\\Halo 2\\default.xbe'),
-        ['console', 'launch', 'F:\\Games\\Halo 2\\default.xbe', '--console', '192.168.1.80:2159']);
+        ['console', 'launch', 'E:\\Apps\\x', '--ftp', '192.0.2.10:21', '--active-address', '10.0.2.2', '--console', '192.0.2.11:2159']);
+    assert.deepEqual(launchArguments({ ...base, debuggerAnswering: true }, 'F:\\Games\\Sample Title\\default.xbe'),
+        ['console', 'launch', 'F:\\Games\\Sample Title\\default.xbe', '--console', '192.0.2.11:2159']);
     assert.equal(launchArguments(base, 'F:\\x'), undefined);
 });
 
@@ -53,8 +53,8 @@ test('recent paths: newest first, once, without case, at most a few', () => {
 test('Browse…: up and down the folders', () => {
     assert.equal(childPath('', 'f'), 'F:\\');
     assert.equal(childPath('F:\\', 'Games'), 'F:\\Games');
-    assert.equal(childPath('F:\\Games', 'Halo 2'), 'F:\\Games\\Halo 2');
-    assert.equal(parentFolder('F:\\Games\\Halo 2'), 'F:\\Games');
+    assert.equal(childPath('F:\\Games', 'Sample Title'), 'F:\\Games\\Sample Title');
+    assert.equal(parentFolder('F:\\Games\\Sample Title'), 'F:\\Games');
     assert.equal(parentFolder('F:\\Games'), 'F:\\');
     assert.equal(parentFolder('F:\\'), '');
     assert.equal(parentFolder(''), undefined);

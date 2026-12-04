@@ -22,7 +22,7 @@ namespace xodk::network {
 
 // --- Addresses
 
-// An IPv4 address, its octets in the order they are written (192.168.1.10 is {192, 168, 1, 10}): network order, as the
+// An IPv4 address, its octets in the order they are written (192.0.2.1 is {192, 0, 2, 1}): network order, as the
 // console's settings store it.
 struct Ipv4Address {
     std::array<uint8_t, 4> octets;
@@ -33,7 +33,7 @@ struct Ipv4Address {
 // 0.0.0.0: no address, or (for a socket) every address the console has.
 inline constexpr Ipv4Address ANY_ADDRESS{{0, 0, 0, 0}};
 
-// The address in dotted form ("192.168.1.10").
+// The address in dotted form ("192.0.2.1").
 [[nodiscard]] std::string FormatAddress(Ipv4Address address);
 
 // The address written in dotted form, or nothing when text is not one.

@@ -8,7 +8,7 @@ XODK_DISC_FILES := certificates/test_ca.pem certificates/server_rsa.pem
 # The benchmark calls Mbed TLS itself, with the SDK's configuration (its headers are not in the SDK).
 XODK_CXXFLAGS_EXTRA := -isystem $(CURDIR)/../../third_party/mbedtls/include -I$(CURDIR)/../../make/mbedtls \
     -DMBEDTLS_CONFIG_FILE='"xodk_mbedtls_config.h"'
-# On a console the PC is at its LAN address: make NETWORK_TEST_HOST=192.168.1.10 (host_servers.py --bind 192.168.1.10).
+# On a console the PC is at its LAN address: make NETWORK_TEST_HOST=192.0.2.1 (host_servers.py --bind 192.0.2.1).
 ifneq ($(NETWORK_TEST_HOST),)
 XODK_CXXFLAGS_EXTRA += -DNETWORK_TEST_HOST='"$(NETWORK_TEST_HOST)"'
 endif

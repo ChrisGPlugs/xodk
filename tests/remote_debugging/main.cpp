@@ -23,7 +23,7 @@ namespace title = xodk::title;
 namespace {
 
 // The PC's echo server, as the title sees it through xemu's network (or the PC's LAN address for a console:
-// make ECHO_HOST=192.168.1.10).
+// make ECHO_HOST=192.0.2.1).
 #ifndef REMOTE_DEBUGGING_ECHO_HOST
 #define REMOTE_DEBUGGING_ECHO_HOST "10.0.2.2"
 #endif

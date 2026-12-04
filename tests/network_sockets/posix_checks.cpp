@@ -53,7 +53,7 @@ long long MillisecondsSince(std::chrono::steady_clock::time_point start)
 void TestAddressText()
 {
     in_addr address{};
-    Check(inet_pton(AF_INET, "192.168.1.79", &address) == 1 && address.s_addr == htonl(0xC0A8014F), "inet_pton IPv4", "192.168.1.79");
+    Check(inet_pton(AF_INET, "192.0.2.10", &address) == 1 && address.s_addr == htonl(0xC000020A), "inet_pton IPv4", "192.0.2.10");
     Check(inet_pton(AF_INET, "1.2.3", &address) == 0 && inet_pton(AF_INET, "256.1.1.1", &address) == 0, "inet_pton refuses", "1.2.3, 256.1.1.1");
     char text[INET6_ADDRSTRLEN];
     address.s_addr = htonl(0x0A000202);

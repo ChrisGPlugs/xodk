@@ -7,11 +7,11 @@ const test = require('node:test');
 const { debuggerWentQuiet } = require(process.env.XODK_EXTENSION_OUT + '/transport.js');
 
 const base = { id: 'n', name: 'xbox', source: 'network', label: '', stale: false, builds: [], dashAnswering: false, ftpAnswering: false,
-    debuggerAnswering: false, ftpAddress: '192.168.1.80:21', debuggerAddress: '192.168.1.80:2159',
+    debuggerAnswering: false, ftpAddress: '192.0.2.11:21', debuggerAddress: '192.0.2.11:2159',
     details: ['Active: x', 'Debugger: Not Connected', 'Kernel: DEV'] };
 
 test('a debugger that went quiet is told apart from other failures', () => {
-    assert.equal(debuggerWentQuiet('xodk: error: the debugger at 192.168.1.80:2159 did not answer within 90 s'), true);
+    assert.equal(debuggerWentQuiet('xodk: error: the debugger at 192.0.2.11:2159 did not answer within 90 s'), true);
     assert.equal(debuggerWentQuiet('make: *** [main.o] Error 1'), false);
 });
 

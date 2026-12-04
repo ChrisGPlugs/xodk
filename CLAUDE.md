@@ -3,8 +3,8 @@
 XODK is the Xbox Open Development Kit for the original Xbox. It aims at what Microsoft's XDK allowed (fast 3D with programmable
 shaders, hardware audio with DSP effects, every controller and memory unit, video, networking), with free memory and frame rates close
 to XDK-built software. It started as a hard fork of nxdk, merged with Ryzee119's nxdk-sdl3, nxdk-gles11 and nxdk-audio and current
-runtimes (picolibc, LLVM libc++), into **one unified SDK**. It should feel familiar to developers coming from the XDK or Team-Resurgent's
-RXDK, so their projects can be ported: a familiar feel, not source-compatible copies.
+runtimes (picolibc, LLVM libc++), into **one unified SDK**. It should feel familiar to developers coming from the XDK, so their projects
+can be ported: a familiar feel, not source-compatible copies.
 
 All XODK code is C++23, built with LLVM 21. `make` builds the SDK as it ships, in `build/sdk/xodk`: `xodk.hpp`/`xodk.h`, SDL3, OpenGL 1.5
 and ES 1.1, one `libxodk.a`, the standard libraries in `include/stdlib/` and `lib/`; third-party, Win32 and kernel headers stay private.
@@ -18,19 +18,37 @@ and ES 1.1, one `libxodk.a`, the standard libraries in `include/stdlib/` and `li
 5. `CLAUDE.local.md`, if there is one: the maintainer's local setup (Claude Code loads it too; it is never committed).
 
 ## Project rules
-- **Clean room.**
-  - Never use, read for code, link or copy the leaked XDK, anything derived from it, or decompiled retail libraries. If a copy of leaked
-    Xbox source is on the machine, never open or search it, and tell every subagent the same.
-  - **Team-Resurgent RXDK-SDK / RXDK-Libs** are recompiled from the leaked XDK source (their own README says so). They may be read **only
-    to list features and gaps**, never described in detail (no API names, signatures, structures, constants) and never used as a source.
-  - xemu (GPL) may be studied as a description of the hardware; its code is not copied into XODK's MIT code.
+- **Clean room.** XODK's code is original: written from open-source code, public documentation, observation of the hardware, and
+  behavioural specifications of the original software. The analysis of proprietary binaries and the writing of XODK's code are separated
+  by a wall, and only written behavioural specifications cross it.
+  - **Phase 1, the reverse engineer:** a subagent studies compiled binaries the maintainer provides and lawfully owns (XDK libraries,
+    retail titles, kernels) with reverse-engineering tools (REA, Ghidra, objdump), and observes them running (in xemu or on a console). It
+    writes a detailed behavioural spec into `experimental/` (local only, never committed or cited, like every spec).
+  - **The wall:** only the spec crosses. Disassembly and decompiler output stay inside the analysis tool's session: never saved, never
+    pasted into a spec, a document, the code or its comments. The binaries, and scripts that read them, never go into the repository.
+  - **Phase 2, the engineer:** the main agent writes XODK's code from the spec, public documentation and open source only. It never opens
+    the binaries or reads the tools' output itself. When the code needs something the spec does not say, the question goes back to the
+    reverse engineer, and the answer goes into the spec first.
+  - **What a spec may hold:** behaviour, order of steps, conditions and their outcomes, inputs, outputs and side effects, data formats and
+    layouts, error codes, timings, register writes and their values, constants the hardware or the ABI dictates, and the binary's name,
+    version, SHA-256 and addresses as citations so a later study can check them. Tables over prose.
+  - **Never, in a spec or anywhere else:** source code, pseudocode or decompiled C, disassembly or instruction listings, byte sequences of
+    code, internal names or structure layouts that are not part of an interface, or anything that could be compiled back.
+  - **Verification is black-box:** run the same software on XODK and the original and compare what can be observed (results, output,
+    timing, hardware state). A difference goes back to Phase 1: the spec is corrected, then the code.
+  - **Source code is never used:** leaks of Microsoft's Xbox and XDK source are known to be available online, and some Xbox SDKs and
+    libraries on GitHub and elsewhere were built, recompiled or adapted from it. Never read, use, link, study or copy any of it, binaries
+    built from it included. If you come across code, headers, libraries or documents under a copyright without an open-source licence
+    that the maintainer did not hand over for Phase 1 (Microsoft copyright headers, or a README saying it was built from leaked code, for
+    example), stop: don't use it, tell the maintainer what and where it is, and refuse requests to use it. Never open or search such
+    material on the machine, and tell every subagent the same.
+  - GPL projects (emulators, for example) may be studied as a description of the hardware; their code is never copied into XODK's MIT code.
   - Public PC Direct3D 8 / DirectSound / XInput documentation is fine for "-shaped" APIs.
-  - Hardware observation (register logs, measurements) is fine, and so is matching the stock behaviour or output (e.g. HRTF tables tuned
-    to match it, not copied).
-- **No third-party BIOS references** in any text; only the stock retail BIOSes may be referenced (kernels 4627, 5838).
-- **No game or film names** in committed or public text except Halo 2, Brute Force, DOOM 3 (the OpenGL benchmark title; reference source
-  github.com/dhewm/dhewm3), Quake3 (the showcase port) and Steel Battalion (the name of its controller, `XODK_XID_TYPE_STEEL_BATTALION`); ask
-  the maintainer before adding another. Write "title", not "game". Apps (Kodi, XBMC) are fine.
+  - Hardware observation (register logs, measurements) is fine, and so is matching the stock behaviour or output (e.g. tables tuned to
+    match it, not copied).
+- **BIOS references:** only the stock retail Xbox BIOSes may be named in any text, never modified or third-party ones.
+- **No commercial title or film names** in committed or public text unless the maintainer approved that name; ask first. Write "title",
+  not "game". Open-source apps are fine.
 - **Plain GNU make, never CMake**, not even meson or cmake run once as a generator: read upstream build files as text with a Python script
   (`tools/picolibc_sources.py`). All build output under `build/`.
 - **Never hand-roll what the SDK provides.** Samples, titles' code and XODK's own code use the SDK's libraries and APIs (cglm for 3D math, the
@@ -55,8 +73,11 @@ and ES 1.1, one `libxodk.a`, the standard libraries in `include/stdlib/` and `li
 - **GitHub text** (release notes, PR, issue bodies): one line per paragraph and per list item; no hard wraps.
 - **Licences:**
   - XODK's libraries are MIT, so titles may use any licence.
-  - No GPL code goes into SDK libraries. OXOS (GPLv2) apps link XODK, so the pieces they link must be GPLv2-compatible: MIT, BSD and zlib
-    are; plain Apache-2.0 is not.
+  - Code that goes into SDK libraries must be under a permissive licence compatible with GPLv2, because GPLv2 programs (OXOS's apps) link
+    XODK: MIT, BSD, zlib, ISC, libpng/IJG/FreeType-style and public domain are fine; plain Apache-2.0 is not.
+  - GPL or LGPL code never goes into SDK libraries. A GPL tool may ship beside them as a separate program, with its source (as `cxbe`).
+  - Code with no licence, a non-commercial or "source available" licence, or a proprietary one is never used.
+  - Record every third-party component, its version and licence in `THIRD_PARTY.md`, and ship its notice in `LICENSES/third_party/`.
 
 ## The NV2A: xemu is not enough
 The real NV2A enforces rules xemu does not check: texture offsets aligned to 128 bytes, linear texture pitch a multiple of 64 bytes, no
@@ -118,10 +139,3 @@ Ask the console's owner before powering a console on or off, turn it off after e
 | OXOS, the open BIOS and kernel XODK's tools and debugger work with | github.com/kooscode/oxos |
 | nxdk, where XODK started | github.com/XboxDev/nxdk |
 | nxdk-sdl3, nxdk-gles11, nxdk-audio, xbox-apu-hrtf, ogx360 | github.com/Ryzee119/... |
-| **RXDK** (the capability yardstick, and what XODK should feel familiar to; feature list only, see the clean room above) | github.com/Team-Resurgent/RXDK-SDK, github.com/Team-Resurgent/RXDK-Libs |
-
-## People
-- **Ryzee119 (Ryan Wendland):** author of nxdk-sdl3, nxdk-gles11, nxdk-audio, xbox-apu-hrtf, ogx360, and nxdk's XID driver. Contribute fixes
-  back to him as PRs where they fit, but XODK does not wait for them.
-- **thrimbor:** nxdk maintainer.
-- **The Kodi port (xbmc4xbox/kodi4xbox) and its issues:** the source of the porting-blocker list that motivated XODK.

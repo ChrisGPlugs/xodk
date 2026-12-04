@@ -1023,7 +1023,7 @@ void DrawLegend(const View &view)
 
 constexpr const char *ADDRESS_LABELS[] = {"ADDRESS", "MASK", "GATEWAY", "DNS 1", "DNS 2"};
 
-// An address with three digits in every octet, as the editor shows it: "192.168.001.079".
+// An address with three digits in every octet, as the editor shows it: "192.000.002.010".
 std::string FormatPaddedAddress(const xodk::network::Ipv4Address &address)
 {
     char text[20];

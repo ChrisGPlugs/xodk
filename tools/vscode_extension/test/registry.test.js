@@ -9,12 +9,12 @@ const { parseAnswer } = require(out + '/answers.js');
 const { ConsoleRegistry, DROP_MS, STALE_MS, drivePath, titleNameFrom } = require(out + '/registry.js');
 const { xemuConsole } = require(out + '/consoles.js');
 
-const dash = parseAnswer('xodk_dash dash=xodk_dash;version=1.0.0;console=oxos-gdb;ip=192.168.1.79;mac=00:50:f2:3a:f6:06;kernel=OXOS 0.5.13;'
-    + 'dev_folder=E:\\XODK-DEV;debugger=listening;debugger_name=oxos-gdb;debugger_port=2159', '192.168.1.79');
-const debuggerFor = (title, extra = '') => parseAnswer(`oxos_gdb name=oxos-gdb ip=192.168.1.80 mac=00:50:f2:3a:f6:07 port=2159 transport=both `
-    + `attached=0 waiting=0 kernel=0.5.13 ${extra}title=${title}`, '192.168.1.80');
+const dash = parseAnswer('xodk_dash dash=xodk_dash;version=1.0.0;console=oxos-gdb;ip=192.0.2.10;mac=00:50:f2:12:34:06;kernel=OXOS 0.5.13;'
+    + 'dev_folder=E:\\XODK-DEV;debugger=listening;debugger_name=oxos-gdb;debugger_port=2159', '192.0.2.10');
+const debuggerFor = (title, extra = '') => parseAnswer(`oxos_gdb name=oxos-gdb ip=192.0.2.11 mac=00:50:f2:12:34:07 port=2159 transport=both `
+    + `attached=0 waiting=0 kernel=0.5.13 ${extra}title=${title}`, '192.0.2.11');
 const DASH_PATH = '\\Device\\Harddisk0\\Partition2\\OXOS\\apps\\xodk_dash.xbe';
-const GAME_PATH = '\\Device\\Harddisk0\\Partition1\\Games\\Halo 2\\default.xbe';
+const GAME_PATH = '\\Device\\Harddisk0\\Partition1\\Games\\Sample Title\\default.xbe';
 
 test('the dash and its debugger: one console, labelled with the dash, its dev builds, the details in order', () => {
     const registry = new ConsoleRegistry();
@@ -24,7 +24,7 @@ test('the dash and its debugger: one console, labelled with the dash, its dev bu
     const [shown] = registry.consoles(1500);
     assert.equal(shown.label, 'oxos-gdb (XODK Dash)');
     assert.deepEqual(shown.builds, ['threads', 'mesh']);
-    assert.deepEqual(shown.details, ['Active: XODK Dash', 'Location: C:\\OXOS\\apps\\xodk_dash.xbe', 'Debugger: LAN (192.168.1.80)',
+    assert.deepEqual(shown.details, ['Active: XODK Dash', 'Location: C:\\OXOS\\apps\\xodk_dash.xbe', 'Debugger: LAN (192.0.2.11)',
         'Kernel: 0.5.13']);
     assert.equal(shown.stale, false);
 });
@@ -35,13 +35,13 @@ test('another title starts: the dash, its dev builds and its folder go at once',
     registry.setBuilds(registry.consoles(1000)[0].id, ['threads'], 'E:\\XODK-DEV', 1100);
     registry.observeNetwork([debuggerFor(GAME_PATH, 'attached=1 ')], 6000);
     const [shown] = registry.consoles(6000);
-    assert.equal(shown.label, 'oxos-gdb (Halo 2)');
+    assert.equal(shown.label, 'oxos-gdb (Sample Title)');
     assert.equal(shown.dashAnswering, false);
     assert.deepEqual(shown.builds, []);
     assert.equal(shown.deployFolderShown, undefined);
-    assert.equal(shown.details[0], 'Active: Halo 2');
-    assert.equal(shown.details[1], 'Location: E:\\Games\\Halo 2\\default.xbe');
-    assert.equal(shown.details[2], 'Debugger: LAN (192.168.1.80)');
+    assert.equal(shown.details[0], 'Active: Sample Title');
+    assert.equal(shown.details[1], 'Location: E:\\Games\\Sample Title\\default.xbe');
+    assert.equal(shown.details[2], 'Debugger: LAN (192.0.2.11)');
 });
 
 test('one lost answer from the dash does not blank it while the debugger names no other title', () => {
@@ -54,10 +54,10 @@ test('one lost answer from the dash does not blank it while the debugger names n
 });
 
 test('the title name: title_name, then a TDATA title ID, the disc, the folder', () => {
-    assert.equal(titleNameFrom(debuggerFor(GAME_PATH, 'title_id=4D530064 title_name=Some%20Name '), false), 'Some Name');
-    assert.equal(titleNameFrom(debuggerFor('\\Device\\Harddisk0\\Partition1\\TDATA\\4d530064\\$u\\default.xbe'), false), 'title 4D530064');
+    assert.equal(titleNameFrom(debuggerFor(GAME_PATH, 'title_id=58440001 title_name=Some%20Name '), false), 'Some Name');
+    assert.equal(titleNameFrom(debuggerFor('\\Device\\Harddisk0\\Partition1\\TDATA\\58440001\\$u\\default.xbe'), false), 'title 58440001');
     assert.equal(titleNameFrom(debuggerFor('\\Device\\CdRom0\\default.xbe'), false), 'the disc');
-    assert.equal(titleNameFrom(debuggerFor(GAME_PATH), false), 'Halo 2');
+    assert.equal(titleNameFrom(debuggerFor(GAME_PATH), false), 'Sample Title');
     assert.equal(titleNameFrom(debuggerFor(''), false), undefined);
     assert.equal(titleNameFrom(debuggerFor(GAME_PATH), true), 'XODK Dash');
 });
@@ -86,22 +86,22 @@ test("an xemu's own answers keep its forwarded addresses", () => {
     registry.observeConfigured(xemu, [debuggerFor(GAME_PATH)], 1000);
     const [shown] = registry.consoles(1000);
     assert.equal(shown.debuggerAddress, 'localhost:12159');
-    assert.equal(shown.label, 'xemu (xemu) (Halo 2)');
+    assert.equal(shown.label, 'xemu (xemu) (Sample Title)');
 });
 
 test('the label and Active line use title_name, then the title ID, then the path', () => {
     const named = new ConsoleRegistry();
-    named.observeNetwork([debuggerFor(GAME_PATH, 'title_id=4D530064 title_name=Halo%202 ')], 1000);
-    assert.equal(named.consoles(1000)[0].label, 'oxos-gdb (Halo 2)');
-    assert.equal(named.consoles(1000)[0].details[0], 'Active: Halo 2');
+    named.observeNetwork([debuggerFor(GAME_PATH, 'title_id=58440001 title_name=Sample%20Title ')], 1000);
+    assert.equal(named.consoles(1000)[0].label, 'oxos-gdb (Sample Title)');
+    assert.equal(named.consoles(1000)[0].details[0], 'Active: Sample Title');
     const numbered = new ConsoleRegistry();
-    numbered.observeNetwork([debuggerFor('\\Device\\Harddisk0\\Partition1\\$u\\default.xbe', 'title_id=4D530064 title_name= ')], 1000);
-    assert.equal(numbered.consoles(1000)[0].label, 'oxos-gdb (title 4D530064)');
+    numbered.observeNetwork([debuggerFor('\\Device\\Harddisk0\\Partition1\\$u\\default.xbe', 'title_id=58440001 title_name= ')], 1000);
+    assert.equal(numbered.consoles(1000)[0].label, 'oxos-gdb (title 58440001)');
 });
 
 test("the FTP server answer of a launcher goes with it when another title runs", () => {
     const registry = new ConsoleRegistry();
-    const ftp = parseAnswer('oxos_ftp 00:50:f2:3a:f6:06 192.168.1.79', '192.168.1.79');
+    const ftp = parseAnswer('oxos_ftp 00:50:f2:12:34:06 192.0.2.10', '192.0.2.10');
     registry.observeNetwork([dash, ftp, debuggerFor(DASH_PATH)], 1000);
     registry.observeNetwork([debuggerFor(GAME_PATH)], 6000);
     const [shown] = registry.consoles(6000);
@@ -129,13 +129,13 @@ test('a console kept for serial stays listed when the network goes quiet, with i
 test("an added console behind a bridge shows the dash's answers and sends titles to the dash's FTP server", () => {
     const { manualConsole } = require(out + '/consoles.js');
     const registry = new ConsoleRegistry();
-    const added = manualConsole({ debugger: 'localhost:2161', ftp: '192.168.1.80', name: 'kit (serial)' });
+    const added = manualConsole({ debugger: 'localhost:2161', ftp: '192.0.2.11', name: 'kit (serial)' });
     registry.observeConfigured(added, [dash], 1000);
     const [shown] = registry.consoles(1000);
     assert.equal(shown.label, 'kit (serial) (XODK Dash)');
     assert.equal(shown.dashAnswering, true);
     assert.equal(shown.debuggerAddress, 'localhost:2161');
-    assert.equal(shown.ftpAddress, '192.168.1.79:21');
+    assert.equal(shown.ftpAddress, '192.0.2.10:21');
 });
 
 test('kernel paths show as drive paths', () => {
