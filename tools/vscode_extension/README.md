@@ -4,11 +4,13 @@ Debug XODK titles on original Xbox consoles and in xemu through OXOS's debugger 
 
 - **XODK Consoles** (in Run and Debug): the consoles on the network (XODK Dash and OXOS's debugger answer on UDP 2161),
   the xemus `xodk xemu setup` made, and consoles added by hand (a debug IP, `NAME.local`, a serial bridge's
-  `localhost:2159`). Each shows what runs, its debugger, its kernel and its dev builds. Click one to make it the active
+  `localhost:2159`). Each shows what runs, its debugger, its kernel and, while XODK Dash runs, its Titles: each title
+  folder (the deploy folder marked (Deploy Target)), its titles by path, and their XBEs. Click one to make it the active
   console (the status bar shows it). It works with no folder open.
 - **On a console:** Attach, Attach (no symbols) (any title, a retail one too: registers, threads, the call stack,
   disassembly, memory, gdb commands in the Debug Console), Deploy & Launch, Launch XBE..., Start XODK Debug Dash,
-  Show activity, Reboot, Start/Stop xemu; on a dev build: Launch, Delete. One action at a time per console: another one
+  Show activity, Reboot, Start/Stop xemu; on a title or an XBE: Launch; on a dev build in the deploy folder: Delete too;
+  on another title folder: Set as Deploy Folder. One action at a time per console: another one
   waits until the first ends.
 - **+ Add a console:** on the network, or on a serial port of this PC (the extension runs the bridge and shows the serial
   log). Serial has so far been tried only on a Modxo modchip's serial port.

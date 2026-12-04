@@ -42,7 +42,8 @@ Each entry:
 
 - reads `NAME (ACTIVE TITLE)`: the title's name from the debugger, else its title ID or folder;
 - opens to `Active`, `Location` (the title's path), `Debugger` (address, whether gdb is connected), `Kernel`, and
-  `Dev builds` while XODK Dash runs;
+  `Titles` while XODK Dash runs: each title folder of `xodk_dash.ini` (the one deploys go to marked `(Deploy Target)`;
+  right-click another for Set as Deploy Folder), its titles by path, and their XBEs (Launch; Delete for a dev build);
 - refreshes every 5 s while the view shows (and on its refresh button). What a console no longer says goes at once; a
   console that stops answering is greyed "not seen for N s" and, if found on the network, leaves the list after a minute;
 - becomes the active console on a click (shown in the status bar).

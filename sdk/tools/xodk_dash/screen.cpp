@@ -835,30 +835,17 @@ float FindMarqueeOffset(float extra, float since)
     return 0;
 }
 
-// A build's row: its number, its name at scale 2 (scrolling when selected and too long), its size and deploy time.
-void DrawTitleRow(const titles::InstalledTitle &title, int number, float x, float y, float width, bool selected, float t)
+// A section's heading at the left (with a note after it in yellow, when given), a rule fading out to its right.
+void DrawSectionHeading(float x, float y, float width, const std::string &heading, const std::string &note = {})
 {
-    char numberText[8];
-    std::snprintf(numberText, sizeof(numberText), "%02d", number);
-    DrawText(x, y + 9, 1, FadeColour(GREEN, 0.7f), numberText);
-    std::string size = FormatBytes(static_cast<double>(title.bytes));
-    std::string when = FormatDeployTime(title.deployed);
-    float infoWidth = std::max(MeasureText(size, 1), MeasureText(when, 1));
-    float nameX = x + 22;
-    float room = width - 22 - infoWidth - 12;
-    float nameWidth = MeasureText(title.name, 2);
-    if (selected && nameWidth > room) {
-        canvas::ClipRect clip{static_cast<int>(nameX), static_cast<int>(y), static_cast<int>(room), static_cast<int>(ROW_H)};
-        canvas::SetClip(&clip);
-        DrawShadowedText(nameX - FindMarqueeOffset(nameWidth - room, t - state.tabSince), y + 4, 2, PALE_GREEN, title.name);
-        canvas::SetClip(nullptr);
-    } else {
-        DrawShadowedText(nameX, y + 4, 2, selected ? PALE_GREEN : TEXT, ShortenText(title.name, static_cast<size_t>(room / 16)));
-    }
-    DrawText(x + width - MeasureText(size, 1), y + 3, 1, selected ? TEXT : DIM_TEXT, size);
-    DrawText(x + width - MeasureText(when, 1), y + 13, 1, FadeColour(GREEN, selected ? 1.0f : 0.7f), when);
+    DrawText(x, y, 1, LIGHT_GREEN, heading);
+    if (!note.empty())
+        DrawText(x + MeasureText(heading + " ", 1), y, 1, AMBER, note);
+    float textWidth = MeasureText(note.empty() ? heading : heading + " " + note, 1);
+    FillAcross(Rect{x + textWidth + 8, y + 4, width - textWidth - 8, 1}, FadeColour(GREEN, 0.5f), FadeColour(GREEN, 0));
 }
 
+// A build's row: its number, its name at scale 2 (scrolling when selected and too long), its size and deploy time.
 // The selection bar at y across width from x: a green band fading to the right, a bright edge and a bobbing chevron.
 void DrawSelectionBar(float x, float y, float width, float height, float t)
 {
@@ -869,6 +856,100 @@ void DrawSelectionBar(float x, float y, float width, float height, float t)
     FillOutline({{x - 9 + bob, y + 7}, {x - 3 + bob, y + height / 2}, {x - 9 + bob, y + height - 7}}, LIGHT_GREEN, LIGHT_GREEN);
 }
 
+// A row of the TITLES tree: smaller than the other lists' rows, so more fit.
+constexpr float TITLE_ROW_H = 20;
+constexpr float TITLE_NAME_SCALE = 1.5f;
+constexpr float TREE_INDENT = 18;
+
+// An open (pointing down) or closed (pointing right) folder's arrow, centred at x, y.
+void DrawTreeArrow(float x, float y, bool open, Colour colour)
+{
+    if (open)
+        FillOutline({{x - 4, y - 2}, {x + 4, y - 2}, {x, y + 3}}, colour, colour);
+    else
+        FillOutline({{x - 2, y - 4}, {x + 3, y}, {x - 2, y + 4}}, colour, colour);
+}
+
+// A folder's icon at x, y (its top left): a tab and a body.
+void DrawFolderIcon(float x, float y, Colour colour)
+{
+    FillRounded(Rect{x, y, 6, 4}, 1, colour, colour);
+    FillRounded(Rect{x, y + 2, 13, 9}, 2, colour, FadeColour(colour, 0.75f));
+}
+
+// An XBE's icon at x, y: a page with a folded corner.
+void DrawXbeIcon(float x, float y, Colour colour)
+{
+    FillOutline({{x, y}, {x + 7, y}, {x + 10, y + 3}, {x + 10, y + 12}, {x, y + 12}}, colour, FadeColour(colour, 0.75f));
+    FillOutline({{x + 7, y}, {x + 10, y + 3}, {x + 7, y + 3}}, MakeColour(0x0E140D), MakeColour(0x0E140D));
+}
+
+// One node's row: its arrow (a folder), its icon and its name, and at the right what else it tells: a title folder's
+// count, a development build's size and deploy time.
+void DrawTitleNode(const View &view, const TitleNode &node, float x, float y, float width, bool selected, float t)
+{
+    float nodeX = x + TREE_INDENT * static_cast<float>(node.depth);
+    float middle = y + TITLE_ROW_H / 2;
+    Colour arrow = FadeColour(LIGHT_GREEN, selected ? 1.0f : 0.7f);
+    std::string info;
+    if (node.kind == TitleNodeKind::TITLE_FOLDER)
+        info = node.count == 0 ? "NO TITLES" : std::to_string(node.count) + (node.count == 1 ? " TITLE" : " TITLES");
+    if (node.kind == TitleNodeKind::FOLDER && node.deploy) {
+        const titles::InstalledTitle &title = view.titles[static_cast<size_t>(node.title)];
+        info = FormatBytes(static_cast<double>(title.bytes)) + "  " + FormatDeployTime(title.deployed);
+    }
+    float infoWidth = MeasureText(info, 1);
+    float textX = nodeX + 32;
+    float room = x + width - infoWidth - 12 - textX;
+    if (node.kind == TitleNodeKind::XBE) {
+        const titles::InstalledTitle &title = view.titles[static_cast<size_t>(node.title)];
+        DrawXbeIcon(nodeX + 16, middle - 6, selected ? PALE_GREEN : LIGHT_GREEN);
+        std::string file = UpperCase(node.label);
+        std::string name = title.certificateName.empty() ? "" : " (" + title.certificateName + ")";
+        DrawText(textX - 2, middle - 4, 1, selected ? PALE_GREEN : TEXT, ShortenText(file, static_cast<size_t>(room / 8)));
+        float nameX = textX - 2 + MeasureText(file, 1);
+        if (!name.empty() && nameX < x + width - 40)
+            DrawText(nameX, middle - 4, 1, selected ? LIGHT_GREEN : DIM_TEXT, ShortenText(name, static_cast<size_t>((x + width - nameX) / 8)));
+        return;
+    }
+    DrawTreeArrow(nodeX + 5, middle, node.open, arrow);
+    bool titleFolder = node.kind == TitleNodeKind::TITLE_FOLDER;
+    DrawFolderIcon(nodeX + 13, middle - 6, titleFolder && node.deploy ? GREEN : titleFolder ? LIGHT_GREEN : FadeColour(LIGHT_GREEN, 0.7f));
+    if (titleFolder) {
+        std::string note = node.deploy ? "(DEPLOY TARGET)" : "";
+        size_t characters = static_cast<size_t>(std::max(1.0f, (room - MeasureText(note, 1) - 8) / 8));
+        std::string label = ShortenText(node.label, characters);
+        DrawText(textX, middle - 4, 1, selected ? PALE_GREEN : LIGHT_GREEN, label);
+        if (!note.empty())
+            DrawText(textX + MeasureText(label + " ", 1), middle - 4, 1, AMBER, note);
+    } else {
+        float nameWidth = MeasureText(node.label, TITLE_NAME_SCALE);
+        if (selected && nameWidth > room) {
+            canvas::ClipRect clip{static_cast<int>(textX), static_cast<int>(y), static_cast<int>(room), static_cast<int>(TITLE_ROW_H)};
+            canvas::SetClip(&clip);
+            DrawShadowedText(textX - FindMarqueeOffset(nameWidth - room, t - state.tabSince), middle - 6, TITLE_NAME_SCALE, PALE_GREEN, node.label);
+            canvas::SetClip(nullptr);
+        } else {
+            DrawShadowedText(textX, middle - 6, TITLE_NAME_SCALE, selected ? PALE_GREEN : TEXT,
+                             ShortenText(node.label, static_cast<size_t>(std::max(1.0f, room / (8 * TITLE_NAME_SCALE)))));
+        }
+    }
+    if (!info.empty())
+        DrawText(x + width - infoWidth, middle - 4, 1, node.kind == TitleNodeKind::FOLDER ? FadeColour(GREEN, selected ? 1.0f : 0.7f) : DIM_TEXT,
+                 info);
+}
+
+// The index of the selected node in nodes, 0 when it is not there.
+size_t FindSelectedNode(const View &view, const std::vector<TitleNode> &nodes)
+{
+    for (size_t index = 0; index < nodes.size(); index++) {
+        if (nodes[index].key == view.selectedNode)
+            return index;
+    }
+    return 0;
+}
+
+// The TITLES tab: the title folders as a tree, as VS Code's XODK view shows them.
 void DrawBuilds(const View &view, float t, float slide)
 {
     Rect box = RightBox();
@@ -877,25 +958,26 @@ void DrawBuilds(const View &view, float t, float slide)
     DrawPanel(Rect{x, PANEL_Y, listWidth, PANEL_H});
     float inner = x + 14;
     float innerWidth = listWidth - 30;
-    DrawHeading(inner, PANEL_Y + 4, innerWidth, "DEV BUILDS  " + std::to_string(view.devBuilds.size()));
-    float top = PANEL_Y + 6 + HEADING_H + 4;
+    float top = PANEL_Y + 8;
     float visible = PANEL_Y + PANEL_H - 8 - top;
-    if (view.devBuilds.empty())
+    std::vector<TitleNode> nodes = ListTitleNodes(view);
+    if (nodes.empty())
         return;
-    float contentHeight = ROW_H * static_cast<float>(view.devBuilds.size());
-    float selectedTop = ROW_H * static_cast<float>(view.selected);
-    float wanted = std::clamp(selectedTop - visible / 2 + ROW_H, 0.0f, std::max(0.0f, contentHeight - visible));
+    size_t selected = FindSelectedNode(view, nodes);
+    float contentHeight = TITLE_ROW_H * static_cast<float>(nodes.size());
+    float selectedTop = TITLE_ROW_H * static_cast<float>(selected);
+    float wanted = std::clamp(selectedTop - visible / 2 + TITLE_ROW_H, 0.0f, std::max(0.0f, contentHeight - visible));
     state.scroll += (wanted - state.scroll) * 0.25f;
     float targetY = top + selectedTop - state.scroll;
     state.selectedY = state.selectedY < 0 ? targetY : state.selectedY + (targetY - state.selectedY) * 0.3f;
 
     canvas::ClipRect clip{static_cast<int>(x), static_cast<int>(top), static_cast<int>(listWidth), static_cast<int>(visible)};
     canvas::SetClip(&clip);
-    DrawSelectionBar(inner, state.selectedY, innerWidth, ROW_H, t);
-    for (size_t index = 0; index < view.devBuilds.size(); index++) {
-        float y = top + ROW_H * static_cast<float>(index) - state.scroll;
-        if (y > top - ROW_H && y < top + visible)
-            DrawTitleRow(view.devBuilds[index], static_cast<int>(index) + 1, inner + 8, y, innerWidth - 12, static_cast<int>(index) == view.selected, t);
+    DrawSelectionBar(inner, state.selectedY, innerWidth, TITLE_ROW_H, t);
+    for (size_t index = 0; index < nodes.size(); index++) {
+        float y = top + TITLE_ROW_H * static_cast<float>(index) - state.scroll;
+        if (y > top - TITLE_ROW_H && y < top + visible)
+            DrawTitleNode(view, nodes[index], inner + 8, y, innerWidth - 12, index == selected, t);
     }
     canvas::SetClip(nullptr);
     if (contentHeight > visible) {
@@ -906,13 +988,23 @@ void DrawBuilds(const View &view, float t, float slide)
     }
 }
 
-// The question before a build is deleted: a framed box over the list with its name, its size and folder, and the
-// buttons; or why it cannot be.
+// A warning sign: a rounded triangle in colour with a dark "!", width wide, its top at x, y.
+void DrawWarningSign(float x, float y, float width, Colour colour)
+{
+    float height = width * 0.88f;
+    float centre = x + width / 2;
+    FillOutline({{centre, y}, {x + width, y + height}, {x, y + height}}, colour, FadeColour(colour, 0.8f));
+    FillOutline({{centre, y + 3}, {x + width - 3, y + height - 2}, {x + 3, y + height - 2}}, colour, colour);
+    DrawText(centre - 4 * 1.5f, y + height * 0.35f, 1.5f, MakeColour(0x1A0505), "!");
+}
+
+// The question before a build is deleted: a framed box over the list with a warning sign and the question in red, its
+// size and folder, that it cannot be undone, and the buttons; or why it cannot be.
 void DrawDeleteConfirmation(const View &view, float t)
 {
-    if (view.selected < 0 || view.selected >= static_cast<int>(view.devBuilds.size()))
+    if (view.deleteTitle < 0 || view.deleteTitle >= static_cast<int>(view.titles.size()))
         return;
-    const titles::InstalledTitle &title = view.devBuilds[static_cast<size_t>(view.selected)];
+    const titles::InstalledTitle &title = view.titles[static_cast<size_t>(view.deleteTitle)];
     Rect list = RightBox();
     float width = std::min(list.w - 40, 400.0f);
     Rect box{list.x + (list.w - width) / 2, list.y + 56, width, 112};
@@ -922,19 +1014,22 @@ void DrawDeleteConfirmation(const View &view, float t)
     DrawGlow(box, 10, FadeColour(edge, 0.22f * pulse), 14);
     FillRounded(box, 10, MakeColour(0x1A0E0B, 0.97f), MakeColour(0x0A0504, 0.97f));
     StrokeRounded(box, 10, 2, FadeColour(edge, 0.85f));
-    size_t room = static_cast<size_t>((box.w - 24) / 16);
-    std::string question = "DELETE " + UpperCase(ShortenText(title.name, room > 8 ? room - 8 : room)) + "?";
+    constexpr float SIGN_WIDTH = 22;
+    size_t room = static_cast<size_t>((box.w - 24 - SIGN_WIDTH - 10) / 16);
+    std::string question = "DELETE " + UpperCase(ShortenText(title.folder, room > 8 ? room - 8 : room)) + "?";
     float y = box.y + 14;
-    DrawShadowedText(box.x + (box.w - MeasureText(question, 2)) / 2, y, 2, PALE_GREEN, question);
+    float questionX = box.x + (box.w - MeasureText(question, 2) - SIGN_WIDTH - 10) / 2;
+    DrawWarningSign(questionX, y - 2, SIGN_WIDTH, edge);
+    DrawShadowedText(questionX + SIGN_WIDTH + 10, y, 2, view.deleteRefusal.empty() ? RED : AMBER, question);
     y += 26;
     std::string detail = FormatBytes(static_cast<double>(title.bytes)) + "  " + UpperCase(title.location + "\\" + title.folder);
     detail = ShortenText(detail, static_cast<size_t>((box.w - 24) / 8));
     DrawText(box.x + (box.w - MeasureText(detail, 1)) / 2, y, 1, DIM_TEXT, detail);
-    y += 18;
-    if (!view.deleteRefusal.empty()) {
-        std::string refusal = ShortenText(view.deleteRefusal, static_cast<size_t>((box.w - 24) / 8));
-        DrawText(box.x + (box.w - MeasureText(refusal, 1)) / 2, y, 1, AMBER, refusal);
-    }
+    y += 14;
+    std::string warning = view.deleteRefusal.empty() ? "THIS CANNOT BE UNDONE."
+                                                     : ShortenText(view.deleteRefusal, static_cast<size_t>((box.w - 24) / 8));
+    warning = ShortenText(warning, static_cast<size_t>((box.w - 24) / 8));
+    DrawText(box.x + (box.w - MeasureText(warning, 1)) / 2, y, 1, view.deleteRefusal.empty() ? RED : AMBER, warning);
     float buttonsY = box.y + box.h - 30;
     if (view.deleteRefusal.empty()) {
         float buttonsWidth = 18 + 6 + MeasureText("YES", 1) + 18 + 18 + 6 + MeasureText("NO", 1);
@@ -1112,9 +1207,17 @@ void DrawLegend(const View &view)
         return;
     }
     x = DrawHint(x, "LT RT", "TABS");
-    x = DrawHint(x, "A", "SELECT");
-    if (view.tab == Tab::TITLES && !view.devBuilds.empty())
-        x = DrawHint(x, "B", "DELETE");
+    if (view.tab == Tab::TITLES) {
+        std::vector<TitleNode> nodes = ListTitleNodes(view);
+        if (!nodes.empty()) {
+            const TitleNode &node = nodes[FindSelectedNode(view, nodes)];
+            x = DrawHint(x, "A", node.kind == TitleNodeKind::XBE ? "LAUNCH" : node.open ? "CLOSE" : "OPEN");
+            if (node.deploy && node.kind != TitleNodeKind::TITLE_FOLDER)
+                x = DrawHint(x, "B", "DELETE");
+        }
+    } else {
+        x = DrawHint(x, "A", "SELECT");
+    }
     DrawHint(x, "BACK", "REBOOT");
 }
 
@@ -1130,13 +1233,6 @@ std::string FormatPaddedAddress(const xodk::network::Ipv4Address &address)
     return text;
 }
 
-// A section's heading at the left, a rule fading out to its right.
-void DrawSectionHeading(float x, float y, float width, const std::string &heading)
-{
-    float textWidth = MeasureText(heading, 1);
-    DrawText(x, y, 1, LIGHT_GREEN, heading);
-    FillAcross(Rect{x + textWidth + 8, y + 4, width - textWidth - 8, 1}, FadeColour(GREEN, 0.5f), FadeColour(GREEN, 0));
-}
 
 // Two choices as pills at x, y (a row's top): the chosen one lit green, the highlighted one (A chooses it; -1 for none)
 // ringed. Returns the x after them.
@@ -1250,6 +1346,50 @@ void DrawAddressRow(const AddressEditor &editor, int row, float x, float y, floa
 }
 
 }  // namespace
+
+std::string TitleNodeKey(const std::string &path)
+{
+    std::string key = path;
+    for (char &character : key) {
+        if (character >= 'A' && character <= 'Z')
+            character = static_cast<char>(character - 'A' + 'a');
+    }
+    return key;
+}
+
+std::vector<TitleNode> ListTitleNodes(const View &view)
+{
+    std::vector<TitleNode> nodes;
+    const settings::DashSettings dashSettings = settings::Get();
+    for (const std::string &location : dashSettings.titleFolders) {
+        bool deploy = dashSettings.IsDeployFolder(location);
+        std::string locationKey = TitleNodeKey(location);
+        bool open = view.openFolders.contains(locationKey);
+        size_t heading = nodes.size();
+        nodes.push_back(TitleNode{TitleNodeKind::TITLE_FOLDER, 0, locationKey, location, -1, open, deploy, 0});
+        // A title folder's XBEs come together, a folder's together (titles::FindTitles).
+        for (size_t index = 0; index < view.titles.size();) {
+            const titles::InstalledTitle &first = view.titles[index];
+            size_t end = index + 1;
+            while (end < view.titles.size() && view.titles[end].location == first.location && view.titles[end].folder == first.folder)
+                end++;
+            if (settings::IsSameFolder(first.location, location)) {
+                nodes[heading].count++;
+                std::string folderKey = TitleNodeKey(first.location + "\\" + first.folder);
+                bool folderOpen = view.openFolders.contains(folderKey);
+                if (open) {
+                    nodes.push_back(TitleNode{TitleNodeKind::FOLDER, 1, folderKey, first.folder, static_cast<int>(index), folderOpen, deploy,
+                                              static_cast<int>(end - index)});
+                    for (size_t xbe = index; folderOpen && xbe < end; xbe++)
+                        nodes.push_back(TitleNode{TitleNodeKind::XBE, 2, TitleNodeKey(view.titles[xbe].path), view.titles[xbe].file,
+                                                  static_cast<int>(xbe), false, deploy, 0});
+                }
+            }
+            index = end;
+        }
+    }
+    return nodes;
+}
 
 bool IsAddressRowShown(const AddressEditor &editor, int row)
 {

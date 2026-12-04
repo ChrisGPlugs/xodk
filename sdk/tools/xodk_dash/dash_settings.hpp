@@ -1,30 +1,53 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// The dash's settings, xodk_dash.ini beside its XBE (D:\xodk_dash.ini): where development builds are deployed. Lines are
-// NAME = VALUE; ';' or '#' starts a comment; other names are ignored (extra_folders, from the first version).
+// The dash's settings, xodk_dash.ini beside its XBE (D:\xodk_dash.ini): the title folders the TITLES tab lists and which
+// of them XODK's deploy tool puts development builds in. Lines are NAME = VALUE; ';' or '#' starts a comment; other names
+// are ignored.
 //
-//     dev_folder = E:\XODK-DEV               each title in a folder of its own, with its default.xbe and its data
+//     title_folder1 = E:\XODK-DEV            folders of titles, each title in a folder of its own (its XBEs and data),
+//     title_folder2 = F:\Games               listed in their numbers' order
+//     deploy_folder = title_folder1          the one deploys go to (its name, or its path)
 //
-// A missing file, or a missing line, means this default; the dash writes the file with it when there is none.
+// Without title folders, dev_folder (the first versions' name) is title_folder1, else E:\XODK-DEV; without
+// deploy_folder, deploys go to title_folder1. The dash writes the file with the defaults when there is none.
 
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace dash::settings {
 
 inline constexpr const char *SETTINGS_PATH = "D:\\xodk_dash.ini";
 inline constexpr const char *DEFAULT_DEV_FOLDER = "E:\\XODK-DEV";
+inline constexpr int MOST_TITLE_FOLDERS = 16;
 
 struct DashSettings {
-    std::string devFolder;  // a drive path without a closing backslash, "E:\XODK-DEV"
+    std::vector<std::string> titleFolders;  // drive paths without a closing backslash, "E:\XODK-DEV", in order
+    std::vector<int> titleFolderNumbers;    // each one's number in the file (title_folder2: 2), 0 for dev_folder's
+    size_t deployIndex = 0;                 // the one in titleFolders deploys go to
+    std::string devFolder;                  // that one's path
+
+    // Whether folder (as titleFolders holds it) is the deploy folder.
+    [[nodiscard]] bool IsDeployFolder(const std::string &folder) const;
 };
 
-// Reads the settings file (once; later calls give what was read), writing it with the defaults when there is none.
-[[nodiscard]] const DashSettings &Get();
+// The settings: the settings file as it was read first (written with the defaults when there was none), with the deploy
+// folder as SetDeployFolder last set it. A copy: any thread may ask.
+[[nodiscard]] DashSettings Get();
+
+// Makes folder (one of the title folders) the deploy folder, in the settings file (deploy_folder = title_folderN, every
+// other line kept) and at once. Empty when done, else why not.
+[[nodiscard]] std::string SetDeployFolder(const std::string &folder);
+
+// The settings a settings file's text gives (the defaults for what it does not say).
+[[nodiscard]] DashSettings Parse(const std::string &text);
 
 // A drive path as the FTP server names it: "E:\XODK-DEV" is "/E/XODK-DEV".
 [[nodiscard]] std::string ToFtpPath(const std::string &drivePath);
+
+// Whether two drive paths name the same folder (letters in any case, closing backslashes ignored).
+[[nodiscard]] bool IsSameFolder(const std::string &first, const std::string &second);
 
 }  // namespace dash::settings

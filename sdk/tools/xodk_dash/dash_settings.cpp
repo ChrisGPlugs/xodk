@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <mutex>
 #include "activity.hpp"
+#include "settings_file.hpp"
 
 namespace dash::settings {
 
@@ -15,84 +16,76 @@ namespace {
 
 constexpr const char *DEFAULT_FILE =
     "; XODK Dash settings\r\n"
-    "; dev_folder: where XODK's deploy tool puts development builds, one folder per title (default.xbe and its data).\r\n"
-    "dev_folder = E:\\XODK-DEV\r\n";
+    "; title_folder1, title_folder2, ...: folders of titles the TITLES tab lists, each title in a folder of its own (its\r\n"
+    "; XBEs and data).\r\n"
+    "; deploy_folder: the title folder XODK's deploy tool puts development builds in.\r\n"
+    "title_folder1 = E:\\XODK-DEV\r\n"
+    "deploy_folder = title_folder1\r\n";
 
 std::once_flag readOnce;
+std::mutex settingsLock;
 DashSettings settings;
 
-std::string Trim(const std::string &text)
+std::string ReadText()
 {
-    size_t begin = text.find_first_not_of(" \t\r\n");
-    if (begin == std::string::npos)
+    std::FILE *file = std::fopen(SETTINGS_PATH, "rb");
+    if (file == nullptr)
         return "";
-    size_t end = text.find_last_not_of(" \t\r\n");
-    return text.substr(begin, end - begin + 1);
-}
-
-// A folder as the dash keeps it: forward slashes made backslashes, no closing backslash, the drive letter in upper case.
-std::string NormaliseFolder(std::string folder)
-{
-    for (char &character : folder) {
-        if (character == '/')
-            character = '\\';
-    }
-    while (folder.size() > 3 && folder.back() == '\\')
-        folder.pop_back();
-    if (folder.size() == 3 && folder.back() == '\\')
-        folder.pop_back();
-    if (!folder.empty() && folder[0] >= 'a' && folder[0] <= 'z')
-        folder[0] = static_cast<char>(folder[0] - 'a' + 'A');
-    return folder;
+    std::string text;
+    char buffer[512];
+    size_t count = 0;
+    while ((count = std::fread(buffer, 1, sizeof(buffer), file)) > 0)
+        text.append(buffer, count);
+    std::fclose(file);
+    return text;
 }
 
 void Read()
 {
-    settings.devFolder = DEFAULT_DEV_FOLDER;
-    std::FILE *file = std::fopen(SETTINGS_PATH, "r");
-    if (file == nullptr) {
-        // The dash's folder may be a disc: then the defaults stand without a file.
-        std::FILE *written = std::fopen(SETTINGS_PATH, "w");
-        if (written != nullptr) {
-            std::fputs(DEFAULT_FILE, written);
-            std::fclose(written);
-            Log(LogKind::INFO, "wrote %s with the defaults", SETTINGS_PATH);
-        }
+    std::FILE *file = std::fopen(SETTINGS_PATH, "rb");
+    if (file != nullptr) {
+        std::fclose(file);
+        settings = Parse(ReadText());
         return;
     }
-    char line[512];
-    while (std::fgets(line, sizeof(line), file) != nullptr) {
-        std::string text = line;
-        text = text.substr(0, text.find_first_of(";#"));
-        size_t equals = text.find('=');
-        if (equals == std::string::npos)
-            continue;
-        std::string key = Trim(text.substr(0, equals));
-        std::string value = Trim(text.substr(equals + 1));
-        if (key == "dev_folder" && value.size() >= 2 && value[1] == ':')
-            settings.devFolder = NormaliseFolder(value);
+    settings = Parse("");
+    // The dash's folder may be a disc: then the defaults stand without a file.
+    std::FILE *written = std::fopen(SETTINGS_PATH, "wb");
+    if (written != nullptr) {
+        std::fputs(DEFAULT_FILE, written);
+        std::fclose(written);
+        Log(LogKind::INFO, "wrote %s with the defaults", SETTINGS_PATH);
     }
-    std::fclose(file);
 }
 
 }  // namespace
 
-const DashSettings &Get()
+DashSettings Get()
 {
     std::call_once(readOnce, Read);
+    std::lock_guard lock(settingsLock);
     return settings;
 }
 
-std::string ToFtpPath(const std::string &drivePath)
+std::string SetDeployFolder(const std::string &folder)
 {
-    if (drivePath.size() < 2 || drivePath[1] != ':')
-        return drivePath;
-    std::string path = "/" + drivePath.substr(0, 1);
-    for (size_t index = 2; index < drivePath.size(); index++)
-        path += drivePath[index] == '\\' ? '/' : drivePath[index];
-    while (path.size() > 2 && path.back() == '/')
-        path.pop_back();
-    return path;
+    DashSettings now = Get();
+    size_t index = 0;
+    while (index < now.titleFolders.size() && !IsSameFolder(now.titleFolders[index], folder))
+        index++;
+    if (index == now.titleFolders.size())
+        return "not a title folder: " + folder;
+    // A file from the first versions names its one folder dev_folder: that is already the deploy folder.
+    int number = now.titleFolderNumbers[index];
+    if (number != 0) {
+        std::string text = settings_file::SetValue(ReadText(), "", "deploy_folder", "title_folder" + std::to_string(number));
+        if (!settings_file::WriteFile(SETTINGS_PATH, text))
+            return std::string(SETTINGS_PATH) + " could not be written";
+    }
+    std::lock_guard lock(settingsLock);
+    settings.deployIndex = index;
+    settings.devFolder = settings.titleFolders[index];
+    return "";
 }
 
 }  // namespace dash::settings

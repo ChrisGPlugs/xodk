@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// XODK Dash: the debug dashboard of an OXOS development console. Its services: the development builds XODK's deploy
-// tool puts in the dev folder (xodk_dash.ini), newest first, started with the pad; the console's drives over FTP (any
-// client, any login), with SITE LAUNCH for deploy tools; the console's network settings, edited with the pad; the
-// network, the debugger, the kernel, the free space, the transfers and the activity on screen; and the discovery answer
-// deploy tools find the console by (UDP 2161). OXOS installs it as C:\OXOS\apps\xodk_dash.xbe; it also runs as a plain
-// title on stock kernels.
+// XODK Dash: the debug dashboard of an OXOS development console. Its services: the titles in the title folders
+// (xodk_dash.ini), the development builds XODK's deploy tool puts in the deploy folder newest first, started with the
+// pad; the console's drives over FTP (any client, any login), with SITE LAUNCH for deploy tools and SITE TITLES for
+// their lists; the console's network settings, edited with the pad; the network, the debugger, the kernel, the free
+// space, the transfers and the activity on screen; and the discovery answer deploy tools find the console by (UDP 2161).
+// OXOS installs it as C:\OXOS\apps\xodk_dash.xbe; it also runs as a plain title on stock kernels.
 //
 // The main thread owns the screen and the controllers and starts titles (ftp_server.cpp asks it to); the FTP server
 // runs on threads of its own. A launch stops the server and the network, the screen (with it the GPU) and the USB host
@@ -15,8 +15,8 @@
 // Pad: LT and RT switch tabs (TITLES, IP ADDRESS, EXTENSIONS, ACTIVITY LOG, EXIT); the D-pad moves within a tab (held
 // up or down, it repeats; left and right pick between two choices or buttons); A selects (on IP ADDRESS and EXTENSIONS
 // it picks the highlighted choice, and APPLY saves the changes: on EXTENSIONS the dash then starts again so the kernel
-// loads or leaves the extensions); B deletes the selected build (after asking: A yes, B no) and cancels an address
-// being edited; BACK reboots the console at once.
+// loads or leaves the extensions); B deletes the selected development build (after asking: A yes, B no) and cancels an
+// address being edited; BACK reboots the console at once.
 
 #include <array>
 #include <chrono>
@@ -141,7 +141,7 @@ void CarryOut(screen::View &view, const Request &request)
 {
     if (request.kind == RequestKind::DASHBOARD)
         GoToDashboard();
-    std::optional<titles::InstalledTitle> title = titles::DescribeTitle(request.path);
+    std::optional<titles::InstalledTitle> title = titles::DescribeTitle(request.path, false);
     Launch(view, request.path, title ? title->name : request.path, request.rebootOnFailure);
 }
 
@@ -177,18 +177,36 @@ void Notify(screen::View &view, const std::string &text, const std::string &deta
     view.questionIsNotice = false;
 }
 
-// Reads the development builds again, keeping the selected one selected where it is still there.
+// The index of the selected node in nodes, 0 when it is not there.
+size_t FindSelectedNode(const screen::View &view, const std::vector<screen::TitleNode> &nodes)
+{
+    for (size_t index = 0; index < nodes.size(); index++) {
+        if (nodes[index].key == view.selectedNode)
+            return index;
+    }
+    return 0;
+}
+
+// Reads the title folders again and gives the list to the FTP server (SITE TITLES). The selected node stays selected
+// where it is still there, else the folder it was in.
 void RefreshTitles(screen::View &view)
 {
-    std::string selectedPath;
-    if (view.selected >= 0 && view.selected < static_cast<int>(view.devBuilds.size()))
-        selectedPath = view.devBuilds[static_cast<size_t>(view.selected)].path;
-    view.devBuilds = titles::FindDevBuilds();
-    view.selected = std::clamp(view.selected, 0, std::max(0, static_cast<int>(view.devBuilds.size()) - 1));
-    for (size_t index = 0; !selectedPath.empty() && index < view.devBuilds.size(); index++) {
-        if (view.devBuilds[index].path == selectedPath)
-            view.selected = static_cast<int>(index);
+    view.titles = titles::FindTitles();
+    titles::Publish(view.titles);
+    std::vector<screen::TitleNode> nodes = screen::ListTitleNodes(view);
+    auto shown = [&nodes](const std::string &key) {
+        for (const screen::TitleNode &node : nodes) {
+            if (node.key == key)
+                return true;
+        }
+        return false;
+    };
+    std::string key = view.selectedNode;
+    while (!key.empty() && !shown(key)) {
+        size_t separator = key.find_last_of('\\');
+        key = separator == std::string::npos ? "" : key.substr(0, separator);
     }
+    view.selectedNode = key.empty() && !nodes.empty() ? nodes.front().key : key;
 }
 
 // A drive path ("E:\\XODK-DEV\\demo") or a kernel path through a drive ("\\??\\E:\\XODK-DEV\\demo") as the kernel path of
@@ -228,18 +246,19 @@ bool IsOwnFolder(const std::string &folder)
     return !own.empty() && resolved.size() == own.size() && strncasecmp(resolved.c_str(), own.c_str(), own.size()) == 0;
 }
 
-// B on a build: ask first (or say why it cannot be deleted).
-void AskToDelete(screen::View &view)
+// B on a development build: ask first (or say why it cannot be deleted).
+void AskToDelete(screen::View &view, int title)
 {
-    const titles::InstalledTitle &title = view.devBuilds[static_cast<size_t>(view.selected)];
+    view.deleteTitle = title;
     view.confirmingDelete = true;
-    view.deleteRefusal = IsOwnFolder(title.location + "\\" + title.folder) ? "THE DASH RUNS FROM THIS FOLDER" : "";
+    const titles::InstalledTitle &build = view.titles[static_cast<size_t>(title)];
+    view.deleteRefusal = IsOwnFolder(build.location + "\\" + build.folder) ? "THE DASH RUNS FROM THIS FOLDER" : "";
 }
 
 // A in the question: deletes the build's whole folder, then reads the list again.
 void DeleteSelectedBuild(screen::View &view)
 {
-    const titles::InstalledTitle title = view.devBuilds[static_cast<size_t>(view.selected)];
+    const titles::InstalledTitle title = view.titles[static_cast<size_t>(view.deleteTitle)];
     std::string folder = title.location + "\\" + title.folder;
     view.confirmingDelete = false;
     std::error_code error = file_system::DeleteTree(file_system::SplitDrivePath(folder));
@@ -259,23 +278,42 @@ void PressOnTitles(screen::View &view, Button button)
             view.confirmingDelete = false;
         return;
     }
-    int count = static_cast<int>(view.devBuilds.size());
-    if (count == 0)
+    // The tree: up and down move, right opens a folder (or goes into an open one), left closes it (or goes up to the
+    // folder it is in), A opens or closes a folder and launches an XBE after asking, B deletes a development build.
+    std::vector<screen::TitleNode> nodes = screen::ListTitleNodes(view);
+    if (nodes.empty())
         return;
+    size_t index = FindSelectedNode(view, nodes);
+    const screen::TitleNode node = nodes[index];
+    bool folder = node.kind != screen::TitleNodeKind::XBE;
     if (button == Button::DPAD_UP) {
-        view.selected = (view.selected + count - 1) % count;
+        index = index > 0 ? index - 1 : 0;
     } else if (button == Button::DPAD_DOWN) {
-        view.selected = (view.selected + 1) % count;
+        index = std::min(nodes.size() - 1, index + 1);
+    } else if (button == Button::DPAD_RIGHT && folder && !node.open) {
+        view.openFolders.insert(node.key);
+    } else if (button == Button::DPAD_RIGHT && folder) {
+        index = index + 1 < nodes.size() && nodes[index + 1].depth > node.depth ? index + 1 : index;
+    } else if (button == Button::DPAD_LEFT && folder && node.open) {
+        view.openFolders.erase(node.key);
     } else if (button == Button::DPAD_LEFT) {
-        view.selected = std::max(0, view.selected - ROWS_PER_JUMP);
-    } else if (button == Button::DPAD_RIGHT) {
-        view.selected = std::min(count - 1, view.selected + ROWS_PER_JUMP);
+        while (index > 0 && nodes[index].depth >= node.depth)
+            index--;
+    } else if (button == Button::A && folder) {
+        if (node.open)
+            view.openFolders.erase(node.key);
+        else
+            view.openFolders.insert(node.key);
     } else if (button == Button::A) {
-        const titles::InstalledTitle &title = view.devBuilds[static_cast<size_t>(view.selected)];
-        Launch(view, title.path, title.name, false);
-    } else if (button == Button::B) {
-        AskToDelete(view);
+        // A copy: the list may be read again while the question is up.
+        const titles::InstalledTitle title = view.titles[static_cast<size_t>(node.title)];
+        if (Confirm(view, "Launch " + title.name + "?", title.path))
+            Launch(view, title.path, title.name, false);
+    } else if (button == Button::B && node.deploy && node.kind != screen::TitleNodeKind::TITLE_FOLDER) {
+        // Only development builds are deleted here: a title in another title folder is the user's own.
+        AskToDelete(view, node.title);
     }
+    view.selectedNode = nodes[index].key;
 }
 
 // What APPLY asks before XODK Dash starts again (the debugger and the kernel's extensions take new settings at a launch).
@@ -655,13 +693,17 @@ int main()
     file_system::MountDrives();
     Log(LogKind::INFO, "XODK Dash %s (%s)", VERSION, GetBuildTime());
     ReportFailedLaunch();
-    Log(LogKind::INFO, "dev folder %s", settings::Get().devFolder.c_str());
+    const settings::DashSettings dashSettings = settings::Get();
+    for (const std::string &folder : dashSettings.titleFolders)
+        Log(LogKind::INFO, "title folder %s%s", folder.c_str(), dashSettings.IsDeployFolder(folder) ? " (deploy target)" : "");
     console_status::Refresh();
     ftp::Start();
     if (!screen::Open())
         Log(LogKind::FAILURE, "no screen (the debug output says why)");
 
     screen::View view;
+    // The TITLES tree opens on the deploy folder, as VS Code's does.
+    view.openFolders.insert(screen::TitleNodeKey(dashSettings.devFolder));
     RefreshTitles(view);
     LoadAddresses(view.address);
     Repeater repeater;

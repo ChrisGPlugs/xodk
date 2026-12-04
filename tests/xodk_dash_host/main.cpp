@@ -3,10 +3,12 @@
 
 // XODK Dash's settings-file editing and debugger line (sdk/tools/xodk_dash/settings_file.cpp, debugger_line.cpp), on the
 // build machine: turning extensions on and off in oxos_extensions.ini and setting the debugger's address in oxos_gdb.ini,
-// keeping every other line, comment and line ending; and the DBG line under the logo from oxos_gdb's status line. Each
+// keeping every other line, comment and line ending; the DEBUGGER line under the logo from oxos_gdb's status line; and
+// the title folders in xodk_dash.ini. Each
 // check prints "xodk_dash_host: PASS name" or "xodk_dash_host: FAIL name" with the text it got; the exit status is the
 // number of failures.
 
+#include "dash_settings.hpp"
 #include "debugger_line.hpp"
 #include "extensions.hpp"
 #include "settings_file.hpp"
@@ -146,10 +148,39 @@ void CheckDebuggerTransports()
           "DEBUGGER: SERIAL");
 }
 
+// A settings' folders in one line, the deploy folder marked: "E:\XODK-DEV*|F:\Games".
+std::string Summarise(const dash::settings::DashSettings &settings)
+{
+    std::string text;
+    for (size_t index = 0; index < settings.titleFolders.size(); index++)
+        text += (index == 0 ? "" : "|") + settings.titleFolders[index] + (index == settings.deployIndex ? "*" : "");
+    return text;
+}
+
+void CheckTitleFolders()
+{
+    using dash::settings::Parse;
+    Check("no file: the default", Summarise(Parse("")), "E:\\XODK-DEV*");
+    Check("the first versions' dev_folder", Summarise(Parse("dev_folder = F:\\dev\r\n")), "F:\\dev*");
+    Check("title folders in their numbers' order, deploys to the first",
+          Summarise(Parse("title_folder2 = F:\\Games\ntitle_folder1 = E:\\XODK-DEV\n")), "E:\\XODK-DEV*|F:\\Games");
+    Check("deploy_folder by name", Summarise(Parse("title_folder1 = E:\\XODK-DEV\ntitle_folder2 = F:\\Games\ndeploy_folder = title_folder2\n")),
+          "E:\\XODK-DEV|F:\\Games*");
+    Check("deploy_folder by path, any case", Summarise(Parse("title_folder1 = E:\\A\ntitle_folder3 = f:/games/\ndeploy_folder = F:\\GAMES\n")),
+          "E:\\A|F:\\games*");
+    Check("title folders win over dev_folder", Summarise(Parse("dev_folder = E:\\old\ntitle_folder1 = E:\\new ; comment\n")), "E:\\new*");
+    Check("a deploy_folder naming no folder: the first", Summarise(Parse("title_folder1 = E:\\A\ndeploy_folder = title_folder9\n")), "E:\\A*");
+    dash::settings::DashSettings settings = Parse("title_folder1 = E:\\A\ntitle_folder4 = F:\\B\n");
+    Check("the folders' numbers", settings.titleFolderNumbers.size() == 2 && settings.titleFolderNumbers[1] == 4);
+    Check("the same folder", dash::settings::IsSameFolder("f:\\Games\\", "F:\\GAMES"));
+    Check("an FTP path", dash::settings::ToFtpPath("F:\\Games"), "/F/Games");
+}
+
 }  // namespace
 
 int main()
 {
+    CheckTitleFolders();
     CheckExtensions();
     CheckDebuggerAddress();
     CheckDebuggerLine();

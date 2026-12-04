@@ -20,19 +20,22 @@ make -C sdk/tools/xodk_dash [iso]           # in the tree, as a sample builds: b
   FOR DHCP... (APPLYING STATIC ADDRESS... for a fixed address) instead. The debugger's address comes from its status line
   in OXOS's extension list (OXOS's extension interface 1.2); with an older kernel the line shows its name from
   `oxos_gdb.ini`, and its `static_ip` when one is set.
-- **CONSOLE card** (left, on every tab): FTP SERVER (its IP address, port and clients) and DEBUGGER (IP: its address, NOT
-  CONNECTED in grey without one; SERIAL: CONNECTED in green while a PC talks on it (VS Code's serial bridge or gdb, in the
-  last 10 seconds), else NOT CONNECTED, or OFF without the serial transport; then GDB NOT ATTACHED or GDB ATTACHED: LAN or SERIAL; DEBUGGER (DISABLED) when it is
-  off) with status lamps, the kernel,
-  the MAC address and each drive's free space, or, while files move, the transfers with speed, progress and time left.
-  Lamps: green working; amber waiting (for an address, the network or gdb); red an error with its reason under it (DHCP
-  TIMED OUT, RETRYING, NO CABLE), back to amber or green when it recovers; dark not there. The dash's version is at the
-  bottom right.
+- **CONSOLE card** (left, on every tab): FTP SERVER (its IP address, port and clients) and DEBUGGER (IP: its address,
+  NOT CONNECTED in grey without one; SERIAL: CONNECTED in green while a PC talks on it, VS Code's serial bridge or gdb,
+  in the last 10 seconds, else NOT CONNECTED, or OFF without the serial transport; then GDB NOT ATTACHED or GDB
+  ATTACHED: LAN or SERIAL; DEBUGGER (DISABLED) when it is off) with status lamps, the kernel, the MAC address and each
+  drive's free space, or, while files move, the transfers with speed, progress and time left. Lamps: green working;
+  amber waiting (for an address, the network or gdb); red an error with its reason under it (DHCP TIMED OUT, RETRYING,
+  NO CABLE), back to amber or green when it recovers; dark not there. The dash's version is at the bottom right.
 - **Tabs** (right; LOG is the short name at 480p):
-  - **TITLES:** the builds in the dev folder (`E:\XODK-DEV\<title>\default.xbe` and its data), newest deploy first, with
-    size and deploy time. A starts one; B deletes one after a box asks (DELETE NAME?, its size and folder; A yes, B no),
-    then its whole folder goes and the log says so. The dash's own folder is never deleted. The list is read again a
-    moment after a client stops changing files.
+  - **TITLES:** a tree, as VS Code's XODK view shows it: each title folder (`xodk_dash.ini`) by its path, the deploy
+    folder's with (DEPLOY TARGET) in yellow and open at start; in an open one its titles' folders (a development
+    build's with its size and deploy time); in an open folder its XBEs, each with the title's name in brackets when the
+    XBE names one. Up and down move; right opens a folder (or goes into an open one), left closes it (or goes up to the
+    folder it is in); A opens or closes a folder, and on an XBE asks (LAUNCH NAME?), then starts it. B on a
+    development build's folder or XBE deletes the folder after a red box asks (DELETE FOLDER?, its size and path; A
+    yes, B no), and the log says so. Titles in other title folders and the dash's own folder are never deleted. The
+    list is read again a moment after a client stops changing files.
   - **IP ADDRESS:** FTP SERVER: DHCP or STATIC (left and right highlight one, A picks it), and for STATIC the address,
     subnet mask, gateway and two DNS servers. A opens an address: left and right pick the octet, up and down change it
     (repeating when held), A keeps it, B puts it back. With changes pending, APPLY writes them as the console's own
@@ -57,7 +60,7 @@ make -C sdk/tools/xodk_dash [iso]           # in the tree, as a sample builds: b
 | Button | Does |
 |---|---|
 | LT, RT | the tab before or after |
-| D-pad | moves within the tab (left and right: between two choices or buttons; in the log, by a page) |
+| D-pad | moves within the tab (left and right: between two choices or buttons, closing and opening folders on TITLES; in the log, by a page) |
 | A | selects: starts a build, picks a choice, opens an address, presses a button, exits |
 | B | deletes the selected build (asked first: A yes, B no); puts an address being edited back as it was |
 | BACK | reboots the console at once |
@@ -84,8 +87,13 @@ Beside the XBE, read as `D:\xodk_dash.ini` (written with the default when missin
 settings are the console's own (IP ADDRESS).
 
 ```ini
-dev_folder = E:\XODK-DEV               ; one folder per title: default.xbe and its data
+title_folder1 = E:\XODK-DEV            ; folders of titles, each title in a folder of its own (its XBEs and data),
+title_folder2 = F:\Games               ; listed on TITLES in their numbers' order (up to title_folder16)
+deploy_folder = title_folder1          ; the one deploy tools put development builds in (a title folder's name or path)
 ```
+
+Without title folders, `dev_folder` (the first versions' name) is `title_folder1`; without `deploy_folder`, deploys go to
+`title_folder1`. `SITE DEPLOY-FOLDER` (VS Code's Set as Deploy Folder) rewrites `deploy_folder`, every other line kept.
 
 ## FTP
 
@@ -105,6 +113,8 @@ dev_folder = E:\XODK-DEV               ; one folder per title: default.xbe and i
 |---|---|
 | `SITE LAUNCH PATH` | starts an XBE, or a folder's `default.xbe`; the reply (`200 Launching PATH`) comes first |
 | `SITE INFO` | `200 ` and the facts below |
+| `SITE TITLES` | the title folders and their titles, one per line between `200-Titles` and `200 End`, fields separated by tabs: `folder PATH deploy\|other`, then `title FOLDER XBE NAME` for each XBE |
+| `SITE DEPLOY-FOLDER PATH` | makes the title folder PATH the deploy folder, in `xodk_dash.ini` and at once |
 | `SITE REBOOT`, `SITE POWEROFF` | restarts the console (cold) or switches it off |
 | `SITE DASHBOARD` | leaves for the dashboard |
 | `SITE FORMAT-EXFAT YES` | OXOS only: the hard disk becomes one exFAT volume, **erasing everything**; the dash starts again from it. Without `YES` it only says what it would do |
@@ -118,7 +128,7 @@ kernel=1.0.5838.1;oxos=yes;dev_folder=E:\XODK-DEV;dev_folder_ftp=/E/XODK-DEV;deb
 debugger_port=2159;wait_for_gdb=no;clients=1
 ```
 
-`debugger` is as in the DEBUGGER table; `console` is the debugger's LAN name (`oxos_gdb.ini`'s `name` with `.local`) when
+`dev_folder` is the deploy folder; `debugger` is as in the DEBUGGER table; `console` is the debugger's LAN name (`oxos_gdb.ini`'s `name` with `.local`) when
 it is turned on, else empty.
 
 ## Discovery: UDP 2161

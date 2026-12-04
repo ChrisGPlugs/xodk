@@ -7,7 +7,7 @@
 // console offers it).
 //
 // Under the logo, the console's address (FTP) and the debugger's (DEBUGGER); under them five tabs, each with the rest of the
-// screen to itself: TITLES (the development builds), IP ADDRESS (the console's network settings and the debugger's
+// screen to itself: TITLES (each title folder's titles), IP ADDRESS (the console's network settings and the debugger's
 // address, edited with the pad), EXTENSIONS (OXOS's kernel extensions and their states, each turned on or off with its
 // radio buttons), ACTIVITY LOG and EXIT (dashboard, reboot, power off); the console card with its lamps beside them all,
 // and the dash's version under the tabs' box.
@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 #include <xodk/network/network.hpp>
@@ -90,15 +91,17 @@ struct TransferView {
 // from where it is kept.
 struct View {
     Tab tab = Tab::TITLES;
-    std::vector<titles::InstalledTitle> devBuilds;
-    int selected = 0;      // the selected development build
+    std::vector<titles::InstalledTitle> titles;  // every title folder's titles (titles::FindTitles)
+    std::set<std::string> openFolders;  // the TITLES tab's open folders (TitleNode keys)
+    std::string selectedNode;           // the TITLES tab's selected node (its key), the first when none
+    int deleteTitle = -1;               // the title (in titles) whose folder the delete box is about
     AddressEditor address;
     size_t logScroll = 0;  // log lines scrolled back from the newest
     int extensionSelected = 0;  // the selected row of the EXTENSIONS tab (one past the list: its buttons)
     int extensionColumn = FIRST_COLUMN;  // ON or OFF on an extension's row, APPLY or RESET on the buttons
     std::map<std::string, bool> extensionChoices;  // by name, the extensions whose radio buttons were changed: on or off
     int exitSelected = 0;       // the selected ExitAction
-    bool confirmingDelete = false;  // the TITLES tab asks whether to delete the selected build
+    bool confirmingDelete = false;  // the TITLES tab asks whether to delete deleteTitle's folder
     std::string question;           // a question answered with A (yes) or B (no) over the tab, empty when none
     bool questionIsNotice = false;  // the question is a notice: A or B closes it
     std::string questionDetail;     // a line under it in small text, empty when none
@@ -120,6 +123,30 @@ void Close();
 
 // How many lines the ACTIVITY LOG tab shows, for scrolling by a page.
 [[nodiscard]] size_t GetLogLinesShown();
+
+// The TITLES tab's tree as it shows now: each title folder, under an open one its titles' folders, under an open one its
+// XBEs.
+enum class TitleNodeKind : uint8_t {
+    TITLE_FOLDER,  // a title folder of xodk_dash.ini, "F:\Games"
+    FOLDER,        // a title's folder in it, "F:\Games\Some Title"
+    XBE,           // an XBE in that
+};
+
+struct TitleNode {
+    TitleNodeKind kind;
+    int depth;          // 0 for a title folder
+    std::string key;    // its path in lower case: the same node after the list is read again
+    std::string label;  // a title folder's path, a folder's name, an XBE's file name
+    int title;          // the XBE (in View::titles); for a folder its first XBE; -1 for a title folder
+    bool open;          // a folder showing what is in it
+    bool deploy;        // the deploy folder, or in it
+    int count;          // a title folder's folders, a folder's XBEs
+};
+
+[[nodiscard]] std::vector<TitleNode> ListTitleNodes(const View &view);
+
+// A path as a TitleNode key.
+[[nodiscard]] std::string TitleNodeKey(const std::string &path);
 
 // Whether row is shown on the IP ADDRESS tab, and whether it can be selected (an address only while its mode is STATIC).
 [[nodiscard]] bool IsAddressRowShown(const AddressEditor &editor, int row);

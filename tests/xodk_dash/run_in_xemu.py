@@ -309,6 +309,27 @@ def site_info():
     return dict(item.split("=", 1) for item in info[4:].split(";") if "=" in item)
 
 
+def titles_checks():
+    """SITE TITLES lists the title folders (the shipped xodk_dash.ini: E:\\XODK-DEV, the deploy folder) and their titles;
+    SITE DEPLOY-FOLDER refuses a folder that is not a title folder."""
+    ftp = connect()
+    try:
+        answer = ftp.sendcmd("SITE TITLES")
+        lines = [line.strip().split("\t") for line in answer.splitlines()[1:-1]]
+        check("SITE TITLES names the deploy folder", ["folder", "E:\\XODK-DEV", "deploy"] in lines, answer)
+        titles = [fields[2] for fields in lines if fields[0] == "title"]
+        check("SITE TITLES lists the dev builds' XBEs", "E:\\XODK-DEV\\text_input\\default.xbe" in titles, answer)
+        for folder in ("/E/not-a-title-folder", "/Q/no-such-drive"):
+            try:
+                refused = ftp.sendcmd(f"SITE DEPLOY-FOLDER {folder}")
+            except ftplib.error_perm as error:
+                refused = str(error)
+            check(f"SITE DEPLOY-FOLDER refuses {folder}", refused[:1] == "5", refused)
+        check("one answer for each command: SITE INFO answers after them", ftp.sendcmd("SITE INFO").startswith("200 dash=xodk_dash"))
+    finally:
+        ftp.quit()
+
+
 def wait_for_ftp(timeout):
     """Waits until the dash's FTP server answers (a release kernel logs nothing on the serial port); False at timeout."""
     deadline = time.monotonic() + timeout
@@ -316,7 +337,7 @@ def wait_for_ftp(timeout):
         try:
             connect().quit()
             return True
-        except (OSError, ftplib.Error):
+        except (OSError, EOFError, ftplib.Error):  # EOFError: a server going down as the dash starts again
             time.sleep(2)
     return False
 
@@ -511,7 +532,8 @@ def build_exists(name):
 
 
 def delete_checks(pad, serial, shoot, dash_xbe):
-    """Deleting a build on the TITLES tab: B asks, B again keeps it, B then A deletes its whole folder (subfolders too).
+    """Deleting a build on the TITLES tab: B asks, B again keeps it, B then A deletes its whole folder (subfolders too);
+    A asks before a launch (B: none).
     Then the dash is started from its own dev folder, where B only says why it cannot delete itself. The builds on the
     disk were put there before the boot; the one to delete is uploaded now, so it is the newest, first in the list."""
     ftp = connect()
@@ -524,7 +546,9 @@ def delete_checks(pad, serial, shoot, dash_xbe):
     ftp.storbinary("STOR /E/XODK-DEV/delete_me/data/level.bin", io.BytesIO(b"level" * 1000))
     ftp.quit()
     time.sleep(4)  # the list is read again after the files stop changing; the newest build is first
-    press(pad, "LEFT")
+    # The tree opens on the deploy folder (selected): its first folder is the newest build.
+    press(pad, "UP")
+    press(pad, "DOWN")
     press(pad, "B")
     time.sleep(1)
     shoot("21_confirm_delete.png")
@@ -539,6 +563,19 @@ def delete_checks(pad, serial, shoot, dash_xbe):
     check("B, A: the build's folder is gone", not build_exists("delete_me"))
     time.sleep(1)
     shoot("22_after_delete.png")
+    # A asks before a launch; B keeps the dash running. The deleted build's folder is gone: its title folder is selected.
+    mark = len(serial.text())
+    press(pad, "DOWN")
+    press(pad, "RIGHT")  # opens the dash's own folder
+    press(pad, "DOWN")   # its default.xbe
+    time.sleep(1)
+    shoot("24_titles_tree.png")
+    press(pad, "A")
+    time.sleep(1)
+    shoot("25_launch_question.png")
+    press(pad, "B")
+    time.sleep(2)
+    check("A asks before a launch; B starts nothing", "starting " not in serial.text()[mark:] and site_info().get("dash") == "xodk_dash")
 
     # The dash started from E:\XODK-DEV\xodk_dash, made the newest build: B says it runs from there, A deletes nothing.
     mark = len(serial.text())
@@ -552,7 +589,7 @@ def delete_checks(pad, serial, shoot, dash_xbe):
     if not restarted:
         return
     time.sleep(4)
-    press(pad, "LEFT")
+    press(pad, "DOWN")
     press(pad, "B")
     time.sleep(1)
     shoot("23_refused.png")
@@ -621,6 +658,7 @@ def main_checks(xemu_pid, pad, serial, shoot, arguments):
     build, and SITE LAUNCH of a sample."""
     ftp_checks()
     discovery_checks()
+    titles_checks()
     upload = threading.Thread(target=big_upload)
     upload.start()
     time.sleep(8)

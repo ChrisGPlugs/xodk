@@ -147,3 +147,33 @@ test('kernel paths show as drive paths', () => {
     assert.equal(drivePath('\\Device\\Harddisk0\\Partition9\\x.xbe'), '\\Device\\Harddisk0\\Partition9\\x.xbe');
     assert.equal(drivePath('\\Device\\Harddisk0\\Partition10\\x.xbe'), '\\Device\\Harddisk0\\Partition10\\x.xbe');
 });
+
+test("the dash's title folders: as SITE TITLES lists them, else the deploy folder's builds", () => {
+    const registry = new ConsoleRegistry();
+    registry.observeNetwork([dash, debuggerFor(DASH_PATH)], 1000);
+    const [entry] = registry.consoles(1000);
+    const folders = [
+        { folder: 'E:\\XODK-DEV', deploy: true, titles: [{ folder: 'E:\\XODK-DEV\\mesh', xbes: [{ path: 'E:\\XODK-DEV\\mesh\\default.xbe', name: 'Mesh' }] }] },
+        { folder: 'F:\\Games', deploy: false, titles: [] },
+    ];
+    registry.setBuilds(entry.id, ['mesh'], 'E:\\XODK-DEV', 1500, folders);
+    assert.deepEqual(registry.consoles(1500)[0].titleFolders, folders);
+    registry.setBuilds(entry.id, ['threads'], 'E:\\XODK-DEV', 1600);
+    assert.deepEqual(registry.consoles(1600)[0].titleFolders, [{ folder: 'E:\\XODK-DEV', deploy: true,
+        titles: [{ folder: 'E:\\XODK-DEV\\threads', xbes: [{ path: 'E:\\XODK-DEV\\threads\\default.xbe', name: 'threads' }] }] }]);
+});
+
+test("listed titles stay while the dash keeps answering, and go when it starts again with another build", () => {
+    const withBuild = (build) => parseAnswer('xodk_dash dash=xodk_dash;version=1.0.2;build=' + build + ';console=oxos-gdb;ip=192.0.2.10;'
+        + 'mac=00:50:f2:12:34:06;kernel=OXOS 0.5.13;dev_folder=E:\\XODK-DEV;debugger=installed;debugger_name=oxos-gdb;debugger_port=2159', '192.0.2.10');
+    const registry = new ConsoleRegistry();
+    registry.observeNetwork([withBuild('A'), debuggerFor(DASH_PATH)], 1000);
+    const id = registry.consoles(1000)[0].id;
+    assert.equal(registry.consoles(1000)[0].titlesListed, false);
+    registry.setBuilds(id, ['mesh'], 'E:\\XODK-DEV', 1500);
+    registry.observeNetwork([withBuild('A'), debuggerFor(DASH_PATH)], 6000);
+    assert.equal(registry.consoles(6000)[0].titlesListed, true);
+    assert.deepEqual(registry.consoles(6000)[0].builds, ['mesh']);
+    registry.observeNetwork([withBuild('B'), debuggerFor(DASH_PATH)], 11000);
+    assert.equal(registry.consoles(11000)[0].titlesListed, false);
+});

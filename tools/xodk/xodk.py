@@ -33,8 +33,9 @@ E:\\XODK-DEV. --console is the debugger (HOST or HOST:PORT, port 2159 by default
   - --active-address: active-mode FTP, the data connections coming back to ADDRESS (xemu's network: 10.0.2.2, the PC
     as the console sees it; xemu forwards no passive ports).
   - --no-wait: return once the title is started.
-console: the launcher's FTP side for XODK's VS Code extension: `info` prints its SITE INFO facts and the dev builds in
-the deploy folder as JSON, `launch` starts a dev build or any XBE or folder by its path (F:\\Games\\x\\default.xbe, a
+console: the launcher's FTP side for XODK's VS Code extension: `info` prints its SITE INFO facts, the dev builds in
+the deploy folder and XODK Dash's title folders with their titles (SITE TITLES) as JSON, `deploy-folder` makes one of
+the title folders the deploy folder, `launch` starts a dev build or any XBE or folder by its path (F:\\Games\\x\\default.xbe, a
 folder's default.xbe) through the launcher's FTP server, or through the debugger (`monitor launch`) when the launcher
 does not answer, `dash` starts XODK Debug Dash the same way (ending the title that runs; OXOS's FTP server when the
 dash is not installed), `delete` removes a dev build, `list` lists a folder as JSON, `reboot` restarts the console.
@@ -543,8 +544,34 @@ def remote_deploy_folder(arguments, facts):
     return DEFAULT_DEPLOY_FOLDER, ftp_path(DEFAULT_DEPLOY_FOLDER)
 
 
+def console_titles(ftp):
+    """XODK Dash's title folders and their titles (SITE TITLES) as [{folder, deploy, titles: [{folder, xbes: [{path,
+    name}]}]}], each title folder's titles grouped by their own folder; None when the launcher does not answer it."""
+    try:
+        answer = ftp.sendcmd("SITE TITLES")
+    except ftplib.Error:
+        return None
+    folders = []
+    for line in answer.splitlines()[1:-1]:
+        fields = line.strip().split("\t")
+        if fields[0] == "folder" and len(fields) >= 3:
+            folders.append({"folder": fields[1], "deploy": fields[2] == "deploy", "titles": []})
+        elif fields[0] == "title" and len(fields) >= 4:
+            location = next((each for each in folders if each["folder"].lower() == fields[1].lower()), None)
+            if location is None:
+                continue
+            title_folder = fields[2].rsplit("\\", 1)[0]
+            title = next((each for each in location["titles"] if each["folder"] == title_folder), None)
+            if title is None:
+                title = {"folder": title_folder, "xbes": []}
+                location["titles"].append(title)
+            title["xbes"].append({"path": fields[2], "name": fields[3]})
+    return folders
+
+
 def console_info(arguments):
-    """Prints the launcher's facts (SITE INFO) and the dev builds in the deploy folder as one line of JSON."""
+    """Prints the launcher's facts (SITE INFO), the dev builds in the deploy folder and the title folders with their
+    titles (SITE TITLES; for an older dash, the deploy folder's builds) as one line of JSON."""
     with open_console_ftp(arguments) as ftp:
         facts = console_facts(ftp)
         folder, remote = remote_deploy_folder(arguments, facts)
@@ -553,7 +580,22 @@ def console_info(arguments):
             builds = sorted(name for name, entry in ftp.mlsd(remote) if entry.get("type") == "dir" and name not in (".", ".."))
         except ftplib.Error:
             pass
-        print(json.dumps({"facts": facts, "deployFolder": folder, "builds": builds, "greeting": ftp.getwelcome()}), flush=True)
+        title_folders = console_titles(ftp) if facts else None
+        if title_folders is None:
+            title_folders = [{"folder": folder, "deploy": True, "titles": [
+                {"folder": f"{folder}\\{name}", "xbes": [{"path": f"{folder}\\{name}\\default.xbe", "name": name}]} for name in builds]}]
+        print(json.dumps({"facts": facts, "deployFolder": folder, "builds": builds, "titleFolders": title_folders,
+                          "greeting": ftp.getwelcome()}), flush=True)
+
+
+def console_deploy_folder(arguments):
+    """Makes one of XODK Dash's title folders the deploy folder (SITE DEPLOY-FOLDER)."""
+    with open_console_ftp(arguments) as ftp:
+        try:
+            ftp.sendcmd(f"SITE DEPLOY-FOLDER {ftp_path(drive_path(arguments.path))}")
+        except ftplib.Error as error:
+            fail(f"{arguments.path}: {str(error)[4:] or error}")
+    say(f"the deploy folder is {drive_path(arguments.path)}")
 
 
 def is_console_path(text):
@@ -1367,10 +1409,10 @@ def main():
     monitor_parser.add_argument("command", nargs="+")
     monitor_parser.set_defaults(run=monitor)
 
-    console_parser = commands.add_parser("console", help="the console's launcher: facts, dev builds, launch, delete, reboot")
+    console_parser = commands.add_parser("console", help="the console's launcher: facts, titles, launch, delete, reboot, deploy folder")
     console_commands = console_parser.add_subparsers(dest="console_command", required=True)
     for name, run in (("info", console_info), ("launch", console_launch), ("delete", console_delete), ("reboot", console_reboot),
-                      ("list", console_list), ("dash", console_dash)):
+                      ("list", console_list), ("dash", console_dash), ("deploy-folder", console_deploy_folder)):
         sub = console_commands.add_parser(name)
         sub.add_argument("--ftp", required=name not in ("launch", "dash"), help="the launcher's FTP server, HOST[:PORT]")
         if name in ("launch", "dash"):
@@ -1379,6 +1421,8 @@ def main():
             sub.add_argument("--timeout", type=float, default=40, help="seconds for the launchers to come up, together")
         if name == "list":
             sub.add_argument("path", help="a folder on the console (/ for the drives)")
+        if name == "deploy-folder":
+            sub.add_argument("path", help="one of XODK Dash's title folders, a drive path (F:\\Games)")
         sub.add_argument("--active-address", help="active-mode FTP, the console connecting back to this address")
         sub.add_argument("--folder", help="the deploy folder, a drive path (default: the console's, else E:\\XODK-DEV)")
         if name in ("launch", "delete"):

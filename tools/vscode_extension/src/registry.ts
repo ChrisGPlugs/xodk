@@ -19,6 +19,24 @@ interface Heard<T> {
     at: number;
 }
 
+// XODK Dash's title folders as `xodk console info` lists them (SITE TITLES): each with its titles, each title a folder
+// with its XBEs.
+export interface TitleXbe {
+    path: string;
+    name: string;
+}
+
+export interface Title {
+    folder: string;
+    xbes: TitleXbe[];
+}
+
+export interface TitleFolder {
+    folder: string;
+    deploy: boolean;
+    titles: Title[];
+}
+
 interface Entry {
     // The console as configured (xemu, added by hand) or as first found; its addresses for xemu and added ones.
     base: Console;
@@ -28,7 +46,10 @@ interface Entry {
     // The times of the last two scans that reached it (older first), and of the latest one it answered.
     asked: [number, number];
     lastSeen?: number;
-    builds?: { names: string[]; deployFolder: string; at: number };
+    builds?: { names: string[]; deployFolder: string; titleFolders: TitleFolder[]; at: number };
+    // When the dash began answering this time (after a silence or a restart of a new build): titles listed before it
+    // are someone else's.
+    dashSince?: number;
     // A network console's name and addresses from its latest answers, for a kept console that went quiet.
     known?: { name?: string; debuggerAddress?: string; ftpAddress?: string };
 }
@@ -45,6 +66,18 @@ export interface ConsoleState extends Console {
     debuggerAnswering: boolean;
     builds: string[];
     deployFolderShown?: string;
+    titleFolders: TitleFolder[];
+    // The titles were listed since the dash began answering this time: they are kept, not listed again every scan.
+    titlesListed: boolean;
+}
+
+// The title folders of an older dash, which answers no SITE TITLES: its deploy folder with its builds' default.xbe.
+export function titleFoldersOf(names: string[], deployFolder: string): TitleFolder[] {
+    const join = (folder: string, name: string) => folder.endsWith('\\') ? `${folder}${name}` : `${folder}\\${name}`;
+    return [{
+        folder: deployFolder, deploy: true,
+        titles: names.map((name) => ({ folder: join(deployFolder, name), xbes: [{ path: join(join(deployFolder, name), 'default.xbe'), name }] })),
+    }];
 }
 
 // The running title's name: the debugger's title_name, XODK Dash when it answers, else from its path: the title ID of a
@@ -140,17 +173,21 @@ export class ConsoleRegistry {
         }
     }
 
-    // The dash's dev builds as `xodk console info` listed them at time now.
-    setBuilds(id: string, names: string[], deployFolder: string, now: number): void {
+    // The dash's dev builds and title folders as `xodk console info` listed them at time now (an older tool: its builds only).
+    setBuilds(id: string, names: string[], deployFolder: string, now: number, titleFolders?: TitleFolder[]): void {
         const entry = this.entries.get(id);
         if (entry) {
-            entry.builds = { names, deployFolder, at: now };
+            entry.builds = { names, deployFolder, titleFolders: titleFolders ?? titleFoldersOf(names, deployFolder), at: now };
         }
     }
 
     private take(entry: Entry, answer: Answer, now: number): void {
         entry.lastSeen = now;
         if (answer.kind === 'dash') {
+            const previous = entry.dash;
+            if (!previous || now - previous.at > STALE_MS || previous.answer.facts.build !== answer.facts.build) {
+                entry.dashSince = now;
+            }
             entry.dash = { answer, at: now };
         } else if (answer.kind === 'debugger') {
             entry.debugger = { answer, at: now };
@@ -211,7 +248,8 @@ export class ConsoleRegistry {
         const seen = entry.lastSeen;
         const secondsSinceSeen = seen === undefined ? undefined : Math.round((now - seen) / 1000);
         const stale = seen === undefined || now - seen > STALE_MS;
-        const builds = dashAnswering && entry.builds && entry.builds.at >= (entry.dash?.at ?? 0) ? entry.builds.names : [];
+        const listed = dashAnswering && entry.builds && entry.builds.at >= (entry.dashSince ?? 0) ? entry.builds : undefined;
+        const builds = listed ? listed.names : [];
         return {
             ...console,
             label: titleName ? `${console.name} (${titleName})` : console.name,
@@ -224,6 +262,8 @@ export class ConsoleRegistry {
             debuggerAnswering: debuggerAnswer !== undefined,
             builds,
             deployFolderShown: dashAnswering ? entry.builds?.deployFolder ?? console.deployFolder : undefined,
+            titleFolders: listed ? listed.titleFolders : [],
+            titlesListed: listed !== undefined,
         };
     }
 }

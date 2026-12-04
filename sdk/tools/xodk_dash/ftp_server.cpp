@@ -4,7 +4,7 @@
 // The FTP server (ftp_server.hpp), after RFC 959 with RFC 2389's FEAT, RFC 2428's EPSV and RFC 3659's SIZE, MDTM, REST
 // STREAM and MLST/MLSD. Commands: USER PASS SYST FEAT OPTS PWD CWD CDUP TYPE MODE STRU PASV EPSV PORT LIST NLST MLSD
 // MLST RETR STOR APPE REST SIZE MDTM DELE MKD RMD RNFR RNTO NOOP ABOR QUIT ALLO and SITE (LAUNCH, REBOOT, POWEROFF,
-// DASHBOARD, INFO, FORMAT-EXFAT, DELETE-ALL-PARTITIONS). Always binary. One thread runs the network and accepts clients,
+// DASHBOARD, INFO, TITLES, DEPLOY-FOLDER, FORMAT-EXFAT, DELETE-ALL-PARTITIONS). Always binary. One thread runs the network and accepts clients,
 // each client has a thread of its own, the discovery answer one more, and each transfer's disk side one (disk_transfers.hpp).
 
 #include "ftp_server.hpp"
@@ -29,6 +29,7 @@
 #include "activity.hpp"
 #include "console_status.hpp"
 #include "dash_settings.hpp"
+#include "titles.hpp"
 #include "disk_transfers.hpp"
 #include "file_system.hpp"
 
@@ -151,7 +152,7 @@ std::string DescribeDash()
     build[10] = 'T';
     char macText[24];
     std::snprintf(macText, sizeof(macText), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-    const std::string &devFolder = settings::Get().devFolder;
+    const std::string devFolder = settings::Get().devFolder;
     return "dash=xodk_dash;version=" + std::string(VERSION) + ";build=" + build + ";console=" + FactValue(status.consoleName)
            + ";ip=" + xodk::network::FormatAddress(addresses.address) + ";mac=" + macText
            + ";kernel=" + xodk::console::system::FormatKernelVersion(xodk::console::system::GetKernelVersion())
@@ -673,7 +674,10 @@ private:
     void Launch(const std::string &argument)
     {
         PathParts parts;
-        if (argument.empty() || !Resolve(argument, &parts) || parts.empty()) {
+        // Resolve answers an invalid path itself.
+        if (!argument.empty() && !Resolve(argument, &parts))
+            return;
+        if (parts.empty()) {
             Reply(501, "SITE LAUNCH /E/XODK/title/default.xbe (or a folder holding a default.xbe)");
             return;
         }
@@ -702,6 +706,52 @@ private:
     void Info()
     {
         Reply(200, "%s", DescribeDash().c_str());
+    }
+
+    // SITE TITLES: the title folders and their titles as the TITLES tab lists them, one per line between "200-" and "200
+    // End", fields separated by tabs:
+    //     folder<TAB>E:\XODK-DEV<TAB>deploy        a title folder ("deploy" for the deploy folder, else "other")
+    //     title<TAB>E:\XODK-DEV<TAB>E:\XODK-DEV\demo\default.xbe<TAB>NAME   a title: its title folder, its XBE, its name
+    void Titles()
+    {
+        auto clean = [](std::string text) {
+            for (char &character : text) {
+                if (character == '\t' || character == '\r' || character == '\n')
+                    character = ' ';
+            }
+            return text;
+        };
+        const settings::DashSettings dashSettings = settings::Get();
+        std::string reply = "200-Titles\r\n";
+        for (const std::string &folder : dashSettings.titleFolders)
+            reply += " folder\t" + folder + "\t" + (dashSettings.IsDeployFolder(folder) ? "deploy" : "other") + "\r\n";
+        for (const titles::InstalledTitle &title : titles::GetPublished())
+            reply += " title\t" + title.location + "\t" + title.path + "\t" + clean(title.name) + "\r\n";
+        reply += "200 End\r\n";
+        SendAll(control, reply.data(), reply.size());
+    }
+
+    // SITE DEPLOY-FOLDER PATH: makes PATH (a title folder, as a drive path or an FTP path) the deploy folder.
+    void DeployFolder(const std::string &argument)
+    {
+        PathParts parts;
+        // Resolve answers an invalid path itself.
+        if (!argument.empty() && !Resolve(argument, &parts))
+            return;
+        if (parts.empty()) {
+            Reply(501, "SITE DEPLOY-FOLDER /E/XODK-DEV (one of the title folders)");
+            return;
+        }
+        std::string folder = file_system::FormatDrivePath(parts);
+        std::string problem = settings::SetDeployFolder(folder);
+        if (!problem.empty()) {
+            Reply(550, "%s", problem.c_str());
+            return;
+        }
+        Log(LogKind::SUCCESS, "%s: deploy folder %s", peer.c_str(), folder.c_str());
+        // The TITLES tab reads its list again (which titles are development builds changed).
+        MarkFilesChanged();
+        Reply(200, "Deploy folder %s", folder.c_str());
     }
 
     // SITE FORMAT-EXFAT YES: OXOS formats the hard disk as exFAT (the folders C E F X Y Z and C\OXOS) and keeps the
@@ -795,12 +845,16 @@ private:
             PostRequest(Request{RequestKind::DASHBOARD, {}, false});
         } else if (what == "INFO") {
             Info();
+        } else if (what == "TITLES") {
+            Titles();
+        } else if (what == "DEPLOY-FOLDER") {
+            DeployFolder(rest);
         } else if (what == "FORMAT-EXFAT") {
             FormatDisk(rest);
         } else if (what == "DELETE-ALL-PARTITIONS") {
             DeleteAllPartitions(rest);
         } else {
-            Reply(504, "SITE LAUNCH PATH, INFO, REBOOT, POWEROFF, DASHBOARD, FORMAT-EXFAT or DELETE-ALL-PARTITIONS");
+            Reply(504, "SITE LAUNCH PATH, INFO, TITLES, DEPLOY-FOLDER PATH, REBOOT, POWEROFF, DASHBOARD, FORMAT-EXFAT or DELETE-ALL-PARTITIONS");
         }
     }
 

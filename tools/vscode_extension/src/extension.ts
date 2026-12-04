@@ -14,9 +14,9 @@ import { emptyI386Elf } from './empty_elf';
 import { DEBUGGER_PORT } from './answers';
 import { answersFor, Console, ManualConsole, manualConsole, withPort } from './consoles';
 import { addRecent, childPath, consolePath, isXbe, launchArguments, launchWay, parentFolder } from './launch';
-import { ConsoleRegistry, ConsoleState } from './registry';
+import { ConsoleRegistry, ConsoleState, Title, TitleFolder, TitleXbe } from './registry';
 import { readXemuFolder, scanNetwork } from './discovery';
-import { DEFAULT_DEPLOY_FOLDER, Helpers, planSession, SessionSettings, TitlePaths } from './session';
+import { Helpers, planSession, SessionSettings, TitlePaths } from './session';
 import { lastJson, run } from './tool';
 import { bridgeLine, debuggerWentQuiet, SerialFacts, takeSerialLine, withSerialPort } from './transport';
 import { Answer, parseAnswer } from './answers';
@@ -36,6 +36,12 @@ const registry = new ConsoleRegistry();
 let consoles: ConsoleState[] = [];
 // Consoles whose dev builds are being listed now (one `xodk console info` at a time each).
 const listing = new Set<string>();
+// Consoles whose titles are listed again at the next scan: after a deploy, launch, delete or deploy folder change, or
+// a title folder opened for the first time. Otherwise the titles are listed once when the dash starts answering, not
+// at every scan (a list that changed under an open folder would close it).
+const titlesWanted = new Set<string>();
+// The tree items opened once (their ids).
+const openedOnce = new Set<string>();
 // While the view shows: a scan every AUTO_REFRESH_MS.
 const AUTO_REFRESH_MS = 5000;
 let refreshing = false;
@@ -81,6 +87,7 @@ interface ConsoleDetails {
     facts: Record<string, string>;
     deployFolder: string;
     builds: string[];
+    titleFolders?: TitleFolder[];
 }
 
 function settings(): vscode.WorkspaceConfiguration {
@@ -312,13 +319,16 @@ async function refreshConsoles(view: ConsolesView): Promise<void> {
         consoles = currentConsoles(now);
         view.changed();
         updateStatus();
-        await Promise.all(consoles.filter((entry) => entry.dashAnswering && entry.ftpAddress && !listing.has(entry.id)).map(async (entry) => {
+        const toList = consoles.filter((entry) => entry.dashAnswering && entry.ftpAddress && !listing.has(entry.id)
+            && (!entry.titlesListed || titlesWanted.has(entry.id)));
+        await Promise.all(toList.map(async (entry) => {
             listing.add(entry.id);
+            titlesWanted.delete(entry.id);
             try {
                 const answer = await tool(['console', 'info', ...ftpArguments(entry)], true).catch(() => undefined);
                 const info = answer && answer.code === 0 ? lastJson<ConsoleDetails>(answer.output) : undefined;
                 if (info) {
-                    registry.setBuilds(entry.id, info.builds, info.deployFolder, Date.now());
+                    registry.setBuilds(entry.id, info.builds, info.deployFolder, Date.now(), info.titleFolders);
                 }
             } finally {
                 listing.delete(entry.id);
@@ -358,6 +368,8 @@ function select(target: Console): void {
 class ConsoleItem extends vscode.TreeItem {
     constructor(readonly entry: ConsoleState, selected: boolean) {
         super(entry.label, vscode.TreeItemCollapsibleState.Collapsed);
+        // Ids that stay across scans keep what is open open.
+        this.id = entry.id;
         const seen = entry.stale ? (entry.secondsSinceSeen === undefined ? 'not seen' : `not seen for ${entry.secondsSinceSeen} s`) : '';
         const serial = serialDeviceOf(entry) !== undefined;
         this.description = [selected ? 'active console' : '', serial ? 'serial' : '', serial ? '' : seen].filter((part) => part).join(', ');
@@ -373,27 +385,56 @@ class ConsoleItem extends vscode.TreeItem {
     }
 }
 
-// The Dev builds group: there only while the console's XODK Dash answers.
-class BuildsItem extends vscode.TreeItem {
+// The Titles group, there only while the console's XODK Dash answers: its title folders.
+class TitlesItem extends vscode.TreeItem {
     constructor(readonly entry: ConsoleState) {
-        super('Dev builds', vscode.TreeItemCollapsibleState.Expanded);
-        this.description = entry.deployFolderShown ?? '';
-        this.iconPath = new vscode.ThemeIcon('folder');
+        super('Titles', vscode.TreeItemCollapsibleState.Expanded);
+        this.id = `${entry.id}/titles`;
+        this.iconPath = new vscode.ThemeIcon('library');
     }
 }
 
-class BuildItem extends vscode.TreeItem {
-    // The build's folder on the console (E:\XODK-DEV\NAME): the deploy folder setting, else the console's, else the default.
-    readonly folder: string;
+// A title folder by its path, "(Deploy Target)" after the one deploys go to; the others can be made that one.
+class TitleFolderItem extends vscode.TreeItem {
+    constructor(readonly entry: ConsoleState, readonly titleFolder: TitleFolder) {
+        super(titleFolder.deploy ? `${titleFolder.folder} (Deploy Target)` : titleFolder.folder,
+            titleFolder.deploy ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
+        this.id = `${entry.id}/folder/${titleFolder.folder.toLowerCase()}`;
+        this.contextValue = titleFolder.deploy ? 'xodkTitleFolder.deploy' : 'xodkTitleFolder';
+        this.iconPath = titleFolder.deploy ? new vscode.ThemeIcon('folder-active', new vscode.ThemeColor('charts.green')) : new vscode.ThemeIcon('folder');
+        this.description = titleFolder.titles.length === 0 ? 'no titles' : '';
+        this.tooltip = titleFolder.deploy ? `${titleFolder.folder}: development builds are deployed here` : titleFolder.folder;
+    }
+}
 
-    constructor(readonly entry: ConsoleState, readonly build: string) {
-        super(build, vscode.TreeItemCollapsibleState.None);
-        this.contextValue = 'xodkBuild';
+// A title by its folder's path, with its XBEs under it (each launched on its own); in the deploy folder a development
+// build, deleted with its folder.
+class BuildItem extends vscode.TreeItem {
+    // The title's folder on the console (E:\XODK-DEV\NAME) and its own name (NAME).
+    readonly folder: string;
+    readonly build: string;
+
+    constructor(readonly entry: ConsoleState, readonly title: Title, readonly deploy: boolean) {
+        super(title.folder, vscode.TreeItemCollapsibleState.Collapsed);
+        this.id = `${entry.id}/title/${title.folder.toLowerCase()}`;
+        this.folder = title.folder;
+        this.build = title.folder.slice(title.folder.lastIndexOf('\\') + 1);
+        this.contextValue = deploy ? 'xodkBuild' : 'xodkTitle';
         this.iconPath = new vscode.ThemeIcon('package');
-        this.folder = childPath(settings().get<string>('deployFolder', '') || entry.deployFolderShown || DEFAULT_DEPLOY_FOLDER, build);
-        this.tooltip = this.folder;
-        // A click opens the build's own menu, which names it (a right-click menu's entries cannot carry the item's name).
-        this.command = { command: 'xodk.buildMenu', title: 'Launch or delete', arguments: [this] };
+        this.description = title.xbes.length === 1 && title.xbes[0].name !== this.build ? title.xbes[0].name : '';
+        this.tooltip = title.xbes.map((xbe) => `${xbe.path}: ${xbe.name}`).join('\n');
+    }
+}
+
+// One of a title's XBEs: its file name, its title name beside it.
+class XbeItem extends vscode.TreeItem {
+    constructor(readonly entry: ConsoleState, readonly xbe: TitleXbe) {
+        super(xbe.path.slice(xbe.path.lastIndexOf('\\') + 1), vscode.TreeItemCollapsibleState.None);
+        this.id = `${entry.id}/xbe/${xbe.path.toLowerCase()}`;
+        this.contextValue = 'xodkXbe';
+        this.iconPath = new vscode.ThemeIcon('file-binary');
+        this.description = xbe.name;
+        this.tooltip = xbe.path;
     }
 }
 
@@ -414,8 +455,14 @@ class ConsolesView implements vscode.TreeDataProvider<vscode.TreeItem> {
             const selected = selectedConsole();
             return consoles.map((entry) => new ConsoleItem(entry, entry.id === selected?.id));
         }
-        if (item instanceof BuildsItem) {
-            return item.entry.builds.map((build) => new BuildItem(item.entry, build));
+        if (item instanceof TitlesItem) {
+            return item.entry.titleFolders.map((titleFolder) => new TitleFolderItem(item.entry, titleFolder));
+        }
+        if (item instanceof TitleFolderItem) {
+            return item.titleFolder.titles.map((title) => new BuildItem(item.entry, title, item.titleFolder.deploy));
+        }
+        if (item instanceof BuildItem) {
+            return item.title.xbes.map((xbe) => new XbeItem(item.entry, xbe));
         }
         if (!(item instanceof ConsoleItem)) {
             return [];
@@ -423,7 +470,7 @@ class ConsolesView implements vscode.TreeDataProvider<vscode.TreeItem> {
         // The current entry (the item may be from before the latest scan).
         const entry = consoles.find((candidate) => candidate.id === item.entry.id) ?? item.entry;
         const lines = entry.details.map((line) => new vscode.TreeItem(line));
-        return entry.dashAnswering ? [...lines, new BuildsItem(entry)] : lines;
+        return entry.dashAnswering ? [...lines, new TitlesItem(entry)] : lines;
     }
 }
 
@@ -870,7 +917,7 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     statusItem.command = 'xodk.pickConsole';
     const view = new ConsolesView();
     consolesView = view;
-    const needsFtp = (item: ConsoleItem | BuildItem): boolean => {
+    const needsFtp = (item: { entry: Console }): boolean => {
         if (!item.entry.ftpAddress) {
             void vscode.window.showErrorMessage(`XODK: ${item.entry.name} has no FTP server (its launcher)`);
             return false;
@@ -879,6 +926,15 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     };
     const register = (name: string, handler: (...args: never[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(name, handler));
     const tree = vscode.window.createTreeView('xodkConsoles', { treeDataProvider: view });
+    // A title folder or title opened for the first time lists the console's titles again.
+    context.subscriptions.push(tree.onDidExpandElement((event) => {
+        const item = event.element;
+        if ((item instanceof TitleFolderItem || item instanceof BuildItem) && item.id && !openedOnce.has(item.id)) {
+            openedOnce.add(item.id);
+            titlesWanted.add(item.entry.id);
+            void refreshConsoles(view);
+        }
+    }));
     // A scan every AUTO_REFRESH_MS while the view shows.
     const timer = setInterval(() => {
         if (tree.visible) {
@@ -915,18 +971,37 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     register('xodk.attachWithoutSymbols', (item: ConsoleItem) => startDebugging(item, 'attach', false));
     register('xodk.deployAndLaunch', (item: ConsoleItem) => startDebugging(item, 'launch'));
     register('xodk.launchXbe', (item: ConsoleItem) => launchXbe(item, view));
-    const launchBuild = (item: BuildItem) => needsFtp(item) && exclusive(item.entry, () => toolAction(`starting ${item.folder}`,
-        ['console', 'launch', item.build, ...ftpArguments(item.entry), ...(item.entry.debuggerAddress ? ['--console', item.entry.debuggerAddress] : [])],
-        view));
-    const deleteBuild = async (item: BuildItem) => needsFtp(item)
-        && await confirm(`Delete ${item.folder} on ${item.entry.name}?`, 'Deletes the folder and all its contents. This cannot be undone.', 'Delete')
-        && toolAction(`deleting ${item.folder}`, ['console', 'delete', item.build, ...ftpArguments(item.entry)], view);
+    // A development build by its name (the deploy folder's), another title by its folder (its default.xbe), an XBE by its path.
+    const launchOnConsole = (entry: ConsoleState, what: string, shown: string) => {
+        titlesWanted.add(entry.id);
+        return exclusive(entry, () => toolAction(`starting ${shown}`,
+            ['console', 'launch', what, ...ftpArguments(entry), ...(entry.debuggerAddress ? ['--console', entry.debuggerAddress] : [])], view));
+    };
+    const launchBuild = (item: BuildItem) => needsFtp(item) && launchOnConsole(item.entry, item.deploy ? item.build : item.folder, item.folder);
+    register('xodk.launchTitleXbe', (item: XbeItem) => needsFtp(item) && launchOnConsole(item.entry, item.xbe.path, item.xbe.path));
+    register('xodk.setDeployFolder', async (item: TitleFolderItem) => {
+        if (!needsFtp(item)) {
+            return;
+        }
+        titlesWanted.add(item.entry.id);
+        await toolAction(`making ${item.titleFolder.folder} the deploy folder`,
+            ['console', 'deploy-folder', item.titleFolder.folder, ...ftpArguments(item.entry)], view);
+        await refreshConsoles(view);
+    });
+    const deleteBuild = async (item: BuildItem) => {
+        if (!needsFtp(item) || !item.deploy
+            || !await confirm(`Delete ${item.folder} on ${item.entry.name}?`, 'Deletes the folder and all its contents. This cannot be undone.', 'Delete')) {
+            return;
+        }
+        titlesWanted.add(item.entry.id);
+        await toolAction(`deleting ${item.folder}`, ['console', 'delete', item.build, ...ftpArguments(item.entry)], view);
+    };
     register('xodk.launchBuild', launchBuild);
     register('xodk.deleteBuild', deleteBuild);
     register('xodk.buildMenu', async (item: BuildItem) => {
         const launch = { label: `$(play) Launch ${item.build}`, detail: `Run it on ${item.entry.name} (no debugger and no deployment)` };
         const remove = { label: `$(trash) Delete ${item.build}`, detail: `Delete folder and all its contents: ${item.folder}` };
-        const picked = await vscode.window.showQuickPick([launch, remove], { title: `${item.build} (${item.folder})` });
+        const picked = await vscode.window.showQuickPick(item.deploy ? [launch, remove] : [launch], { title: `${item.build} (${item.folder})` });
         if (picked === launch) {
             await launchBuild(item);
         } else if (picked === remove) {
@@ -947,6 +1022,11 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
         vscode.debug.onDidStartDebugSession((session) => {
             if (session.configuration.xodkSession !== undefined) {
                 started.add(String(session.configuration.xodkSession));
+                // A deploy came before the session: the console's titles are listed again.
+                const entry = sessions.get(String(session.configuration.xodkSession));
+                if (entry) {
+                    titlesWanted.add(entry.target.id);
+                }
             }
         }),
         vscode.debug.onDidTerminateDebugSession((session) => {

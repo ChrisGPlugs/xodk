@@ -87,6 +87,17 @@
                 "icon": "$(play)"
             },
             {
+                "command": "xodk.launchTitleXbe",
+                "title": "Launch",
+                "category": "XODK",
+                "icon": "$(play)"
+            },
+            {
+                "command": "xodk.setDeployFolder",
+                "title": "Set as Deploy Folder",
+                "category": "XODK"
+            },
+            {
                 "command": "xodk.launchXbe",
                 "title": "Launch XBE\u2026",
                 "category": "XODK",
@@ -228,19 +239,24 @@
                     "group": "4_list"
                 },
                 {
-                    "command": "xodk.launchBuild",
-                    "when": "view == xodkConsoles && viewItem == xodkBuild",
-                    "group": "inline"
-                },
-                {
-                    "command": "xodk.launchBuild",
-                    "when": "view == xodkConsoles && viewItem == xodkBuild",
-                    "group": "1_build@1"
-                },
-                {
                     "command": "xodk.deleteBuild",
                     "when": "view == xodkConsoles && viewItem == xodkBuild",
                     "group": "1_build@2"
+                },
+                {
+                    "command": "xodk.launchTitleXbe",
+                    "when": "view == xodkConsoles && viewItem == xodkXbe",
+                    "group": "inline"
+                },
+                {
+                    "command": "xodk.launchTitleXbe",
+                    "when": "view == xodkConsoles && viewItem == xodkXbe",
+                    "group": "1_build@1"
+                },
+                {
+                    "command": "xodk.setDeployFolder",
+                    "when": "view == xodkConsoles && viewItem == xodkTitleFolder",
+                    "group": "1_build@1"
                 },
                 {
                     "command": "xodk.launchXbe",
@@ -279,6 +295,14 @@
                 },
                 {
                     "command": "xodk.buildMenu",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.launchTitleXbe",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.setDeployFolder",
                     "when": "false"
                 },
                 {
