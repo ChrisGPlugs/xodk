@@ -8,6 +8,8 @@
 
 #include "console_status.hpp"
 
+#include "debugger_line.hpp"
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -166,8 +168,13 @@ void Refresh()
     fresh.debugger = FindDebugger(fresh.extensions, fresh.extensionsReported);
     fresh.consoleName = NameOf(fresh.debugger);
     fresh.oxosKernel = xodk::console::system::FindKernelExport(OXOS_FORMAT_DISK_ORDINAL) != nullptr;
+    // OXOS reports the stock kernel's version to titles (for their compatibility); its own comes from its export.
+    const char *version = static_cast<const char *>(xodk::console::system::FindKernelExport(OXOS_KERNEL_VERSION_ORDINAL));
+    fresh.oxosVersion = debugger_line::ReadOxosVersion(version);
     fresh.kernel = xodk::console::system::FormatKernelVersion(xodk::console::system::GetKernelVersion());
-    if (fresh.oxosKernel)
+    if (!fresh.oxosVersion.empty())
+        fresh.kernel = "OXOS " + fresh.oxosVersion;
+    else if (fresh.oxosKernel)
         fresh.kernel += " (OXOS)";
     fresh.drives = FindDriveSpace();
     std::lock_guard lock(statusLock);

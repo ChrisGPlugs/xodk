@@ -49,4 +49,9 @@ struct Transports {
 // The address alone from a static_ip value: "192.0.2.10/24 gateway 192.0.2.1" gives "192.0.2.10".
 [[nodiscard]] std::string FirstAddress(const std::string &value);
 
+// OXOS's version from the text its kernel export 445 points at ("0.6.6", "0.6.6-S", "DEV"), or empty when it is not one
+// (a kernel's export at an ordinal it gave another meaning). A version is 1 to 31 letters,
+// digits, '.', '-' or '+', ended by a NUL within its 32 bytes, and starts with a letter or a digit.
+[[nodiscard]] std::string ReadOxosVersion(const char *text);
+
 }  // namespace dash::debugger_line

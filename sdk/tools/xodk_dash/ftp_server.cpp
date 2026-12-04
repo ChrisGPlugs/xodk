@@ -140,7 +140,7 @@ std::string FactValue(std::string value)
 
 // The dash and the console as NAME=VALUE facts separated by ';' (as MLST's facts are), in this order:
 // dash=xodk_dash;version=1.0.2;build=2026-11-28T14:05:31;console=NAME;ip=A.B.C.D;mac=aa:bb:cc:dd:ee:ff;kernel=1.0.5838.1;
-// oxos=yes|no;dev_folder=E:\XODK-DEV;dev_folder_ftp=/E/XODK-DEV;debugger=none|disabled|failed|installed|connected;debugger_name=NAME;
+// oxos=yes|no;oxos_version=0.6.1-S;dev_folder=E:\XODK-DEV;dev_folder_ftp=/E/XODK-DEV;debugger=none|disabled|failed|installed|connected;debugger_name=NAME;
 // debugger_port=2159;wait_for_gdb=yes|no;clients=N
 std::string DescribeDash()
 {
@@ -156,7 +156,7 @@ std::string DescribeDash()
     return "dash=xodk_dash;version=" + std::string(VERSION) + ";build=" + build + ";console=" + FactValue(status.consoleName)
            + ";ip=" + xodk::network::FormatAddress(addresses.address) + ";mac=" + macText
            + ";kernel=" + xodk::console::system::FormatKernelVersion(xodk::console::system::GetKernelVersion())
-           + ";oxos=" + (status.oxosKernel ? "yes" : "no") + ";dev_folder=" + FactValue(devFolder)
+           + ";oxos=" + (status.oxosKernel ? "yes" : "no") + ";oxos_version=" + FactValue(status.oxosVersion) + ";dev_folder=" + FactValue(devFolder)
            + ";dev_folder_ftp=" + FactValue(settings::ToFtpPath(devFolder))
            + ";debugger=" + debugger + ";debugger_name=" + FactValue(status.debugger.name) + ";debugger_port=" + std::to_string(status.debugger.port)
            + ";wait_for_gdb=" + (status.debugger.waitForGdb ? "yes" : "no") + ";clients=" + std::to_string(sessionCount.load());

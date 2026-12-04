@@ -7,6 +7,8 @@
 
 #include "extensions.hpp"
 
+#include <cctype>
+
 namespace dash::debugger_line {
 
 namespace {
@@ -83,6 +85,21 @@ Transports DescribeTransports(const Facts &facts)
         transports.attachedOver = "LAN";
     transports.serialHost = transports.serialHost || transports.attachedOver == "SERIAL";
     return transports;
+}
+
+std::string ReadOxosVersion(const char *text)
+{
+    constexpr size_t MOST_CHARACTERS = 32;
+    if (text == nullptr || std::isalnum(static_cast<unsigned char>(text[0])) == 0)
+        return "";
+    for (size_t index = 0; index < MOST_CHARACTERS; index++) {
+        const unsigned char character = static_cast<unsigned char>(text[index]);
+        if (character == '\0')
+            return std::string(text, index);
+        if (std::isalnum(character) == 0 && character != '.' && character != '-' && character != '+')
+            return "";
+    }
+    return "";
 }
 
 }  // namespace dash::debugger_line

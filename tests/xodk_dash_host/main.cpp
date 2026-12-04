@@ -4,7 +4,7 @@
 // XODK Dash's settings-file editing and debugger line (sdk/tools/xodk_dash/settings_file.cpp, debugger_line.cpp), on the
 // build machine: turning extensions on and off in oxos_extensions.ini and setting the debugger's address in oxos_gdb.ini,
 // keeping every other line, comment and line ending; the DEBUGGER line under the logo from oxos_gdb's status line; and
-// the title folders in xodk_dash.ini. Each
+// the title folders in xodk_dash.ini; and OXOS's version text. Each
 // check prints "xodk_dash_host: PASS name" or "xodk_dash_host: FAIL name" with the text it got; the exit status is the
 // number of failures.
 
@@ -176,6 +176,24 @@ void CheckTitleFolders()
     Check("an FTP path", dash::settings::ToFtpPath("F:\\Games"), "/F/Games");
 }
 
+// OXOS's version from kernel export 445: a version text, or nothing for anything else at that address.
+void CheckOxosVersion()
+{
+    using dash::debugger_line::ReadOxosVersion;
+    Check("an OXOS release", ReadOxosVersion("0.6.6"), "0.6.6");
+    Check("a serial build", ReadOxosVersion("0.6.6-S"), "0.6.6-S");
+    Check("a local build", ReadOxosVersion("DEV-S"), "DEV-S");
+    Check("no export", ReadOxosVersion(nullptr), "");
+    const char code[] = {'\x55', '\x89', '\xe5', '\x83', '\xec', '\x08', '\0'};
+    Check("a function's code", ReadOxosVersion(code), "");
+    Check("printable but not a version", ReadOxosVersion("U\x89\xe5"), "");
+    Check("empty", ReadOxosVersion(""), "");
+    char unended[40];
+    for (char &character : unended)
+        character = '1';
+    Check("no NUL within 32 bytes", ReadOxosVersion(unended), "");
+}
+
 }  // namespace
 
 int main()
@@ -185,6 +203,7 @@ int main()
     CheckDebuggerAddress();
     CheckDebuggerLine();
     CheckDebuggerTransports();
+    CheckOxosVersion();
     std::printf("xodk_dash_host: %d failed\n", failures);
     return failures;
 }

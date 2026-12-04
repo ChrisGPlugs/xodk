@@ -53,7 +53,8 @@ struct DriveSpace {
 
 struct ConsoleStatus {
     std::string consoleName;  // the debugger's name on the LAN ("oxos-gdb.local") when it is turned on, else empty
-    std::string kernel;       // "1.0.5838.1", with " (OXOS)" on OXOS
+    std::string kernel;       // "OXOS 0.6.1-S" on an OXOS that tells its version, else "1.0.5838.1" (" (OXOS)" after it on OXOS)
+    std::string oxosVersion;  // OXOS's own version ("0.6.1-S"), empty when the kernel does not tell it
     bool oxosKernel;          // the kernel has OXOS's own exports (SITE FORMAT-EXFAT and DELETE-ALL-PARTITIONS)
     Debugger debugger;
     bool extensionsReported;  // the kernel reports its extensions (else extensions is what the files on C: say)
@@ -74,5 +75,10 @@ void RefreshExtensions();
 // other kernels.
 inline constexpr uint32_t OXOS_FORMAT_DISK_ORDINAL = 400;
 inline constexpr uint32_t OXOS_DELETE_ALL_PARTITIONS_ORDINAL = 401;
+
+// OXOS's own version: a data export (oxos_version_text), the address of its NUL-terminated text ("0.6.5" for a release,
+// "0.6.5-S" for a serial build, "DEV" or "DEV-S" for a local one); not there on other kernels and older OXOS builds. Its
+// text is still checked before it is shown (debugger_line::ReadOxosVersion).
+inline constexpr uint32_t OXOS_KERNEL_VERSION_ORDINAL = 445;
 
 }  // namespace dash::console_status
