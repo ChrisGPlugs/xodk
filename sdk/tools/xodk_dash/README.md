@@ -26,8 +26,8 @@ make -C sdk/tools/xodk_dash [iso]           # in the tree, as a sample builds: b
   ATTACHED: LAN or SERIAL; DEBUGGER (DISABLED) when it is off) with status lamps, the kernel (OXOS and its version on
   OXOS), the MAC address and each drive's free space, or, while files move, the transfers with speed, progress and time
   left. Lamps: green working; amber waiting (for an address, the network or gdb); red an error with its reason under it
-  (DHCP TIMED OUT, RETRYING, NO CABLE), back to amber or green when it recovers; dark not there. The dash's version is
-  at the bottom right.
+  (DHCP TIMED OUT, RETRYING, NO CABLE), back to amber or green when it recovers; dark not there. The dash's version, the
+  XODK release it comes with, is at the bottom right.
 - **Tabs** (right; LOG is the short name at 480p):
   - **TITLES:** a tree, as VS Code's XODK view shows it: each title folder (`xodk_dash.ini`) by its path, the deploy
     folder's with (DEPLOY TARGET) in yellow and open at start; in an open one its titles' folders (a development
@@ -124,12 +124,13 @@ Without title folders, `dev_folder` (the first versions' name) is `title_folder1
 SITE INFO's facts, on one line, separated by `;` as MLST's are, in this order (no value holds a `;`):
 
 ```
-200 dash=xodk_dash;version=1.0.2;build=2026-11-28T14:05:31;console=oxos-gdb.local;ip=192.0.2.10;mac=00:50:f2:12:34:56;
+200 dash=xodk_dash;version=0.1.8;build=2026-11-28T14:05:31;console=oxos-gdb.local;ip=192.0.2.10;mac=00:50:f2:12:34:56;
 kernel=1.0.5838.1;oxos=yes;oxos_version=0.6.1-S;dev_folder=E:\XODK-DEV;dev_folder_ftp=/E/XODK-DEV;debugger=installed;debugger_name=oxos-gdb;
 debugger_port=2159;wait_for_gdb=no;clients=1
 ```
 
-`kernel` is the version the kernel reports to titles (OXOS reports a stock kernel's); `oxos_version` is OXOS's own
+`version` is the XODK release the dash was built from (`git describe` of the tree between releases, `dev` when built
+without a version); `kernel` is the version the kernel reports to titles (OXOS reports a stock kernel's); `oxos_version` is OXOS's own
 (kernel export 445, a text), empty on other kernels and older OXOS builds; `dev_folder` is the deploy folder; `debugger`
 is as in the DEBUGGER table; `console` is the debugger's LAN name (`oxos_gdb.ini`'s `name` with `.local`) when it is
 turned on, else empty.

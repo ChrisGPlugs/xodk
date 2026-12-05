@@ -17,8 +17,15 @@ namespace dash {
 
 // --- Name and version
 
-// The version is MAJOR.MINOR.PATCH: raise it when what clients see changes (commands, replies, the discovery answer).
-inline constexpr const char *VERSION = "1.0.2";
+// The XODK release the dash is built from ("0.1.8"), so the screen and SITE INFO say which XODK a console's dash came
+// from; a build of a source tree between releases says what git describe does ("0.1.8-3-g1a2b3c4"), and one without
+// a version "dev" (the Makefile writes dash_version.hpp).
+#if __has_include("dash_version.hpp")
+#include "dash_version.hpp"
+#else
+#define XODK_DASH_VERSION "dev"
+#endif
+inline constexpr const char *VERSION = XODK_DASH_VERSION;
 
 // When this build was made, "2026-11-28 14:05:31", so a client can tell which build answers.
 [[nodiscard]] const char *GetBuildTime();

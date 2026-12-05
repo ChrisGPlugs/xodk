@@ -78,9 +78,11 @@ sdk_contents: libraries tools $(XODK_SDK_ARCHIVES) $(XODK_STAGED_HEADERS) $(XODK
 libraries: $(XODK_ARCHIVES)
 tools: $(XODK_TOOLS)
 
-# XODK Dash builds as a title against the SDK, like a sample; its XBE then ships in the SDK beside its source.
+# XODK Dash builds as a title against the SDK, like a sample; its XBE then ships in the SDK beside its source. It shows
+# XODK's version: VERSION (make package VERSION=X.Y.Z), else git describe of this tree without the v, else dev.
+XODK_VERSION := $(or $(VERSION),$(shell git -C $(XODK) describe --tags --match 'v[0-9]*' --dirty 2>/dev/null | sed 's/^v//'),dev)
 dash: sdk
-	$(QUIET)$(MAKE) --no-print-directory -C $(XODK_SDK)/tools/xodk_dash
+	$(QUIET)$(MAKE) --no-print-directory -C $(XODK_SDK)/tools/xodk_dash XODK_DASH_VERSION=$(XODK_VERSION)
 	$(QUIET)cp -p $(XODK_SDK)/tools/xodk_dash/build/xbox/default.xbe $(XODK_SDK)/tools/xodk_dash/xodk_dash.xbe
 
 # XODK Dash's logo drawn into PNG files at both screen sizes (sdk/tools/xodk_dash/xodk_dash_logo_*.png, kept in git): the
