@@ -519,7 +519,19 @@ class DebugConfigurations implements vscode.DebugConfigurationProvider {
             deployFolder: settings().get<string>('deployFolder', ''),
         };
         try {
-            const paths = titleFolder ? await titlePaths(titleFolder) : undefined;
+            // An attach from a folder that is not a title goes on without the title's symbols (the kernel's and the
+            // extensions' still come from the console); a launch needs the title.
+            let paths: TitlePaths | undefined;
+            if (titleFolder) {
+                try {
+                    paths = await titlePaths(titleFolder);
+                } catch (error) {
+                    if (configuration.request !== 'attach') {
+                        throw error;
+                    }
+                    log(`${titleFolder} is not an XODK title: attaching without the title's symbols\n`);
+                }
+            }
             const plan = planSession(configuration.request, configuration.name, target, paths, sessionSettings, helpers());
             output.show(true);
             const succeeded = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `XODK: ${target.name}` },
@@ -917,7 +929,11 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     statusItem.command = 'xodk.pickConsole';
     const view = new ConsolesView();
     consolesView = view;
-    const needsFtp = (item: { entry: Console }): boolean => {
+    const needsFtp = (item: { entry: Console } | undefined): boolean => {
+        if (!item) {
+            void vscode.window.showErrorMessage('XODK: pick it in the XODK Consoles view first');
+            return false;
+        }
         if (!item.entry.ftpAddress) {
             void vscode.window.showErrorMessage(`XODK: ${item.entry.name} has no FTP server (its launcher)`);
             return false;
@@ -926,6 +942,10 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     };
     const register = (name: string, handler: (...args: never[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(name, handler));
     const tree = vscode.window.createTreeView('xodkConsoles', { treeDataProvider: view });
+    // The item a command acts on: the one VS Code passes (a menu or an inline button), else the one selected in the
+    // view (a keybinding or the Command Palette pass none).
+    const chosen = <T>(item: T | undefined, kind: new (...args: never[]) => T): T | undefined =>
+        item ?? tree.selection.find((selected): selected is vscode.TreeItem & T => selected instanceof kind);
     // A title folder or title opened for the first time lists the console's titles again.
     context.subscriptions.push(tree.onDidExpandElement((event) => {
         const item = event.element;
@@ -977,10 +997,17 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
         return exclusive(entry, () => toolAction(`starting ${shown}`,
             ['console', 'launch', what, ...ftpArguments(entry), ...(entry.debuggerAddress ? ['--console', entry.debuggerAddress] : [])], view));
     };
-    const launchBuild = (item: BuildItem) => needsFtp(item) && launchOnConsole(item.entry, item.deploy ? item.build : item.folder, item.folder);
-    register('xodk.launchTitleXbe', (item: XbeItem) => needsFtp(item) && launchOnConsole(item.entry, item.xbe.path, item.xbe.path));
-    register('xodk.setDeployFolder', async (item: TitleFolderItem) => {
-        if (!needsFtp(item)) {
+    const launchBuild = (given?: BuildItem) => {
+        const item = chosen(given, BuildItem);
+        return needsFtp(item) && item && launchOnConsole(item.entry, item.deploy ? item.build : item.folder, item.folder);
+    };
+    register('xodk.launchTitleXbe', (given?: XbeItem) => {
+        const item = chosen(given, XbeItem);
+        return needsFtp(item) && item && launchOnConsole(item.entry, item.xbe.path, item.xbe.path);
+    });
+    register('xodk.setDeployFolder', async (given?: TitleFolderItem) => {
+        const item = chosen(given, TitleFolderItem);
+        if (!needsFtp(item) || !item) {
             return;
         }
         titlesWanted.add(item.entry.id);
@@ -988,8 +1015,9 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
             ['console', 'deploy-folder', item.titleFolder.folder, ...ftpArguments(item.entry)], view);
         await refreshConsoles(view);
     });
-    const deleteBuild = async (item: BuildItem) => {
-        if (!needsFtp(item) || !item.deploy
+    const deleteBuild = async (given?: BuildItem) => {
+        const item = chosen(given, BuildItem);
+        if (!needsFtp(item) || !item || !item.deploy
             || !await confirm(`Delete ${item.folder} on ${item.entry.name}?`, 'Deletes the folder and all its contents. This cannot be undone.', 'Delete')) {
             return;
         }

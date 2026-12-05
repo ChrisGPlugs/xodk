@@ -50,7 +50,7 @@ Each entry:
 
 Actions on a console:
 
-- **Attach**, with the open title's symbols.
+- **Attach**, with the open title's symbols (none when the open folder is not a title).
 - **Attach (no symbols)**, to any title, retail ones too: registers, threads, raw call stacks, disassembly, VS Code's
   memory view, and gdb commands in the Debug Console with `-exec` (`-exec find`, `-exec x/16x 0x10000`,
   `-exec watch *(int *)0xD0000000`). Continue and Detach leave it running.
