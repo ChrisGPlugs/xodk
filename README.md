@@ -45,7 +45,7 @@ Debugging over the network or serial needs the **[OXOS](https://github.com/koosc
 </tr>
 <tr>
 <td><img src="docs/images/oxos_splash.jpg" alt="OXOS, the open BIOS and kernel with the debugger" width="450"></td>
-<td><img src="docs/images/xodk_dash.jpg" alt="XODK Dash with the debugger installed, receiving an upload" width="450"></td>
+<td><img src="docs/images/xodk_dash.jpg" alt="XODK Dash: the title folders tree, with gdb attached over serial" width="450"></td>
 </tr>
 </table>
 
