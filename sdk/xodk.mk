@@ -191,9 +191,15 @@ $(XBOX_DIR)/ca_bundle.pem: $(XODK)/share/certificates/mozilla_ca_bundle.pem
 	@echo "[ COPY ] ca_bundle.pem"
 	$(QUIET)cp $< $@
 
-# The title's data files, copied as they are (folders with everything in them).
-# A copied folder is copied again when any file in it changes; spaces in those files' names are escaped for make.
-$(XBOX_DIR)/%: $(CURDIR)/% $(shell find $(XODK_DISC_FILES) -type f 2>/dev/null | sed 's/ /\\ /g')
+# The title's data files, copied as they are (folders with everything in them). They are copied again when anything in
+# them changed, was added or was removed since the last build: disc_files.changed is touched then. Make never sees the
+# files' own names, so any name works (':', '#', '%', '$', spaces), and without XODK_DISC_FILES nothing is looked at.
+DISC_FILES_CHANGED := $(BUILD)/disc_files.changed
+ifneq ($(strip $(XODK_DISC_FILES)),)
+$(shell mkdir -p '$(BUILD)' && { [ ! -e '$(DISC_FILES_CHANGED)' ] \
+    || [ -n "$$(find $(XODK_DISC_FILES) -newer '$(DISC_FILES_CHANGED)' -print -quit 2>/dev/null)" ]; } && touch '$(DISC_FILES_CHANGED)')
+endif
+$(XBOX_DIR)/%: $(CURDIR)/% $(if $(strip $(XODK_DISC_FILES)),$(DISC_FILES_CHANGED))
 	@mkdir -p $(@D)
 	@echo "[ COPY ] $*"
 	$(QUIET)rm -rf "$@" && cp -R "$<" "$@"
