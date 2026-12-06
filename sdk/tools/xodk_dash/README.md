@@ -91,10 +91,14 @@ settings are the console's own (IP ADDRESS).
 title_folder1 = E:\XODK-DEV            ; folders of titles, each title in a folder of its own (its XBEs and data),
 title_folder2 = F:\Games               ; listed on TITLES in their numbers' order (up to title_folder16)
 deploy_folder = title_folder1          ; the one deploy tools put development builds in (a title folder's name or path)
+ftp_passive_ports = 12200-12231        ; the FTP server's passive data ports (default: any free one)
+ftp_passive_address = 127.0.0.1        ; the address its PASV replies name (default: the console's own)
 ```
 
 Without title folders, `dev_folder` (the first versions' name) is `title_folder1`; without `deploy_folder`, deploys go to
 `title_folder1`. `SITE DEPLOY-FOLDER` (VS Code's Set as Deploy Folder) rewrites `deploy_folder`, every other line kept.
+The two FTP settings are for a console behind NAT, as xemu's: `xodk xemu setup` writes them, and xemu forwards those ports
+from the PC one to one, so an FTP client on the PC in passive mode (a file manager's `ftp://localhost:12121`) reaches them.
 
 ## FTP
 

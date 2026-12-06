@@ -41,6 +41,7 @@
 #     make debug           a debug build, deployed, then gdb in this terminal attached to the console
 #     make vscode          .vscode/ beside the Makefile for XODK's VS Code extension: F5 (files already there stay);
 #                          make vscode_manual writes the C/C++ extension's configurations instead
+#     make xemu_setup      makes an emulated console once: xemu with OXOS's latest release, its debugger on, XODK Dash
 #     make xemu            starts xemu as a console (the folder `xodk xemu setup` made), printing its settings
 #     make xemu_settings   writes those settings into .vscode/settings.json; make xemu_stop stops xemu
 #     make xemu_gdb_server an extra: the title's disc under xemu's own GDB server at localhost:XODK_XEMU_GDB_SERVER
@@ -49,7 +50,7 @@
 # empty: found by broadcast), XODK_FTP_ACTIVE (active-mode FTP back to this address; xemu: 10.0.2.2), XODK_DEPLOY_NAME
 # (the folder name), XODK_DEPLOY_FOLDER (the console's folder for titles: else the one the console names, else
 # E:\XODK-DEV), XODK_GDB (gdb-multiarch), XODK_XEMU (xemu), XODK_XEMU_FOLDER (~/.xodk/xemu), XODK_XEMU_LOCK (a lock
-# file xemu holds while it runs), XODK_XEMU_WINDOW (yes: xemu's window shows; by default it runs offscreen),
+# file xemu holds while it runs), XODK_XEMU_WINDOW (no: xemu runs without its window; by default it shows),
 # XODK_GNU_OBJCOPY (GNU objcopy with pe-i386, for main.elf).
 # A local.mk beside the Makefile, if there is one, is read first: the place for this machine's settings.
 
@@ -241,6 +242,7 @@ XODK_GNU_OBJCOPY ?= objcopy
 XODK_XEMU_FTP_PORT ?= 12121
 XODK_XEMU_DEBUGGER_PORT ?= 12159
 XODK_XEMU_GDB_SERVER ?= 1234
+XODK_XEMU_WINDOW ?= yes
 XODK_XEMU_OPTIONS = --xemu $(XODK_XEMU) --ftp-port $(XODK_XEMU_FTP_PORT) --gdb-port $(XODK_XEMU_DEBUGGER_PORT) \
     $(if $(XODK_XEMU_LOCK),--lock $(XODK_XEMU_LOCK)) $(if $(filter yes,$(XODK_XEMU_WINDOW)),--window)
 
@@ -253,7 +255,7 @@ $(BUILD)/main.elf: $(BUILD)/main.exe
 	$(QUIET)$(XODK_GNU_OBJCOPY) --redefine-syms=$(BUILD)/main.elf.names -O elf32-i386 $< $@ \
 	    || { echo "XODK: main.elf needs GNU objcopy with pe-i386 and elf32-i386 (binutils); set XODK_GNU_OBJCOPY" >&2; rm -f $@; exit 1; }
 
-.PHONY: symbols deploy debug wait_for_console vscode_manual print-sdk xemu xemu_settings xemu_gdb_server xemu_stop vscode print-xbox-dir print-symbols print-iso
+.PHONY: symbols deploy debug wait_for_console vscode_manual print-sdk xemu_setup xemu xemu_settings xemu_gdb_server xemu_stop vscode print-xbox-dir print-symbols print-iso
 symbols: $(BUILD)/main.elf
 
 # For scripts: the output folder's, the ISO's and the symbol file's absolute paths, one line and nothing else.
@@ -271,8 +273,11 @@ deploy: all
 wait_for_console:
 	$(XODK_TOOL) wait $(XODK_CONSOLE_GDB)
 
-# xemu as a console (the folder `xodk xemu setup` made): started, with the settings that reach it printed;
-# xemu_settings writes them into .vscode/settings.json.
+# xemu as a console: made once (xemu_setup, without a window: OXOS's latest release downloaded, its xemu disk with the
+# debugger turned on and this SDK's dash), started with its window and the settings that reach it printed; xemu_settings
+# writes them into .vscode/settings.json.
+xemu_setup:
+	$(XODK_TOOL) xemu setup $(XODK_XEMU_FOLDER) --xemu $(XODK_XEMU) --launcher-xbe $(XODK)/tools/xodk_dash/xodk_dash.xbe
 xemu:
 	$(XODK_TOOL) xemu start $(XODK_XEMU_FOLDER) $(XODK_XEMU_OPTIONS)
 xemu_settings:

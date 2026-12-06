@@ -62,8 +62,8 @@ def prepare(work, bios, debugger, launcher_iso, launcher_xbe, base_disk, wait_in
 
 def start(work, iso=None, emulator_gdb=False, window=False):
     """Starts xemu on free ports; returns its status (the addresses, as run/status.json has them)."""
-    command = [sys.executable, "-I", str(TOOL), "xemu", "start", str(work), "--xemu", XEMU, "--json", "--ftp-port", "0", "--gdb-port", "0",
-               "--launcher-discovery-port", "0", "--debugger-discovery-port", "0"]
+    command = [sys.executable, "-I", str(TOOL), "xemu", "start", str(work), "--xemu", XEMU, "--json", "--ftp-port", "0", "--gdb-port", "0", "--http-port", "0",
+               "--launcher-discovery-port", "0", "--debugger-discovery-port", "0", "--ftp-passive-ports", "none"]
     if iso:
         command += ["--iso", str(iso)]
     if emulator_gdb:

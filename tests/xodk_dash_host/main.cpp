@@ -203,6 +203,26 @@ void CheckTitleFolders()
 }
 
 // OXOS's version from kernel export 445: a version text, or nothing for anything else at that address.
+void CheckFtpPassiveSettings()
+{
+    auto Parse = [](const char *text) {
+        return dash::settings::Parse(ini::Document::ParseText(text));
+    };
+    dash::settings::DashSettings none = Parse("title_folder1 = E:\\A\n");
+    Check("no passive settings: any port, the console's address", none.ftpPassiveFirstPort == 0 && none.ftpPassiveAddress.empty());
+    dash::settings::DashSettings xemu = Parse("ftp_passive_ports = 12200-12231\nftp_passive_address = 127.0.0.1\n");
+    Check("a passive port range", xemu.ftpPassiveFirstPort == 12200 && xemu.ftpPassiveLastPort == 12231);
+    Check("a passive address", xemu.ftpPassiveAddress, "127.0.0.1");
+    Check("one port", Parse("ftp_passive_ports = 5000-5000\n").ftpPassiveLastPort == 5000);
+    Check("a range the wrong way round is ignored", Parse("ftp_passive_ports = 6000-5000\n").ftpPassiveFirstPort == 0);
+    Check("port 0 is ignored", Parse("ftp_passive_ports = 0-10\n").ftpPassiveFirstPort == 0);
+    Check("a port past 65535 is ignored", Parse("ftp_passive_ports = 65000-70000\n").ftpPassiveFirstPort == 0);
+    Check("not a range is ignored", Parse("ftp_passive_ports = 12200\n").ftpPassiveFirstPort == 0);
+    Check("a name is not an address", Parse("ftp_passive_address = localhost\n").ftpPassiveAddress.empty());
+    Check("a number past 255 is not an address", Parse("ftp_passive_address = 10.0.2.256\n").ftpPassiveAddress.empty());
+    Check("three numbers are not an address", Parse("ftp_passive_address = 10.0.2\n").ftpPassiveAddress.empty());
+}
+
 void CheckOxosVersion()
 {
     using dash::debugger_line::ReadOxosVersion;
@@ -229,6 +249,7 @@ int main()
     CheckDebuggerAddress();
     CheckDebuggerLine();
     CheckDebuggerTransports();
+    CheckFtpPassiveSettings();
     CheckOxosVersion();
     std::printf("xodk_dash_host: %d failed\n", failures);
     return failures;

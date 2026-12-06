@@ -63,7 +63,8 @@ Actions on a console:
   own network card driver, retail titles built before XDK 4721). gdb then goes through the serial port you pick (the
   extension runs the bridge); files and the launcher still go over the network. The console stays listed while the
   network is quiet, and a failed attach whose debugger went quiet offers the switch.
-- **Show activity**, **Reboot**, **Start/Stop xemu**; on a dev build **Launch** and **Delete**.
+- **Show activity**, **Reboot**, **Start/Stop Xemu** (with its window; `xodk.xemuWindow` off runs it without one; Start Xemu creates an
+  instance first when there is none); on a dev build **Launch** and **Delete**.
 - One action at a time per console: a second Deploy & Launch while one is under way (or a session runs) is refused.
 
 Ending a session (the debug toolbar):
@@ -137,29 +138,44 @@ frame interface), so the title stays online while gdb is attached, with its own 
 
 ## xemu as a console
 
-It runs OXOS's kernel and debugger from a folder made once:
+An emulated console for developing titles, made once: xemu with OXOS's latest release, its debugger turned on and XODK
+Dash. xemu itself comes from [xemu.app](https://xemu.app) (Linux: the AppImage, made executable, as `xemu` on the PATH;
+macOS: `brew install --cask xemu`); without it the tool and VS Code say so and where to get it. `XODK_XEMU`, `--xemu` or
+VS Code's `xodk.xemuPath` name another place.
 
 ```
-xodk xemu setup ~/.xodk/xemu --bios OXOS/release/bios.bin --debugger oxos_gdb.xos \
-    --launcher-iso xodk_dash.iso --launcher-xbe xodk_dash.xbe --base-disk xemu_dashboard.qcow2
+xodk xemu setup      # or make xemu_setup in a title's folder, or Create New Xemu Instance in VS Code's XODK Consoles view
 ```
 
-- It copies the disk (never your own xemu disk), boots xemu once, and installs the debugger and launcher through the
-  launcher's FTP server.
-- The debugger gets the fixed address 10.0.2.100, which xemu's port forward reaches (without it the forward goes nowhere).
+- It downloads OXOS's latest release from GitHub once (its BIOS, and its xemu disk with OXOS installed, which starts XODK
+  Dash), checks them against the SHA-256 GitHub lists, and keeps them in `~/.xodk/xemu/downloads`.
+- It boots xemu once and turns the debugger on through XODK Dash's FTP server. The debugger gets the fixed address
+  10.0.2.100, which xemu's port forward reaches.
+- A new EEPROM gets the HD modes (480p, 720p, 1080i) and xemu an HDTV cable: XODK Dash starts at 720p.
+- `--oxos-release vX.Y.Z` takes another release; `--bios`, `--base-disk` and `--debugger` take files on this PC instead,
+  and `--launcher-xbe` installs another dash. Setting up again replaces the disk.
 - No title waits for gdb unless F5 asks; `--wait-in E:\FOLDER` makes every title there wait.
 
 ```
-make xemu            # starts it (no window; XODK_XEMU_WINDOW=yes shows it) and prints the settings that reach it
+make xemu            # starts it (with its window; XODK_XEMU_WINDOW=no runs it without one) and prints the settings that reach it
 make xemu_settings   # writes them into .vscode/settings.json (the manual path); the extension finds xemu by itself
 make xemu_stop       # stops it
 ```
 
-- Every configuration above works on it.
-- It forwards UDP 12161 and 12162 to the launcher's and the debugger's discovery port, which the extension asks (a
-  broadcast does not cross xemu's NAT).
+| On the PC | Reaches on the console |
+|---|---|
+| `localhost:12121` | FTP, port 21 (XODK Dash): `ftp://localhost:12121` in a file manager |
+| `localhost:12200` to `12231` | FTP's passive data ports, one to one (XODK Dash's `ftp_passive_ports`, written by setup) |
+| `localhost:12159` | the debugger, port 2159 |
+| `localhost:12180` | HTTP, port 80 (a title's web server, OXOS's File Manager) |
+| UDP `localhost:12161`, `12162` | the dash's and the debugger's discovery port 2161, which the extension asks (a broadcast does not cross xemu's NAT) |
+
+- Every configuration above works on it; the network is xemu's NAT, with the console at 10.0.2.15.
 - It writes the addresses to `FOLDER/run/status.json` (`--json` prints them; a port given as 0 is a free one).
-- `XODK_XEMU_FOLDER` names the folder (`~/.xodk/xemu`); `XODK_XEMU_FTP_PORT` and `XODK_XEMU_DEBUGGER_PORT` the ports.
+- `XODK_XEMU_FOLDER` names the folder (`~/.xodk/xemu`); `XODK_XEMU_FTP_PORT` and `XODK_XEMU_DEBUGGER_PORT` the ports
+  (`--http-port` for HTTP, `--ftp-passive-ports` for the passive range, `none` for scripts that run many xemus).
+- Setup installs this SDK's XODK Dash (`--launcher-xbe` another) and gives it the passive ports and the address
+  127.0.0.1 for its PASV replies, so a file manager on the PC in passive mode reaches them.
 - One xemu per folder. `XODK_XEMU_LOCK` names a lock file xemu holds while it runs, for machines where scripts share xemu.
 
 ## xemu's own GDB server

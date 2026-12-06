@@ -14,9 +14,10 @@ usage:
   xodk console list PATH --ftp HOST[:PORT] [--active-address ADDRESS]
   xodk console dash [--ftp HOST[:PORT]] [--console HOST[:PORT]] [--active-address ADDRESS] [--timeout SECONDS]
   xodk serial-bridge DEVICE [--port PORT] [--baud BAUD]
-  xodk xemu setup FOLDER --bios BIOS --debugger OXOS_GDB_XOS --launcher-iso ISO --launcher-xbe XBE --base-disk QCOW2
-                  [--wait-in DRIVE_PATH]
-  xodk xemu start FOLDER [--iso ISO] [--emulator-gdb PORT] [--ftp-port PORT] [--gdb-port PORT] [--lock FILE] [--window]
+  xodk xemu setup [FOLDER] [--oxos-release latest|vX.Y.Z] [--bios BIOS] [--base-disk QCOW2|ZIP] [--debugger OXOS_GDB_XOS]
+                  [--launcher-xbe XBE] [--launcher-iso ISO] [--wait-in DRIVE_PATH] [--window]
+  xodk xemu start FOLDER [--iso ISO] [--emulator-gdb PORT] [--ftp-port PORT] [--gdb-port PORT] [--http-port PORT]
+                  [--ftp-passive-ports FIRST-LAST|none] [--lock FILE] [--window]
   xodk xemu stop FOLDER
   xodk xemu settings SETTINGS_JSON [--ftp-port PORT] [--gdb-port PORT]
   xodk vscode TEMPLATE OUT --sdk SDK --debug-build FOLDER
@@ -80,6 +81,8 @@ DISCOVERY_PORT = 2161
 # XODK Dash answers "XODK?" with "xodk_dash KEY=VALUE;..."; OXOS's FTP server "OXOS?" with "oxos_ftp MAC IP".
 DISCOVERY_QUESTIONS = (b"XODK?", b"OXOS?")
 FTP_PORT = 21
+# Where OXOS's releases are.
+OXOS_RELEASES = "https://api.github.com/repos/kooscode/oxos/releases"
 # The launchers the debugger is asked to start, in order: XODK Dash (the debug dashboard), then OXOS's FTP server.
 LAUNCHERS = ["C:\\OXOS\\apps\\xodk_dash.xbe", "C:\\OXOS\\apps\\oxos_ftp.xbe"]
 # How long deploy waits for a named launcher's FTP server before asking the debugger to start one.
@@ -97,10 +100,27 @@ XEMU_NETWORK_DEVICE = "xemu-netdev"
 # The PC's ports forwarded to them: not 2159, which a serial bridge to a real console takes.
 XEMU_FTP_PORT = 12121
 XEMU_DEBUGGER_PORT = 12159
+# TCP: the PC's port forwarded to the console's HTTP port 80 (OXOS's File Manager, a title's web server).
+XEMU_HTTP_PORT = 12180
+HTTP_PORT = 80
+# TCP: FTP's passive data ports, forwarded one to one (the PC's port N reaches the console's N), which XODK Dash in xemu
+# uses for PASV and EPSV and names with the address 127.0.0.1 (its ftp_passive_ports and ftp_passive_address, written by
+# setup): a file manager on the PC in passive mode then reaches them through localhost.
+XEMU_FTP_PASSIVE_PORTS = "12200-12231"
+XEMU_FTP_PASSIVE_ADDRESS = "127.0.0.1"
 # UDP: the PC's ports forwarded to the discovery port 2161 of the launcher (XODK Dash answers "XODK?") and of the
 # debugger (OXOS's oxos_gdb answers "OXOS-GDB?"): a broadcast does not cross xemu's NAT, so the questions go there.
 XEMU_LAUNCHER_DISCOVERY_PORT = 12161
 XEMU_DEBUGGER_DISCOVERY_PORT = 12162
+# Where `xodk xemu setup` puts its xemu without a folder named (the VS Code extension looks there too).
+DEFAULT_XEMU_FOLDER = "~/.xodk/xemu"
+# The EEPROM's video settings (https://xboxdevwiki.net/EEPROM): the user section's checksum and its video flags, and the
+# flags for the HD modes a component (HDTV) cable offers: 480p, 720p and 1080i.
+EEPROM_USER_SECTION = (0x60, 0xC0)
+EEPROM_VIDEO_FLAGS = 0x94
+VIDEO_480P = 0x00080000
+VIDEO_720P = 0x00020000
+VIDEO_1080I = 0x00040000
 
 # oxos_gdb.ini on xemu's disk. The fixed address is what the port forward reaches: without it the forward goes nowhere.
 # No title waits for gdb unless asked (--wait-in): the deploy tool asks the debugger for the title it starts.
@@ -1169,7 +1189,7 @@ def free_port(kind=socket.SOCK_STREAM):
 
 def choose_ports(arguments):
     """Port 0 asks for a free one: each forward's port is chosen here, before xemu starts."""
-    for name, kind in (("ftp_port", socket.SOCK_STREAM), ("gdb_port", socket.SOCK_STREAM),
+    for name, kind in (("ftp_port", socket.SOCK_STREAM), ("gdb_port", socket.SOCK_STREAM), ("http_port", socket.SOCK_STREAM),
                        ("launcher_discovery_port", socket.SOCK_DGRAM), ("debugger_discovery_port", socket.SOCK_DGRAM)):
         if getattr(arguments, name, None) == 0:
             setattr(arguments, name, free_port(kind))
@@ -1177,9 +1197,89 @@ def choose_ports(arguments):
         arguments.emulator_gdb = free_port()
 
 
-def write_xemu_config(path, folder, iso, ftp_port):
+# Where xemu's own installs put it, when it is not on the PATH: the macOS app (xemu.app's download, or Homebrew's
+# cask), and ~/.local/bin and ~/Applications, where its Linux AppImage is often kept.
+XEMU_PLACES = ("/Applications/xemu.app/Contents/MacOS/xemu", "~/Applications/xemu.app/Contents/MacOS/xemu", "~/.local/bin/xemu",
+               "~/Applications/xemu.AppImage", "~/.local/bin/xemu.AppImage")
+XEMU_MISSING = "xemu is not installed"
+
+
+def find_xemu(choice):
+    """The xemu to run: choice (--xemu, XODK_XEMU, VS Code's xodk.xemuPath) when it names a program, else xemu on the
+    PATH or in one of XEMU_PLACES; stops with how to install it when there is none."""
+    for candidate in [choice] + ([] if os.sep in choice else list(XEMU_PLACES)):
+        path = pathlib.Path(candidate).expanduser()
+        found = str(path) if os.sep in candidate and path.is_file() and os.access(path, os.X_OK) else shutil.which(candidate)
+        if found:
+            return found
+    named = "" if choice == "xemu" else f" at {choice}"
+    fail(f"{XEMU_MISSING}{named}. Install it from https://xemu.app (Linux: the AppImage, made executable and named xemu on the "
+         "PATH, e.g. ~/.local/bin/xemu; macOS: brew install --cask xemu, or the app in /Applications), or name where it is: "
+         "XODK_XEMU=PATH (make), --xemu PATH (xodk), the xodk.xemuPath setting (VS Code). Then run this again.")
+
+
+def make_eeprom(xemu, folder):
+    """folder's eeprom.bin when there is none: xemu writes a new one when it starts without one (started paused, stopped
+    once the file is there), then its video flags get the HD modes, with the user section's checksum written again
+    (the sum of its 32-bit words, the carries added back in, inverted; the checksum word counted as 0). A console's
+    owner may turn modes off in it later: only a new EEPROM gets them."""
+    eeprom = folder / "eeprom.bin"
+    if eeprom.exists():
+        return
+    config = folder / "run" / "eeprom.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(f"[general]\nshow_welcome = false\n\n[sys.files]\nflashrom_path = '{folder / 'bios.bin'}'\neeprom_path = '{eeprom}'\n")
+    process = subprocess.Popen([xemu, "-config_path", str(config), "-S"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env=dict(os.environ, SDL_VIDEODRIVER="offscreen"), start_new_session=True)
+    try:
+        deadline = time.monotonic() + 30
+        while not (eeprom.exists() and eeprom.stat().st_size == 256):
+            if time.monotonic() > deadline:
+                fail(f"xemu did not write {eeprom}")
+            time.sleep(0.1)
+    finally:
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(10)
+        config.unlink(missing_ok=True)
+    data = bytearray(eeprom.read_bytes())
+    flags = struct.unpack_from("<I", data, EEPROM_VIDEO_FLAGS)[0] | VIDEO_480P | VIDEO_720P | VIDEO_1080I
+    struct.pack_into("<I", data, EEPROM_VIDEO_FLAGS, flags)
+    start, end = EEPROM_USER_SECTION
+    struct.pack_into("<I", data, start, 0)
+    total = 0
+    for offset in range(start, end, 4):
+        total += struct.unpack_from("<I", data, offset)[0]
+        total = (total & 0xFFFFFFFF) + (total >> 32)
+    struct.pack_into("<I", data, start, ~total & 0xFFFFFFFF)
+    eeprom.write_bytes(data)
+
+
+def passive_ports(text):
+    """--ftp-passive-ports as a range of ports (empty for none)."""
+    if text in ("", "none"):
+        return range(0)
+    first, _, last = text.partition("-")
+    try:
+        ports = range(int(first), int(last or first) + 1)
+    except ValueError:
+        fail(f"--ftp-passive-ports {text} is not FIRST-LAST")
+    if not ports or ports[0] < 1 or ports[-1] > 65535:
+        fail(f"--ftp-passive-ports {text} is not a range of ports")
+    return ports
+
+
+def write_xemu_config(path, folder, iso, ftp_port, http_port, passive):
+    forwards = [f"{{host = {ftp_port}, guest = {FTP_PORT}, protocol = 'tcp'}}"] * bool(ftp_port) + \
+        [f"{{host = {http_port}, guest = {HTTP_PORT}, protocol = 'tcp'}}"] * bool(http_port) + \
+        [f"{{host = {port}, guest = {port}, protocol = 'tcp'}}" for port in passive]
     lines = [
         "[general]", "show_welcome = false", "skip_boot_anim = true", "",
+        # A component (HDTV) cable, so the EEPROM's HD modes are offered (XODK Dash picks 720p).
+        "[sys]", "avpack = 'hdtv'", "",
         "[sys.files]",
         f"flashrom_path = '{folder / 'bios.bin'}'",
         f"eeprom_path = '{folder / 'eeprom.bin'}'",
@@ -1187,11 +1287,12 @@ def write_xemu_config(path, folder, iso, ftp_port):
         f"dvd_path = '{iso}'" if iso else "dvd_path = ''", "",
         "[net]", "enable = true", "backend = 'nat'",
         "[net.nat]",
-        f"forward_ports = [{{host = {ftp_port}, guest = {FTP_PORT}, protocol = 'tcp'}}]" if ftp_port else "forward_ports = []", ""]
+        "forward_ports = [" + ", ".join(forwards) + "]", ""]
     path.write_text("\n".join(lines))
 
 
 def xemu_start(arguments):
+    arguments.xemu = find_xemu(arguments.xemu)
     folder, run, pid_file = xemu_files(arguments.folder)
     choose_ports(arguments)
     own_config = not (folder / "bios.bin").exists() or not (folder / "hdd.qcow2").exists()
@@ -1199,17 +1300,32 @@ def xemu_start(arguments):
         say(f"{folder} is not set up: xemu runs with its own settings (its BIOS and disk)")
     elif own_config:
         fail(f"{folder} is not set up; run `xodk xemu setup {folder} ...` first (docs/debugging.md in the SDK)")
+    run.mkdir(parents=True, exist_ok=True)
+    # One start at a time per folder (a double click starts two at once): held until the new xemu's PID is written.
+    starting = open(run / "start.lock", "a")
+    deadline = time.monotonic() + 40 * 60  # longer than a start's own wait for --lock
+    while True:
+        try:
+            fcntl.flock(starting, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                fail(f"another start of {folder} did not finish in 40 minutes")
+            time.sleep(0.2)
     if running_pid(pid_file) is not None:
         xemu_stop(arguments)
-    run.mkdir(parents=True, exist_ok=True)
     iso = pathlib.Path(arguments.iso).resolve() if arguments.iso else folder / "launcher.iso"
+    iso = iso if iso.exists() else None
     qmp = run / "qmp.sock"
     qmp.unlink(missing_ok=True)
     if own_config:
-        command = [arguments.xemu, "-dvd_path", str(iso)]
+        command = [arguments.xemu] + (["-dvd_path", str(iso)] if iso else [])
     else:
         config = run / "xemu.toml"
-        write_xemu_config(config, folder, iso, None if arguments.emulator_gdb else arguments.ftp_port)
+        make_eeprom(arguments.xemu, folder)
+        write_xemu_config(config, folder, iso, None if arguments.emulator_gdb else arguments.ftp_port,
+                          None if arguments.emulator_gdb else arguments.http_port,
+                          range(0) if arguments.emulator_gdb else passive_ports(arguments.ftp_passive_ports))
         # The console's serial port (the kernel's and the debugger's log) goes to run/serial.log.
         command = [arguments.xemu, "-config_path", str(config), "-qmp", f"unix:{qmp},server,nowait",
                    "-device", "lpc47m157", "-serial", f"file:{run / 'serial.log'}"]
@@ -1238,6 +1354,7 @@ def xemu_start(arguments):
     process = subprocess.Popen(command, stdout=open(run / "xemu.log", "w"), stderr=subprocess.STDOUT, start_new_session=True,
                                pass_fds=[lock.fileno()] if lock else [], env=environment)
     pid_file.write_text(str(process.pid))
+    starting.close()
     try:
         if arguments.emulator_gdb:
             deadline = time.monotonic() + 60
@@ -1263,6 +1380,7 @@ def xemu_start(arguments):
     else:
         status.update(xemu_settings(arguments))
         status["discoveryAddresses"] = [f"localhost:{arguments.launcher_discovery_port}", f"localhost:{arguments.debugger_discovery_port}"]
+        status["httpAddress"] = xemu_http_address(arguments)
     # Read by XODK's VS Code extension (the XODK Consoles view): an xemu of this folder runs at these addresses.
     (run / "status.json").write_text(json.dumps(status, indent=4) + "\n")
     if arguments.json:
@@ -1276,12 +1394,19 @@ def xemu_start(arguments):
             print(f'    "{key}": "{value}",')
         print(f"    make: XODK_CONSOLE={xemu_settings(arguments)['xodk.consoleAddress']} XODK_FTP={xemu_settings(arguments)['xodk.ftpAddress']} "
               f"XODK_FTP_ACTIVE={XEMU_PC_ADDRESS}", flush=True)
+        print(f"    HTTP (port 80): http://{xemu_http_address(arguments)}/", flush=True)
+        print(f"    FTP for a file manager: ftp://{xemu_settings(arguments)['xodk.ftpAddress']}/", flush=True)
 
 
 def xemu_settings(arguments):
     """The settings that make xemu's forwarded ports look like a console."""
     return {"xodk.consoleAddress": f"localhost:{arguments.gdb_port}", "xodk.ftpAddress": f"localhost:{arguments.ftp_port}",
             "xodk.ftpActiveAddress": XEMU_PC_ADDRESS}
+
+
+def xemu_http_address(arguments):
+    """Where the console's HTTP port 80 is reached from the PC."""
+    return f"localhost:{arguments.http_port}"
 
 
 def set_settings(path, values):
@@ -1306,23 +1431,129 @@ def xemu_write_settings(arguments):
     say(f"{path}: the console is xemu ({', '.join(f'{key} {value}' for key, value in xemu_settings(arguments).items())})")
 
 
+def with_debugger_section(text):
+    """oxos_extensions.ini's text with its [oxos_gdb] section replaced by one that turns the debugger on."""
+    kept, skipping = [], False
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if line.strip().startswith("["):
+            skipping = line.strip().lower() == "[oxos_gdb]"
+        if not skipping and line.strip():
+            kept.append(line)
+    return "\r\n".join(kept) + ("\r\n" if kept else "") + EXTENSION_SECTION
+
+
+def find_sdk_dash():
+    """This SDK's XODK Dash: tools/xodk_dash/xodk_dash.xbe above bin/ in an SDK, else in the source tree's build/sdk/xodk;
+    None when neither has it."""
+    tool = pathlib.Path(__file__).resolve()
+    for root in (tool.parent.parent, tool.parents[2] / "build" / "sdk" / "xodk"):
+        dash = root / "tools" / "xodk_dash" / "xodk_dash.xbe"
+        if dash.is_file():
+            return dash
+    return None
+
+
+def set_ini_values(text, values):
+    """An INI file's text (keys before any section) with each key of values set: its line rewritten, or added at the end."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    for key, value in values.items():
+        for index, line in enumerate(lines):
+            if not line.lstrip().startswith((";", "#", "[")) and line.split("=", 1)[0].strip().lower() == key:
+                lines[index] = f"{key} = {value}"
+                break
+        else:
+            lines.append(f"{key} = {value}")
+    return "\r\n".join(lines) + "\r\n"
+
+
+def oxos_release_asset(choice, pattern, folder, missing=""):
+    """A file of an OXOS release: choice is a file on this PC (returned as it is), or the release named (latest, vX.Y.Z),
+    whose asset matching pattern is downloaded from GitHub into folder once and checked against the SHA-256 GitHub
+    lists for it."""
+    import hashlib
+    import urllib.request
+    if pathlib.Path(choice).expanduser().is_file():
+        return pathlib.Path(choice).expanduser()
+    address = f"{OXOS_RELEASES}/latest" if choice == "latest" else f"{OXOS_RELEASES}/tags/{choice}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": "xodk"}), timeout=30) as answer:
+            release = json.load(answer)
+    except OSError as error:
+        fail(f"OXOS's release {choice} could not be found at {address} ({error}); download its files and name them (--help)")
+    assets = [asset for asset in release.get("assets", []) if re.fullmatch(pattern, asset["name"])]
+    if not assets:
+        fail(f"OXOS's release {release.get('tag_name', choice)} has no file like {pattern}{missing}")
+    asset = assets[0]
+    target = folder / "downloads" / asset["name"]
+    if target.exists():
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    say(f"downloading {asset['name']} ({asset['size'] / 1e6:.1f} MB) from OXOS's release {release.get('tag_name')}")
+    digest = hashlib.sha256()
+    partial = target.with_name(target.name + ".part")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "xodk"}), timeout=60) as answer, \
+                open(partial, "wb") as out:
+            while chunk := answer.read(1 << 20):
+                digest.update(chunk)
+                out.write(chunk)
+    except OSError as error:
+        fail(f"{asset['name']} could not be downloaded ({error})")
+    listed = asset.get("digest") or ""
+    if listed.startswith("sha256:") and digest.hexdigest() != listed.removeprefix("sha256:"):
+        partial.unlink(missing_ok=True)
+        fail(f"{asset['name']} does not match the SHA-256 GitHub lists for it")
+    os.replace(partial, target)
+    return target
+
+
 def xemu_setup(arguments):
-    """A folder for debugging in xemu: OXOS's kernel, a copy of a disk with oxos_gdb installed and enabled on it, and
-    the launcher (OXOS's FTP server) as the disc. The files go onto the disk through the launcher's own FTP server."""
+    """A folder for debugging in xemu: OXOS's kernel and a copy of a disk with a dashboard, with oxos_gdb turned on
+    through the dashboard's FTP server. By default both come from OXOS's latest release (its BIOS from oxos_vX.Y.Z.zip,
+    and its xemu disk, which has OXOS installed and starts XODK Dash); --bios, --base-disk and --debugger name files on
+    this PC instead, and --launcher-xbe installs another dashboard as C:\\OXOS\\apps\\xodk_dash.xbe. With --launcher-iso
+    (a disk whose own dashboard has no FTP server), the launcher is the disc and goes on as C:\\OXOS\\apps\\oxos_ftp.xbe."""
+    import zipfile
+    arguments.xemu = find_xemu(arguments.xemu)
     folder, run, pid_file = xemu_files(arguments.folder)
     folder.mkdir(parents=True, exist_ok=True)
     if running_pid(pid_file) is not None:
         xemu_stop(arguments)
-    shutil.copyfile(arguments.bios, folder / "bios.bin")
-    shutil.copyfile(arguments.launcher_iso, folder / "launcher.iso")
-    shutil.copyfile(arguments.base_disk, folder / "hdd.qcow2.part")
+    if arguments.bios:
+        shutil.copyfile(arguments.bios, folder / "bios.bin")
+    else:
+        release = zipfile.ZipFile(oxos_release_asset(arguments.oxos_release, r"oxos_v[0-9.]+[a-z]?\.zip", folder))
+        bioses = [name for name in release.namelist() if re.fullmatch(r"OXOS/bios/bios_v[0-9.]+[a-z]?\.bin", name)]
+        if not bioses:
+            fail("the OXOS release has no OXOS/bios/bios_vX.Y.Z.bin")
+        (folder / "bios.bin").write_bytes(release.read(bioses[0]))
+    disk = pathlib.Path(arguments.base_disk) if arguments.base_disk else \
+        oxos_release_asset(arguments.oxos_release, r"oxos_v[0-9.]+[a-z]?_xemu_disk\.zip", folder,
+                           " (OXOS's xemu disk comes with its releases after v0.6.6; until then name a disk with a dashboard: --base-disk)")
+    if zipfile.is_zipfile(disk):
+        with zipfile.ZipFile(disk) as archive:
+            images = [name for name in archive.namelist() if name.endswith(".qcow2")]
+            if not images:
+                fail(f"{disk} holds no .qcow2 disk")
+            with archive.open(images[0]) as source, open(folder / "hdd.qcow2.part", "wb") as out:
+                shutil.copyfileobj(source, out, 1 << 20)
+    else:
+        shutil.copyfile(disk, folder / "hdd.qcow2.part")
     os.replace(folder / "hdd.qcow2.part", folder / "hdd.qcow2")
+    # A new EEPROM, with the HD modes on (make_eeprom, at the start below).
+    (folder / "eeprom.bin").unlink(missing_ok=True)
+    if arguments.launcher_iso:
+        shutil.copyfile(arguments.launcher_iso, folder / "launcher.iso")
+    else:
+        (folder / "launcher.iso").unlink(missing_ok=True)
     arguments.iso = None
     arguments.emulator_gdb = None
     xemu_start(arguments)
     try:
-        say("installing oxos_gdb and the launcher on the disk")
-        deadline = time.monotonic() + 120
+        say("turning oxos_gdb on through the dashboard's FTP server")
+        deadline = time.monotonic() + 300
         while True:
             try:
                 ftp = open_ftp("127.0.0.1", arguments.ftp_port, XEMU_PC_ADDRESS)
@@ -1330,15 +1561,35 @@ def xemu_setup(arguments):
                 break
             except (OSError, EOFError, ftplib.Error):
                 if time.monotonic() > deadline:
-                    fail("the launcher's FTP server did not answer in xemu")
+                    fail("the dashboard's FTP server did not answer in xemu within 5 minutes")
                 time.sleep(2)
         with ftp:
             for path in ("/C/OXOS", "/C/OXOS/extensions", "/C/OXOS/apps"):
                 make_folder(ftp, path)
-            with open(arguments.debugger, "rb") as data:
-                ftp.storbinary("STOR /C/OXOS/extensions/oxos_gdb.xos", data)
-            with open(arguments.launcher_xbe, "rb") as data:
-                ftp.storbinary("STOR /C/OXOS/apps/oxos_ftp.xbe", data)
+            if arguments.debugger:
+                with open(arguments.debugger, "rb") as data:
+                    ftp.storbinary("STOR /C/OXOS/extensions/oxos_gdb.xos", data)
+            # This SDK's dash, unless another is named: the one the disk has may be older than what the SDK's tools need
+            # (ftp_passive_ports below came with the SDK after v0.1.8).
+            dash = arguments.launcher_xbe or (None if arguments.launcher_iso else find_sdk_dash())
+            if not dash and not arguments.launcher_iso:
+                say("warning: no SDK's XODK Dash found to install (name one with --launcher-xbe): the disk's own stays, and FTP in "
+                    "passive mode through xemu (a file manager) needs a dash newer than 0.1.8")
+            if dash:
+                target = "oxos_ftp.xbe" if arguments.launcher_iso else "xodk_dash.xbe"
+                with open(dash, "rb") as data:
+                    ftp.storbinary(f"STOR /C/OXOS/apps/{target}", data)
+            if not arguments.launcher_iso:
+                dash_ini = []
+                try:
+                    ftp.retrbinary("RETR /C/OXOS/apps/xodk_dash.ini", dash_ini.append)
+                except ftplib.error_perm:
+                    pass
+                ports = passive_ports(arguments.ftp_passive_ports)
+                values = {"ftp_passive_ports": f"{ports[0]}-{ports[-1]}", "ftp_passive_address": XEMU_FTP_PASSIVE_ADDRESS} if ports else {}
+                if values:
+                    text = set_ini_values(b"".join(dash_ini).decode(errors="replace"), values)
+                    ftp.storbinary("STOR /C/OXOS/apps/xodk_dash.ini", io.BytesIO(text.encode()))
             debugger_ini = DEBUGGER_INI.format(wait="yes" if arguments.wait_in else "no",
                                                title_filter=title_filter(arguments.wait_in) if arguments.wait_in else "")
             ftp.storbinary("STOR /C/OXOS/extensions/oxos_gdb.ini", io.BytesIO(debugger_ini.encode()))
@@ -1347,14 +1598,7 @@ def xemu_setup(arguments):
                 ftp.retrbinary("RETR /C/OXOS/oxos_extensions.ini", existing.append)
             except ftplib.error_perm:
                 pass
-            text = b"".join(existing).decode(errors="replace")
-            kept, skipping = [], False
-            for line in text.replace("\r\n", "\n").split("\n"):
-                if line.strip().startswith("["):
-                    skipping = line.strip().lower() == "[oxos_gdb]"
-                if not skipping and line.strip():
-                    kept.append(line)
-            ini = "\r\n".join(kept) + ("\r\n" if kept else "") + EXTENSION_SECTION
+            ini = with_debugger_section(b"".join(existing).decode(errors="replace"))
             ftp.storbinary("STOR /C/OXOS/oxos_extensions.ini", io.BytesIO(ini.encode()))
     finally:
         xemu_stop(arguments)
@@ -1436,10 +1680,13 @@ def main():
         if name == "settings":
             sub.add_argument("settings", help="the title's .vscode/settings.json")
         else:
-            sub.add_argument("folder")
+            sub.add_argument("folder", nargs="?" if name == "setup" else None, default=DEFAULT_XEMU_FOLDER if name == "setup" else None)
         sub.add_argument("--xemu", default=os.environ.get("XODK_XEMU", "xemu"))
         sub.add_argument("--ftp-port", type=int, default=XEMU_FTP_PORT, help="the PC's port forwarded to the FTP server's 21 (0: a free one)")
         sub.add_argument("--gdb-port", type=int, default=XEMU_DEBUGGER_PORT, help="the PC's port forwarded to the debugger's 2159 (0: a free one)")
+        sub.add_argument("--http-port", type=int, default=XEMU_HTTP_PORT, help="the PC's port forwarded to the console's HTTP port 80 (0: a free one)")
+        sub.add_argument("--ftp-passive-ports", default=XEMU_FTP_PASSIVE_PORTS, metavar="FIRST-LAST",
+                         help="FTP's passive data ports, forwarded one to one (none: not forwarded, as for scripts running many xemus)")
         sub.add_argument("--lock", help="a lock file xemu holds while it runs (one xemu at a time)")
         sub.add_argument("--xemu-argument", action="append", default=[], help="another argument for xemu, repeatable")
         sub.add_argument("--window", action="store_true", help="show xemu's window (by default it runs offscreen)")
@@ -1450,11 +1697,14 @@ def main():
                          help="the PC's UDP port forwarded to the debugger's discovery port 2161 (0: a free one)")
         sub.set_defaults(run=run)
         if name == "setup":
-            sub.add_argument("--bios", required=True, help="OXOS's release kernel (bios.bin)")
-            sub.add_argument("--debugger", required=True, help="OXOS's oxos_gdb.xos")
-            sub.add_argument("--launcher-iso", required=True, help="the launcher (OXOS's FTP server) as a disc image")
-            sub.add_argument("--launcher-xbe", required=True, help="the same as an XBE, installed as C:\\OXOS\\apps\\oxos_ftp.xbe")
-            sub.add_argument("--base-disk", required=True, help="the hard disk to copy (a qcow2 with a dashboard)")
+            sub.add_argument("--oxos-release", default="latest",
+                             help="the OXOS release the BIOS and the disk come from: latest (default) or a tag (v0.6.6), downloaded from GitHub")
+            sub.add_argument("--bios", help="OXOS's kernel (bios.bin) on this PC, instead of the release's")
+            sub.add_argument("--base-disk", help="a disk with a dashboard on this PC (a .qcow2, or a zip holding one), instead of the release's")
+            sub.add_argument("--debugger", help="an oxos_gdb.xos to install over the disk's")
+            sub.add_argument("--launcher-xbe", help="the dashboard to install as C:\\OXOS\\apps\\xodk_dash.xbe (default: this SDK's XODK Dash; "
+                                                    "with --launcher-iso: the launcher, as C:\\OXOS\\apps\\oxos_ftp.xbe)")
+            sub.add_argument("--launcher-iso", help="the launcher as the disc, for a disk whose dashboard has no FTP server")
             sub.add_argument("--wait-in", metavar="DRIVE_PATH",
                              help="every title in this folder waits for gdb at its start (default: none; the deploy tool asks for each)")
         if name == "start":

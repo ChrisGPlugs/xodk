@@ -685,14 +685,35 @@ async function startDebugging(item: ConsoleItem, request: string, symbols = true
     await vscode.debug.startDebugging(folder, { type: 'xodk', request, name, console: item.entry.id, ...(symbols ? {} : { symbols: false }) });
 }
 
-async function toolAction(label: string, args: string[], view: ConsolesView, target?: Console): Promise<void> {
+// Runs the tool with a progress notification; whether it succeeded.
+async function toolAction(label: string, args: string[], view: ConsolesView, target?: Console): Promise<boolean> {
     output.show(true);
     const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `XODK: ${label}` },
         () => tool(args, false, target));
-    if (result.code !== 0) {
+    if (result.code !== 0 && result.output.includes(XEMU_MISSING)) {
+        void showXemuMissing();
+    } else if (result.code !== 0) {
         void vscode.window.showErrorMessage(`XODK: ${label} failed (see the XODK output)`);
     }
     await refreshConsoles(view);
+    return result.code === 0;
+}
+
+// What the tool says when it finds no xemu (tools/xodk/xodk.py, find_xemu).
+const XEMU_MISSING = 'xemu is not installed';
+
+// No xemu on this PC: where to get it, or where to say it is.
+async function showXemuMissing(): Promise<void> {
+    const download = 'Get xemu';
+    const setPath = 'Set xemu\'s Path';
+    const choice = await vscode.window.showErrorMessage('XODK: xemu is not installed (or not where xodk.xemuPath says). Install it from xemu.app ' +
+        '(Linux: the AppImage, made executable, as xemu on the PATH; macOS: brew install --cask xemu), or set its path; then try again.',
+        download, setPath);
+    if (choice === download) {
+        void vscode.env.openExternal(vscode.Uri.parse('https://xemu.app'));
+    } else if (choice === setPath) {
+        void vscode.commands.executeCommand('workbench.action.openSettings', 'xodk.xemuPath');
+    }
 }
 
 // --- Launch XBE…
@@ -1081,8 +1102,45 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
         output.appendLine(info ? Object.entries(info.facts).map(([key, value]) => `${key}: ${value}`).join('\n') : result.output);
         output.show(true);
     });
-    register('xodk.startXemu', (item: ConsoleItem) => toolAction(`starting ${item.entry.name}`, ['xemu', 'start', item.entry.xemuFolder!,
-        ...(settings().get<string>('xemuPath', '') ? ['--xemu', settings().get<string>('xemuPath', '')] : [])], view));
+    // Started with its window (xodk.xemuWindow): the console to watch while titles run on it.
+    const startXemu = (folder: string, name: string) => toolAction(`starting ${name}`, ['xemu', 'start', folder,
+        ...(settings().get<string>('xemuPath', '') ? ['--xemu', settings().get<string>('xemuPath', '')] : []),
+        ...(settings().get<boolean>('xemuWindow', true) ? ['--window'] : [])], view);
+    // A new xemu instance in folder: OXOS's latest release (its BIOS, and its xemu disk with OXOS installed) with its
+    // debugger turned on and the SDK's own XODK Dash, made without a window. Whether it was made.
+    const createXemu = async (folder: string): Promise<boolean> => {
+        // The tool inside this extension has no SDK beside it: the SDK's dash is named.
+        const sdk = await sdkFolder().catch(() => undefined);
+        const dash = sdk ? path.join(sdk, 'tools', 'xodk_dash', 'xodk_dash.xbe') : undefined;
+        return toolAction('creating a new xemu instance (downloads OXOS\'s latest release, then boots it once without a window)',
+            ['xemu', 'setup', folder, ...(dash && fs.existsSync(dash) ? ['--launcher-xbe', dash] : [])], view);
+    };
+    const defaultXemuFolder = () => settings().get<string[]>('xemuFolders', ['~/.xodk/xemu'])[0] ?? '~/.xodk/xemu';
+    // Start Xemu: an instance's own, or (from the view's title, the welcome or the palette) the first folder's, created
+    // first when there is none.
+    register('xodk.startXemu', async (item?: ConsoleItem) => {
+        const folder = item?.entry.xemuFolder ?? defaultXemuFolder();
+        if (readXemuFolder(folder) === undefined && !await createXemu(folder)) {
+            return;
+        }
+        await startXemu(folder, item?.entry.name ?? 'xemu');
+    });
+    register('xodk.setupXemu', async (item?: ConsoleItem) => {
+        const folder = item?.entry.xemuFolder ?? defaultXemuFolder();
+        if (readXemuFolder(folder) !== undefined && !await confirm(`Create a new xemu instance in ${folder}?`,
+            'It replaces the one there: its disk becomes the latest OXOS release\'s xemu disk, and what was on it is lost.', 'Create New')) {
+            return;
+        }
+        if (!await createXemu(folder)) {
+            return;
+        }
+        const start = 'Start Xemu';
+        const choice = await vscode.window.showInformationMessage(`XODK: a new xemu instance is ready in ${folder}: OXOS with its debugger on ` +
+            'and XODK Dash.', start);
+        if (choice === start) {
+            await startXemu(folder, 'xemu');
+        }
+    });
     register('xodk.stopXemu', (item: ConsoleItem) => toolAction(`stopping ${item.entry.name}`, ['xemu', 'stop', item.entry.xemuFolder!], view));
     updateStatus();
     void refreshConsoles(view);

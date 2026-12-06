@@ -40,6 +40,43 @@ bool IsDrivePath(const std::string &value)
     return value.size() >= 2 && value[1] == ':';
 }
 
+// A whole number from first to last in text, or -1.
+long ReadNumber(const std::string &text, long first, long last)
+{
+    if (text.empty() || text.size() > 5 || text.find_first_not_of("0123456789") != std::string::npos)
+        return -1;
+    long number = std::atol(text.c_str());
+    return number >= first && number <= last ? number : -1;
+}
+
+// "FIRST-LAST" as two ports (FIRST up to LAST), or false.
+bool ReadPortRange(const std::string &text, uint16_t *first, uint16_t *last)
+{
+    size_t dash = text.find('-');
+    if (dash == std::string::npos)
+        return false;
+    long low = ReadNumber(text.substr(0, dash), 1, 65535);
+    long high = ReadNumber(text.substr(dash + 1), 1, 65535);
+    if (low < 0 || high < low)
+        return false;
+    *first = static_cast<uint16_t>(low);
+    *last = static_cast<uint16_t>(high);
+    return true;
+}
+
+// Whether text is an IPv4 address as four numbers (192.0.2.10).
+bool IsIpv4Address(const std::string &text)
+{
+    size_t start = 0;
+    for (int part = 0; part < 4; part++) {
+        size_t end = part < 3 ? text.find('.', start) : text.size();
+        if (end == std::string::npos || ReadNumber(text.substr(start, end - start), 0, 255) < 0)
+            return false;
+        start = end + 1;
+    }
+    return true;
+}
+
 }  // namespace
 
 bool DashSettings::IsDeployFolder(const std::string &folder) const
@@ -57,6 +94,7 @@ DashSettings Parse(const xodk::runtime::files::ini::Document &file)
     std::string numbered[MOST_TITLE_FOLDERS];
     std::string devFolder;
     std::string deploy;
+    DashSettings settings;
     for (const std::string &name : file.ListKeyNames("")) {
         std::string key = LowerCase(name);
         std::string value = file.GetStringValue("", name, "");
@@ -64,13 +102,19 @@ DashSettings Parse(const xodk::runtime::files::ini::Document &file)
             devFolder = NormaliseFolder(value);
         } else if (key == "deploy_folder") {
             deploy = value;
+        } else if (key == "ftp_passive_ports") {
+            if (!ReadPortRange(value, &settings.ftpPassiveFirstPort, &settings.ftpPassiveLastPort)) {
+                settings.ftpPassiveFirstPort = 0;
+                settings.ftpPassiveLastPort = 0;
+            }
+        } else if (key == "ftp_passive_address") {
+            settings.ftpPassiveAddress = IsIpv4Address(value) ? value : "";
         } else if (key.rfind("title_folder", 0) == 0 && IsDrivePath(value)) {
             int number = std::atoi(key.c_str() + 12);
             if (number >= 1 && number <= MOST_TITLE_FOLDERS && key == "title_folder" + std::to_string(number))
                 numbered[number - 1] = NormaliseFolder(value);
         }
     }
-    DashSettings settings;
     for (int index = 0; index < MOST_TITLE_FOLDERS; index++) {
         if (numbered[index].empty())
             continue;

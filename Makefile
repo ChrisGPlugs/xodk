@@ -92,6 +92,12 @@ $(SVG_TO_PNG): $(XODK)/tools/svg_to_png/main.cpp
 	@mkdir -p $(@D)
 	@echo "[ HOST ] svg_to_png"
 	$(QUIET)$(HOST_CXX) -std=c++23 -O2 -w -isystem $(XODK)/third_party/SDL_image/src -isystem $(XODK)/third_party/stb -o $@ $< -lm
+# The SDK this tree builds (build/sdk/xodk), as a title's make print-sdk prints its SDK: the VS Code extension asks it
+# when the open folder is this tree.
+.PHONY: print-sdk
+print-sdk:
+	@echo $(XODK_SDK)
+
 .PHONY: dash_logo
 dash_logo: $(SVG_TO_PNG)
 	$(QUIET)$(SVG_TO_PNG) $(XODK)/sdk/tools/xodk_dash/xodk_dash_logo.svg 640 104 $(XODK)/sdk/tools/xodk_dash/xodk_dash_logo_480.png

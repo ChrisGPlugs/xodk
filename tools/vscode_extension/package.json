@@ -30,6 +30,12 @@
                 }
             ]
         },
+        "viewsWelcome": [
+            {
+                "view": "xodkConsoles",
+                "contents": "No console found yet.\n[Start Xemu](command:xodk.startXemu)\nAn emulated console: OXOS's latest release in xemu, with its debugger and XODK Dash, created the first time. It needs xemu.\n[Add Console](command:xodk.addConsole)\nA console on the network or a serial port."
+            }
+        ],
         "commands": [
             {
                 "command": "xodk.refreshConsoles",
@@ -135,14 +141,20 @@
                 "category": "XODK"
             },
             {
+                "command": "xodk.setupXemu",
+                "title": "Create New Xemu Instance",
+                "category": "XODK",
+                "icon": "$(vm-outline)"
+            },
+            {
                 "command": "xodk.startXemu",
-                "title": "Start xemu",
+                "title": "Start Xemu",
                 "category": "XODK",
                 "icon": "$(play)"
             },
             {
                 "command": "xodk.stopXemu",
-                "title": "Stop xemu",
+                "title": "Stop Xemu",
                 "category": "XODK",
                 "icon": "$(debug-stop)"
             },
@@ -168,6 +180,16 @@
                 },
                 {
                     "command": "xodk.addConsole",
+                    "when": "view == xodkConsoles",
+                    "group": "navigation"
+                },
+                {
+                    "command": "xodk.startXemu",
+                    "when": "view == xodkConsoles",
+                    "group": "navigation"
+                },
+                {
+                    "command": "xodk.setupXemu",
                     "when": "view == xodkConsoles",
                     "group": "navigation"
                 }
@@ -225,6 +247,11 @@
                 },
                 {
                     "command": "xodk.startXemu",
+                    "when": "view == xodkConsoles && viewItem == xodkConsole.xemuStopped",
+                    "group": "3_xemu"
+                },
+                {
+                    "command": "xodk.setupXemu",
                     "when": "view == xodkConsoles && viewItem == xodkConsole.xemuStopped",
                     "group": "3_xemu"
                 },
@@ -311,10 +338,6 @@
                 },
                 {
                     "command": "xodk.showActivity",
-                    "when": "false"
-                },
-                {
-                    "command": "xodk.startXemu",
                     "when": "false"
                 },
                 {
@@ -468,6 +491,11 @@
                     "type": "string",
                     "default": "",
                     "description": "xemu (empty: xemu on the PATH)."
+                },
+                "xodk.xemuWindow": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Show xemu's window when Start Xemu starts one (off: it runs without a window)."
                 },
                 "xodk.discoveryMilliseconds": {
                     "type": "number",

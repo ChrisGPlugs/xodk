@@ -16,7 +16,6 @@
         "typeRoots": [
             "../../build/vscode_extension/node_modules/@types"
         ],
-        "baseUrl": ".",
         "paths": {
             "*": [
                 "../../build/vscode_extension/node_modules/@types/*",

@@ -252,23 +252,51 @@ private:
         passive = -1;
     }
 
+    // A listening data socket on port (0: one lwIP picks), or -1.
+    int ListenForData(uint16_t port, bool reuse)
+    {
+        int listener = Track(socket(AF_INET, SOCK_STREAM, 0));
+        if (listener < 0)
+            return -1;
+        int on = 1;
+        if (reuse)
+            setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+        sockaddr_in any{};
+        any.sin_family = AF_INET;
+        any.sin_addr.s_addr = htonl(INADDR_ANY);
+        any.sin_port = htons(port);
+        if (bind(listener, reinterpret_cast<sockaddr *>(&any), sizeof(any)) != 0 || listen(listener, 1) != 0) {
+            CloseSocket(listener);
+            return -1;
+        }
+        return listener;
+    }
+
     // PASV and EPSV: a listening socket on a port lwIP picks (49152-65535, skipping ports still in TIME_WAIT: a closed
-    // data connection keeps its port two minutes, and OXOS's first fixed set of 100 ports ran out copying many small files).
+    // data connection keeps its port two minutes, and OXOS's first fixed set of 100 ports ran out copying many small
+    // files), or, with ftp_passive_ports set (a console behind NAT, xodk_dash.ini), on the next port of that range, in
+    // turn, reused while in TIME_WAIT. ftp_passive_address names the address PASV replies give.
     void Passive(bool extended)
     {
         ClosePassive();
         haveActive = false;
+        const settings::DashSettings dashSettings = settings::Get();
         sockaddr_in local{};
         socklen_t localLength = sizeof(local);
         getsockname(control, reinterpret_cast<sockaddr *>(&local), &localLength);
-        int listener = Track(socket(AF_INET, SOCK_STREAM, 0));
-        sockaddr_in any{};
-        any.sin_family = AF_INET;
-        any.sin_addr.s_addr = htonl(INADDR_ANY);
+        int listener = -1;
+        if (dashSettings.ftpPassiveFirstPort == 0) {
+            listener = ListenForData(0, false);
+        } else {
+            unsigned count = dashSettings.ftpPassiveLastPort - dashSettings.ftpPassiveFirstPort + 1u;
+            for (unsigned tried = 0; tried < count && listener < 0; tried++) {
+                nextPassiveOffset = (nextPassiveOffset + 1) % count;
+                listener = ListenForData(static_cast<uint16_t>(dashSettings.ftpPassiveFirstPort + nextPassiveOffset), true);
+            }
+        }
         sockaddr_in bound{};
         socklen_t boundLength = sizeof(bound);
-        if (listener < 0 || bind(listener, reinterpret_cast<sockaddr *>(&any), sizeof(any)) != 0 || listen(listener, 1) != 0
-            || getsockname(listener, reinterpret_cast<sockaddr *>(&bound), &boundLength) != 0) {
+        if (listener < 0 || getsockname(listener, reinterpret_cast<sockaddr *>(&bound), &boundLength) != 0) {
             CloseSocket(listener);
             Reply(425, "No data port free");
             return;
@@ -276,6 +304,9 @@ private:
         passive = listener;
         unsigned port = ntohs(bound.sin_port);
         uint32_t address = ntohl(local.sin_addr.s_addr);
+        in_addr named{};
+        if (!dashSettings.ftpPassiveAddress.empty() && inet_pton(AF_INET, dashSettings.ftpPassiveAddress.c_str(), &named) == 1)
+            address = ntohl(named.s_addr);
         if (extended)
             Reply(229, "Entering Extended Passive Mode (|||%u|)", port);
         else
@@ -939,18 +970,19 @@ private:
         }
     }
 
-    int control;                   // the control connection
-    std::string peer;              // the client's address, for the log
-    PathParts folder;              // the current folder (CWD)
-    int passive = -1;              // the listening data socket (PASV, EPSV)
-    sockaddr_in active{};          // the PORT address
+    int control;                     // the control connection
+    std::string peer;                // the client's address, for the log
+    PathParts folder;                // the current folder (CWD)
+    int passive = -1;                // the listening data socket (PASV, EPSV)
+    unsigned nextPassiveOffset = 0;  // with ftp_passive_ports: the last port used, from the range's first
+    sockaddr_in active{};            // the PORT address
     bool haveActive = false;
-    int64_t restartOffset = 0;     // REST
-    int64_t announcedSize = 0;     // ALLO: the next upload's size, for its progress on screen; 0 when not sent
-    bool haveRenameFrom = false;   // RNFR
+    int64_t restartOffset = 0;       // REST
+    int64_t announcedSize = 0;       // ALLO: the next upload's size, for its progress on screen; 0 when not sent
+    bool haveRenameFrom = false;     // RNFR
     PathParts renameFrom;
-    std::string pending;           // received control bytes that are not a whole line yet
-    std::string lastCommand;       // the command being answered, for the log of failures
+    std::string pending;             // received control bytes that are not a whole line yet
+    std::string lastCommand;         // the command being answered, for the log of failures
 };
 
 void RunSession(int control, std::string peer)
