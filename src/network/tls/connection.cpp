@@ -594,6 +594,18 @@ const char *DescribeResult(Result result)
         return "the server broke the protocol";
     case Result::FAILED:
         return "the TLS call failed";
+    case Result::TOO_MANY_REDIRECTS:
+        return "too many redirects";
+    case Result::REDIRECT_NOT_HTTPS:
+        return "redirected to a URL that is not HTTPS";
+    case Result::HTTP_ERROR_STATUS:
+        return "the server answered with an error status";
+    case Result::WRITE_FAILED:
+        return "the file could not be written";
+    case Result::CHECKSUM_MISMATCH:
+        return "the download's SHA-256 is not the expected one";
+    case Result::STOPPED:
+        return "the download was stopped";
     }
     return "unknown result";
 }

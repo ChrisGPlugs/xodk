@@ -104,8 +104,9 @@ Every area follows one pattern:
 | math | `xodk/math/math.hpp` | vectors, matrices, quaternions in the GPU's layout; perspective, look-at, viewport |
 | audio | `xodk/audio/`: `apu`, `effects` | hardware voices (static, streamed, envelopes, 3D HRTF); DSP effects ([audio](docs/audio.md)) |
 | input | `xodk/input/`: `usb`, `xid` | the USB host, controllers and other Xbox input devices |
+| crypto | `xodk/crypto/hash.hpp` | SHA-256 of bytes, files and streams, digests as hex |
 | files | `xodk/runtime/files/`: `safe_save`, `ini`, `json`, `zip` | files saved so a power cut never leaves half of one; INI settings files edited without disturbing hand edits; JSON documents; zip archives ([files](docs/files.md)) |
-| network | `xodk/network/`: `network`, `sockets`, `tls`, `settings`, `nic`; `<sys/socket.h>`, `<netdb.h>`, `<winsock2.h>`, ... | DHCP or the console's settings, TCP/UDP, DNS, POSIX and Winsock sockets, TLS 1.2/1.3, HTTPS ([networking](docs/networking.md)) |
+| network | `xodk/network/`: `network`, `sockets`, `tls`, `settings`, `nic`; `<sys/socket.h>`, `<netdb.h>`, `<winsock2.h>`, ... | DHCP or the console's settings, TCP/UDP, DNS, POSIX and Winsock sockets, TLS 1.2/1.3, HTTPS, downloads ([networking](docs/networking.md)) |
 | media | `xodk/media/video.hpp` | MPEG-1/2 `.mpg` files played full screen with sound, or decoded frame by frame ([media](docs/media.md)) |
 | OpenGL 1.5 | `GL/gl.h`, `GL/glext.h`, `xodk/graphics/gl.hpp` | fixed function, vertex programs, register combiners, texture shaders, FBOs, shadow maps, multisampling ([OpenGL](docs/opengl.md)) |
 | OpenGL ES 1.1 | `GLES/gl.h` | on the same core as OpenGL 1.5, started with `glContextInit` |

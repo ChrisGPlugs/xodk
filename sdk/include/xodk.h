@@ -7,6 +7,7 @@
 
 #include <xodk/audio/apu.h>
 #include <xodk/audio/effects.h>
+#include <xodk/crypto/hash.h>
 #include <xodk/graphics/gl.h>
 #include <xodk/graphics/gpu.h>
 #include <xodk/graphics/gpu/push_buffer.h>

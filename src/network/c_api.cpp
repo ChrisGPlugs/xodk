@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <span>
 #include <type_traits>
+#include <vector>
 
 using namespace xodk::network;
 
@@ -295,6 +296,7 @@ namespace tls = xodk::network::tls;
 struct xodk_tls_authorities : tls::CertificateAuthorities {};
 struct xodk_tls_connection : tls::Connection {};
 static_assert(XODK_TLS_FAILED == static_cast<int>(tls::Result::FAILED));
+static_assert(XODK_TLS_STOPPED == static_cast<int>(tls::Result::STOPPED));
 static_assert(XODK_TLS_NEVER_CHECK_DATES == static_cast<int>(tls::ValidityDates::NEVER_CHECK));
 
 namespace {
@@ -309,6 +311,37 @@ tls::ClientSettings ClientSettingsOf(const xodk_tls_settings *settings)
     converted.validityDates = static_cast<tls::ValidityDates>(settings->validity_dates);
     converted.timeout = std::chrono::milliseconds(settings->timeout_milliseconds);
     return converted;
+}
+
+// A C request's headers as C++ ones; options stay valid while they are used.
+struct RequestOptionsOf {
+    std::vector<tls::HttpHeader> headers;
+    tls::HttpRequestOptions options;
+
+    explicit RequestOptionsOf(const xodk_tls_request_options *request)
+    {
+        if (request == nullptr)
+            return;
+        for (size_t index = 0; index < request->header_count; index++)
+            headers.push_back(tls::HttpHeader{request->headers[index].name, request->headers[index].value});
+        options.headers = headers;
+        options.mostRedirects = request->most_redirects;
+    }
+
+    RequestOptionsOf(const RequestOptionsOf &) = delete;
+    RequestOptionsOf &operator=(const RequestOptionsOf &) = delete;
+};
+
+// Copies response's body into memory from malloc for a C caller.
+xodk_tls_result CopyBody(const tls::HttpResponse &response, char **body, size_t *body_length)
+{
+    *body = static_cast<char *>(std::malloc(response.body.size() + 1));
+    if (*body == nullptr)
+        return XODK_TLS_OUT_OF_MEMORY;
+    std::memcpy(*body, response.body.data(), response.body.size());
+    (*body)[response.body.size()] = '\0';
+    *body_length = response.body.size();
+    return XODK_TLS_SUCCESS;
 }
 
 }  // namespace
@@ -379,13 +412,51 @@ extern "C" xodk_tls_result xodk_tls_https_get(const char *url, const xodk_tls_se
     *status = response.status;
     if (result != tls::Result::SUCCESS)
         return static_cast<xodk_tls_result>(result);
-    *body = static_cast<char *>(std::malloc(response.body.size() + 1));
-    if (*body == nullptr)
-        return XODK_TLS_OUT_OF_MEMORY;
-    std::memcpy(*body, response.body.data(), response.body.size());
-    (*body)[response.body.size()] = '\0';
-    *body_length = response.body.size();
-    return XODK_TLS_SUCCESS;
+    return CopyBody(response, body, body_length);
+}
+
+extern "C" void xodk_tls_request_options_default(xodk_tls_request_options *options)
+{
+    *options = xodk_tls_request_options{nullptr, 0, tls::HttpRequestOptions{}.mostRedirects};
+}
+
+extern "C" xodk_tls_result xodk_tls_https_get_with_options(const char *url, const xodk_tls_settings *settings, const xodk_tls_request_options *options,
+                                                           int *status, char **body, size_t *body_length)
+{
+    *body = nullptr;
+    *body_length = 0;
+    RequestOptionsOf request(options);
+    tls::HttpResponse response;
+    tls::Result result = tls::HttpsGet(url, ClientSettingsOf(settings), request.options, &response);
+    *status = response.status;
+    if (result != tls::Result::SUCCESS)
+        return static_cast<xodk_tls_result>(result);
+    return CopyBody(response, body, body_length);
+}
+
+extern "C" void xodk_tls_download_settings_default(xodk_tls_download_settings *download)
+{
+    *download = xodk_tls_download_settings{};
+    xodk_tls_request_options_default(&download->request);
+}
+
+extern "C" xodk_tls_result xodk_tls_download_file_over_https(const char *url, const xodk_tls_settings *settings,
+                                                             const xodk_tls_download_settings *download, const char *path, int *status)
+{
+    RequestOptionsOf request(download == nullptr ? nullptr : &download->request);
+    tls::DownloadSettings converted;
+    converted.request = request.options;
+    xodk::crypto::hash::SHA256Digest expected;
+    if (download != nullptr && download->expected_sha256 != nullptr) {
+        std::memcpy(expected.data(), download->expected_sha256, expected.size());
+        converted.expectedSHA256 = &expected;
+    }
+    if (download != nullptr && download->report_progress != nullptr) {
+        converted.reportProgress = [download](uint64_t receivedBytes, uint64_t totalBytes) {
+            return download->report_progress(receivedBytes, totalBytes, download->progress_context);
+        };
+    }
+    return static_cast<xodk_tls_result>(tls::DownloadFileOverHttps(url, ClientSettingsOf(settings), converted, path, status));
 }
 
 extern "C" void xodk_tls_free(void *memory)

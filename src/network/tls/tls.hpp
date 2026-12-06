@@ -29,9 +29,11 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <xodk/crypto/hash.hpp>
 
 namespace xodk::network::tls {
 
@@ -56,6 +58,12 @@ enum class Result : uint8_t {
     INVALID_ARGUMENT,
     PROTOCOL_ERROR,            // the server broke the protocol (TLS or HTTP)
     FAILED,                    // anything else
+    TOO_MANY_REDIRECTS,        // HTTPS: more redirects than HttpRequestOptions::mostRedirects allows
+    REDIRECT_NOT_HTTPS,        // HTTPS: a redirect to a URL that is not https://
+    HTTP_ERROR_STATUS,         // a download: the server answered with a status other than 2xx (the status says which)
+    WRITE_FAILED,              // a download: the file could not be written; the old one is unchanged
+    CHECKSUM_MISMATCH,         // a download: its SHA-256 is not the expected one; the old file is unchanged
+    STOPPED,                   // a download: the progress function asked to stop; the old file is unchanged
 };
 
 [[nodiscard]] const char *DescribeResult(Result result);
@@ -201,9 +209,49 @@ struct HttpResponse {
     std::string body;     // chunked transfer decoded
 };
 
+// A header line a request adds, "Accept: application/vnd.github+json" for example. The text must stay valid for the call.
+struct HttpHeader {
+    std::string_view name;
+    std::string_view value;
+};
+
+// What an HTTPS request sends and how it follows redirects. Every request sends Host, "User-Agent: XODK", "Accept: */*"
+// and "Connection: close"; a header given here with the name User-Agent or Accept takes that one's place.
+struct HttpRequestOptions {
+    std::span<const HttpHeader> headers;
+    // Redirects (301, 302, 303, 307, 308) followed to an https:// URL or a path on the same server, at most this many
+    // (TOO_MANY_REDIRECTS past it); 0 returns the redirect itself.
+    uint8_t mostRedirects = 5;
+};
+
 // GETs url ("https://host[:port]/path") with HTTP/1.1 and reads the whole response (at most maximumBodyBytes of
 // body, else OUT_OF_MEMORY). Redirects are not followed: the status says so.
 [[nodiscard]] Result HttpsGet(const char *url, const ClientSettings &settings, HttpResponse *response, size_t maximumBodyBytes = 1u << 20);
+
+// The same, with the request's headers and redirects as options say: response is the last one's.
+[[nodiscard]] Result HttpsGet(const char *url, const ClientSettings &settings, const HttpRequestOptions &options, HttpResponse *response,
+                              size_t maximumBodyBytes = 1u << 20);
+
+// --- Downloads
+
+// Called as a download's body arrives: the bytes so far and the total the server announced (0 when it did not say).
+// Returning false stops the download (STOPPED).
+using DownloadProgressFunction = std::function<bool(uint64_t receivedBytes, uint64_t totalBytes)>;
+
+struct DownloadSettings {
+    HttpRequestOptions request;
+    DownloadProgressFunction reportProgress;  // or empty
+    // The SHA-256 the file must have (GitHub's release API gives each asset's as "digest"), or null for no check.
+    const crypto::hash::SHA256Digest *expectedSHA256 = nullptr;
+};
+
+// GETs url (following redirects as settings.request says) and saves the body as the file at path, streamed: whatever
+// its size, it needs little memory. The body goes to path.tmp, is flushed to the disk and renamed over path only when
+// it arrived whole and its SHA-256 (hashed as it streams) is the expected one, so path is the old file or the new one,
+// as with <xodk/runtime/files/safe_save.hpp>. status (or null) gets the last response's status: with
+// HTTP_ERROR_STATUS, the reason.
+[[nodiscard]] Result DownloadFileOverHttps(const char *url, const ClientSettings &settings, const DownloadSettings &download, const char *path,
+                                           int *status = nullptr);
 
 // --- Randomness
 

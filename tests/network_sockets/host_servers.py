@@ -107,7 +107,45 @@ class TlsServer(ThreadingTcp):
 class PageHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    # Redirects for the HTTPS checks: path -> (status, Location).
+    REDIRECTS = {
+        "/redirect": (302, "/big"),
+        "/redirect_twice": (301, "/redirect"),
+        "/redirect_relative": (307, "hello"),
+        "/redirect_loop": (302, "/redirect_loop"),
+        "/redirect_http": (302, "http://example.invalid/hello"),
+    }
+
+    def send_body(self, body, content_type="text/plain"):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
+        if self.path in self.REDIRECTS:
+            status, location = self.REDIRECTS[self.path]
+            self.send_response(status)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+        if self.path == "/request_headers":
+            self.send_body(f"{self.headers.get('Accept')}\n{self.headers.get('User-Agent')}\n".encode())
+            return
+        if self.path == "/big_chunked":
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for start in range(0, len(BIG), 50000):
+                piece = BIG[start:start + 50000]
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+            self.wfile.write(b"0\r\n\r\n")
+            return
         if self.path == "/chunked":
             self.send_response(200)
             self.send_header("Transfer-Encoding", "chunked")
@@ -121,12 +159,7 @@ class PageHandler(http.server.BaseHTTPRequestHandler):
         if body is None:
             self.send_error(404)
             return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain" if body is HELLO else "application/octet-stream")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(body)
+        self.send_body(body, "text/plain" if body is HELLO else "application/octet-stream")
 
     def log_message(self, format, *arguments):
         log(self.server.server_address[1], format % arguments)

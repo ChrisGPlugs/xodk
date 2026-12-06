@@ -59,7 +59,11 @@ POSIX and Windows code builds without changes.
 
 - `Connect(connection, "example.com", 443, settings)`, or `Secure` over a socket you connected.
 - `Send`, `Receive`, `Close`, `GetSessionInfo`.
-- `HttpsGet(url, settings, &response)` fetches a whole page.
+- `HttpsGet(url, settings, &response)` fetches a whole page. With `HttpRequestOptions` it adds headers (`Accept:
+  application/vnd.github+json`) and follows redirects (up to 5 by default, https only).
+- `DownloadFileOverHttps(url, settings, download, path)` streams a file of any size to disk. It reports progress and
+  can be stopped. It checks the SHA-256 you give before the new file replaces the old one, so `path` holds the old file
+  or the whole new one. `xodk::crypto::hash` (`<xodk/crypto/hash.hpp>`) computes SHA-256 for other checks.
 - It verifies the server's certificate chain and name against the authorities you load.
 
 **Certificate authorities**

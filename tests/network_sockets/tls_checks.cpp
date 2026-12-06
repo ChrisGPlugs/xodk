@@ -4,18 +4,24 @@
 // TLS (xodk::network::tls) against the PC's servers: the random generator, the certificate authorities (the test
 // authority and Mozilla's bundle from the disc), handshakes with TLS 1.2 and 1.3, RSA and ECDSA keys and each key
 // exchange (with their times), the certificate failures (expired, another name, an authority not trusted), HTTPS GET
-// (Content-Length and chunked), the transfer speed with each cipher, and a real site when xemu reaches the internet.
+// (Content-Length and chunked), its request headers and redirects, downloads to a file (progress, SHA-256 check, stop,
+// error status), the transfer speed with each cipher, and real sites when xemu reaches the internet: a page, GitHub's
+// API with its Accept header, and a Git LFS file on GitHub, whose raw URL redirects to another server and whose SHA-256
+// its LFS pointer gives.
 
 #include <arpa/inet.h>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <netinet/in.h>
 #include <string>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <vector>
+#include <xodk/crypto/hash.hpp>
 #include <xodk/network/tls.hpp>
+#include <xodk/runtime/files/safe_save.hpp>
 
 #include "checks.hpp"
 
@@ -206,6 +212,159 @@ void TestHttps()
     }
 }
 
+// The folder the download checks write to, on the hard disk.
+constexpr const char *DOWNLOAD_FOLDER = "E:\\XODK\\network_sockets";
+constexpr const char *DOWNLOAD_PATH = "E:\\XODK\\network_sockets\\download.bin";
+// What the PC's /big holds (host_servers.py): bytes 0 to 255 over and over, 1 MiB.
+constexpr size_t BIG_BYTES = 1024 * 1024;
+
+void TestHttpsOptions()
+{
+    std::string base = std::format("https://{}:{}", HOST_ADDRESS, HTTPS_PORT);
+    tls::HttpResponse response;
+    tls::HttpRequestOptions options;
+    tls::Result result = tls::HttpsGet((base + "/redirect_twice").c_str(), TestSettings(), options, &response);
+    Check(result == tls::Result::SUCCESS && response.status == 200 && response.body.size() == BIG_BYTES, "HTTPS GET follows two redirects",
+          std::format("{}, status {}, {} bytes", tls::DescribeResult(result), response.status, response.body.size()));
+    result = tls::HttpsGet((base + "/redirect_relative").c_str(), TestSettings(), options, &response);
+    Check(result == tls::Result::SUCCESS && response.body == "Hello from the XODK test server.\n", "HTTPS GET follows a relative redirect",
+          tls::DescribeResult(result));
+    result = tls::HttpsGet((base + "/redirect").c_str(), TestSettings(), &response);
+    Check(result == tls::Result::SUCCESS && response.status == 302, "HTTPS GET without options returns the redirect",
+          std::format("status {}", response.status));
+    result = tls::HttpsGet((base + "/redirect_loop").c_str(), TestSettings(), options, &response);
+    Check(result == tls::Result::TOO_MANY_REDIRECTS, "a redirect loop stops", tls::DescribeResult(result));
+    result = tls::HttpsGet((base + "/redirect_http").c_str(), TestSettings(), options, &response);
+    Check(result == tls::Result::REDIRECT_NOT_HTTPS, "a redirect to http:// is refused", tls::DescribeResult(result));
+
+    const tls::HttpHeader githubHeaders[] = {{"Accept", "application/vnd.github+json"}, {"X-GitHub-Api-Version", "2022-11-28"}};
+    options.headers = githubHeaders;
+    result = tls::HttpsGet((base + "/request_headers").c_str(), TestSettings(), options, &response);
+    Check(result == tls::Result::SUCCESS && response.body == "application/vnd.github+json\nXODK\n", "a request header replaces Accept",
+          std::format("{}, {:?}", tls::DescribeResult(result), response.body));
+    const tls::HttpHeader brokenHeaders[] = {{"Accept", "text/plain\r\nX-Injected: yes"}};
+    options.headers = brokenHeaders;
+    result = tls::HttpsGet((base + "/request_headers").c_str(), TestSettings(), options, &response);
+    Check(result == tls::Result::INVALID_ARGUMENT, "a header with a line break is refused", tls::DescribeResult(result));
+}
+
+void TestDownloads()
+{
+    namespace hash = xodk::crypto::hash;
+    namespace safe_save = xodk::runtime::files::safe_save;
+    std::string base = std::format("https://{}:{}", HOST_ADDRESS, HTTPS_PORT);
+    std::error_code error;
+    std::filesystem::create_directories(DOWNLOAD_FOLDER, error);
+    std::vector<std::byte> big(BIG_BYTES);
+    for (size_t index = 0; index < big.size(); index++)
+        big[index] = static_cast<std::byte>(index % 256);
+    hash::SHA256Digest bigDigest = hash::HashBytesSHA256(big);
+
+    for (const char *path : {"/redirect", "/big_chunked"}) {
+        uint64_t lastReceived = 0;
+        uint64_t lastTotal = 0;
+        unsigned int calls = 0;
+        tls::DownloadSettings download;
+        download.expectedSHA256 = &bigDigest;
+        download.reportProgress = [&](uint64_t receivedBytes, uint64_t totalBytes) {
+            lastReceived = receivedBytes;
+            lastTotal = totalBytes;
+            calls++;
+            return true;
+        };
+        int status = 0;
+        auto started = std::chrono::steady_clock::now();
+        tls::Result result = tls::DownloadFileOverHttps((base + path).c_str(), TestSettings(), download, DOWNLOAD_PATH, &status);
+        auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+        hash::SHA256Digest fileDigest;
+        bool fileWhole = hash::HashFileSHA256(DOWNLOAD_PATH, &fileDigest) == hash::Result::SUCCESS && fileDigest == bigDigest;
+        uint64_t expectedTotal = std::string_view(path) == "/redirect" ? BIG_BYTES : 0;
+        Check(result == tls::Result::SUCCESS && status == 200 && fileWhole && lastReceived == BIG_BYTES && lastTotal == expectedTotal && calls > 2,
+              std::format("download 1 MiB ({}) with its SHA-256", path),
+              std::format("{}, status {}, {} progress calls, last {} of {}, {} ms", tls::DescribeResult(result), status, calls, lastReceived,
+                          lastTotal, milliseconds));
+    }
+
+    // The failures leave the file as it was: the download above.
+    hash::SHA256Digest wrongDigest = bigDigest;
+    wrongDigest[0] ^= std::byte{1};
+    tls::DownloadSettings wrong;
+    wrong.expectedSHA256 = &wrongDigest;
+    tls::Result result = tls::DownloadFileOverHttps((base + "/hello").c_str(), TestSettings(), wrong, DOWNLOAD_PATH);
+    hash::SHA256Digest fileDigest;
+    bool kept = hash::HashFileSHA256(DOWNLOAD_PATH, &fileDigest) == hash::Result::SUCCESS && fileDigest == bigDigest;
+    Check(result == tls::Result::CHECKSUM_MISMATCH && kept, "a wrong SHA-256 keeps the old file", tls::DescribeResult(result));
+
+    tls::DownloadSettings stopping;
+    stopping.reportProgress = [](uint64_t receivedBytes, uint64_t) {
+        return receivedBytes < BIG_BYTES / 4;
+    };
+    result = tls::DownloadFileOverHttps((base + "/big").c_str(), TestSettings(), stopping, DOWNLOAD_PATH);
+    kept = hash::HashFileSHA256(DOWNLOAD_PATH, &fileDigest) == hash::Result::SUCCESS && fileDigest == bigDigest;
+    Check(result == tls::Result::STOPPED && kept, "a stopped download keeps the old file", tls::DescribeResult(result));
+
+    int status = 0;
+    result = tls::DownloadFileOverHttps((base + "/missing").c_str(), TestSettings(), tls::DownloadSettings{}, DOWNLOAD_PATH, &status);
+    Check(result == tls::Result::HTTP_ERROR_STATUS && status == 404, "a 404 is an error status",
+          std::format("{}, status {}", tls::DescribeResult(result), status));
+    std::string leftover;
+    bool noLeftover = safe_save::ReadFileContents((std::string(DOWNLOAD_PATH) + ".tmp").c_str(), &leftover) == safe_save::Result::FILE_NOT_FOUND;
+    Check(noLeftover, "no download.bin.tmp left behind", "");
+}
+
+// A public test file on GitHub (github.com/inventer-dev/speed-test-files, MIT), stored with Git LFS: its raw URL
+// answers 302 to media.githubusercontent.com, and its LFS pointer gives its size and SHA-256.
+constexpr const char *GITHUB_TEST_FILE_URL = "https://github.com/inventer-dev/speed-test-files/raw/main/1MB.bin";
+constexpr const char *GITHUB_TEST_FILE_SHA256 = "sha256:30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58";
+constexpr const char *GITHUB_API_URL = "https://api.github.com/repos/inventer-dev/speed-test-files";
+
+// Whether result means the internet is out of reach (xemu without it), so the check is skipped.
+bool IsUnreachable(tls::Result result)
+{
+    return result == tls::Result::UNKNOWN_HOST || result == tls::Result::CONNECTION_FAILED || result == tls::Result::TIMED_OUT ||
+           result == tls::Result::NETWORK_DOWN;
+}
+
+void TestGitHub()
+{
+    namespace hash = xodk::crypto::hash;
+    std::error_code error;
+    std::filesystem::create_directories(DOWNLOAD_FOLDER, error);
+    tls::ClientSettings settings;
+    settings.authorities = &mozillaAuthorities;
+    tls::HttpRequestOptions options;
+    const tls::HttpHeader githubHeaders[] = {{"Accept", "application/vnd.github+json"}};
+    options.headers = githubHeaders;
+    tls::HttpResponse response;
+    tls::Result result = tls::HttpsGet(GITHUB_API_URL, settings, options, &response);
+    if (IsUnreachable(result)) {
+        Skip("GitHub's API", std::format("{} (no internet through xemu?)", tls::DescribeResult(result)));
+        return;
+    }
+    Check(result == tls::Result::SUCCESS && response.status == 200 && response.body.find("\"full_name\"") != std::string::npos,
+          "GitHub's API with its Accept header", std::format("{}, status {}, {} bytes", tls::DescribeResult(result), response.status,
+                                                              response.body.size()));
+
+    hash::SHA256Digest expected;
+    bool parsed = hash::ParseDigestHex(GITHUB_TEST_FILE_SHA256, &expected);
+    uint64_t lastReceived = 0;
+    uint64_t lastTotal = 0;
+    tls::DownloadSettings download;
+    download.expectedSHA256 = &expected;
+    download.reportProgress = [&](uint64_t receivedBytes, uint64_t totalBytes) {
+        lastReceived = receivedBytes;
+        lastTotal = totalBytes;
+        return true;
+    };
+    int status = 0;
+    auto started = std::chrono::steady_clock::now();
+    result = tls::DownloadFileOverHttps(GITHUB_TEST_FILE_URL, settings, download, DOWNLOAD_PATH, &status);
+    auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    Check(parsed && result == tls::Result::SUCCESS && status == 200 && lastReceived == BIG_BYTES && lastTotal == BIG_BYTES,
+          "a 1 MiB file from GitHub through its redirect, SHA-256 checked",
+          std::format("{}, status {}, {} of {} bytes, {} ms", tls::DescribeResult(result), status, lastReceived, lastTotal, milliseconds));
+}
+
 void TestRealSite()
 {
     tls::ClientSettings settings;
@@ -214,8 +373,7 @@ void TestRealSite()
     auto started = std::chrono::steady_clock::now();
     tls::Result result = tls::HttpsGet("https://example.com/", settings, &response);
     auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
-    if (result == tls::Result::UNKNOWN_HOST || result == tls::Result::CONNECTION_FAILED || result == tls::Result::TIMED_OUT ||
-        result == tls::Result::NETWORK_DOWN) {
+    if (IsUnreachable(result)) {
         Skip("HTTPS to example.com", std::format("{} (no internet through xemu?)", tls::DescribeResult(result)));
         return;
     }
@@ -237,8 +395,11 @@ void TestTls()
         TestSecureByName();
         TestFailures();
         TestHttps();
+        TestHttpsOptions();
+        TestDownloads();
     }
     TestRealSite();
+    TestGitHub();
 }
 
 }  // namespace tests::network

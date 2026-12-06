@@ -4,7 +4,7 @@
 # src/network/include, staged into the SDK's include/stdlib) in src/network/socket_api. libxodk_network.a. lwIP's file
 # list is its own (third_party/lwip/src/Filelists.mk).
 
-include $(XODK)/make/mbedtls/mbedtls.mk
+# Mbed TLS (make/mbedtls/mbedtls.mk) comes in with the crypto area (src/crypto/crypto.mk), included before this file.
 
 LWIPDIR := third_party/lwip/src
 include $(XODK)/$(LWIPDIR)/Filelists.mk
