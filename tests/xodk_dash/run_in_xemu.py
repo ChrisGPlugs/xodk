@@ -6,7 +6,8 @@
 own copy of the disk): main boots an OXOS serial kernel and checks the FTP server (active mode: xemu's nat network
 forwards no passive ports), the SITE commands, the UDP 2161 discovery answers, a fixed address set in the IP ADDRESS
 tab with the pad and applied, the tabs, deleting a build on the TITLES tab, and that SITE LAUNCH starts an XODK
-sample; delete checks only deleting a build; fallback a kernel without the extension list; debugger-on/off/broken the
+sample; delete checks only deleting a build; subfolders that a title folder's folders without XBEs are read only when
+opened, one level at a time; fallback a kernel without the extension list; debugger-on/off/broken the
 extension list with oxos_gdb (OXOS's build files, --oxos-artifacts); no-dhcp a network without a DHCP server. The dev
 builds and OXOS's files go onto the disk before the boot. Every wait has a timeout.
 
@@ -49,7 +50,7 @@ FTP_HOST_PORT = 0
 DISCOVERY_HOST_PORT = 0
 GDB_SERIAL_PORT = 0
 OXOS_ARTIFACTS = pathlib.Path()
-SUITES = ["main", "delete", "fallback", "debugger-on", "debugger-off", "debugger-broken", "no-dhcp"]
+SUITES = ["main", "delete", "subfolders", "fallback", "debugger-on", "debugger-off", "debugger-broken", "no-dhcp"]
 HD_720P = 0x00020000
 HD_480P = 0x00080000
 PAD = {"A": ("A", 1), "B": ("B", 1), "X": ("X", 1), "Y": ("Y", 1), "UP": ("HATY", -1), "DOWN": ("HATY", 1), "LEFT": ("HATX", -1),
@@ -599,6 +600,74 @@ def delete_checks(pad, serial, shoot, dash_xbe):
     check("its own folder is not deleted", build_exists("xodk_dash"))
 
 
+# The subfolders suite's title folder: Library holds Puzzle and Racing, which hold titles' folders.
+SUBFOLDER_TITLES = ["E:\\Library\\Puzzle\\Blocks\\default.xbe", "E:\\Library\\Racing\\Kart\\default.xbe"]
+SUBFOLDER_SETTINGS = "title_folder1 = E:\\XODK-DEV\r\ntitle_folder2 = E:\\Library\r\ntitle_folder3 = E:\\\r\ndeploy_folder = title_folder1\r\n"
+
+
+def listed_titles():
+    """The XBEs SITE TITLES lists, and its title folders."""
+    ftp = connect()
+    try:
+        answer = ftp.sendcmd("SITE TITLES")
+    finally:
+        ftp.quit()
+    lines = [line.strip().split("\t") for line in answer.splitlines()[1:-1]]
+    return [fields[2] for fields in lines if fields[0] == "title"], [fields[1] for fields in lines if fields[0] == "folder"]
+
+
+def subfolder_checks(pad, serial, shoot):
+    """A title folder (E:\\Library) whose folders hold no XBE of their own: they show as subfolders, and what is in one
+    is read only when it is opened. E:\\ itself is a title folder too. The dash runs from E:\\XODK-DEV\\xodk_dash, beside
+    the xodk_dash.ini that names them."""
+    mark = len(serial.text())
+    ftp = connect()
+    ftp.sendcmd("SITE LAUNCH /E/XODK-DEV/xodk_dash")
+    ftp.close()
+    restarted = serial.wait_for("ftp: ftp://", 120, after=mark)
+    check("the dash starts from its dev folder with the subfolders' settings", restarted)
+    if not restarted:
+        return
+    time.sleep(4)
+    titles, folders = listed_titles()
+    check("SITE TITLES names E:\\Library and the drive's top folder", "E:\\Library" in folders and "E:" in folders, str(folders))
+    check("nothing under a subfolder is read before it opens", not any(title in titles for title in SUBFOLDER_TITLES), str(titles))
+    # E:\\XODK-DEV is both a title folder and a subfolder of E:\\; open as the first only, it is read once.
+    check("a title folder inside another is not read twice", titles.count("E:\\XODK-DEV\\xodk_dash\\default.xbe") == 1, str(titles))
+    # The tree: E:\\XODK-DEV open (its xodk_dash), E:\\Library, E:. Close the first, open E:\\Library (Puzzle, Racing).
+    press(pad, "UP")
+    press(pad, "LEFT")
+    press(pad, "DOWN")
+    press(pad, "RIGHT")
+    time.sleep(1)
+    titles, _ = listed_titles()
+    check("opening the title folder reads no subfolder", not any(title in titles for title in SUBFOLDER_TITLES), str(titles))
+    press(pad, "RIGHT")  # into it: Puzzle
+    press(pad, "DOWN")   # Racing
+    press(pad, "RIGHT")  # opens Racing: Kart
+    time.sleep(1)
+    shoot("31_subfolder_open.png")
+    titles, _ = listed_titles()
+    check("opening Racing reads it, and only it", SUBFOLDER_TITLES[1] in titles and SUBFOLDER_TITLES[0] not in titles, str(titles))
+    # Files changing make the dash read the list again: the open subfolder is read again with it.
+    ftp = connect()
+    ftp.storbinary("STOR /E/XODK-DEV/changed.txt", io.BytesIO(b"changed\r\n"))
+    ftp.quit()
+    time.sleep(5)
+    titles, _ = listed_titles()
+    check("a list read again keeps the open subfolder's titles", SUBFOLDER_TITLES[1] in titles and SUBFOLDER_TITLES[0] not in titles, str(titles))
+    press(pad, "DOWN")   # Kart
+    press(pad, "RIGHT")  # opens it: its default.xbe
+    press(pad, "DOWN")
+    mark = len(serial.text())
+    press(pad, "A")
+    time.sleep(1)
+    shoot("32_subfolder_launch.png")
+    press(pad, "B")
+    time.sleep(1)
+    check("A on a title in a subfolder asks before its launch", "starting " not in serial.text()[mark:] and site_info().get("dash") == "xodk_dash")
+
+
 def big_upload():
     """A large upload with ALLO, sent at about 5 MB/s so it is still on screen for a while; returns when it is done."""
     ftp = connect()
@@ -631,6 +700,11 @@ def disk_files(suite, arguments, work):
         return [f"{arguments.launch_xbe}=E:\\XODK-DEV\\text_input\\default.xbe", f"{arguments.dash_xbe}=E:\\XODK-DEV\\xodk_dash\\default.xbe"]
     if suite == "delete":
         return [f"{arguments.dash_xbe}=E:\\XODK-DEV\\xodk_dash\\default.xbe"]
+    if suite == "subfolders":
+        settings = work / "xodk_dash.ini"
+        settings.write_text(SUBFOLDER_SETTINGS, newline="")
+        return [f"{arguments.dash_xbe}=E:\\XODK-DEV\\xodk_dash\\default.xbe", f"{settings}=E:\\XODK-DEV\\xodk_dash\\xodk_dash.ini"] + \
+            [f"{arguments.launch_xbe}={title}" for title in SUBFOLDER_TITLES]
     if not suite.startswith("debugger-"):
         return []
     # The shipped oxos_extensions.ini (its oxos_igs section names a file this disk does not have: FAILED, NOT_READ),
@@ -782,6 +856,8 @@ def run_suite(suite, arguments):
                     shoot("08_extensions.png")
                 elif suite == "delete":
                     delete_checks(pad, serial, shoot, arguments.dash_xbe)
+                elif suite == "subfolders":
+                    subfolder_checks(pad, serial, shoot)
                 else:
                     main_checks(xemu.pid, pad, serial, shoot, arguments)
     finally:

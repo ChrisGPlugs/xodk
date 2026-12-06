@@ -91,7 +91,7 @@ struct TransferView {
 // from where it is kept.
 struct View {
     Tab tab = Tab::TITLES;
-    std::vector<titles::InstalledTitle> titles;  // every title folder's titles (titles::FindTitles)
+    titles::TitleList titleList;        // the title folders' titles and subfolders, as far as they were read
     std::set<std::string> openFolders;  // the TITLES tab's open folders (TitleNode keys)
     std::string selectedNode;           // the TITLES tab's selected node (its key), the first when none
     int deleteTitle = -1;               // the title (in titles) whose folder the delete box is about
@@ -124,29 +124,33 @@ void Close();
 // How many lines the ACTIVITY LOG tab shows, for scrolling by a page.
 [[nodiscard]] size_t GetLogLinesShown();
 
-// The TITLES tab's tree as it shows now: each title folder, under an open one its titles' folders, under an open one its
-// XBEs.
+// The TITLES tab's tree as it shows now: each title folder, under an open one its subfolders and its titles' folders,
+// under an open subfolder the same again, under an open title's folder its XBEs.
 enum class TitleNodeKind : uint8_t {
     TITLE_FOLDER,  // a title folder of xodk_dash.ini, "F:\Games"
-    FOLDER,        // a title's folder in it, "F:\Games\Some Title"
+    SUBFOLDER,     // a folder in it with no XBE of its own, "F:\Games\Racing"
+    FOLDER,        // a title's folder, "F:\Games\Some Title"
     XBE,           // an XBE in that
 };
 
 struct TitleNode {
     TitleNodeKind kind;
     int depth;          // 0 for a title folder
-    std::string key;    // its path in lower case: the same node after the list is read again
+    std::string key;    // TitleNodeKey: the same node after the list is read again
     std::string label;  // a title folder's path, a folder's name, an XBE's file name
-    int title;          // the XBE (in View::titles); for a folder its first XBE; -1 for a title folder
+    int title;          // the XBE (in View::titleList); for a title's folder its first XBE; -1 for the other folders
     bool open;          // a folder showing what is in it
     bool deploy;        // the deploy folder, or in it
-    int count;          // a title folder's folders, a folder's XBEs
+    int count;          // a title folder's titles, a folder's XBEs
+    std::string path;   // a folder's or an XBE's path as the console spells it
+    std::string location;  // the title folder it is under (its own path for a title folder)
 };
 
 [[nodiscard]] std::vector<TitleNode> ListTitleNodes(const View &view);
 
-// A path as a TitleNode key.
-[[nodiscard]] std::string TitleNodeKey(const std::string &path);
+// A TitleNode's key: a title folder's is its path in lower case; a node under one adds '>' and its path from there
+// ("e:\\games>racing\\kart"), so a folder under two title folders (E:\\ and E:\\Games) is two nodes.
+[[nodiscard]] std::string TitleNodeKey(const std::string &location, const std::string &path = {});
 
 // Whether row is shown on the IP ADDRESS tab, and whether it can be selected (an address only while its mode is STATIC).
 [[nodiscard]] bool IsAddressRowShown(const AddressEditor &editor, int row);

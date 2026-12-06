@@ -884,6 +884,16 @@ void DrawXbeIcon(float x, float y, Colour colour)
     FillOutline({{x + 7, y}, {x + 10, y + 3}, {x + 7, y + 3}}, MakeColour(0x0E140D), MakeColour(0x0E140D));
 }
 
+// Whether the title folder location holds subfolders.
+bool HasSubfolders(const View &view, const std::string &location)
+{
+    for (const titles::Subfolder &subfolder : view.titleList.subfolders) {
+        if (subfolder.location == location && subfolder.parent == location)
+            return true;
+    }
+    return false;
+}
+
 // One node's row: its arrow (a folder), its icon and its name, and at the right what else it tells: a title folder's
 // count, a development build's size and deploy time.
 void DrawTitleNode(const View &view, const TitleNode &node, float x, float y, float width, bool selected, float t)
@@ -892,17 +902,19 @@ void DrawTitleNode(const View &view, const TitleNode &node, float x, float y, fl
     float middle = y + TITLE_ROW_H / 2;
     Colour arrow = FadeColour(LIGHT_GREEN, selected ? 1.0f : 0.7f);
     std::string info;
-    if (node.kind == TitleNodeKind::TITLE_FOLDER)
-        info = node.count == 0 ? "NO TITLES" : std::to_string(node.count) + (node.count == 1 ? " TITLE" : " TITLES");
+    if (node.kind == TitleNodeKind::TITLE_FOLDER && node.count > 0)
+        info = std::to_string(node.count) + (node.count == 1 ? " TITLE" : " TITLES");
+    if (node.kind == TitleNodeKind::TITLE_FOLDER && node.count == 0 && !HasSubfolders(view, node.location))
+        info = "NO TITLES";
     if (node.kind == TitleNodeKind::FOLDER && node.deploy) {
-        const titles::InstalledTitle &title = view.titles[static_cast<size_t>(node.title)];
+        const titles::InstalledTitle &title = view.titleList.titles[static_cast<size_t>(node.title)];
         info = FormatBytes(static_cast<double>(title.bytes)) + "  " + FormatDeployTime(title.deployed);
     }
     float infoWidth = MeasureText(info, 1);
     float textX = nodeX + 32;
     float room = x + width - infoWidth - 12 - textX;
     if (node.kind == TitleNodeKind::XBE) {
-        const titles::InstalledTitle &title = view.titles[static_cast<size_t>(node.title)];
+        const titles::InstalledTitle &title = view.titleList.titles[static_cast<size_t>(node.title)];
         DrawXbeIcon(nodeX + 16, middle - 6, selected ? PALE_GREEN : LIGHT_GREEN);
         std::string file = UpperCase(node.label);
         std::string name = title.certificateName.empty() ? "" : " (" + title.certificateName + ")";
@@ -915,8 +927,9 @@ void DrawTitleNode(const View &view, const TitleNode &node, float x, float y, fl
     DrawTreeArrow(nodeX + 5, middle, node.open, arrow);
     bool titleFolder = node.kind == TitleNodeKind::TITLE_FOLDER;
     DrawFolderIcon(nodeX + 13, middle - 6, titleFolder && node.deploy ? GREEN : titleFolder ? LIGHT_GREEN : FadeColour(LIGHT_GREEN, 0.7f));
-    if (titleFolder) {
-        std::string note = node.deploy ? "(DEPLOY TARGET)" : "";
+    // Title folders and subfolders by their names in small capitals, titles' folders as titles, larger.
+    if (titleFolder || node.kind == TitleNodeKind::SUBFOLDER) {
+        std::string note = titleFolder && node.deploy ? "(DEPLOY TARGET)" : "";
         size_t characters = static_cast<size_t>(std::max(1.0f, (room - MeasureText(note, 1) - 8) / 8));
         std::string label = ShortenText(node.label, characters);
         DrawText(textX, middle - 4, 1, selected ? PALE_GREEN : LIGHT_GREEN, label);
@@ -1002,9 +1015,9 @@ void DrawWarningSign(float x, float y, float width, Colour colour)
 // size and folder, that it cannot be undone, and the buttons; or why it cannot be.
 void DrawDeleteConfirmation(const View &view, float t)
 {
-    if (view.deleteTitle < 0 || view.deleteTitle >= static_cast<int>(view.titles.size()))
+    if (view.deleteTitle < 0 || view.deleteTitle >= static_cast<int>(view.titleList.titles.size()))
         return;
-    const titles::InstalledTitle &title = view.titles[static_cast<size_t>(view.deleteTitle)];
+    const titles::InstalledTitle &title = view.titleList.titles[static_cast<size_t>(view.deleteTitle)];
     Rect list = RightBox();
     float width = std::min(list.w - 40, 400.0f);
     Rect box{list.x + (list.w - width) / 2, list.y + 56, width, 112};
@@ -1022,7 +1035,7 @@ void DrawDeleteConfirmation(const View &view, float t)
     DrawWarningSign(questionX, y - 2, SIGN_WIDTH, edge);
     DrawShadowedText(questionX + SIGN_WIDTH + 10, y, 2, view.deleteRefusal.empty() ? RED : AMBER, question);
     y += 26;
-    std::string detail = FormatBytes(static_cast<double>(title.bytes)) + "  " + UpperCase(title.location + "\\" + title.folder);
+    std::string detail = FormatBytes(static_cast<double>(title.bytes)) + "  " + UpperCase(title.parent + "\\" + title.folder);
     detail = ShortenText(detail, static_cast<size_t>((box.w - 24) / 8));
     DrawText(box.x + (box.w - MeasureText(detail, 1)) / 2, y, 1, DIM_TEXT, detail);
     y += 14;
@@ -1212,7 +1225,7 @@ void DrawLegend(const View &view)
         if (!nodes.empty()) {
             const TitleNode &node = nodes[FindSelectedNode(view, nodes)];
             x = DrawHint(x, "A", node.kind == TitleNodeKind::XBE ? "LAUNCH" : node.open ? "CLOSE" : "OPEN");
-            if (node.deploy && node.kind != TitleNodeKind::TITLE_FOLDER)
+            if (node.deploy && (node.kind == TitleNodeKind::FOLDER || node.kind == TitleNodeKind::XBE))
                 x = DrawHint(x, "B", "DELETE");
         }
     } else {
@@ -1347,15 +1360,64 @@ void DrawAddressRow(const AddressEditor &editor, int row, float x, float y, floa
 
 }  // namespace
 
-std::string TitleNodeKey(const std::string &path)
+std::string TitleNodeKey(const std::string &location, const std::string &path)
 {
-    std::string key = path;
+    std::string key = location;
+    if (!path.empty()) {
+        size_t start = path.size() > location.size() && path[location.size()] == '\\' ? location.size() + 1 : location.size();
+        key += ">" + path.substr(std::min(start, path.size()));
+    }
     for (char &character : key) {
         if (character >= 'A' && character <= 'Z')
             character = static_cast<char>(character - 'A' + 'a');
     }
     return key;
 }
+
+namespace {
+
+// Adds the nodes under the open folder container (a title folder or a subfolder) at depth: its subfolders first, then its
+// titles' folders, each followed by what is in it when it is open. Returns how many titles' folders container holds.
+int AddFolderNodes(const View &view, const std::string &location, const std::string &container, int depth, bool deploy,
+                   std::vector<TitleNode> &nodes)
+{
+    const titles::TitleList &list = view.titleList;
+    for (const titles::Subfolder &subfolder : list.subfolders) {
+        if (subfolder.location != location || !settings::IsSameFolder(subfolder.parent, container))
+            continue;
+        std::string key = TitleNodeKey(location, subfolder.path);
+        bool open = view.openFolders.contains(key);
+        nodes.push_back(TitleNode{TitleNodeKind::SUBFOLDER, depth, key, subfolder.name, -1, open, deploy, 0, subfolder.path, location});
+        if (open)
+            AddFolderNodes(view, location, subfolder.path, depth + 1, deploy, nodes);
+    }
+    // A folder's XBEs come together (titles::ListFolder).
+    int titleFolders = 0;
+    for (size_t index = 0; index < list.titles.size();) {
+        const titles::InstalledTitle &first = list.titles[index];
+        size_t end = index + 1;
+        while (end < list.titles.size() && list.titles[end].location == first.location && list.titles[end].parent == first.parent &&
+               list.titles[end].folder == first.folder)
+            end++;
+        if (first.location == location && settings::IsSameFolder(first.parent, container)) {
+            titleFolders++;
+            std::string folderPath = first.parent + "\\" + first.folder;
+            std::string folderKey = TitleNodeKey(location, folderPath);
+            bool folderOpen = view.openFolders.contains(folderKey);
+            nodes.push_back(TitleNode{TitleNodeKind::FOLDER, depth, folderKey, first.folder, static_cast<int>(index), folderOpen, deploy,
+                                      static_cast<int>(end - index), folderPath, location});
+            for (size_t xbe = index; folderOpen && xbe < end; xbe++) {
+                const titles::InstalledTitle &title = list.titles[xbe];
+                nodes.push_back(TitleNode{TitleNodeKind::XBE, depth + 1, TitleNodeKey(location, title.path), title.file, static_cast<int>(xbe),
+                                          false, deploy, 0, title.path, location});
+            }
+        }
+        index = end;
+    }
+    return titleFolders;
+}
+
+}  // namespace
 
 std::vector<TitleNode> ListTitleNodes(const View &view)
 {
@@ -1366,27 +1428,12 @@ std::vector<TitleNode> ListTitleNodes(const View &view)
         std::string locationKey = TitleNodeKey(location);
         bool open = view.openFolders.contains(locationKey);
         size_t heading = nodes.size();
-        nodes.push_back(TitleNode{TitleNodeKind::TITLE_FOLDER, 0, locationKey, location, -1, open, deploy, 0});
-        // A title folder's XBEs come together, a folder's together (titles::FindTitles).
-        for (size_t index = 0; index < view.titles.size();) {
-            const titles::InstalledTitle &first = view.titles[index];
-            size_t end = index + 1;
-            while (end < view.titles.size() && view.titles[end].location == first.location && view.titles[end].folder == first.folder)
-                end++;
-            if (settings::IsSameFolder(first.location, location)) {
-                nodes[heading].count++;
-                std::string folderKey = TitleNodeKey(first.location + "\\" + first.folder);
-                bool folderOpen = view.openFolders.contains(folderKey);
-                if (open) {
-                    nodes.push_back(TitleNode{TitleNodeKind::FOLDER, 1, folderKey, first.folder, static_cast<int>(index), folderOpen, deploy,
-                                              static_cast<int>(end - index)});
-                    for (size_t xbe = index; folderOpen && xbe < end; xbe++)
-                        nodes.push_back(TitleNode{TitleNodeKind::XBE, 2, TitleNodeKey(view.titles[xbe].path), view.titles[xbe].file,
-                                                  static_cast<int>(xbe), false, deploy, 0});
-                }
-            }
-            index = end;
-        }
+        nodes.push_back(TitleNode{TitleNodeKind::TITLE_FOLDER, 0, locationKey, location, -1, open, deploy, 0, location, location});
+        // A closed title folder still counts its titles: its nodes are made, then dropped.
+        int count = AddFolderNodes(view, location, location, 1, deploy, nodes);
+        nodes[heading].count = count;
+        if (!open)
+            nodes.resize(heading + 1);
     }
     return nodes;
 }

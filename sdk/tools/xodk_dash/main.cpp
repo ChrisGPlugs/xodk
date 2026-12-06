@@ -187,12 +187,14 @@ size_t FindSelectedNode(const screen::View &view, const std::vector<screen::Titl
     return 0;
 }
 
-// Reads the title folders again and gives the list to the FTP server (SITE TITLES). The selected node stays selected
-// where it is still there, else the folder it was in.
+// Reads the title folders (and their open subfolders) again and gives the list to the FTP server (SITE TITLES). The
+// selected node stays selected where it is still there, else the folder it was in.
 void RefreshTitles(screen::View &view)
 {
-    view.titles = titles::FindTitles();
-    titles::Publish(view.titles);
+    view.titleList = titles::FindTitles([&view](const std::string &location, const std::string &path) {
+        return view.openFolders.contains(screen::TitleNodeKey(location, path));
+    });
+    titles::Publish(view.titleList.titles);
     std::vector<screen::TitleNode> nodes = screen::ListTitleNodes(view);
     auto shown = [&nodes](const std::string &key) {
         for (const screen::TitleNode &node : nodes) {
@@ -203,7 +205,7 @@ void RefreshTitles(screen::View &view)
     };
     std::string key = view.selectedNode;
     while (!key.empty() && !shown(key)) {
-        size_t separator = key.find_last_of('\\');
+        size_t separator = key.find_last_of("\\>");
         key = separator == std::string::npos ? "" : key.substr(0, separator);
     }
     view.selectedNode = key.empty() && !nodes.empty() ? nodes.front().key : key;
@@ -251,15 +253,15 @@ void AskToDelete(screen::View &view, int title)
 {
     view.deleteTitle = title;
     view.confirmingDelete = true;
-    const titles::InstalledTitle &build = view.titles[static_cast<size_t>(title)];
-    view.deleteRefusal = IsOwnFolder(build.location + "\\" + build.folder) ? "THE DASH RUNS FROM THIS FOLDER" : "";
+    const titles::InstalledTitle &build = view.titleList.titles[static_cast<size_t>(title)];
+    view.deleteRefusal = IsOwnFolder(build.parent + "\\" + build.folder) ? "THE DASH RUNS FROM THIS FOLDER" : "";
 }
 
 // A in the question: deletes the build's whole folder, then reads the list again.
 void DeleteSelectedBuild(screen::View &view)
 {
-    const titles::InstalledTitle title = view.titles[static_cast<size_t>(view.deleteTitle)];
-    std::string folder = title.location + "\\" + title.folder;
+    const titles::InstalledTitle title = view.titleList.titles[static_cast<size_t>(view.deleteTitle)];
+    std::string folder = title.parent + "\\" + title.folder;
     view.confirmingDelete = false;
     std::error_code error = file_system::DeleteTree(file_system::SplitDrivePath(folder));
     if (error)
@@ -267,6 +269,21 @@ void DeleteSelectedBuild(screen::View &view)
     else
         Log(LogKind::SUCCESS, "deleted %s (%s)", folder.c_str(), title.name.c_str());
     RefreshTitles(view);
+}
+
+// Opens a folder node of the tree; a subfolder's contents are read the first time it opens.
+void OpenFolder(screen::View &view, const screen::TitleNode &node)
+{
+    view.openFolders.insert(node.key);
+    if (node.kind != screen::TitleNodeKind::SUBFOLDER || titles::IsListed(view.titleList, node.location, node.path))
+        return;
+    for (const titles::Subfolder &subfolder : view.titleList.subfolders) {
+        if (subfolder.path == node.path && subfolder.location == node.location) {
+            titles::ListFolder(subfolder.path, subfolder.location, subfolder.inDeployFolder, &view.titleList);
+            break;
+        }
+    }
+    titles::Publish(view.titleList.titles);
 }
 
 void PressOnTitles(screen::View &view, Button button)
@@ -291,7 +308,7 @@ void PressOnTitles(screen::View &view, Button button)
     } else if (button == Button::DPAD_DOWN) {
         index = std::min(nodes.size() - 1, index + 1);
     } else if (button == Button::DPAD_RIGHT && folder && !node.open) {
-        view.openFolders.insert(node.key);
+        OpenFolder(view, node);
     } else if (button == Button::DPAD_RIGHT && folder) {
         index = index + 1 < nodes.size() && nodes[index + 1].depth > node.depth ? index + 1 : index;
     } else if (button == Button::DPAD_LEFT && folder && node.open) {
@@ -303,13 +320,13 @@ void PressOnTitles(screen::View &view, Button button)
         if (node.open)
             view.openFolders.erase(node.key);
         else
-            view.openFolders.insert(node.key);
+            OpenFolder(view, node);
     } else if (button == Button::A) {
         // A copy: the list may be read again while the question is up.
-        const titles::InstalledTitle title = view.titles[static_cast<size_t>(node.title)];
+        const titles::InstalledTitle title = view.titleList.titles[static_cast<size_t>(node.title)];
         if (Confirm(view, "Launch " + title.name + "?", title.path))
             Launch(view, title.path, title.name, false);
-    } else if (button == Button::B && node.deploy && node.kind != screen::TitleNodeKind::TITLE_FOLDER) {
+    } else if (button == Button::B && node.deploy && (node.kind == screen::TitleNodeKind::FOLDER || node.kind == screen::TitleNodeKind::XBE)) {
         // Only development builds are deleted here: a title in another title folder is the user's own.
         AskToDelete(view, node.title);
     }

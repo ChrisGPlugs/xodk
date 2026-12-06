@@ -95,7 +95,9 @@ ftp_passive_ports = 12200-12231        ; the FTP server's passive data ports (de
 ftp_passive_address = 127.0.0.1        ; the address its PASV replies name (default: the console's own)
 ```
 
-Without title folders, `dev_folder` (the first versions' name) is `title_folder1`; without `deploy_folder`, deploys go to
+A folder with no XBE of its own (in a drive's top folder, `E:\`, most are) shows as a folder to open: the dash reads what
+is in it when it is opened, one level at a time, never the whole drive. Without title folders, `dev_folder` (the first
+versions' name) is `title_folder1`; without `deploy_folder`, deploys go to
 `title_folder1`. `SITE DEPLOY-FOLDER` (VS Code's Set as Deploy Folder) rewrites `deploy_folder`, every other line kept.
 The two FTP settings are for a console behind NAT, as xemu's: `xodk xemu setup` writes them, and xemu forwards those ports
 from the PC one to one, so an FTP client on the PC in passive mode (a file manager's `ftp://localhost:12121`) reaches them.
