@@ -22,6 +22,9 @@
 #                                             whole life of the thread. main's stack is set apart (docs/porting.md)
 #     XODK_CA_BUNDLE := yes                   Mozilla's certificate authorities (share/certificates, MPL-2.0) copied to
 #                                             build/xbox/ca_bundle.pem, D:\ca_bundle.pem for xodk::network::tls
+#     XODK_MEMORY_128MB := yes                use all of a 128 MB console's memory (debug kits, upgraded consoles); by
+#                                             default the XBE asks the kernel to keep the title to 64 MB. GPU memory stays in
+#                                             the first 64 MB either way; a 64 MB console is unaffected
 #     XODK_EXCEPTIONS := yes                  C++ exceptions in the title's code (off by default)
 #     XODK_SDL_OPENGL := yes                  link SDL's OpenGL support even when the title's code does not call OpenGL
 #                                             (by default it is linked when the code calls SDL_GL_*, or OpenGL and SDL)
@@ -184,7 +187,8 @@ $(XBOX_DIR)/default.xbe: $(BUILD)/main.exe $(CXBE)
 	$(if $(XODK_TITLE_ID),,@echo "warning: XODK_TITLE_ID is not set, so $(XODK_TITLE) shares the saves folder FFFF0002 with every title without one;" \
 	    "set XODK_TITLE_ID := XX-NNN (two letters and a number) or eight hex digits before including xodk.mk" >&2)
 	$(QUIET)$(OBJCOPY) --strip-debug $< $(BUILD)/main_stripped.exe
-	$(QUIET)$(CXBE) -OUT:$@ -TITLE:'$(XODK_TITLE)' $(if $(XODK_TITLE_ID),-TITLEID:'$(XODK_TITLE_ID)') $(BUILD)/main_stripped.exe >/dev/null
+	$(QUIET)$(CXBE) -OUT:$@ -TITLE:'$(XODK_TITLE)' $(if $(XODK_TITLE_ID),-TITLEID:'$(XODK_TITLE_ID)') \
+	    $(if $(filter yes,$(XODK_MEMORY_128MB)),-LIMIT64MB:no) $(BUILD)/main_stripped.exe >/dev/null
 
 # Mozilla's certificate authorities, a data file of their own licence (MPL-2.0) beside the title's code.
 $(XBOX_DIR)/ca_bundle.pem: $(XODK)/share/certificates/mozilla_ca_bundle.pem

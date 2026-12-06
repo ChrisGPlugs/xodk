@@ -23,8 +23,10 @@ int main(int argc, char *argv[])
     char szLogo[OPTION_LEN + 1] = "";
     char szDebugPath[OPTION_LEN + 1] = "";
     char szTitleId[OPTION_LEN + 1] = "";
+    char szLimit64MB[OPTION_LEN + 1] = "yes";
     uint32 titleId = 0xFFFF0002;
     bool bRetail;
+    bool bLimit64MB;
 
     const char *program = argv[0];
     const char *program_desc = "CXBE EXE to XBE (win32 to Xbox) Relinker (Version: " VERSION ")";
@@ -33,6 +35,7 @@ int main(int argc, char *argv[])
         { szDumpFilename, "DUMPINFO", "filename" }, { szXbeTitle, "TITLE", "title" },
         { szMode, "MODE", "{debug|retail}" },       { szLogo, "LOGO", "filename" },
         { szDebugPath, "DEBUGPATH", "path" },       { szTitleId, "TITLEID", "{XX-NNN|hex}" },
+        { szLimit64MB, "LIMIT64MB", "{yes|no}" },
         { NULL }
     };
 
@@ -48,6 +51,17 @@ int main(int argc, char *argv[])
     else
     {
         strncpy(szErrorMessage, "invalid MODE", ERROR_LEN);
+        goto cleanup;
+    }
+
+    // yes: the kernel keeps the title to 64 MB on a 128 MB console; no: the title may use all of it
+    if(CompareString(szLimit64MB, "YES"))
+        bLimit64MB = true;
+    else if(CompareString(szLimit64MB, "NO"))
+        bLimit64MB = false;
+    else
+    {
+        strncpy(szErrorMessage, "invalid LIMIT64MB", ERROR_LEN);
         goto cleanup;
     }
 
@@ -110,7 +124,7 @@ int main(int argc, char *argv[])
             LogoPtr = &logo;
         }
 
-        Xbe *XbeFile = new Xbe(ExeFile, szXbeTitle, titleId, bRetail, LogoPtr, szDebugPath);
+        Xbe *XbeFile = new Xbe(ExeFile, szXbeTitle, titleId, bRetail, LogoPtr, szDebugPath, bLimit64MB);
 
         if(XbeFile->GetError() != 0)
         {

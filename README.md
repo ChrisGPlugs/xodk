@@ -27,7 +27,6 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 - **Input:** pads, wheels, sticks, rumble, hot-plug
 - **Console:** LED, saves, settings, drives, title launching
 - **Network:** sockets, TLS, HTTPS
-- **xemu developer workflow:** end to end in xemu, on OXOS's pre-built xemu images
 
 ## Debugging
 

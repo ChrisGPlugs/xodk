@@ -33,7 +33,7 @@ static size_t BasenameOffset(const std::string &path)
 
 // construct via Exe file object
 Xbe::Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bRetail, const std::vector<uint08> *logo,
-         const char *x_szDebugPath)
+         const char *x_szDebugPath, bool x_bLimit64MB)
 {
     ConstructorInit();
 
@@ -61,11 +61,11 @@ Xbe::Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bReta
         // we'll have the same number of sections as the Exe
         m_Header.dwSections = x_Exe->m_Header.m_sections;
 
-        // TODO: allow configuration
+        // the 64 MB limit is the LIMIT64MB option (xodk.mk's XODK_MEMORY_128MB)
         {
             memset(&m_Header.dwInitFlags, 0, sizeof(m_Header.dwInitFlags));
 
-            m_Header.dwInitFlags.bLimit64MB = true;
+            m_Header.dwInitFlags.bLimit64MB = x_bLimit64MB;
             m_Header.dwInitFlags.bDontSetupHarddisk = false;
             m_Header.dwInitFlags.bMountUtilityDrive = true;
         }

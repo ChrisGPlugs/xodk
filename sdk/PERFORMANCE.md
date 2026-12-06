@@ -168,6 +168,9 @@ must too. Each was found on a console; xemu checks none.
 
 A retail console has 64 MB for everything: the kernel, the title's image, its heap, and every buffer the GPU and APU
 read. `xodk::runtime::memory::GetAvailableMemoryBytes()` gives what is left; `tests/memory_use` prints each step's cost.
+A 128 MB console (a debug kit, an upgraded console) keeps a title to 64 MB unless it is built with
+`XODK_MEMORY_128MB := yes`; then its heap can use the rest (on a debug kit: 96 MB taken, against 61 MB with the limit),
+while GPU memory stays in the first 64 MB.
 Measured with XODK's own start-up on OXOS (xemu; the kernel and the image differ on other kernels and titles):
 
 | What | Costs |
@@ -195,3 +198,19 @@ Measured with XODK's own start-up on OXOS (xemu; the kernel and the image differ
   nothing builds without `XODK_EXCEPTIONS`.
 - **Parsed data stays parsed:** loading a 5 MB XML or JSON document into a DOM costs several times its size while it lives;
   read what is needed and free the document.
+
+### 720p at 32 bits in 64 MB
+
+What the GPU holds at 1280 x 720, and what each choice saves (OpenGL; SDL's renderer has no depth buffer by default):
+
+| Choice | Costs | Saves |
+|---|---|---|
+| three 32-bit colour buffers (the default) | 10.5 MB | |
+| double buffering (`SDL_HINT_VIDEO_DOUBLE_BUFFER` `"1"`) | 7 MB | 3.5 MB |
+| 24-bit depth and stencil | 3.5 MB | |
+| 16-bit depth, no stencil (`SDL_GL_DEPTH_SIZE` 16, `SDL_GL_STENCIL_SIZE` 0) | 1.75 MB | 1.75 MB |
+| DXT textures (`GL_COMPRESSED_RGBA_S3TC_DXT1_EXT`/`DXT5`, or pixels given with that format) | 4 or 8 bits a texel | 4 to 8 times on every texture |
+
+- Textures are usually the most: compress them first (power-of-two sides).
+- 16-bit colour halves every colour buffer and the bandwidth (section 2), if the picture allows it.
+- `XODK_MEMORY_128MB` does not give the GPU more: it frees the first 64 MB only as far as the heap moves above it.
