@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // The dash's settings, xodk_dash.ini beside its XBE (D:\xodk_dash.ini): the title folders the TITLES tab lists and which
-// of them XODK's deploy tool puts development builds in. Lines are NAME = VALUE; ';' or '#' starts a comment; other names
-// are ignored.
+// of them XODK's deploy tool puts development builds in. An INI file read with XODK's INI documents, its keys before any
+// section; other names are ignored.
 //
 //     title_folder1 = E:\XODK-DEV            folders of titles, each title in a folder of its own (its XBEs and data),
 //     title_folder2 = F:\Games               listed in their numbers' order
@@ -16,6 +16,7 @@
 
 #include <string>
 #include <vector>
+#include <xodk/runtime/files/ini.hpp>
 
 namespace dash::settings {
 
@@ -41,8 +42,8 @@ struct DashSettings {
 // other line kept) and at once. Empty when done, else why not.
 [[nodiscard]] std::string SetDeployFolder(const std::string &folder);
 
-// The settings a settings file's text gives (the defaults for what it does not say).
-[[nodiscard]] DashSettings Parse(const std::string &text);
+// The settings a settings file gives (the defaults for what it does not say).
+[[nodiscard]] DashSettings Parse(const xodk::runtime::files::ini::Document &file);
 
 // A drive path as the FTP server names it: "E:\XODK-DEV" is "/E/XODK-DEV".
 [[nodiscard]] std::string ToFtpPath(const std::string &drivePath);

@@ -288,6 +288,18 @@ extern "C" BOOL SetEndOfFile(HANDLE file)
     return TRUE;
 }
 
+// Writes what the file system still holds for file in its cache to the disk.
+extern "C" BOOL FlushFileBuffers(HANDLE file)
+{
+    IO_STATUS_BLOCK ioStatus;
+    NTSTATUS status = NtFlushBuffersFile(file, &ioStatus);
+    if (!NT_SUCCESS(status)) {
+        SetLastErrorFromStatus(status);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 // --- The file pointer
 
 // Without distanceHigh, distance is a signed 32-bit offset and the new position must fit in 32 bits (as ReactOS does,

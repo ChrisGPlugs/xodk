@@ -5,12 +5,13 @@
 
 #include "dash_settings.hpp"
 
-#include <cstdio>
 #include <mutex>
+#include <xodk/runtime/files/ini.hpp>
 #include "activity.hpp"
-#include "settings_file.hpp"
 
 namespace dash::settings {
+
+namespace ini = xodk::runtime::files::ini;
 
 namespace {
 
@@ -26,36 +27,18 @@ std::once_flag readOnce;
 std::mutex settingsLock;
 DashSettings settings;
 
-std::string ReadText()
-{
-    std::FILE *file = std::fopen(SETTINGS_PATH, "rb");
-    if (file == nullptr)
-        return "";
-    std::string text;
-    char buffer[512];
-    size_t count = 0;
-    while ((count = std::fread(buffer, 1, sizeof(buffer), file)) > 0)
-        text.append(buffer, count);
-    std::fclose(file);
-    return text;
-}
-
 void Read()
 {
-    std::FILE *file = std::fopen(SETTINGS_PATH, "rb");
-    if (file != nullptr) {
-        std::fclose(file);
-        settings = Parse(ReadText());
+    ini::Document file;
+    ini::Result loaded = ini::Document::LoadFile(SETTINGS_PATH, &file);
+    if (loaded != ini::Result::FILE_NOT_FOUND) {
+        settings = Parse(file);
         return;
     }
-    settings = Parse("");
+    settings = Parse(ini::Document());
     // The dash's folder may be a disc: then the defaults stand without a file.
-    std::FILE *written = std::fopen(SETTINGS_PATH, "wb");
-    if (written != nullptr) {
-        std::fputs(DEFAULT_FILE, written);
-        std::fclose(written);
+    if (ini::Document::ParseText(DEFAULT_FILE).SaveFile(SETTINGS_PATH) == ini::Result::SUCCESS)
         Log(LogKind::INFO, "wrote %s with the defaults", SETTINGS_PATH);
-    }
 }
 
 }  // namespace
@@ -78,9 +61,14 @@ std::string SetDeployFolder(const std::string &folder)
     // A file from the first versions names its one folder dev_folder: that is already the deploy folder.
     int number = now.titleFolderNumbers[index];
     if (number != 0) {
-        std::string text = settings_file::SetValue(ReadText(), "", "deploy_folder", "title_folder" + std::to_string(number));
-        if (!settings_file::WriteFile(SETTINGS_PATH, text))
-            return std::string(SETTINGS_PATH) + " could not be written";
+        ini::Document file;
+        if (ini::Document::LoadFile(SETTINGS_PATH, &file) == ini::Result::READ_FAILED)
+            return std::string(SETTINGS_PATH) + " could not be read";
+        ini::Result result = file.SetValue("", "deploy_folder", "title_folder" + std::to_string(number));
+        if (result == ini::Result::SUCCESS)
+            result = file.SaveFile(SETTINGS_PATH);
+        if (result != ini::Result::SUCCESS)
+            return std::string(SETTINGS_PATH) + " could not be written: " + ini::DescribeResult(result);
     }
     std::lock_guard lock(settingsLock);
     settings.deployIndex = index;

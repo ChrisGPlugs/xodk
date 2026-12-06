@@ -70,3 +70,7 @@
 	path = third_party/mbedtls
 	url = https://github.com/Mbed-TLS/mbedtls.git
 	shallow = true
+[submodule "third_party/yyjson"]
+	path = third_party/yyjson
+	url = https://github.com/ibireme/yyjson.git
+	shallow = true

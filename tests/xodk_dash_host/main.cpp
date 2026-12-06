@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// XODK Dash's settings-file editing and debugger line (sdk/tools/xodk_dash/settings_file.cpp, debugger_line.cpp), on the
+// XODK Dash's settings-file editing and debugger line (sdk/tools/xodk_dash/extension_settings.cpp on XODK's INI
+// documents, debugger_line.cpp), on the
 // build machine: turning extensions on and off in oxos_extensions.ini and setting the debugger's address in oxos_gdb.ini,
 // keeping every other line, comment and line ending; the DEBUGGER line under the logo from oxos_gdb's status line; and
 // the title folders in xodk_dash.ini; and OXOS's version text. Each
@@ -11,12 +12,12 @@
 #include "dash_settings.hpp"
 #include "debugger_line.hpp"
 #include "extensions.hpp"
-#include "settings_file.hpp"
+#include "extension_settings.hpp"
 
 #include <cstdio>
 #include <string>
 
-using namespace dash::settings_file;
+namespace ini = xodk::runtime::files::ini;
 
 namespace {
 
@@ -51,16 +52,30 @@ const std::string EXTENSIONS = "; OXOS kernel extensions\n"
                                "enabled = yes\n"
                                "logging_enabled = no\n";
 
+// oxos_extensions.ini's text after turning an extension on or off, as the dash's APPLY does.
+std::string SetExtensionEnabled(const std::string &text, const std::string &name, const std::string &file, bool enabled)
+{
+    ini::Document settings = ini::Document::ParseText(text);
+    if (!dash::extension_settings::SetExtensionEnabled(&settings, name, file, enabled))
+        return "error: the names do not fit";
+    return settings.WriteText();
+}
+
+std::string GetValue(const std::string &text, const std::string &section, const std::string &key)
+{
+    return ini::Document::ParseText(text).GetStringValue(section, key, "missing");
+}
+
 void CheckExtensions()
 {
     std::string on = SetExtensionEnabled(EXTENSIONS, "oxos_gdb", "oxos_gdb.xos", true);
     Check("enable keeps everything else", on,
           "; OXOS kernel extensions\n; enabled = yes loads it before each title\n\n[oxos_gdb]\nextension = oxos_gdb.xos\n"
-          "enabled = yes ; the debugger\nlogging_enabled = no\n\n[oxos_trainers]\nextension = oxos_trainers.xos\nenabled = yes\n"
+          "enabled = yes   ; the debugger\nlogging_enabled = no\n\n[oxos_trainers]\nextension = oxos_trainers.xos\nenabled = yes\n"
           "logging_enabled = no\n");
     std::string off = SetExtensionEnabled(EXTENSIONS, "OXOS_Trainers", "oxos_trainers.xos", false);
-    Check("disable by name in any case", GetValue(off, "oxos_trainers", "enabled").value_or("missing"), "no");
-    Check("disable leaves the other section", GetValue(off, "oxos_gdb", "enabled").value_or("missing"), "no");
+    Check("disable by name in any case", GetValue(off, "oxos_trainers", "enabled"), "no");
+    Check("disable leaves the other section", GetValue(off, "oxos_gdb", "enabled"), "no");
     Check("on and off again is the file as it was",
           SetExtensionEnabled(SetExtensionEnabled(EXTENSIONS, "oxos_trainers", "oxos_trainers.xos", false), "oxos_trainers", "oxos_trainers.xos", true),
           EXTENSIONS);
@@ -82,22 +97,31 @@ void CheckExtensions()
           "[a]\nenabled = no\n\n[b]\nextension = b.xos\nenabled = yes\n");
     Check("an empty file gets the section", SetExtensionEnabled("", "oxos_gdb", "oxos_gdb.xos", true),
           "[oxos_gdb]\nextension = oxos_gdb.xos\nenabled = yes\n");
+    Check("a name the file cannot hold", SetExtensionEnabled("", "bad]name", "bad.xos", true), "error: the names do not fit");
 }
 
 // oxos_gdb.ini: settings with no section.
 const std::string DEBUGGER = "; oxos_gdb settings\nname = oxos-gdb\nport = 2159\nstatic_ip =\nwait_for_gdb = no\n";
 
+// oxos_gdb.ini's text after the IP ADDRESS tab sets the debugger's fixed address ("" for DHCP), as SaveDebugger does.
+std::string SetStaticAddress(const std::string &text, const std::string &address)
+{
+    ini::Document settings = ini::Document::ParseText(text);
+    if (settings.SetValue("", "static_ip", address) != ini::Result::SUCCESS)
+        return "error";
+    return settings.WriteText();
+}
+
 void CheckDebuggerAddress()
 {
-    Check("a static address", SetValue(DEBUGGER, "", "static_ip", "192.0.2.10"),
+    Check("a static address", SetStaticAddress(DEBUGGER, "192.0.2.10"),
           "; oxos_gdb settings\nname = oxos-gdb\nport = 2159\nstatic_ip = 192.0.2.10\nwait_for_gdb = no\n");
-    Check("back to DHCP", SetValue(SetValue(DEBUGGER, "", "static_ip", "192.0.2.10"), "", "static_ip", ""),
-          "; oxos_gdb settings\nname = oxos-gdb\nport = 2159\nstatic_ip =\nwait_for_gdb = no\n");
-    Check("the value reads back", GetValue(SetValue(DEBUGGER, "", "static_ip", "192.0.2.10"), "", "static_ip").value_or("missing"), "192.0.2.10");
-    Check("a missing line goes after the last setting", SetValue("; comment\nname = kit\n", "", "static_ip", "192.0.2.10"),
+    Check("back to DHCP", SetStaticAddress(SetStaticAddress(DEBUGGER, "192.0.2.10"), ""), DEBUGGER);
+    Check("the value reads back", GetValue(SetStaticAddress(DEBUGGER, "192.0.2.10"), "", "static_ip"), "192.0.2.10");
+    Check("a missing line goes after the last setting", SetStaticAddress("; comment\nname = kit\n", "192.0.2.10"),
           "; comment\nname = kit\nstatic_ip = 192.0.2.10\n");
-    Check("an empty file gets the line", SetValue("", "", "static_ip", "192.0.2.10"), "static_ip = 192.0.2.10\n");
-    Check("a section's key is not the top's", !GetValue("[other]\nstatic_ip = 192.0.2.1\n", "", "static_ip").has_value());
+    Check("an empty file gets the line", SetStaticAddress("", "192.0.2.10"), "static_ip = 192.0.2.10\n");
+    Check("a section's key is not the top's", GetValue("[other]\nstatic_ip = 192.0.2.1\n", "", "static_ip"), "missing");
 }
 
 void CheckDebuggerLine()
@@ -159,7 +183,9 @@ std::string Summarise(const dash::settings::DashSettings &settings)
 
 void CheckTitleFolders()
 {
-    using dash::settings::Parse;
+    auto Parse = [](const char *text) {
+        return dash::settings::Parse(ini::Document::ParseText(text));
+    };
     Check("no file: the default", Summarise(Parse("")), "E:\\XODK-DEV*");
     Check("the first versions' dev_folder", Summarise(Parse("dev_folder = F:\\dev\r\n")), "F:\\dev*");
     Check("title folders in their numbers' order, deploys to the first",

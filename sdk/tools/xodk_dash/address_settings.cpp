@@ -9,9 +9,10 @@
 #include <xodk.hpp>
 #include "console_status.hpp"
 #include "debugger_line.hpp"
-#include "settings_file.hpp"
 
 namespace dash::address_settings {
+
+namespace ini = xodk::runtime::files::ini;
 
 namespace {
 
@@ -65,10 +66,10 @@ std::string Save(const Editable &values)
 DebuggerAddress LoadDebugger()
 {
     DebuggerAddress value{false, xodk::network::ANY_ADDRESS};
-    std::optional<std::string> text = settings_file::ReadFile(console_status::DEBUGGER_SETTINGS_PATH, true);
-    if (!text)
+    ini::Document settings;
+    if (ini::Document::LoadFile(console_status::DEBUGGER_SETTINGS_PATH, &settings) == ini::Result::READ_FAILED)
         return value;
-    std::string fixed = debugger_line::FirstAddress(settings_file::GetValue(*text, "", "static_ip").value_or(""));
+    std::string fixed = debugger_line::FirstAddress(settings.GetStringValue("", "static_ip", ""));
     std::optional<xodk::network::Ipv4Address> address = xodk::network::ParseAddress(fixed);
     if (address && IsSet(*address))
         return DebuggerAddress{true, *address};
@@ -86,11 +87,11 @@ std::string SaveDebugger(const DebuggerAddress &value)
 {
     if (value.manual && !IsSet(value.address))
         return "THE DEBUGGER'S FIXED ADDRESS IS NOT SET";
-    std::optional<std::string> text = settings_file::ReadFile(console_status::DEBUGGER_SETTINGS_PATH, true);
-    if (!text)
+    ini::Document settings;
+    if (ini::Document::LoadFile(console_status::DEBUGGER_SETTINGS_PATH, &settings) == ini::Result::READ_FAILED)
         return "THE DEBUGGER'S SETTINGS COULD NOT BE READ";
     std::string address = value.manual ? xodk::network::FormatAddress(value.address) : "";
-    if (!settings_file::WriteFile(console_status::DEBUGGER_SETTINGS_PATH, settings_file::SetValue(*text, "", "static_ip", address)))
+    if (settings.SetValue("", "static_ip", address) != ini::Result::SUCCESS || settings.SaveFile(console_status::DEBUGGER_SETTINGS_PATH) != ini::Result::SUCCESS)
         return "THE DEBUGGER'S SETTINGS COULD NOT BE WRITTEN";
     return "";
 }

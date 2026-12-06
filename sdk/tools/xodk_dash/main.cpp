@@ -33,7 +33,7 @@
 #include "ftp_server.hpp"
 #include "pad.hpp"
 #include "screen.hpp"
-#include "settings_file.hpp"
+#include "extension_settings.hpp"
 #include "titles.hpp"
 
 using namespace dash;
@@ -522,22 +522,26 @@ void ApplyExtensions(screen::View &view, const std::vector<extensions::Extension
 {
     if (!Confirm(view, RESTART_QUESTION, RESTART_DETAIL))
         return;
-    std::optional<std::string> text = settings_file::ReadFile(console_status::EXTENSIONS_SETTINGS_PATH, true);
-    if (!text) {
-        Log(LogKind::FAILURE, "extensions: %s could not be read", console_status::EXTENSIONS_SETTINGS_PATH);
+    namespace ini = xodk::runtime::files::ini;
+    ini::Document settings;
+    ini::Result loaded = ini::Document::LoadFile(console_status::EXTENSIONS_SETTINGS_PATH, &settings);
+    if (loaded != ini::Result::SUCCESS && loaded != ini::Result::FILE_NOT_FOUND) {
+        Log(LogKind::FAILURE, "extensions: %s could not be read: %s", console_status::EXTENSIONS_SETTINGS_PATH, ini::DescribeResult(loaded));
         Notify(view, "Not saved", "oxos_extensions.ini could not be read.");
         return;
     }
-    std::string changed = *text;
     for (const extensions::Extension &extension : list) {
         bool on = screen::IsWantedOn(view, extension);
-        if (extensions::CanSwitch(extension) && on != extensions::IsEnabled(extension)) {
-            changed = settings_file::SetExtensionEnabled(changed, extension.name, FileNameOf(extension.file), on);
+        if (!extensions::CanSwitch(extension) || on == extensions::IsEnabled(extension))
+            continue;
+        if (!extension_settings::SetExtensionEnabled(&settings, extension.name, FileNameOf(extension.file), on))
+            Log(LogKind::FAILURE, "extensions: %s cannot be named in oxos_extensions.ini", extension.name.c_str());
+        else
             Log(LogKind::INFO, "%s %s", on ? "enabling" : "disabling", extension.name.c_str());
-        }
     }
-    if (!settings_file::WriteFile(console_status::EXTENSIONS_SETTINGS_PATH, changed)) {
-        Log(LogKind::FAILURE, "extensions: %s could not be written", console_status::EXTENSIONS_SETTINGS_PATH);
+    ini::Result saved = settings.SaveFile(console_status::EXTENSIONS_SETTINGS_PATH);
+    if (saved != ini::Result::SUCCESS) {
+        Log(LogKind::FAILURE, "extensions: %s could not be written: %s", console_status::EXTENSIONS_SETTINGS_PATH, ini::DescribeResult(saved));
         Notify(view, "Not saved", "oxos_extensions.ini could not be written.");
         return;
     }

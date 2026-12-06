@@ -10,8 +10,6 @@
 
 #include "debugger_line.hpp"
 
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <sys/stat.h>
@@ -47,47 +45,25 @@ bool IsFrameInterfaceOffered()
     return *reinterpret_cast<volatile const uint32_t *>(frameInterface + 4) == FRAME_INTERFACE_SIGNATURE;
 }
 
-// text without the spaces and tabs around it.
-std::string Trim(const std::string &text)
-{
-    size_t begin = text.find_first_not_of(" \t\r\n");
-    if (begin == std::string::npos)
-        return "";
-    size_t end = text.find_last_not_of(" \t\r\n");
-    return text.substr(begin, end - begin + 1);
-}
-
-// Reads the debugger's settings file (KEY = VALUE lines, ';' or '#' starts a comment) into debugger; false when there is
-// none.
+// Reads the debugger's settings file (an INI file, its keys before any section) into debugger; false when there is none.
 bool ReadDebuggerSettings(Debugger *debugger)
 {
-    std::FILE *file = std::fopen(DEBUGGER_SETTINGS_PATH, "r");
-    if (file == nullptr)
+    namespace ini = xodk::runtime::files::ini;
+    ini::Document settings;
+    if (ini::Document::LoadFile(DEBUGGER_SETTINGS_PATH, &settings) != ini::Result::SUCCESS)
         return false;
-    char line[256];
-    while (std::fgets(line, sizeof(line), file) != nullptr) {
-        std::string text = line;
-        text = text.substr(0, text.find_first_of(";#"));
-        size_t equals = text.find('=');
-        if (equals == std::string::npos)
-            continue;
-        std::string key = Trim(text.substr(0, equals));
-        std::string value = Trim(text.substr(equals + 1));
-        if (key == "name" && !value.empty()) {
-            if (value.size() > 6 && value.compare(value.size() - 6, 6, ".local") == 0)
-                value.resize(value.size() - 6);
-            debugger->name = value;
-        } else if (key == "static_ip") {
-            debugger->staticAddress = value;
-        } else if (key == "wait_for_gdb") {
-            debugger->waitForGdb = value == "yes" || value == "1" || value == "true";
-        } else if (key == "port" && !value.empty()) {
-            unsigned long port = std::strtoul(value.c_str(), nullptr, 10);
-            if (port > 0 && port < 65536)
-                debugger->port = static_cast<uint16_t>(port);
-        }
-    }
-    std::fclose(file);
+    std::string name = settings.GetStringValue("", "name", "");
+    if (name.size() > 6 && name.compare(name.size() - 6, 6, ".local") == 0)
+        name.resize(name.size() - 6);
+    if (!name.empty())
+        debugger->name = name;
+    std::optional<std::string> staticAddress = settings.GetValue("", "static_ip");
+    if (staticAddress)
+        debugger->staticAddress = *staticAddress;
+    debugger->waitForGdb = settings.GetBoolValue("", "wait_for_gdb", debugger->waitForGdb);
+    int64_t port = settings.GetIntegerValue("", "port", 0);
+    if (port > 0 && port < 65536)
+        debugger->port = static_cast<uint16_t>(port);
     return true;
 }
 

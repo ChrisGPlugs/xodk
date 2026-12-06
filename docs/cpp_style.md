@@ -42,6 +42,7 @@ yet is decided first and written in here, before the code.
 - XODK's own code lives in a namespace per area and folder: `xodk::runtime`, `xodk::console`, `xodk::title`, `xodk::debug`, `xodk::graphics`, `xodk::audio`, `xodk::input`, `xodk::network`, `xodk::math`; a subfolder one
   level down: `src/graphics/gpu/` is `xodk::graphics::gpu`, `src/runtime/win32/` is `xodk::runtime::win32`, `src/runtime/c/` is
   `xodk::runtime::c`.
+- A domain folder that groups several modules adds a level the same way: `src/runtime/files/ini/` is `xodk::runtime::files::ini`.
 - Inside its area a name is written plain (`MountDrive(...)`); another area writes `console::storage::MountDrive`; a title writes `xodk::console::storage::MountDrive` or uses
   `using namespace xodk;`.
 - An area's `.cpp` files are wrapped in `namespace xodk::<area>[::<folder>] { ... }`; its headers declare its names in the same namespace.
@@ -164,7 +165,8 @@ the header of the code's folder, where the compiler checks it against the defini
 - A header declares what other files use; anything one file uses stays in that file.
 - **A native API's C header**, `include/xodk/<area>/<api>.h`, is valid C17 and C++20: `xodk_snake_case` functions and types
   (`xodk_console_mount_drive`, `xodk_audio_voice`), `#define` constants (`XODK_AUDIO_MAX_VOICES`), C enums, `extern "C"` under `__cplusplus`. Each C function is a
-  thin call into the C++ API, defined in the area's `c_api.cpp`; it adds no behaviour of its own.
+  thin call into the C++ API, defined in the area's `c_api.cpp`, or in its own folder's `c_api.cpp` when it is a module
+  of its own (`src/engines/opengl/`, `src/runtime/files/ini/`, `src/runtime/files/json/`); it adds no behaviour of its own.
 - A header with a standard name (`windows.h`, `io.h`) is valid C17 and C++20 as well, since C ports include it.
 - A C forward is trivial (one call, no logic), so that link-time optimisation folds it into the C++ function; their cost shows in the memory report.
 

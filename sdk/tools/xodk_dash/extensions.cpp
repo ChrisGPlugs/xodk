@@ -6,7 +6,6 @@
 #include "extensions.hpp"
 
 #include <cstddef>
-#include <cstdio>
 #include <cstring>
 #include <sys/stat.h>
 #include <xodk.hpp>
@@ -62,15 +61,6 @@ std::string Text(const char *field, size_t size)
     return std::string(field, strnlen(field, size));
 }
 
-std::string Trim(const std::string &text)
-{
-    size_t begin = text.find_first_not_of(" \t\r\n");
-    if (begin == std::string::npos)
-        return "";
-    size_t end = text.find_last_not_of(" \t\r\n");
-    return text.substr(begin, end - begin + 1);
-}
-
 std::string LowerCase(std::string text)
 {
     for (char &character : text) {
@@ -89,34 +79,19 @@ bool IsInFolder(const std::string &file)
 // The sections of oxos_extensions.ini, read with any case, spaces and comments: [name], extension = FILE, enabled = yes.
 std::vector<Extension> ReadSections()
 {
+    namespace ini = xodk::runtime::files::ini;
     std::vector<Extension> sections;
-    std::FILE *file = std::fopen(SETTINGS_PATH, "r");
-    if (file == nullptr)
+    ini::Document settings;
+    if (ini::Document::LoadFile(SETTINGS_PATH, &settings) != ini::Result::SUCCESS)
         return sections;
-    char line[256];
-    while (std::fgets(line, sizeof(line), file) != nullptr) {
-        std::string whole = line;
-        std::string text = Trim(whole.substr(0, whole.find_first_of(";#")));
-        if (!text.empty() && text.front() == '[') {
-            std::string name = LowerCase(Trim(text.substr(1, text.find(']') - 1)));
-            if (!name.empty() && sections.size() < MAX_EXTENSIONS)
-                sections.push_back(Extension{name, name + ".xos", {}, LISTED, 0, 0, 0, 0, {}});
-            continue;
-        }
-        size_t equals = text.find('=');
-        if (sections.empty() || equals == std::string::npos)
-            continue;
-        std::string key = LowerCase(Trim(text.substr(0, equals)));
-        std::string value = Trim(text.substr(equals + 1));
-        if (key == "extension") {
-            sections.back().file = value;
-        } else if (key == "enabled") {
-            std::string lower = LowerCase(value);
-            bool on = lower == "yes" || lower == "true" || lower == "1" || lower == "on";
-            sections.back().state = on ? (sections.back().state | ENABLED) : (sections.back().state & ~ENABLED);
-        }
+    for (const std::string &section : settings.ListSectionNames()) {
+        if (sections.size() == MAX_EXTENSIONS)
+            break;
+        std::string name = LowerCase(section);
+        std::string file = settings.GetStringValue(section, "extension", name + ".xos");
+        bool on = settings.GetBoolValue(section, "enabled", false);
+        sections.push_back(Extension{name, file, {}, on ? (LISTED | ENABLED) : LISTED, 0, 0, 0, 0, {}});
     }
-    std::fclose(file);
     return sections;
 }
 

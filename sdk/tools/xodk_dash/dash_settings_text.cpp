@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// xodk_dash.ini's text read into settings (dash_settings.hpp); no files, so it is tested on the PC
+// xodk_dash.ini's document read into settings (dash_settings.hpp); no files, so it is tested on the PC
 // (tests/xodk_dash_host).
 
 #include "dash_settings.hpp"
@@ -11,15 +11,6 @@
 namespace dash::settings {
 
 namespace {
-
-std::string Trim(const std::string &text)
-{
-    size_t begin = text.find_first_not_of(" \t\r\n");
-    if (begin == std::string::npos)
-        return "";
-    size_t end = text.find_last_not_of(" \t\r\n");
-    return text.substr(begin, end - begin + 1);
-}
 
 std::string LowerCase(std::string text)
 {
@@ -61,22 +52,14 @@ bool IsSameFolder(const std::string &first, const std::string &second)
     return LowerCase(NormaliseFolder(first)) == LowerCase(NormaliseFolder(second));
 }
 
-DashSettings Parse(const std::string &text)
+DashSettings Parse(const xodk::runtime::files::ini::Document &file)
 {
     std::string numbered[MOST_TITLE_FOLDERS];
     std::string devFolder;
     std::string deploy;
-    size_t start = 0;
-    while (start < text.size()) {
-        size_t end = text.find('\n', start);
-        std::string line = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
-        start = end == std::string::npos ? text.size() : end + 1;
-        line = line.substr(0, line.find_first_of(";#"));
-        size_t equals = line.find('=');
-        if (equals == std::string::npos)
-            continue;
-        std::string key = LowerCase(Trim(line.substr(0, equals)));
-        std::string value = Trim(line.substr(equals + 1));
+    for (const std::string &name : file.ListKeyNames("")) {
+        std::string key = LowerCase(name);
+        std::string value = file.GetStringValue("", name, "");
         if (key == "dev_folder" && IsDrivePath(value)) {
             devFolder = NormaliseFolder(value);
         } else if (key == "deploy_folder") {

@@ -589,7 +589,10 @@ extern "C" int fsync(int descriptor)
 {
     if (IsConsole(descriptor))
         return 0;
-    return FileOf(descriptor) != nullptr ? 0 : -1;
+    Descriptor *file = FileOf(descriptor);
+    if (file == nullptr)
+        return -1;
+    return FlushFileBuffers(file->handle) ? 0 : FailWithLastError();
 }
 
 extern "C" int isatty(int descriptor)

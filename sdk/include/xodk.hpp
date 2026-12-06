@@ -29,6 +29,10 @@
 #include <xodk/console/front_panel.hpp>
 #include <xodk/runtime/memory.hpp>
 #include <xodk/runtime/threads.hpp>
+#include <xodk/runtime/files/safe_save.hpp>
+#include <xodk/runtime/files/ini.hpp>
+#include <xodk/runtime/files/json.hpp>
+#include <xodk/runtime/files/zip.hpp>
 #include <xodk/console/saves.hpp>
 #include <xodk/console/storage.hpp>
 #include <xodk/console/system.hpp>

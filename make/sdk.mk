@@ -168,11 +168,13 @@ XODK_THIRD_PARTY_NOTICES := \
     third_party/mbedtls/LICENSE=mbedtls.txt \
     third_party/freetype/docs/FTL.TXT=freetype_FTL.txt \
     third_party/zlib/LICENSE=zlib.txt \
+    third_party/zlib/contrib/minizip/MiniZip64_info.txt=minizip.txt \
     third_party/libpng/LICENSE=libpng.txt \
     third_party/libjpeg-turbo/LICENSE.md=libjpeg-turbo.md \
     third_party/libjpeg-turbo/README.ijg=libjpeg-turbo_IJG.txt \
     third_party/cglm/LICENSE=cglm.txt \
     third_party/stb/LICENSE=stb.txt \
+    third_party/yyjson/LICENSE=yyjson.txt \
     third_party/extract-xiso/LICENSE.TXT=extract-xiso.txt
 
 # The licences, the data files and the samples are whole folders; rsync keeps them in step (a sample's own build/ stays out).
