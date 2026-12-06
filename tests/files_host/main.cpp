@@ -261,13 +261,13 @@ void CheckIniFiles(const std::filesystem::path &folder)
     document = ini::Document::ParseText(OXOS_SETTINGS);
     Check("save", document.SaveFile(path.c_str()) == ini::Result::SUCCESS);
     Check("the file holds the text", ReadWhole(path), OXOS_SETTINGS);
-    Check("no temporary file is left", !std::filesystem::exists(path + ".tmp"));
+    Check("no temporary file is left", !std::filesystem::exists(safe_save::MakeTemporaryPath(path)));
     Check("save over it", document.SetValue("Boot", "launch", "x") == ini::Result::SUCCESS && document.SaveFile(path.c_str()) == ini::Result::SUCCESS);
     ini::Document loaded;
     Check("load", ini::Document::LoadFile(path.c_str(), &loaded) == ini::Result::SUCCESS);
     Check("it loads what was saved", loaded.WriteText(), document.WriteText());
-    std::string longName = (folder / "a_name_that_is_just_too_long_for_fatx.ini").string();
-    Check("a name too long for its temporary file", document.SaveFile(longName.c_str()) == ini::Result::INVALID_NAME);
+    std::string longName = (folder / std::string(safe_save::GetLongestNameCharacters(folder.c_str()) + 1, 'n')).string();
+    Check("a name longer than FATX allows", document.SaveFile(longName.c_str()) == ini::Result::INVALID_NAME);
     std::string noFolder = (folder / "missing" / "settings.ini").string();
     Check("a folder that is not there", document.SaveFile(noFolder.c_str()) == ini::Result::WRITE_FAILED);
 }
@@ -422,14 +422,14 @@ void CheckJsonFiles(const std::filesystem::path &folder)
     Check("a missing file", json::Document::LoadFile(path.c_str(), {}, &document, &error) == json::Result::FILE_NOT_FOUND);
     document = Parse(TITLE);
     Check("save", document.SaveFile(path.c_str(), json::Formatting::INDENTED) == json::Result::SUCCESS);
-    Check("no temporary file is left", !std::filesystem::exists(path + ".tmp"));
+    Check("no temporary file is left", !std::filesystem::exists(safe_save::MakeTemporaryPath(path)));
     json::Document loaded;
     Check("load", json::Document::LoadFile(path.c_str(), {}, &loaded, &error) == json::Result::SUCCESS);
     Check("it loads what was saved", Write(loaded), TITLE);
     std::ofstream(path, std::ios::binary) << "{ broken";
     Check("a broken file", json::Document::LoadFile(path.c_str(), {}, &loaded, &error) == json::Result::INVALID_JSON && error.line == 1);
-    std::string longName = (folder / "a_name_that_is_just_too_long_for_fatx.json").string();
-    Check("a name too long for its temporary file", document.SaveFile(longName.c_str(), json::Formatting::COMPACT) == json::Result::INVALID_NAME);
+    std::string longName = (folder / std::string(safe_save::GetLongestNameCharacters(folder.c_str()) + 1, 'n')).string();
+    Check("a name longer than FATX allows", document.SaveFile(longName.c_str(), json::Formatting::COMPACT) == json::Result::INVALID_NAME);
 }
 
 // --- Safe saves
@@ -443,8 +443,8 @@ void CheckSafeSave(const std::filesystem::path &folder)
     Check("save bytes", safe_save::ReplaceFileContents(path.c_str(), bytes) == safe_save::Result::SUCCESS);
     std::vector<std::byte> read;
     Check("read them back", safe_save::ReadFileContents(path.c_str(), &read) == safe_save::Result::SUCCESS && read == bytes);
-    Check("no temporary file is left", !std::filesystem::exists(path + ".tmp"));
-    std::ofstream(path + ".tmp", std::ios::binary) << "left by a power cut";
+    Check("no temporary file is left", !std::filesystem::exists(safe_save::MakeTemporaryPath(path)));
+    std::ofstream(safe_save::MakeTemporaryPath(path), std::ios::binary) << "left by a power cut";
     Check("replace with text over a left-over temporary file",
           safe_save::ReplaceFileContents(path.c_str(), std::string_view("short")) == safe_save::Result::SUCCESS);
     std::string text;
@@ -452,8 +452,17 @@ void CheckSafeSave(const std::filesystem::path &folder)
     Check("an empty file", safe_save::ReplaceFileContents(path.c_str(), std::string_view()) == safe_save::Result::SUCCESS &&
                                safe_save::ReadFileContents(path.c_str(), &text) == safe_save::Result::SUCCESS && text.empty());
     Check("a missing file", safe_save::ReadFileContents((folder / "none.bin").string().c_str(), &text) == safe_save::Result::FILE_NOT_FOUND);
-    std::string fits = (folder / std::string(safe_save::FATX_NAME_CHARACTERS - 4, 'a')).string();
-    Check("a name that just fits with .tmp", safe_save::ReplaceFileContents(fits.c_str(), std::string_view("x")) == safe_save::Result::SUCCESS);
+    // The build machine's drive takes longer names than FATX (255 on Linux); the console's FATX drives take 42.
+    size_t longest = safe_save::GetLongestNameCharacters(folder.c_str());
+    Check("the drive's longest name", longest >= safe_save::FATX_NAME_CHARACTERS &&
+                                          safe_save::GetLongestNameCharacters((folder / "not" / "there.bin").c_str()) == longest);
+    std::string fits = (folder / std::string(longest, 'a')).string();
+    Check("a name of the drive's longest", safe_save::ReplaceFileContents(fits.c_str(), std::string_view("x")) == safe_save::Result::SUCCESS);
+    std::string profileTemporary = safe_save::MakeTemporaryPath("E:\\UDATA\\584f0001\\profile.bin");
+    Check("the temporary name", profileTemporary.starts_with("E:\\UDATA\\584f0001\\xodk_") && profileTemporary.ends_with(".tmp") &&
+                                    profileTemporary.size() == std::string_view("E:\\UDATA\\584f0001\\").size() + 17 &&
+                                    safe_save::MakeTemporaryPath("a/b/profile.bin") == "a/b/" + safe_save::MakeTemporaryPath("profile.bin") &&
+                                    safe_save::MakeTemporaryPath("profile.bin") != safe_save::MakeTemporaryPath("profile.ini"));
     Check("a name one too long", safe_save::ReplaceFileContents((fits + "b").c_str(), std::string_view("x")) == safe_save::Result::NAME_TOO_LONG);
     Check("a folder that is not there", safe_save::ReplaceFileContents((folder / "missing" / "a.bin").string().c_str(), std::string_view("x")) ==
                                             safe_save::Result::WRITE_FAILED);
@@ -537,9 +546,9 @@ void CheckZipWriteAndRead(const std::filesystem::path &folder)
     Check("zip: add bytes", writer.AddBytes("notes\\note.txt", std::as_bytes(std::span(note))) == zip::Result::SUCCESS);
     Check("zip: add an empty folder", writer.AddEmptyFolder("logs") == zip::Result::SUCCESS);
     Check("zip: a path leaving the archive", writer.AddBytes("../evil.txt", std::as_bytes(std::span(note))) == zip::Result::INVALID_PATH);
-    Check("zip: no archive before Finish", !std::filesystem::exists(archive) && std::filesystem::exists(archive + ".tmp"));
+    Check("zip: no archive before Finish", !std::filesystem::exists(archive) && std::filesystem::exists(safe_save::MakeTemporaryPath(archive)));
     Check("zip: finish", writer.Finish() == zip::Result::SUCCESS);
-    Check("zip: no temporary file is left", std::filesystem::exists(archive) && !std::filesystem::exists(archive + ".tmp"));
+    Check("zip: no temporary file is left", std::filesystem::exists(archive) && !std::filesystem::exists(safe_save::MakeTemporaryPath(archive)));
 
     std::string listed = RunPython("import sys, zipfile\nz = zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\n"
                                    "print(\" \".join(sorted(z.namelist())), z.getinfo(\"tree/apps/data/noise.bin\").file_size)",
@@ -578,7 +587,8 @@ void CheckZipWriteAndRead(const std::filesystem::path &folder)
     Check("zip: start an archive over an old one", zip::Writer::CreateFile(kept.c_str(), &abandoned) == zip::Result::SUCCESS &&
                                                        abandoned.AddBytes("a.txt", std::as_bytes(std::span(note))) == zip::Result::SUCCESS);
     abandoned = zip::Writer();
-    Check("zip: an unfinished archive leaves the old one", ReadWhole(kept) == ReadWhole(archive) && !std::filesystem::exists(kept + ".tmp"));
+    Check("zip: an unfinished archive leaves the old one",
+          ReadWhole(kept) == ReadWhole(archive) && !std::filesystem::exists(safe_save::MakeTemporaryPath(kept)));
 }
 
 void CheckZipFromPython(const std::filesystem::path &folder)
@@ -622,11 +632,12 @@ void CheckZipFromPython(const std::filesystem::path &folder)
     std::string target = (folder / "bad.txt").string();
     WriteWhole(target, "old contents");
     Check("zip: a bad checksum does not replace the file", damaged.ExtractEntry("bad.txt", target.c_str()) == zip::Result::CHECKSUM_MISMATCH &&
-                                                               ReadWhole(target) == "old contents" && !std::filesystem::exists(target + ".tmp"));
+                                                               ReadWhole(target) == "old contents" &&
+                                                               !std::filesystem::exists(safe_save::MakeTemporaryPath(target)));
 
     std::string unsafe = (folder / "unsafe.zip").string();
-    std::string longFile(39, 'f');
-    std::string longFolder(43, 'd');
+    std::string longFile(safe_save::GetLongestNameCharacters(folder.c_str()) + 1, 'f');
+    std::string longFolder(safe_save::GetLongestNameCharacters(folder.c_str()) + 1, 'd');
     RunPython("import sys, zipfile\nz = zipfile.ZipFile(sys.argv[1], \"w\")\nz.writestr(\"fine.txt\", \"x\")\n"
               "z.writestr(\"../evil.txt\", \"x\")\nz.writestr(sys.argv[2], \"x\")\nz.writestr(sys.argv[3] + \"/a.txt\", \"x\")\n"
               "z.writestr(\"bad:name.txt\", \"x\")\nz.close()",
@@ -638,10 +649,122 @@ void CheckZipFromPython(const std::filesystem::path &folder)
     Check("zip: every bad path is listed", Join(report.problemPaths), "../evil.txt|" + longFile + "|" + longFolder + "/a.txt|bad:name.txt");
     Check("zip: nothing was written", !std::filesystem::exists(out) && !std::filesystem::exists(folder / "evil.txt"));
 
+    // Names of FATX's whole 42 characters, as OXOS's release archives hold, extract: the temporary file has a short name.
+    std::string fullNames = (folder / "full_names.zip").string();
+    std::string fullName = "X-Men Legends II - Rise of A (NTSC p9).etm";
+    RunPython("import sys, zipfile\nz = zipfile.ZipFile(sys.argv[1], \"w\")\nz.writestr(\"OXOS/trainers/\" + sys.argv[2], \"trainer\")\nz.close()",
+              {fullNames, fullName});
+    zip::Reader full;
+    std::filesystem::path fullOut = folder / "full_names_out";
+    Check("zip: a 42-character name extracts", fullName.size() == safe_save::FATX_NAME_CHARACTERS &&
+                                                   zip::Reader::OpenFile(fullNames.c_str(), &full) == zip::Result::SUCCESS &&
+                                                   full.ExtractAll(fullOut.string().c_str(), &report) == zip::Result::SUCCESS &&
+                                                   ReadWhole((fullOut / "OXOS" / "trainers" / fullName).string()) == "trainer");
+    // A name FATX refuses is refused by a check for FATX and taken by one for this drive.
+    std::string beyondFATX = (folder / "beyond_fatx.zip").string();
+    std::string beyondName(safe_save::FATX_NAME_CHARACTERS + 1, 'x');
+    RunPython("import sys, zipfile\nz = zipfile.ZipFile(sys.argv[1], \"w\")\nz.writestr(sys.argv[2], \"long\")\nz.close()", {beyondFATX, beyondName});
+    zip::Reader beyond;
+    Check("zip: a 43-character name fails the check for FATX", zip::Reader::OpenFile(beyondFATX.c_str(), &beyond) == zip::Result::SUCCESS &&
+                                                                    beyond.CheckEntries(&report) == zip::Result::NAME_TOO_LONG);
+    Check("zip: and passes the check for a drive that takes it", beyond.CheckEntries(&report, folder.c_str()) == zip::Result::SUCCESS);
+
     std::string notZip = (folder / "not.zip").string();
     WriteWhole(notZip, "this is not a zip archive at all");
     Check("zip: not an archive", zip::Reader::OpenFile(notZip.c_str(), &reader) == zip::Result::INVALID_ARCHIVE);
     Check("zip: a missing archive", zip::Reader::OpenFile((folder / "none.zip").string().c_str(), &reader) == zip::Result::FILE_NOT_FOUND);
+}
+
+// Records a call sequence of progress reports: whether they only went forward, and the last one.
+struct ProgressLog {
+    zip::Progress last;
+    size_t calls = 0;
+    bool forward = true;
+    size_t stopAfterCalls = SIZE_MAX;
+
+    zip::ProgressFunction Function()
+    {
+        return [this](const zip::Progress &progress) {
+            forward = forward && progress.bytesDone >= last.bytesDone && progress.filesDone >= last.filesDone &&
+                      progress.bytesDone <= progress.bytesTotal && progress.filesDone <= progress.filesTotal;
+            last = progress;
+            last.currentPath = {};
+            calls++;
+            return calls < stopAfterCalls;
+        };
+    }
+
+    // Whether the work ended whole: every file and byte counted.
+    [[nodiscard]] bool EndedWhole(size_t files, uint64_t bytes) const
+    {
+        return forward && calls > files && last.filesDone == files && last.filesTotal == files && last.bytesDone == bytes && last.bytesTotal == bytes;
+    }
+};
+
+void CheckZipCompressionAndProgress(const std::filesystem::path &folder)
+{
+    std::filesystem::path tree = MakeTree(folder / "progress");
+    constexpr size_t TREE_FILES = 3;
+    constexpr uint64_t TREE_BYTES = 10 + 5000 + 300000;
+    const std::pair<zip::Compression, const char *> compressions[] = {
+        {zip::Compression::STORE, "STORE"}, {zip::Compression::FAST, "FAST"}, {zip::Compression::DEFAULT, "DEFAULT"}, {zip::Compression::BEST, "BEST"}};
+    for (const auto &[compression, name] : compressions) {
+        std::string archive = (folder / (std::string("compression_") + name + ".zip")).string();
+        zip::Writer writer;
+        ProgressLog log;
+        bool created = zip::Writer::CreateFile(archive.c_str(), &writer) == zip::Result::SUCCESS;
+        writer.SetCompression(compression);
+        bool written = created && writer.AddFolder(tree.string().c_str(), "tree", log.Function()) == zip::Result::SUCCESS &&
+                       writer.Finish() == zip::Result::SUCCESS;
+        Check(std::string("zip: AddFolder with ") + name + " and progress", written && log.EndedWhole(TREE_FILES, TREE_BYTES));
+        std::string method = RunPython("import sys, zipfile\nz = zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\n"
+                                       "print(z.getinfo(\"tree/apps/app.xbe\").compress_type)",
+                                       {archive});
+        Check(std::string("zip: Python reads ") + name, method, compression == zip::Compression::STORE ? "0\n" : "8\n");
+        zip::Reader reader;
+        zip::ExtractReport report;
+        std::filesystem::path out = folder / (std::string("compression_out_") + name);
+        Check(std::string("zip: ") + name + " extracts the same tree", zip::Reader::OpenFile(archive.c_str(), &reader) == zip::Result::SUCCESS &&
+                                                                         reader.ExtractAll(out.string().c_str(), &report) == zip::Result::SUCCESS &&
+                                                                         SameTree(tree, out / "tree"));
+    }
+
+    std::string archive = (folder / "compression_FAST.zip").string();
+    zip::Reader reader;
+    zip::ExtractReport report;
+    Check("zip: open for progress", zip::Reader::OpenFile(archive.c_str(), &reader) == zip::Result::SUCCESS);
+    ProgressLog checking;
+    Check("zip: CheckEntries with progress", reader.CheckEntries(&report, nullptr, checking.Function()) == zip::Result::SUCCESS &&
+                                                 checking.EndedWhole(TREE_FILES, TREE_BYTES));
+    ProgressLog extracting;
+    Check("zip: ExtractAll with progress", reader.ExtractAll((folder / "progress_out").string().c_str(), &report, extracting.Function()) ==
+                                                   zip::Result::SUCCESS &&
+                                               extracting.EndedWhole(TREE_FILES, TREE_BYTES));
+    ProgressLog stopCheck;
+    stopCheck.stopAfterCalls = 1;
+    Check("zip: CheckEntries stops", reader.CheckEntries(&report, nullptr, stopCheck.Function()) == zip::Result::STOPPED && stopCheck.calls == 1 &&
+                                         report.problemPaths.empty());
+    ProgressLog stopExtract;
+    stopExtract.stopAfterCalls = 1;
+    Check("zip: ExtractAll stops", reader.ExtractAll((folder / "stopped_out").string().c_str(), &report, stopExtract.Function()) == zip::Result::STOPPED &&
+                                       stopExtract.calls == 1);
+
+    std::string stoppedArchive = (folder / "stopped.zip").string();
+    WriteWhole(stoppedArchive, "the old archive");
+    zip::Writer writer;
+    ProgressLog stopWrite;
+    stopWrite.stopAfterCalls = 2;
+    Check("zip: AddFolder stops", zip::Writer::CreateFile(stoppedArchive.c_str(), &writer) == zip::Result::SUCCESS &&
+                                      writer.AddFolder(tree.string().c_str(), "tree", stopWrite.Function()) == zip::Result::STOPPED && stopWrite.calls == 2);
+    Check("zip: a stopped writer is abandoned", writer.Finish() == zip::Result::WRITE_FAILED && ReadWhole(stoppedArchive) == "the old archive" &&
+                                                    !std::filesystem::exists(safe_save::MakeTemporaryPath(stoppedArchive)));
+}
+
+// Counts a C progress function's calls; the context is a size_t.
+bool CountProgress(const xodk_zip_progress *progress, void *context)
+{
+    *static_cast<size_t *>(context) += progress->current_path != nullptr ? 1 : 0;
+    return true;
 }
 
 bool CollectChunk(const void *, size_t size, void *context)
@@ -667,9 +790,20 @@ void CheckZipCApi(const std::filesystem::path &folder)
     size_t total = 0;
     Check("zip C: read in pieces", xodk_zip_read_entry_in_chunks(reader, "a/b.txt", CollectChunk, &total) == XODK_ZIP_SUCCESS && total == 6);
     xodk_zip_extract_report report{};
-    Check("zip C: extract", xodk_zip_extract_all(reader, (folder / "c_out").string().c_str(), &report) == XODK_ZIP_SUCCESS &&
-                                report.files_written == 1 && ReadWhole(folder / "c_out" / "a" / "b.txt") == "c data");
+    size_t progressCalls = 0;
+    Check("zip C: extract", xodk_zip_extract_all(reader, (folder / "c_out").string().c_str(), &report, CountProgress, &progressCalls) == XODK_ZIP_SUCCESS &&
+                                report.files_written == 1 && ReadWhole(folder / "c_out" / "a" / "b.txt") == "c data" && progressCalls >= 2);
+    Check("zip C: check", xodk_zip_check_entries(reader, &report, nullptr, nullptr, nullptr) == XODK_ZIP_SUCCESS);
     xodk_zip_free_reader(reader);
+
+    std::string stored = (folder / "c_stored.zip").string();
+    progressCalls = 0;
+    Check("zip C: a stored folder", xodk_zip_create_file(stored.c_str(), &writer) == XODK_ZIP_SUCCESS);
+    xodk_zip_set_compression(writer, XODK_ZIP_STORE);
+    Check("zip C: add a folder with progress", xodk_zip_add_folder(writer, (folder / "c_out").string().c_str(), "c", CountProgress, &progressCalls) ==
+                                                       XODK_ZIP_SUCCESS &&
+                                                   xodk_zip_finish(writer) == XODK_ZIP_SUCCESS && progressCalls >= 2);
+    xodk_zip_free_writer(writer);
 }
 
 // --- The C API
@@ -742,6 +876,7 @@ int main()
     CheckSafeSave(folder);
     CheckZipWriteAndRead(folder);
     CheckZipFromPython(folder);
+    CheckZipCompressionAndProgress(folder);
     CheckZipCApi(folder);
     CheckCApi(folder);
     std::filesystem::remove_all(folder);

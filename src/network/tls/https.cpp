@@ -396,7 +396,7 @@ Result DownloadFileOverHttps(const char *url, const ClientSettings &settings, co
     GetContentLength(reader, &totalBytes);
     if (download.reportProgress && !download.reportProgress(0, totalBytes))
         return Result::STOPPED;
-    // Without Commit, the replacement deletes path.tmp when it goes out of scope, and path stays as it was.
+    // Without Commit, the replacement deletes its temporary file when it goes out of scope, and path stays as it was.
     safe_save::FileReplacement replacement;
     if (replacement.Begin(path) != safe_save::Result::SUCCESS)
         return Result::WRITE_FAILED;

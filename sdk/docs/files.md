@@ -5,8 +5,8 @@ settings in, and reads and writes zip archives.
 
 ## Safe saves: `xodk::runtime::files::safe_save`
 
-`ReplaceFileContents` writes the new contents beside the old file as `<name>.tmp`, flushes it to the disk, then renames
-it over the old one: the file is the old one or the new one, never half of each. Use it for saves, settings, high
+`ReplaceFileContents` writes the new contents to a temporary file beside the old one (`xodk_` and 8 hex digits, `.tmp`),
+flushes it to the disk, then renames it over the old one: the file is the old one or the new one, never half of each. Use it for saves, settings, high
 scores: anything a title must not lose. The INI and JSON documents below save this way too.
 
 ```cpp
@@ -18,9 +18,11 @@ if (saved != safe_save::Result::SUCCESS)
     std::printf("profile not saved: %s\n", safe_save::DescribeResult(saved));
 ```
 
-- A file's name plus `.tmp` must fit FATX's 42 characters (`NAME_TOO_LONG` otherwise).
+- A file's name must fit its drive: 42 characters on FATX, 255 on exFAT (`NAME_TOO_LONG` otherwise;
+  `GetLongestNameCharacters` says which).
 - `ReadFileContents` reads a whole file into a `std::string` or a `std::vector<std::byte>`.
-- A power cut during a save can leave the `.tmp` file beside the old one: the next save overwrites it.
+- A power cut during a save can leave the temporary file beside the old one: the next save of that file overwrites it
+  (`MakeTemporaryPath` names it).
 - `FileReplacement` does the same for data written in pieces (`Begin`, `Write`, `Commit`), when it is too big to hold in
   memory at once.
 
@@ -112,10 +114,17 @@ if (result == zip::Result::SUCCESS)
 - Paths inside an archive use `/`; a folder's entry ends in `/`. Folders, empty ones too, come back on extraction.
 - Every extracted file is checked against its CRC-32 before it replaces an old file, and is saved as safe saves are.
 - `ExtractAll` writes nothing when a path leaves the folder (`..`, an absolute path), holds characters FATX cannot hold
-  (`INVALID_PATH`), or has a name longer than FATX's 42 characters (`NAME_TOO_LONG`); the report lists every such path.
+  (`INVALID_PATH`), or has a name longer than the drive takes, 42 on FATX and 255 on exFAT (`NAME_TOO_LONG`); the report
+  lists every such path. `CheckEntries(&report, folder)` checks names for that folder's drive, without a folder as on FATX.
 - A whole folder still cannot change in one step: a power cut in the middle of `ExtractAll` leaves some files old and
   some new. Keep a backup archive for anything that must be restorable.
-- Encrypted entries and methods other than deflate are refused (`UNSUPPORTED_METHOD`).
+- `SetCompression` picks how files added afterwards are packed: `STORE` (kept as they are, the fastest), `FAST`,
+  `DEFAULT` or `BEST` (zlib levels 0, 1, 6, 9). Use `STORE` or `FAST` for data that is compressed already (video, packed
+  images): deflating it again costs time on the console and saves almost nothing.
+- `CheckEntries`, `ExtractAll` and `AddFolder` take a progress function (`zip::Progress`: files and bytes done and
+  total, the current path), called every 64 KB and after each file. Returning false stops the call (`STOPPED`); a
+  stopped `AddFolder` abandons the archive, and the old file stays.
+- Encrypted entries and methods other than stored and deflate are refused (`UNSUPPORTED_METHOD`).
 - `ReadEntryInChunks` hands an entry's data to your function in pieces, for reading without a file.
 
 ## C

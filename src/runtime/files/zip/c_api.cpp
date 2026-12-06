@@ -6,6 +6,7 @@
 
 #include <new>
 #include <span>
+#include <string>
 #include <xodk/runtime/files/zip.h>
 #include <xodk/runtime/files/zip.hpp>
 #include "runtime/files/c_text.hpp"
@@ -17,6 +18,7 @@ struct xodk_zip_reader : zip::Reader {};
 struct xodk_zip_writer : zip::Writer {};
 
 static_assert(XODK_ZIP_STOPPED == static_cast<int>(zip::Result::STOPPED));
+static_assert(XODK_ZIP_BEST == static_cast<int>(zip::Compression::BEST));
 
 namespace {
 
@@ -33,6 +35,18 @@ void CopyReport(const zip::ExtractReport &extractReport, xodk_zip_extract_report
     report->problem_count = extractReport.problemPaths.size();
     CopyText(extractReport.problemPaths.empty() ? std::string_view() : std::string_view(extractReport.problemPaths.front()),
              report->first_problem_path, sizeof(report->first_problem_path));
+}
+
+// A C progress function as a C++ one (empty for NULL).
+zip::ProgressFunction ProgressOf(xodk_zip_progress_function progress, void *context)
+{
+    if (progress == nullptr)
+        return {};
+    return [progress, context](const zip::Progress &current) {
+        std::string path(current.currentPath);
+        xodk_zip_progress converted{current.filesDone, current.filesTotal, current.bytesDone, current.bytesTotal, path.c_str()};
+        return progress(&converted, context);
+    };
 }
 
 }  // namespace
@@ -80,10 +94,11 @@ extern "C" size_t xodk_zip_get_entry_path(const xodk_zip_reader *reader, size_t 
     return CopyText(index < entries.size() ? std::string_view(entries[index].path) : std::string_view(), buffer, size);
 }
 
-extern "C" xodk_zip_result xodk_zip_check_entries(xodk_zip_reader *reader, xodk_zip_extract_report *report)
+extern "C" xodk_zip_result xodk_zip_check_entries(xodk_zip_reader *reader, xodk_zip_extract_report *report, const char *destination_folder,
+                                                  xodk_zip_progress_function progress, void *context)
 {
     zip::ExtractReport extractReport;
-    zip::Result result = reader->CheckEntries(&extractReport);
+    zip::Result result = reader->CheckEntries(&extractReport, destination_folder, ProgressOf(progress, context));
     CopyReport(extractReport, report);
     return ToC(result);
 }
@@ -93,10 +108,11 @@ extern "C" xodk_zip_result xodk_zip_extract_entry(xodk_zip_reader *reader, const
     return ToC(reader->ExtractEntry(TextOf(archive_path), destination));
 }
 
-extern "C" xodk_zip_result xodk_zip_extract_all(xodk_zip_reader *reader, const char *folder, xodk_zip_extract_report *report)
+extern "C" xodk_zip_result xodk_zip_extract_all(xodk_zip_reader *reader, const char *folder, xodk_zip_extract_report *report,
+                                                xodk_zip_progress_function progress, void *context)
 {
     zip::ExtractReport extractReport;
-    zip::Result result = reader->ExtractAll(folder, &extractReport);
+    zip::Result result = reader->ExtractAll(folder, &extractReport, ProgressOf(progress, context));
     CopyReport(extractReport, report);
     return ToC(result);
 }
@@ -131,9 +147,15 @@ extern "C" xodk_zip_result xodk_zip_add_file(xodk_zip_writer *writer, const char
     return ToC(writer->AddFile(source_path, TextOf(archive_path)));
 }
 
-extern "C" xodk_zip_result xodk_zip_add_folder(xodk_zip_writer *writer, const char *source_folder, const char *archive_folder)
+extern "C" void xodk_zip_set_compression(xodk_zip_writer *writer, xodk_zip_compression compression)
 {
-    return ToC(writer->AddFolder(source_folder, TextOf(archive_folder)));
+    writer->SetCompression(static_cast<zip::Compression>(compression));
+}
+
+extern "C" xodk_zip_result xodk_zip_add_folder(xodk_zip_writer *writer, const char *source_folder, const char *archive_folder,
+                                               xodk_zip_progress_function progress, void *context)
+{
+    return ToC(writer->AddFolder(source_folder, TextOf(archive_folder), ProgressOf(progress, context)));
 }
 
 extern "C" xodk_zip_result xodk_zip_add_bytes(xodk_zip_writer *writer, const char *archive_path, const void *data, size_t size)

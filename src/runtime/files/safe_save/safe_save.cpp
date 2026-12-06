@@ -6,18 +6,33 @@
 #include "runtime/files/safe_save/safe_save.hpp"
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
+#include <string>
 #include <unistd.h>
 
 namespace xodk::runtime::files::safe_save {
 
 namespace {
 
-// The length of the last part of path: its file name.
-size_t FileNameLength(std::string_view path)
+// Where the last part of path, its file name, starts.
+size_t FileNameStart(std::string_view path)
 {
     size_t separator = path.find_last_of("\\/");
-    return separator == std::string_view::npos ? path.size() : path.size() - separator - 1;
+    return separator == std::string_view::npos ? 0 : separator + 1;
+}
+
+// FNV-1a, 32 bits (the FNV hash's public description by Fowler, Noll and Vo): spreads names over the temporary names.
+uint32_t HashName(std::string_view name)
+{
+    constexpr uint32_t OFFSET_BASIS = 2166136261u;
+    constexpr uint32_t PRIME = 16777619u;
+    uint32_t hash = OFFSET_BASIS;
+    for (char character : name) {
+        hash ^= static_cast<uint8_t>(character);
+        hash *= PRIME;
+    }
+    return hash;
 }
 
 Result Replace(const char *path, const void *data, size_t size)
@@ -68,7 +83,7 @@ const char *DescribeResult(Result result)
     case Result::WRITE_FAILED:
         return "the file could not be written";
     case Result::NAME_TOO_LONG:
-        return "the file's name is too long for its temporary file";
+        return "the file's name is longer than its drive allows";
     }
     return "unknown result";
 }
@@ -93,6 +108,31 @@ Result ReplaceFileContents(const char *path, std::span<const std::byte> contents
     return Replace(path, contents.data(), contents.size());
 }
 
+size_t GetLongestNameCharacters(const char *path)
+{
+    std::string current = path;
+    while (!current.empty()) {
+        long longest = pathconf(current.c_str(), _PC_NAME_MAX);
+        if (longest > 0)
+            return static_cast<size_t>(longest);
+        while (!current.empty() && (current.back() == '\\' || current.back() == '/'))
+            current.pop_back();
+        size_t separator = current.find_last_of("\\/");
+        if (separator == std::string::npos)
+            break;
+        current.resize(separator + 1);
+    }
+    return FATX_NAME_CHARACTERS;
+}
+
+std::string MakeTemporaryPath(std::string_view path)
+{
+    size_t nameStart = FileNameStart(path);
+    char name[18];
+    std::snprintf(name, sizeof(name), "xodk_%08x.tmp", static_cast<unsigned int>(HashName(path.substr(nameStart))));
+    return std::string(path.substr(0, nameStart)) + name;
+}
+
 // --- Files replaced in pieces
 
 FileReplacement::~FileReplacement()
@@ -111,9 +151,9 @@ Result FileReplacement::Begin(const char *target)
         file = nullptr;
     }
     path = target;
-    temporaryPath = path + ".tmp";
-    if (FileNameLength(temporaryPath) > FATX_NAME_CHARACTERS)
+    if (path.size() - FileNameStart(path) > GetLongestNameCharacters(target))
         return Result::NAME_TOO_LONG;
+    temporaryPath = MakeTemporaryPath(path);
     file = std::fopen(temporaryPath.c_str(), "wb+");
     return file != nullptr ? Result::SUCCESS : Result::WRITE_FAILED;
 }

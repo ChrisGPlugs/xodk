@@ -80,8 +80,8 @@ bool IsForbidden(char character)
 }
 
 // An entry's path checked for extracting under a folder, as the relative path to write ('/' between folders); an
-// absolute path, "..", a forbidden character or a name too long (a file's with ".tmp") gives the result.
-Result CheckExtractPath(const Entry &entry, std::string *relative)
+// absolute path, "..", a forbidden character or a name longer than longestName gives the result.
+Result CheckExtractPath(const Entry &entry, size_t longestName, std::string *relative)
 {
     relative->clear();
     std::string_view path = entry.path;
@@ -93,7 +93,6 @@ Result CheckExtractPath(const Entry &entry, std::string *relative)
         if (end == std::string_view::npos)
             end = path.size();
         std::string_view part = path.substr(start, end - start);
-        bool last = end >= path.size() - 1;
         start = end + 1;
         if (part.empty() || part == ".")
             continue;
@@ -101,8 +100,7 @@ Result CheckExtractPath(const Entry &entry, std::string *relative)
             return Result::INVALID_PATH;
         if (std::any_of(part.begin(), part.end(), IsForbidden))
             return Result::INVALID_PATH;
-        size_t limit = last && !entry.isFolder ? safe_save::FATX_NAME_CHARACTERS - 4 : safe_save::FATX_NAME_CHARACTERS;
-        if (part.size() > limit)
+        if (part.size() > longestName)
             return Result::NAME_TOO_LONG;
         if (!relative->empty())
             relative->push_back('/');
@@ -126,6 +124,45 @@ Result MakeArchivePath(std::string_view given, bool folder, std::string *path)
         path->push_back('/');
     return Result::SUCCESS;
 }
+
+// --- Progress
+
+// Counts the work done for a ProgressFunction and calls it: after each piece of data and at the end of each file. With
+// no function it only counts.
+class ProgressCounter {
+public:
+    ProgressCounter(const ProgressFunction &function, size_t filesTotal, uint64_t bytesTotal) : function(function)
+    {
+        progress.filesTotal = filesTotal;
+        progress.bytesTotal = bytesTotal;
+    }
+
+    // Counts count bytes of path's data; false when the function asks to stop.
+    [[nodiscard]] bool AddBytes(std::string_view path, size_t count)
+    {
+        progress.bytesDone += count;
+        return Report(path);
+    }
+
+    // Counts path's file as done; false when the function asks to stop.
+    [[nodiscard]] bool FinishFile(std::string_view path)
+    {
+        progress.filesDone++;
+        return Report(path);
+    }
+
+private:
+    [[nodiscard]] bool Report(std::string_view path)
+    {
+        if (!function)
+            return true;
+        progress.currentPath = path;
+        return function(progress);
+    }
+
+    const ProgressFunction &function;
+    Progress progress;
+};
 
 }  // namespace
 
@@ -180,8 +217,8 @@ struct ReaderState {
         return closed == UNZ_OK ? Result::SUCCESS : Result::INVALID_ARCHIVE;
     }
 
-    // Extracts entry index to the file or folder destination.
-    [[nodiscard]] Result ExtractEntry(size_t index, const std::string &destination)
+    // Extracts entry index to the file or folder destination; counter (or null) counts its data.
+    [[nodiscard]] Result ExtractEntry(size_t index, const std::string &destination, ProgressCounter *counter = nullptr)
     {
         std::error_code error;
         if (entries[index].isFolder) {
@@ -195,7 +232,7 @@ struct ReaderState {
         bool written = true;
         Result read = ReadEntry(index, [&](std::span<const std::byte> data) {
             written = replacement.Write(data) == safe_save::Result::SUCCESS;
-            return written;
+            return written && (counter == nullptr || counter->AddBytes(entries[index].path, data.size()));
         });
         if (!written)
             return Result::WRITE_FAILED;
@@ -253,20 +290,45 @@ const std::vector<Entry> &Reader::ListEntries() const
     return state ? state->entries : NO_ENTRIES;
 }
 
-Result Reader::CheckEntries(ExtractReport *report)
+namespace {
+
+// The files of entries and their bytes, the totals of a Reader's progress.
+ProgressCounter CountEntries(const std::vector<Entry> &entries, const ProgressFunction &progress)
+{
+    size_t files = 0;
+    uint64_t bytes = 0;
+    for (const Entry &entry : entries) {
+        if (entry.isFolder)
+            continue;
+        files++;
+        bytes += entry.size;
+    }
+    return ProgressCounter(progress, files, bytes);
+}
+
+}  // namespace
+
+Result Reader::CheckEntries(ExtractReport *report, const char *destinationFolder, const ProgressFunction &progress)
 {
     *report = ExtractReport();
     if (!state)
         return Result::INVALID_ARCHIVE;
+    ProgressCounter counter = CountEntries(state->entries, progress);
+    size_t longestName = destinationFolder != nullptr ? safe_save::GetLongestNameCharacters(destinationFolder) : safe_save::FATX_NAME_CHARACTERS;
     Result first = Result::SUCCESS;
     for (size_t index = 0; index < state->entries.size(); index++) {
         std::string relative;
-        Result result = CheckExtractPath(state->entries[index], &relative);
-        if (result == Result::SUCCESS && !state->entries[index].isFolder) {
-            result = state->ReadEntry(index, [](std::span<const std::byte>) {
-                return true;
+        const Entry &entry = state->entries[index];
+        Result result = CheckExtractPath(entry, longestName, &relative);
+        if (result == Result::SUCCESS && !entry.isFolder) {
+            result = state->ReadEntry(index, [&](std::span<const std::byte> data) {
+                return counter.AddBytes(entry.path, data.size());
             });
+            if (result == Result::SUCCESS && !counter.FinishFile(entry.path))
+                result = Result::STOPPED;
         }
+        if (result == Result::STOPPED)
+            return result;
         if (result == Result::SUCCESS)
             continue;
         report->problemPaths.push_back(state->entries[index].path);
@@ -286,15 +348,16 @@ Result Reader::ExtractEntry(std::string_view archivePath, const char *destinatio
     return state->ExtractEntry(index, destination);
 }
 
-Result Reader::ExtractAll(const char *folder, ExtractReport *report)
+Result Reader::ExtractAll(const char *folder, ExtractReport *report, const ProgressFunction &progress)
 {
     *report = ExtractReport();
     if (!state)
         return Result::INVALID_ARCHIVE;
     std::vector<std::string> relatives(state->entries.size());
+    size_t longestName = safe_save::GetLongestNameCharacters(folder);
     Result first = Result::SUCCESS;
     for (size_t index = 0; index < state->entries.size(); index++) {
-        Result result = CheckExtractPath(state->entries[index], &relatives[index]);
+        Result result = CheckExtractPath(state->entries[index], longestName, &relatives[index]);
         if (result == Result::SUCCESS)
             continue;
         report->problemPaths.push_back(state->entries[index].path);
@@ -305,17 +368,24 @@ Result Reader::ExtractAll(const char *folder, ExtractReport *report)
         return first;
     std::error_code error;
     std::filesystem::create_directories(folder, error);
+    ProgressCounter counter = CountEntries(state->entries, progress);
     for (size_t index = 0; index < state->entries.size(); index++) {
+        const Entry &entry = state->entries[index];
         std::filesystem::path target = std::filesystem::path(folder) / relatives[index];
-        if (!state->entries[index].isFolder)
+        if (!entry.isFolder)
             std::filesystem::create_directories(target.parent_path(), error);
-        Result result = state->ExtractEntry(index, target.string());
+        Result result = state->ExtractEntry(index, target.string(), &counter);
+        if (result == Result::SUCCESS && !entry.isFolder) {
+            report->filesWritten++;
+            if (!counter.FinishFile(entry.path))
+                result = Result::STOPPED;
+        }
+        if (result == Result::STOPPED)
+            return result;
         if (result != Result::SUCCESS) {
-            report->problemPaths.push_back(state->entries[index].path);
+            report->problemPaths.push_back(entry.path);
             return result;
         }
-        if (!state->entries[index].isFolder)
-            report->filesWritten++;
     }
     return Result::SUCCESS;
 }
@@ -381,11 +451,64 @@ uLong ToDosTime(std::time_t time)
            (static_cast<uLong>(local.tm_hour) << 11) | (static_cast<uLong>(local.tm_min) << 5) | static_cast<uLong>(local.tm_sec / 2);
 }
 
+// zlib's level for each Compression.
+int LevelOf(Compression compression)
+{
+    switch (compression) {
+    case Compression::STORE:
+        return 0;
+    case Compression::FAST:
+        return 1;
+    case Compression::DEFAULT:
+        return 6;
+    case Compression::BEST:
+        return 9;
+    }
+    return Z_DEFAULT_COMPRESSION;
+}
+
+// A file or folder AddFolder adds: where it is and its path in the archive.
+struct FolderItem {
+    std::string source;
+    std::string archivePath;
+    bool isFolder;
+    uint64_t size;
+};
+
+// Lists sourceFolder's files and folders under prefix (archive form, ending in '/' or empty), depth first and in name
+// order, so the same folder always makes the same archive; false when a folder cannot be read.
+bool ListFolder(const std::string &sourceFolder, const std::string &prefix, std::vector<FolderItem> *items)
+{
+    std::error_code error;
+    std::vector<std::filesystem::directory_entry> children;
+    for (std::filesystem::directory_iterator iterator(sourceFolder, error), end; !error && iterator != end; iterator.increment(error))
+        children.push_back(*iterator);
+    if (error)
+        return false;
+    std::sort(children.begin(), children.end(), [](const std::filesystem::directory_entry &first, const std::filesystem::directory_entry &second) {
+        return first.path().filename().string() < second.path().filename().string();
+    });
+    for (const std::filesystem::directory_entry &child : children) {
+        std::string source = child.path().string();
+        std::string name = prefix + child.path().filename().string();
+        if (child.is_directory(error)) {
+            items->push_back(FolderItem{source, name + "/", true, 0});
+            if (!ListFolder(source, name + "/", items))
+                return false;
+        } else {
+            uint64_t size = child.file_size(error);
+            items->push_back(FolderItem{source, name, false, error ? 0 : size});
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 struct WriterState {
     safe_save::FileReplacement replacement;
     zipFile archive = nullptr;
+    Compression compression = Compression::DEFAULT;
     std::vector<std::byte> buffer = std::vector<std::byte>(BUFFER_BYTES);
 
     ~WriterState()
@@ -395,14 +518,15 @@ struct WriterState {
             zipClose(archive, nullptr);
     }
 
-    // Starts an entry at path (archive form), deflated unless it is a folder.
+    // Starts an entry at path (archive form): stored when it is a folder or the compression is STORE, else deflated.
     [[nodiscard]] Result OpenEntry(const std::string &path, std::time_t time, uint64_t size, bool folder)
     {
         zip_fileinfo information{};
         information.dosDate = ToDosTime(time);
         information.external_fa = folder ? FOLDER_ATTRIBUTE : 0;
-        int method = folder ? 0 : Z_DEFLATED;
-        int level = folder ? 0 : Z_DEFAULT_COMPRESSION;
+        bool stored = folder || compression == Compression::STORE;
+        int method = stored ? 0 : Z_DEFLATED;
+        int level = stored ? 0 : LevelOf(compression);
         int opened = zipOpenNewFileInZip4_64(archive, path.c_str(), &information, nullptr, 0, nullptr, 0, nullptr, method, level, 0, -MAX_WBITS,
                                              DEF_MEM_LEVEL, Z_DEFAULT_STRATEGY, nullptr, 0, 0, UTF8_NAMES_FLAG, size >= ZIP64_SIZE ? 1 : 0);
         return opened == ZIP_OK ? Result::SUCCESS : Result::WRITE_FAILED;
@@ -416,6 +540,33 @@ struct WriterState {
     [[nodiscard]] Result CloseEntry()
     {
         return zipCloseFileInZip(archive) == ZIP_OK ? Result::SUCCESS : Result::WRITE_FAILED;
+    }
+
+    // Adds the file at sourcePath as path (archive form), with its modification time; counter (or null) counts its data.
+    [[nodiscard]] Result AddFileData(const char *sourcePath, const std::string &path, ProgressCounter *counter)
+    {
+        struct stat information{};
+        if (stat(sourcePath, &information) != 0)
+            return Result::FILE_NOT_FOUND;
+        if (S_ISDIR(information.st_mode))
+            return Result::READ_FAILED;
+        std::FILE *source = std::fopen(sourcePath, "rb");
+        if (source == nullptr)
+            return Result::READ_FAILED;
+        Result result = OpenEntry(path, information.st_mtime, static_cast<uint64_t>(information.st_size), false);
+        while (result == Result::SUCCESS) {
+            size_t count = std::fread(buffer.data(), 1, buffer.size(), source);
+            if (count == 0) {
+                result = std::ferror(source) != 0 ? Result::READ_FAILED : Result::SUCCESS;
+                break;
+            }
+            result = WriteEntryData(std::span<const std::byte>(buffer.data(), count));
+            if (result == Result::SUCCESS && counter != nullptr && !counter->AddBytes(path, count))
+                result = Result::STOPPED;
+        }
+        std::fclose(source);
+        Result closed = CloseEntry();
+        return result != Result::SUCCESS ? result : closed;
     }
 };
 
@@ -440,6 +591,12 @@ Result Writer::CreateFile(const char *path, Writer *writer)
     return Result::SUCCESS;
 }
 
+void Writer::SetCompression(Compression compression)
+{
+    if (state)
+        state->compression = compression;
+}
+
 Result Writer::AddFile(const char *sourcePath, std::string_view archivePath)
 {
     if (!state)
@@ -448,29 +605,10 @@ Result Writer::AddFile(const char *sourcePath, std::string_view archivePath)
     Result result = MakeArchivePath(archivePath, false, &path);
     if (result != Result::SUCCESS)
         return result;
-    struct stat information{};
-    if (stat(sourcePath, &information) != 0)
-        return Result::FILE_NOT_FOUND;
-    if (S_ISDIR(information.st_mode))
-        return Result::READ_FAILED;
-    std::FILE *source = std::fopen(sourcePath, "rb");
-    if (source == nullptr)
-        return Result::READ_FAILED;
-    result = state->OpenEntry(path, information.st_mtime, static_cast<uint64_t>(information.st_size), false);
-    while (result == Result::SUCCESS) {
-        size_t count = std::fread(state->buffer.data(), 1, state->buffer.size(), source);
-        if (count == 0) {
-            result = std::ferror(source) != 0 ? Result::READ_FAILED : Result::SUCCESS;
-            break;
-        }
-        result = state->WriteEntryData(std::span<const std::byte>(state->buffer.data(), count));
-    }
-    std::fclose(source);
-    Result closed = state->CloseEntry();
-    return result != Result::SUCCESS ? result : closed;
+    return state->AddFileData(sourcePath, path, nullptr);
 }
 
-Result Writer::AddFolder(const char *sourceFolder, std::string_view archiveFolder)
+Result Writer::AddFolder(const char *sourceFolder, std::string_view archiveFolder, const ProgressFunction &progress)
 {
     if (!state)
         return Result::WRITE_FAILED;
@@ -480,24 +618,34 @@ Result Writer::AddFolder(const char *sourceFolder, std::string_view archiveFolde
     std::string prefix;
     if (!archiveFolder.empty()) {
         Result result = MakeArchivePath(archiveFolder, true, &prefix);
-        if (result == Result::SUCCESS)
-            result = AddEmptyFolder(prefix);
         if (result != Result::SUCCESS)
             return result;
     }
-    // In name order, so the same folder always makes the same archive.
-    std::vector<std::filesystem::directory_entry> children;
-    for (std::filesystem::directory_iterator iterator(sourceFolder, error), end; !error && iterator != end; iterator.increment(error))
-        children.push_back(*iterator);
-    if (error)
+    std::vector<FolderItem> items;
+    if (!prefix.empty())
+        items.push_back(FolderItem{sourceFolder, prefix, true, 0});
+    if (!ListFolder(sourceFolder, prefix, &items))
         return Result::READ_FAILED;
-    std::sort(children.begin(), children.end(), [](const std::filesystem::directory_entry &first, const std::filesystem::directory_entry &second) {
-        return first.path().filename().string() < second.path().filename().string();
-    });
-    for (const std::filesystem::directory_entry &child : children) {
-        std::string source = child.path().string();
-        std::string name = prefix + child.path().filename().string();
-        Result result = child.is_directory(error) ? AddFolder(source.c_str(), name) : AddFile(source.c_str(), name);
+    size_t files = 0;
+    uint64_t bytes = 0;
+    for (const FolderItem &item : items) {
+        files += item.isFolder ? 0 : 1;
+        bytes += item.size;
+    }
+    ProgressCounter counter(progress, files, bytes);
+    for (const FolderItem &item : items) {
+        Result result = Result::SUCCESS;
+        if (item.isFolder) {
+            result = state->OpenEntry(item.archivePath, std::time(nullptr), 0, true);
+            if (result == Result::SUCCESS)
+                result = state->CloseEntry();
+        } else {
+            result = state->AddFileData(item.source.c_str(), item.archivePath, &counter);
+            if (result == Result::SUCCESS && !counter.FinishFile(item.archivePath))
+                result = Result::STOPPED;
+        }
+        if (result == Result::STOPPED)
+            state.reset();
         if (result != Result::SUCCESS)
             return result;
     }

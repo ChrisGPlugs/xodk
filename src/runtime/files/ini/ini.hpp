@@ -43,7 +43,7 @@ enum class Result : uint8_t {
     FILE_NOT_FOUND,  // LoadFile: there is no file (or folder) at that path
     READ_FAILED,     // LoadFile: the file is there but could not be read
     WRITE_FAILED,    // SaveFile: the file could not be written; the old one is unchanged
-    INVALID_NAME,    // a section or key name the file could not hold (below), or a file name too long for its ".tmp" twin
+    INVALID_NAME,    // a section or key name the file could not hold (below), or a file name longer than FATX allows
     INVALID_VALUE,   // a value with a line break, a ';' after a space, or spaces at either end: it would not read back the same
 };
 
@@ -68,7 +68,7 @@ public:
     // Reads the file at path into document (an empty document when it fails).
     [[nodiscard]] static Result LoadFile(const char *path, Document *document);
 
-    // Writes the document as the file at path, through path.tmp renamed over it.
+    // Writes the document as the file at path, through a temporary file renamed over it (safe_save.hpp).
     [[nodiscard]] Result SaveFile(const char *path) const;
 
     // The document as text: the bytes it was parsed from when nothing changed.

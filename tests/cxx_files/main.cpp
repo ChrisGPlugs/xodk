@@ -7,7 +7,8 @@
 // every open mode with seeks and tells; opening by const char *, std::string, const wchar_t * and std::filesystem::path;
 // the example in <xodk/console/saves.hpp>; the disc; the filesystem operations; directory iteration; the current
 // directory and the temporary folder; what the console cannot do (links), which must fail with errc::not_supported;
-// and names: spaces, FATX's 42-character limit, MAX_PATH, characters FATX may not hold. Each check prints
+// and names: spaces, FATX's 42-character limit (and the drive's own, from pathconf, with safe saves), MAX_PATH,
+// characters FATX may not hold. Each check prints
 // "cxx_files: PASS ...", "FAIL ..." or "INFO ..." to the debug output.
 
 #include <algorithm>
@@ -22,6 +23,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 #include "test_status.hpp"
@@ -517,6 +519,26 @@ void CheckNames()
     TryName(folder, std::string(60, 'n') + ".txt", false, "64 characters");
     TryName(folder, fs::path(u8"caf\u00e9.txt"), false, "non-ASCII (UTF-8 to the kernel)");
     TryName(folder, "star*.txt", false, "a '*'");
+
+    // The drive's own limit (pathconf), and safe saves of names that use all of it.
+    namespace safe_save = xodk::runtime::files::safe_save;
+    long longest = pathconf(folder.string().c_str(), _PC_NAME_MAX);
+    Check(longest == 42 || longest == 255, "pathconf's longest name (FATX 42, exFAT 255)",
+          std::format("{} on {}", longest, xodk::console::storage::GetFileSystemName(folder.string().c_str())));
+    // A whole path stays under MAX_PATH (260) as well, so exFAT's 255-character names fit only near a drive's root: the
+    // long save here is 100 characters there.
+    size_t savedLength = std::min<size_t>(longest > 0 ? longest : 42, 100);
+    std::string longestName = (folder / std::string(savedLength, 's')).string();
+    Check(safe_save::ReplaceFileContents(longestName.c_str(), std::string_view("saved")) == safe_save::Result::SUCCESS && fs::exists(longestName),
+          "a safe save of a long name the drive takes", std::format("{} characters", savedLength));
+    std::string overName = (folder / std::string(longest > 0 ? longest + 1 : 43, 's')).string();
+    Check(safe_save::ReplaceFileContents(overName.c_str(), std::string_view("x")) == safe_save::Result::NAME_TOO_LONG,
+          "a safe save of one character more than the drive takes", "");
+    std::string pastMaxPath = (folder / std::string(230, 'p')).string();
+    safe_save::Result pastResult = safe_save::ReplaceFileContents(pastMaxPath.c_str(), std::string_view("x"));
+    std::error_code pastError;
+    Check(pastResult != safe_save::Result::SUCCESS && !fs::exists(pastMaxPath, pastError), "a path past MAX_PATH fails without stopping the title",
+          std::format("{} bytes: {}", pastMaxPath.size(), safe_save::DescribeResult(pastResult)));
 
     fs::path tooLong = folder;
     for (int level = 0; level < 10; level++)

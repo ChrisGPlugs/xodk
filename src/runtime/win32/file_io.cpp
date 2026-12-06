@@ -186,7 +186,11 @@ extern "C" HANDLE CreateFileA(LPCSTR path, DWORD access, DWORD shareMode, LPSECU
         SetLastError(ERROR_PATH_NOT_FOUND);
         return INVALID_HANDLE_VALUE;
     }
-    assert(strlen(path) < MAX_PATH);
+    // A path is data (a name from an archive, a download), so one too long is an error, not a broken assumption.
+    if (strlen(path) >= MAX_PATH) {
+        SetLastError(ERROR_FILENAME_EXCED_RANGE);
+        return INVALID_HANDLE_VALUE;
+    }
     ANSI_STRING name;
     RtlInitAnsiString(&name, path);
     OBJECT_ATTRIBUTES attributes;

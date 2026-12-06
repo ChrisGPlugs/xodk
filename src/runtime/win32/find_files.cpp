@@ -66,7 +66,10 @@ enum class WhenNothingMatches : uint8_t {
 // does).
 HANDLE StartSearch(LPCSTR path, LPWIN32_FIND_DATAA findData, WhenNothingMatches whenNothingMatches)
 {
-    assert(strlen(path) < MAX_PATH);
+    if (strlen(path) >= MAX_PATH) {
+        SetLastError(ERROR_FILENAME_EXCED_RANGE);
+        return INVALID_HANDLE_VALUE;
+    }
     ANSI_STRING folder;
     RtlInitAnsiString(&folder, path);
     USHORT maskOffset = folder.Length;

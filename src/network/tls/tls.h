@@ -125,7 +125,7 @@ typedef struct xodk_tls_download_settings {
 // The request's defaults, no progress function, no SHA-256 check.
 void xodk_tls_download_settings_default(xodk_tls_download_settings *download);
 
-// GETs url and saves the body as the file at path, streamed through path.tmp, which replaces path only when the body
+// GETs url and saves the body as the file at path, streamed through a temporary file beside it, which replaces path only when the body
 // arrived whole with the expected SHA-256. status (or NULL) gets the last response's status.
 xodk_tls_result xodk_tls_download_file_over_https(const char *url, const xodk_tls_settings *settings, const xodk_tls_download_settings *download,
                                                   const char *path, int *status);

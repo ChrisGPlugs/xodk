@@ -25,8 +25,13 @@
 //
 //     zip::Writer backup;
 //     result = zip::Writer::CreateFile("E:\\backup.zip", &backup);
-//     if (result == zip::Result::SUCCESS)
-//         result = backup.AddFolder("C:\\Apps\\MyApp", "MyApp");
+//     backup.SetCompression(zip::Compression::FAST);
+//     if (result == zip::Result::SUCCESS) {
+//         result = backup.AddFolder("C:\\Apps\\MyApp", "MyApp", [](const zip::Progress &progress) {
+//             DrawProgressBar(progress.bytesDone, progress.bytesTotal);
+//             return true;
+//         });
+//     }
 //     if (result == zip::Result::SUCCESS)
 //         result = backup.Finish();
 //
@@ -52,11 +57,11 @@ enum class Result : uint8_t {
     WRITE_FAILED,        // a file could not be written (the old one is unchanged)
     INVALID_ARCHIVE,     // not a zip archive, or a damaged one
     CHECKSUM_MISMATCH,   // an entry's data does not match its CRC-32
-    NAME_TOO_LONG,       // a part of a path is longer than FATX's 42 characters (with ".tmp" for a file being written)
+    NAME_TOO_LONG,       // a part of a path is longer than its drive takes (FATX 42, exFAT 255)
     INVALID_PATH,        // a path that leaves the folder ("..", absolute) or holds characters FATX cannot (<>:"|?* and controls)
     UNSUPPORTED_METHOD,  // an encrypted entry, or one compressed with something other than deflate
     ENTRY_NOT_FOUND,     // no entry has that path
-    STOPPED,             // ReadEntryInChunks's receiver asked to stop
+    STOPPED,             // a receiver or progress function asked to stop
 };
 
 [[nodiscard]] const char *DescribeResult(Result result);
@@ -74,6 +79,29 @@ struct Entry {
 struct ExtractReport {
     size_t filesWritten = 0;
     std::vector<std::string> problemPaths;  // entries whose path or data gave the result
+};
+
+// How far a long call (CheckEntries, ExtractAll, AddFolder) is, for a progress bar. The totals are known before the
+// work starts (from the archive's list, or a first pass over the folder).
+struct Progress {
+    size_t filesDone = 0;
+    size_t filesTotal = 0;
+    uint64_t bytesDone = 0;
+    uint64_t bytesTotal = 0;
+    std::string_view currentPath;  // the entry or file being worked on; valid during the call only
+};
+
+// Called as the work goes: for every 64 KB and at the end of each file. Returning false stops the call (STOPPED).
+using ProgressFunction = std::function<bool(const Progress &progress)>;
+
+// How a Writer compresses the files it adds: zlib's levels 0, 1, 6 and 9. STORE keeps the data as it is (method 0,
+// with its CRC-32, as every zip tool reads it): the fastest, and the right one for data that is compressed already
+// (video, packed images). FAST costs little time and still shrinks text and code.
+enum class Compression : uint8_t {
+    STORE,
+    FAST,
+    DEFAULT,
+    BEST,
 };
 
 // The private state of a Reader or Writer (zip.cpp).
@@ -94,17 +122,19 @@ public:
     // The entries, in the archive's order.
     [[nodiscard]] const std::vector<Entry> &ListEntries() const;
 
-    // Reads every entry's data and checks it against its CRC-32, and checks every path as ExtractAll does; writes
-    // nothing. The first problem gives the result; report lists the paths with it.
-    [[nodiscard]] Result CheckEntries(ExtractReport *report);
+    // Reads every entry's data and checks it against its CRC-32, and checks every path as ExtractAll into
+    // destinationFolder does (null: as on FATX, the strictest); writes nothing. The first problem gives the result;
+    // report lists the paths with it. progress (or empty) follows the reading.
+    [[nodiscard]] Result CheckEntries(ExtractReport *report, const char *destinationFolder = nullptr, const ProgressFunction &progress = {});
 
     // Extracts one entry's data to the file destination (its folder must exist), checked against its CRC-32 before it
     // replaces the file.
     [[nodiscard]] Result ExtractEntry(std::string_view archivePath, const char *destination);
 
     // Extracts every entry under folder ("C:\\Apps\\MyApp"), making folders as needed. Every path is checked first:
-    // when one is too long or invalid, nothing is written and report lists them all.
-    [[nodiscard]] Result ExtractAll(const char *folder, ExtractReport *report);
+    // when one is too long for folder's drive or invalid, nothing is written and report lists them all. progress (or
+    // empty) follows the extraction; stopped (STOPPED), the files extracted so far stay.
+    [[nodiscard]] Result ExtractAll(const char *folder, ExtractReport *report, const ProgressFunction &progress = {});
 
     // Hands an entry's data to receiver in pieces (up to 64 KB each), then checks its CRC-32; receiver returns false to
     // stop (STOPPED).
@@ -114,7 +144,7 @@ private:
     std::unique_ptr<ReaderState> state;
 };
 
-// An archive being written: to path.tmp, renamed over path by Finish (as safe_save::FileReplacement does). Entries are
+// An archive being written: to a temporary file renamed over path by Finish (safe_save::FileReplacement). Entries are
 // deflated.
 class Writer {
 public:
@@ -126,12 +156,16 @@ public:
     // Starts the archive at path.
     [[nodiscard]] static Result CreateFile(const char *path, Writer *writer);
 
+    // How the files added from now on are compressed; DEFAULT until it is called.
+    void SetCompression(Compression compression);
+
     // Adds the file at sourcePath as archivePath, with its modification time.
     [[nodiscard]] Result AddFile(const char *sourcePath, std::string_view archivePath);
 
     // Adds the folder at sourceFolder and everything in it under archiveFolder ("" for the archive's top), empty
-    // folders included.
-    [[nodiscard]] Result AddFolder(const char *sourceFolder, std::string_view archiveFolder);
+    // folders included. progress (or empty) follows it, with totals from a first pass over the folder; stopped
+    // (STOPPED), the writer is abandoned as without Finish: its temporary file is deleted and path stays as it was.
+    [[nodiscard]] Result AddFolder(const char *sourceFolder, std::string_view archiveFolder, const ProgressFunction &progress = {});
 
     // Adds data as archivePath, with the current time.
     [[nodiscard]] Result AddBytes(std::string_view archivePath, std::span<const std::byte> data);
@@ -140,7 +174,7 @@ public:
     [[nodiscard]] Result AddEmptyFolder(std::string_view archivePath);
 
     // Writes the archive's central directory, flushes the file and renames it over path. Without Finish the destructor
-    // deletes path.tmp and path stays as it was.
+    // deletes the temporary file and path stays as it was.
     [[nodiscard]] Result Finish();
 
 private:

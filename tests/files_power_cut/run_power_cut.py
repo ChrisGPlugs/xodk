@@ -101,6 +101,14 @@ def check_zip(data, token):
         return f"not readable ({error})"
 
 
+def temporary_name(name):
+    """The temporary file safe_save::MakeTemporaryPath names for a file name: xodk_ and its FNV-1a hash, .tmp."""
+    value = 2166136261
+    for byte in name.encode():
+        value = ((value ^ byte) * 16777619) & 0xFFFFFFFF
+    return f"xodk_{value:08x}.tmp"
+
+
 def run_power(command, timeout=60):
     subprocess.run(shlex.split(command), check=True, timeout=timeout, stdout=subprocess.DEVNULL)
 
@@ -167,7 +175,7 @@ def main():
             json_state = check_json(read_file(ftp, f"{folder}/state.json"), token)
             archive = check_zip(read_file(ftp, f"{folder}/state.zip"), token)
             control = check_control(read_file(ftp, f"{folder}/control.txt"), token)
-            leftovers = [name for name in ("state.ini.tmp", "state.json.tmp", "state.zip.tmp") if read_file(ftp, f"{folder}/{name}") is not None]
+            leftovers = [name for name in map(temporary_name, ("state.ini", "state.json", "state.zip")) if read_file(ftp, f"{folder}/{name}") is not None]
         good = ini == "whole" and json_state == "whole" and archive == "whole" and "failed 0" in line
         kept += 1 if good else 0
         print(f"round {number}: {'PASS' if good else 'FAIL'} state.ini {ini}, state.json {json_state}, state.zip {archive}; control.txt (no flush) {control}"

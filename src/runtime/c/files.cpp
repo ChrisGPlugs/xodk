@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // The C runtime's files: the POSIX-named functions picolibc's stdio and ports call (open, read, write, lseek, close,
-// stat, unlink, rename, mkdir, chdir, getcwd, ...) and their MSVC names (_open, _get_osfhandle, _findfirst, ...; in
+// stat, unlink, rename, mkdir, chdir, getcwd, pathconf, ...) and their MSVC names (_open, _get_osfhandle, _findfirst, ...; in
 // include/io.h and include/direct.h), on the Win32 subset's files.
 //
 // A file descriptor indexes a table of NT file handles and the network's sockets (descriptors.h); 0, 1 and 2 are the
@@ -593,6 +593,29 @@ extern "C" int fsync(int descriptor)
     if (file == nullptr)
         return -1;
     return FlushFileBuffers(file->handle) ? 0 : FailWithLastError();
+}
+
+// POSIX pathconf: only _PC_NAME_MAX, the longest name the volume path is on takes (FATX 42, exFAT 255; its
+// FileFsAttributeInformation). path is a file or folder that exists.
+extern "C" long pathconf(const char *path, int name)
+{
+    if (name != _PC_NAME_MAX) {
+        errno = EINVAL;
+        return -1;
+    }
+    HANDLE handle = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return FailWithLastError();
+    // The attributes, then the file system's name: room for 32 characters.
+    alignas(FILE_FS_ATTRIBUTE_INFORMATION) unsigned char buffer[sizeof(FILE_FS_ATTRIBUTE_INFORMATION) + 32];
+    auto *information = reinterpret_cast<FILE_FS_ATTRIBUTE_INFORMATION *>(buffer);
+    IO_STATUS_BLOCK ioStatus;
+    NTSTATUS status = NtQueryVolumeInformationFile(handle, &ioStatus, information, sizeof(buffer), FileFsAttributeInformation);
+    CloseHandle(handle);
+    if (!NT_SUCCESS(status))
+        return Fail(EIO);
+    return information->MaximumComponentNameLength;
 }
 
 extern "C" int isatty(int descriptor)

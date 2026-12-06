@@ -308,8 +308,8 @@ void TestDownloads()
     Check(result == tls::Result::HTTP_ERROR_STATUS && status == 404, "a 404 is an error status",
           std::format("{}, status {}", tls::DescribeResult(result), status));
     std::string leftover;
-    bool noLeftover = safe_save::ReadFileContents((std::string(DOWNLOAD_PATH) + ".tmp").c_str(), &leftover) == safe_save::Result::FILE_NOT_FOUND;
-    Check(noLeftover, "no download.bin.tmp left behind", "");
+    bool noLeftover = safe_save::ReadFileContents(safe_save::MakeTemporaryPath(DOWNLOAD_PATH).c_str(), &leftover) == safe_save::Result::FILE_NOT_FOUND;
+    Check(noLeftover, "no temporary file left behind", "");
 }
 
 // A public test file on GitHub (github.com/inventer-dev/speed-test-files, MIT), stored with Git LFS: its raw URL

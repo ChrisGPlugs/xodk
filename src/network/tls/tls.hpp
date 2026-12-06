@@ -246,9 +246,9 @@ struct DownloadSettings {
 };
 
 // GETs url (following redirects as settings.request says) and saves the body as the file at path, streamed: whatever
-// its size, it needs little memory. The body goes to path.tmp, is flushed to the disk and renamed over path only when
-// it arrived whole and its SHA-256 (hashed as it streams) is the expected one, so path is the old file or the new one,
-// as with <xodk/runtime/files/safe_save.hpp>. status (or null) gets the last response's status: with
+// its size, it needs little memory. The body goes to a temporary file beside path (safe_save::MakeTemporaryPath), is
+// flushed to the disk and renamed over path only when it arrived whole and its SHA-256 (hashed as it streams) is the
+// expected one, so path is the old file or the new one, as with <xodk/runtime/files/safe_save.hpp>. status (or null) gets the last response's status: with
 // HTTP_ERROR_STATUS, the reason.
 [[nodiscard]] Result DownloadFileOverHttps(const char *url, const ClientSettings &settings, const DownloadSettings &download, const char *path,
                                            int *status = nullptr);

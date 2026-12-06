@@ -39,7 +39,7 @@ enum class Result : uint8_t {
     FILE_NOT_FOUND,  // LoadFile: there is no file (or folder) at that path
     READ_FAILED,     // LoadFile: the file is there but could not be read
     WRITE_FAILED,    // SaveFile: the file could not be written; the old one is unchanged
-    INVALID_NAME,    // SaveFile: the file's name with ".tmp" is too long for FATX (42 characters)
+    INVALID_NAME,    // SaveFile: the file's name is too long for FATX (42 characters)
     INVALID_JSON,    // the text is not JSON (ParseError says where)
     INVALID_VALUE,   // a real that is not a number or infinite, or a string that is not UTF-8: JSON cannot hold it
     OUT_OF_MEMORY,
@@ -197,7 +197,7 @@ public:
     [[nodiscard]] static Document CreateObjectDocument();
     [[nodiscard]] static Document CreateArrayDocument();
 
-    // Writes the document as the file at path, through path.tmp renamed over it.
+    // Writes the document as the file at path, through a temporary file renamed over it (safe_save.hpp).
     [[nodiscard]] Result SaveFile(const char *path, Formatting formatting) const;
 
     // Writes the document as text.

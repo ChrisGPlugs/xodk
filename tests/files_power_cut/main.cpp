@@ -26,6 +26,7 @@
 namespace ini = xodk::runtime::files::ini;
 namespace json = xodk::runtime::files::json;
 namespace zip = xodk::runtime::files::zip;
+namespace safe_save = xodk::runtime::files::safe_save;
 namespace status = tests::status;
 
 namespace {
@@ -67,7 +68,7 @@ void SaveIni(const std::string &token)
     Check(result == ini::Result::SUCCESS, "the INI document is built", ini::DescribeResult(result));
     result = document.SaveFile("D:\\state.ini");
     Check(result == ini::Result::SUCCESS, "state.ini saved", ini::DescribeResult(result));
-    Check(!Exists("D:\\state.ini.tmp"), "no state.ini.tmp is left");
+    Check(!Exists(safe_save::MakeTemporaryPath("D:\\state.ini").c_str()), "no temporary file of state.ini is left");
     ini::Document loaded;
     Check(ini::Document::LoadFile("D:\\state.ini", &loaded) == ini::Result::SUCCESS && loaded.WriteText() == document.WriteText(),
           "state.ini reads back the same");
@@ -83,7 +84,7 @@ void SaveJson(const std::string &token)
     Check(result == json::Result::SUCCESS, "the JSON document is built", json::DescribeResult(result));
     result = document.SaveFile("D:\\state.json", json::Formatting::INDENTED);
     Check(result == json::Result::SUCCESS, "state.json saved", json::DescribeResult(result));
-    Check(!Exists("D:\\state.json.tmp"), "no state.json.tmp is left");
+    Check(!Exists(safe_save::MakeTemporaryPath("D:\\state.json").c_str()), "no temporary file of state.json is left");
     json::Document loaded;
     json::ParseError error;
     Check(json::Document::LoadFile("D:\\state.json", {}, &loaded, &error) == json::Result::SUCCESS &&
@@ -112,7 +113,7 @@ void SaveZip()
     if (result == zip::Result::SUCCESS)
         result = writer.Finish();
     Check(result == zip::Result::SUCCESS, "state.zip saved", zip::DescribeResult(result));
-    Check(!Exists("D:\\state.zip.tmp"), "no state.zip.tmp is left");
+    Check(!Exists(safe_save::MakeTemporaryPath("D:\\state.zip").c_str()), "no temporary file of state.zip is left");
     zip::Reader reader;
     zip::ExtractReport report;
     result = zip::Reader::OpenFile("D:\\state.zip", &reader);

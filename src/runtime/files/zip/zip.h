@@ -55,24 +55,50 @@ typedef struct xodk_zip_writer xodk_zip_writer;
 // Receives an entry's data piece by piece; returns false to stop.
 typedef bool (*xodk_zip_receiver)(const void *data, size_t size, void *context);
 
+// How far a check, an extraction or an added folder is (current_path is valid during the call only).
+typedef struct xodk_zip_progress {
+    size_t files_done;
+    size_t files_total;
+    uint64_t bytes_done;
+    uint64_t bytes_total;
+    const char *current_path;
+} xodk_zip_progress;
+
+// Called as the work goes (for every 64 KB and at the end of each file); returns false to stop (XODK_ZIP_STOPPED).
+typedef bool (*xodk_zip_progress_function)(const xodk_zip_progress *progress, void *context);
+
+// How a writer compresses the files it adds (zlib's levels 0, 1, 6, 9; STORE keeps the data as it is).
+typedef enum xodk_zip_compression {
+    XODK_ZIP_STORE,
+    XODK_ZIP_FAST,
+    XODK_ZIP_DEFAULT,
+    XODK_ZIP_BEST,
+} xodk_zip_compression;
+
 const char *xodk_zip_describe_result(xodk_zip_result result);
 
-// Reading. report may be NULL.
+// Reading. report and progress may be NULL.
 xodk_zip_result xodk_zip_open_file(const char *path, xodk_zip_reader **reader);
 void xodk_zip_free_reader(xodk_zip_reader *reader);
 size_t xodk_zip_count_entries(const xodk_zip_reader *reader);
 bool xodk_zip_get_entry(const xodk_zip_reader *reader, size_t index, xodk_zip_entry *entry);
 size_t xodk_zip_get_entry_path(const xodk_zip_reader *reader, size_t index, char *buffer, size_t size);
-xodk_zip_result xodk_zip_check_entries(xodk_zip_reader *reader, xodk_zip_extract_report *report);
+// destination_folder: the folder ExtractAll would extract into, whose drive limits names; NULL checks as on FATX.
+xodk_zip_result xodk_zip_check_entries(xodk_zip_reader *reader, xodk_zip_extract_report *report, const char *destination_folder,
+                                       xodk_zip_progress_function progress, void *context);
 xodk_zip_result xodk_zip_extract_entry(xodk_zip_reader *reader, const char *archive_path, const char *destination);
-xodk_zip_result xodk_zip_extract_all(xodk_zip_reader *reader, const char *folder, xodk_zip_extract_report *report);
+xodk_zip_result xodk_zip_extract_all(xodk_zip_reader *reader, const char *folder, xodk_zip_extract_report *report,
+                                     xodk_zip_progress_function progress, void *context);
 xodk_zip_result xodk_zip_read_entry_in_chunks(xodk_zip_reader *reader, const char *archive_path, xodk_zip_receiver receiver, void *context);
 
 // Writing.
 xodk_zip_result xodk_zip_create_file(const char *path, xodk_zip_writer **writer);
 void xodk_zip_free_writer(xodk_zip_writer *writer);
 xodk_zip_result xodk_zip_add_file(xodk_zip_writer *writer, const char *source_path, const char *archive_path);
-xodk_zip_result xodk_zip_add_folder(xodk_zip_writer *writer, const char *source_folder, const char *archive_folder);
+void xodk_zip_set_compression(xodk_zip_writer *writer, xodk_zip_compression compression);
+// Stopped by progress, the writer is abandoned (as without finish): free it.
+xodk_zip_result xodk_zip_add_folder(xodk_zip_writer *writer, const char *source_folder, const char *archive_folder,
+                                    xodk_zip_progress_function progress, void *context);
 xodk_zip_result xodk_zip_add_bytes(xodk_zip_writer *writer, const char *archive_path, const void *data, size_t size);
 xodk_zip_result xodk_zip_add_empty_folder(xodk_zip_writer *writer, const char *archive_path);
 xodk_zip_result xodk_zip_finish(xodk_zip_writer *writer);
