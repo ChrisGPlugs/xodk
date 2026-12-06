@@ -23,14 +23,14 @@ them with `make samples` at the top of XODK's source tree. The XBE lands in `bui
 <td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_bump/"><img src="graphics_opengl/gl_bump/screenshot.png" alt="gl_bump" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_bump/">gl_bump</a></b><br><sub>dot3 bump mapping with register combiners</sub></td>
 </tr>
 <tr>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_skinning/"><img src="graphics_opengl/gl_skinning/screenshot.png" alt="gl_skinning" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_skinning/">gl_skinning</a></b><br><sub>matrix-palette skinning in a vertex program</sub></td>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_particles/"><img src="graphics_opengl/gl_particles/screenshot.png" alt="gl_particles" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_particles/">gl_particles</a></b><br><sub>point-sprite particles</sub></td>
 <td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_lighting/"><img src="graphics_opengl/gl_lighting/screenshot.png" alt="gl_lighting" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_lighting/">gl_lighting</a></b><br><sub>fixed-function lights and fog</sub></td>
-<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_mesh/"><img src="graphics_opengl/gl_mesh/screenshot.png" alt="gl_mesh" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_mesh/">gl_mesh</a></b><br><sub>the gpu_mesh model in OpenGL: buffer objects, mipmaps</sub></td>
-<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_triangle/"><img src="graphics_opengl/gl_triangle/screenshot.png" alt="gl_triangle" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_triangle/">gl_triangle</a></b><br><sub>OpenGL 1.5 through SDL</sub></td>
 </tr>
 <tr>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_mesh/"><img src="graphics_opengl/gl_mesh/screenshot.png" alt="gl_mesh" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_mesh/">gl_mesh</a></b><br><sub>the gpu_mesh model in OpenGL: buffer objects, mipmaps</sub></td>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_triangle/"><img src="graphics_opengl/gl_triangle/screenshot.png" alt="gl_triangle" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_triangle/">gl_triangle</a></b><br><sub>OpenGL 1.5 through SDL</sub></td>
 <td align="left" valign="top" width="33%"><a href="graphics_opengl/video_modes/"><img src="graphics_opengl/video_modes/screenshot.png" alt="video_modes" width="300" height="225"></a><br><b><a href="graphics_opengl/video_modes/">video_modes</a></b><br><sub>480p to 1080i, 32- and 16-bit</sub></td>
-<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
-<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
 </tr>
 </table>
 

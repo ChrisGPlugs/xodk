@@ -1174,6 +1174,12 @@ void TestPointSpriteOnUnitZero()
 {
     BeginGroup("point sprites on unit 0");
     ResetState();
+    const char *extensions = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
+    for (const char *name : {"GL_ARB_point_sprite", "GL_ARB_point_parameters"}) {
+        char check[64];
+        std::snprintf(check, sizeof(check), "GL_EXTENSIONS lists %s", name);
+        Report(extensions != nullptr && std::strstr(extensions, name) != nullptr, check);
+    }
     glActiveTexture(GL_TEXTURE0);
     GLuint quadrants = QuadrantTexture();
     glEnable(GL_TEXTURE_2D);

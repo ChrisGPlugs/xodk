@@ -29,6 +29,8 @@ constexpr const char *EXTENSIONS = "GL_ARB_multitexture GL_ARB_texture_env_add G
                                    "GL_ARB_texture_rectangle GL_EXT_texture_rectangle GL_NV_texture_rectangle GL_SGIS_generate_mipmap "
                                    "GL_EXT_bgra GL_EXT_packed_pixels GL_ARB_vertex_buffer_object GL_EXT_draw_range_elements "
                                    "GL_EXT_compiled_vertex_array GL_EXT_multi_draw_arrays GL_EXT_vertex_array "
+                                   // Points: sprites replace the coordinates of texture units 0 and 3 only (emit/fixed_function.cpp).
+                                   "GL_ARB_point_parameters GL_EXT_point_parameters GL_ARB_point_sprite "
                                    // The pixel pipeline (register_combiners.cpp, texture_shader.cpp).
                                    "GL_NV_register_combiners GL_NV_register_combiners2 GL_NV_texture_shader GL_NV_texture_shader2 "
                                    // The vertex programs.

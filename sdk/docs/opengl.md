@@ -10,6 +10,8 @@ on the same core. `src/engines/opengl/README.md` in XODK's source has the full l
   objects, display lists, every primitive mode and array type, depth and two-sided stencil tests, culling, blending, the
   alpha test, logic operations, `glReadPixels`, `glGet*`, `glGetError`.
 - **Fixed function:** lighting, fog, texture coordinate generation, clip planes, points, lines, polygon modes.
+- **Point sprites** (ARB_point_sprite, ARB_point_parameters): `GL_COORD_REPLACE` works on texture units 0 and 3 only;
+  points are at most 63 pixels.
 - **Textures:** 1D, 2D, 3D, cube maps and rectangles in every NV2A format (DXT1/3/5, palettes, non-power-of-two sides),
   mipmaps and their generation, sub-images, copies from the colour buffer, four units with GL_COMBINE.
 - **The NV2A's pipeline:** ARB_vertex_program, NV_vertex_program, NV_register_combiners(2) (eight general combiners with
