@@ -195,6 +195,7 @@ void TestModeChanges(SDL_DisplayID display)
         SDL_SetWindowSize(window, large->w, large->h);
         SDL_GetWindowSize(window, &width, &height);
         bool resized = width == large->w && xodk::graphics::video::GetMode().width == large->w && ShowSurface(window, 128, 0, 0);
+        Report(SDL_SyncWindow(window), "SDL_SyncWindow after a size change that took", SDL_GetError());
         SDL_SetWindowSize(window, desktop.w, desktop.h);
         int backWidth;
         SDL_GetWindowSize(window, &backWidth, &height);
@@ -230,6 +231,25 @@ void TestModeChangeWithRenderer(SDL_DisplayID display)
         Report(xodk::graphics::video::GetMode().width == before.w && SDL_GetCurrentDisplayMode(display)->w == before.w, "mode kept while the renderer runs",
                DescribeMode(other));
         SDL_SetWindowFullscreenMode(window, nullptr);
+    }
+    // SDL_SetWindowSize returns true whatever the driver does: the window keeps its size, and SDL_SyncWindow says why.
+    const SDL_DisplayMode *otherSize = nullptr;
+    for (int index = 0; index < modeCount && otherSize == nullptr; index++) {
+        if (modes[index]->w != before.w)
+            otherSize = modes[index];
+    }
+    if (otherSize != nullptr) {
+        SDL_SetWindowSize(window, otherSize->w, otherSize->h);
+        CountEvents(SDL_EVENT_WINDOW_RESIZED);
+        int width = 0;
+        int height = 0;
+        SDL_GetWindowSize(window, &width, &height);
+        bool synced = SDL_SyncWindow(window);
+        const char *reason = SDL_GetError();
+        Report(width == before.w && xodk::graphics::video::GetMode().width == before.w, "SDL_SetWindowSize keeps the size while the renderer runs",
+               DescribeMode(otherSize));
+        Report(!synced && SDL_strstr(reason, "SDL_SetWindowSize") != nullptr && SDL_strstr(reason, "GPU") != nullptr,
+               "SDL_SyncWindow says why the size did not change", reason);
     }
     SDL_DestroyRenderer(renderer);
     if (other != nullptr) {

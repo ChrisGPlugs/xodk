@@ -11,7 +11,9 @@ SDL_net. XODK adds no SDL headers: its properties and hints are plain strings, l
   - each at 32, 16 and 15 bits a pixel;
   - at 59.94 Hz, and on PAL consoles 50 Hz.
 - The window's size picks the mode when it is made; `SDL_SetWindowFullscreenMode` and `SDL_SetWindowSize` change it.
-- The mode cannot change while SDL's renderer runs: destroy the renderer, change the mode, make a new one.
+- **The mode cannot change while the GPU shows frames** (SDL's renderer, an OpenGL context): destroy it, change the size,
+  make a new one. `SDL_SetWindowSize` returns true even then; the window keeps its old size, and `SDL_SyncWindow` returns
+  false with the reason in `SDL_GetError()`.
 - Display properties (`SDL_GetDisplayProperties`): `XODK.display.widescreen`, `XODK.display.letterbox`,
   `XODK.display.interlaced` (booleans), `XODK.display.av_pack` (a string).
 

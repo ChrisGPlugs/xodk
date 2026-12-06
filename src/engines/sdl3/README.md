@@ -54,7 +54,9 @@ this folder's `include/SDL3/SDL_platform_defines.h` instead, and the library is 
 - **One window, always full screen,** at the mode of its size (or 720p for windows at least that large, else 640 x 480).
   `SDL_SetWindowFullscreenMode` (an exclusive mode, left when the window goes) and `SDL_SetWindowSize` (a new desktop mode)
   change the mode; `SDL_SetWindowFullscreen(window, false)` fails. While the GPU shows frames (SDL's renderer, OpenGL ES)
-  the mode does not change: the GPU's framebuffers were made for it.
+  the mode does not change: the GPU's framebuffers were made for it. `SDL_SetWindowSize` still returns true then (SDL's
+  call cannot fail through its driver): the window keeps its size, `SDL_SyncWindow` returns false with the reason, and the
+  debug output says so. Destroy the renderer (or OpenGL context), set the size, then make a new one.
 - **The window's surface** is copied to the framebuffer by the CPU: the driver sets `SDL_HINT_FRAMEBUFFER_ACCELERATION` to
   `"0"` at default priority, since SDL's texture framebuffer would hold the GPU and with it the mode.
 - **Hints:**

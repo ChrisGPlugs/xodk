@@ -8,7 +8,8 @@
 // pack and the console's video settings allow (each size at 32, 16 and 15 bits a pixel, at 60 Hz and, on PAL consoles,
 // 50 Hz), and one window, always full screen and always the size of the video mode. The window's size picks the mode
 // when it is made; SDL_SetWindowFullscreenMode and SDL_SetWindowSize change it (not while the
-// GPU shows frames: SDL's renderer must be destroyed first). The window's surface is copied into the video output's
+// GPU shows frames: SDL's renderer must be destroyed first; SDL_SetWindowSize still returns true then, as SDL has it,
+// and SDL_SyncWindow returns false with the reason). The window's surface is copied into the video output's
 // framebuffer. Message boxes (sdl_message_box.cpp), the on-screen keyboard (sdl_screen_keyboard.cpp) and toasts
 // (sdl_toast.cpp, shown with the XODK_TOAST hint) are drawn over the screen.
 //
@@ -326,6 +327,10 @@ void VideoQuit(SDL_VideoDevice *)
 
 // --- The window
 
+// Why the last SDL_SetWindowSize did not change the window, empty when it did. SDL_SetWindowSize cannot fail through
+// its driver, so SDL_SyncWindow reports it.
+char refusedResize[256];
+
 // The mode a new window gets: XODK_VIDEO_MODE's, else the one of the window's size (or 720p for windows at least that
 // large), else the desktop mode. While the GPU shows frames the mode cannot change, so the window takes the current one.
 SDL_DisplayMode ModeForNewWindow(const SDL_VideoDisplay *display, const SDL_Window *window)
@@ -396,10 +401,21 @@ SDL_FullscreenResult SetWindowFullscreen(SDL_VideoDevice *, SDL_Window *window, 
     return SDL_FULLSCREEN_FAILED;
 }
 
+// Notes why SDL_SetWindowSize(width, height) left the window as it was (SDL's error now): SDL_SyncWindow returns false
+// with it, and the debug output shows it, since SDL_SetWindowSize itself returns true.
+void RefuseResize(int width, int height)
+{
+    SDL_snprintf(refusedResize, sizeof(refusedResize), "SDL_SetWindowSize(%d, %d) left the window as it was: %s", width, height, SDL_GetError());
+    debug::output::Print("SDL video: %s\n", refusedResize);
+    SDL_SetError("%s", refusedResize);
+}
+
 // SDL_SetWindowSize: the window takes the mode of the size asked for (keeping the depth, and the refresh if it can) as
-// its desktop mode. In an exclusive full-screen mode the size follows that mode instead, as on other platforms.
+// its desktop mode. In an exclusive full-screen mode the size follows that mode instead, as on other platforms. While
+// the GPU shows frames the mode cannot change: the window keeps its size, and SDL_SyncWindow says why.
 void SetWindowSize(SDL_VideoDevice *, SDL_Window *window)
 {
+    refusedResize[0] = '\0';
     SDL_VideoDisplay *display = SDL_GetVideoDisplay(theDisplay);
     if (display == nullptr || window->fullscreen_exclusive)
         return;
@@ -409,14 +425,26 @@ void SetWindowSize(SDL_VideoDevice *, SDL_Window *window)
         mode = FindMode(display, window->pending.w, window->pending.h, desktop.format, 0);
     if (mode == nullptr) {
         SDL_SetError("The console has no %dx%d mode", window->pending.w, window->pending.h);
+        RefuseResize(window->pending.w, window->pending.h);
         return;
     }
     SDL_DisplayMode chosen = *mode;
-    if (!SetVideoMode(chosen))
+    if (!SetVideoMode(chosen)) {
+        RefuseResize(window->pending.w, window->pending.h);
         return;
+    }
     MakeDesktopMode(display, chosen);
     window->windowed = SDL_Rect{0, 0, chosen.w, chosen.h};
     SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, chosen.w, chosen.h);
+}
+
+// SDL_SyncWindow: every change is done when its call returns, so this only says whether the last SDL_SetWindowSize was
+// refused, and why (SDL_GetError).
+bool SyncWindow(SDL_VideoDevice *, SDL_Window *)
+{
+    if (refusedResize[0] == '\0')
+        return true;
+    return SDL_SetError("%s", refusedResize);
 }
 
 void DeleteDevice(SDL_VideoDevice *device)
@@ -499,6 +527,7 @@ SDL_VideoDevice *CreateDevice()
     device->DestroyWindow = DestroyWindow;
     device->SetWindowFullscreen = SetWindowFullscreen;
     device->SetWindowSize = SetWindowSize;
+    device->SyncWindow = SyncWindow;
     device->PumpEvents = PumpEvents;
     device->CreateWindowFramebuffer = CreateWindowFramebuffer;
     device->UpdateWindowFramebuffer = UpdateWindowFramebuffer;
