@@ -80,21 +80,20 @@ Each XODK release names the OXOS it was tested with (debugging needs OXOS). They
 
 ## On a real Xbox
 
-Here are a couple "Tech Demos" that showcase what you can do with XODK out of the gate, with full source code to both!
+Two titles built on XODK, with full source code to both!
 
 <table>
 <tr>
-<th width="50%"><a href="sdk/samples/showcase/neon_alley/">neon_alley</a></th>
 <th width="50%"><a href="https://github.com/kooscode/redbaboon_remastered">RedBaboon Remastered</a></th>
+<th width="50%"><a href="https://github.com/kooscode/SecondReality_Remastered">Second Reality Remastered</a></th>
 </tr>
 <tr>
-<td width="50%"><a href="sdk/samples/showcase/neon_alley/"><img src="docs/images/neon_alley_street.jpg" alt="neon_alley at 720p: neon, rain and puddle reflections" width="450"></a></td>
 <td width="50%"><a href="https://github.com/kooscode/redbaboon_remastered"><img src="docs/images/redbaboon_sunset.jpg" alt="RedBaboon Remastered in a sunset dogfight" width="450"></a></td>
+<td width="50%"><a href="https://github.com/kooscode/SecondReality_Remastered"><img src="docs/images/second_reality_lens.jpg" alt="Second Reality Remastered: the glass ball over the face, in smoke and embers" width="450"></a></td>
 </tr>
 <tr>
-<td><sub>XODK's tech demo: a rain-slicked alley at 720p, bump-mapped through all eight combiner stages, with shadow maps,
-puddle reflections and a streamed soundtrack.</sub></td>
 <td><sub>A complete title built on XODK: 1930s air combat at 720p in 16-bit colour, with DSP reverb and APU sound effects.</sub></td>
+<td><sub>Future Crew's 1993 demo remastered at 720p on the 1993 timing: register combiners, Z-cull, tiled buffers and the APU's DSP.</sub></td>
 </tr>
 </table>
 
