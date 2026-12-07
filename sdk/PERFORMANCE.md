@@ -8,6 +8,8 @@ and memory on the original Xbox: a 733 MHz Pentium III and an NV2A GPU sharing 6
 
 - **xemu is not a speed reference.** It draws on the PC's GPU and is mostly bound by its own vertical blank: a scene locked
   at 60 fps in xemu ran at 41 fps on a 1.6 (91K triangles, 325 draws, 24 ms of CPU a frame).
+- **xemu ignores tiles and Z-cull:** draw order, tiling and CPU access to tiled memory change nothing there, so their
+  gains and their pitfalls (a scrambled read-back) show only on a console.
 - **Nor a GPU correctness reference:** the NV2A refuses things xemu accepts (section 9), and xemu does not dither, so its
   16-bit screenshots show bands the console does not.
 - **Find what bounds the frame first.** Time the CPU's part (building and submitting draws) and the wait for the GPU apart:
@@ -44,6 +46,11 @@ reflections, multisampling) wait on it more than on anything else.
   targets and added back once cost a fraction of that; a demo that looked 60 fps in xemu ran parts at 13 to 30 fps on a
   1.6 until its full-screen layers were merged into single passes and its effects drawn small.
 
+- **16-bit colour in a demo title:** Second Reality Remastered at 720p, the same code in R5G6B5 against A8R8G8B8 on a
+  1.6: its moonlit water scene 50 to 60 fps, its glowing balls 25 to 31, a CPU-bound terrain flight only 30 to 34, and
+  5 to 6 MB more free memory; with the GPU's dithering the 16-bit picture looked the same on a TV. Faint light added in
+  many layers (glows, haze) rounds away in 5-6-bit colour: gather it in a 32-bit render target and add it to the screen
+  once.
 - **Tiled colour buffers:** the window's colour buffers and colour renderbuffers sit in the GPU's tiles
   (`gpu::AllocateColorBuffer`), so the GPU writes them in its own blocks. 1.6, 1280 x 720, eight full-screen passes:
   32-bit blended 29.4 to 20.6 ms, textured layers 30.5-33.7 to 22.2-25.6 ms; 16-bit blended 17.8 to 17.1 ms, layered
@@ -123,6 +130,9 @@ source tree: 8.7 to 26 microseconds a draw on a 1.6.
 - **Buffer objects** are read in place; client arrays are copied into the staging ring every draw (about twice the cost for
   a small mesh). Display lists keep vertices in GPU memory too. Use buffer objects for anything not changing every frame.
 - **`glBegin`/`glEnd` costs about 3 microseconds a vertex** on a 1.6: draw anything over a few dozen vertices from arrays.
+- **Vertex attributes the NV2A reads in place:** floats, and bytes or shorts in groups of 4 (colours as 4 bytes).
+  A 3-byte attribute (a `GL_UNSIGNED_BYTE` colour of size 3, say) is converted on the CPU at every draw: about 20 ms
+  a frame for one city's secondary colours on a 1.6 (Second Reality Remastered), gone once stored as 4 bytes or floats.
 - **Indices always go into the push buffer** (no index fetch on the NV2A), two bytes each. Use 16-bit indices (copied as
   they are) with `glDrawRangeElements` or an element array buffer, so the range is not scanned.
 - **Fewer, larger draws:** merge static geometry by material. RedBaboon went from 41 to a locked 60 fps on a 1.6 by baking
@@ -146,6 +156,11 @@ source tree: 8.7 to 26 microseconds a draw on a 1.6.
   Mipmap anything minified: faster as well as cleaner.
 - **Anisotropic filtering** costs texture reads; leave it off unless a surface needs it.
 - **Texture memory** is freed once the GPU has drawn the frames using it; replacing textures every frame churns the GPU heap.
+- **Render-target textures as BGRA:** `glTexImage2D(..., GL_RGBA8, ..., GL_BGRA, GL_UNSIGNED_BYTE, nullptr)`. Given as
+  `GL_RGBA`, the texture is converted to the GPU's BGRA order the first time it is drawn into, reading back
+  write-combined memory: about 90 ms for a 640 x 360 target on a 1.6.
+- **Never read the screen back on the CPU** (`glReadPixels`, the CPU path of `glCopyTexSubImage2D`): handing a frame to the
+  next effect by reading it back cost 1.1 s once; draw it into a render target instead.
 - **Allocate render targets ahead:** making GPU memory costs about 50 to 100 ms per MB on a 1.6 (under OXOS), so a bloom
   target made at a scene's first frame stalls it. Make targets during a loading screen or a dark moment and reuse them.
 - **1080i** is 1920 x 1080 of fill: plan its effects apart (16-bit, fewer layers), or offer 720p and 480p.
