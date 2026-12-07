@@ -107,7 +107,7 @@ reflections, multisampling) wait on it more than on anything else.
   (The culling itself survived a depth-only clear after a frame of jagged depth: 6.3 ms either way on a 1.6.)
 - **Avoid `GL_ALWAYS` with depth writes** for big surfaces: the packets it writes cannot be stored compressed.
 - **Occlusion queries** for halos, lens flares and culling objects behind walls: `GL_QUERY_RESULT_AVAILABLE` never waits, so
-  read last frame's answer.
+  read last frame's answer (`sdk/samples/graphics_opengl/gl_occlusion_queries`).
 - **Bloom and screen effects** through a framebuffer object into a smaller texture (`gl_envmap`); keep render targets small
   and 16-bit where the effect allows.
 

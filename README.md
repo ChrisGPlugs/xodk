@@ -129,6 +129,16 @@ Each is a complete title with its own README, in [`sdk/samples/`](sdk/samples/).
 <td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_triangle/"><img src="sdk/samples/graphics_opengl/gl_triangle/screenshot.png" alt="gl_triangle" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_triangle/">gl_triangle</a></b><br><sub>OpenGL 1.5 through SDL</sub></td>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/video_modes/"><img src="sdk/samples/graphics_opengl/video_modes/screenshot.png" alt="video_modes" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/video_modes/">video_modes</a></b><br><sub>480p to 1080i, 32- and 16-bit</sub></td>
 </tr>
+<tr>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_post_effects/"><img src="sdk/samples/graphics_opengl/gl_post_effects/screenshot.png" alt="gl_post_effects" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_post_effects/">gl_post_effects</a></b><br><sub>depth of field and heat haze through FBOs, with each pass's GPU time</sub></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_occlusion_queries/"><img src="sdk/samples/graphics_opengl/gl_occlusion_queries/screenshot.png" alt="gl_occlusion_queries" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_occlusion_queries/">gl_occlusion_queries</a></b><br><sub>sun glare and occlusion culling with queries</sub></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_stencil/"><img src="sdk/samples/graphics_opengl/gl_stencil/screenshot.png" alt="gl_stencil" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_stencil/">gl_stencil</a></b><br><sub>stencil shadow volumes, a mirror with a clip plane, overdraw</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_frame_pacing/"><img src="sdk/samples/graphics_opengl/gl_frame_pacing/screenshot.png" alt="gl_frame_pacing" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_frame_pacing/">gl_frame_pacing</a></b><br><sub>a steady 60 or 30 fps: CPU and GPU times, fences, no stalls</sub></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_fill_rate_lab/"><img src="sdk/samples/graphics_opengl/gl_fill_rate_lab/screenshot.png" alt="gl_fill_rate_lab" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_fill_rate_lab/">gl_fill_rate_lab</a></b><br><sub>Z-cull, 16-bit colour, tiles, multisampling: each timed live</sub></td>
+<td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
+</tr>
 </table>
 
 ### Graphics: GPU
@@ -171,7 +181,7 @@ Each is a complete title with its own README, in [`sdk/samples/`](sdk/samples/).
 </tr>
 <tr>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/audio/audio_stream/"><img src="sdk/samples/audio/audio_stream/screenshot.png" alt="audio_stream" width="300" height="225"></a><br><b><a href="sdk/samples/audio/audio_stream/">audio_stream</a></b><br><sub>an ADPCM stream on an APU voice</sub></td>
-<td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/audio/audio_synth/"><img src="sdk/samples/audio/audio_synth/screenshot.png" alt="audio_synth" width="300" height="225"></a><br><b><a href="sdk/samples/audio/audio_synth/">audio_synth</a></b><br><sub>a polyphonic synth on hardware voices and their envelopes</sub></td>
 <td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
 </tr>
 </table>

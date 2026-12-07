@@ -21,8 +21,8 @@ on Ryzee119's nxdk-audio, rewritten in C++23 for XODK.
 
 Titles reach it through `<xodk.hpp>` (`xodk::audio::apu`; `<xodk/audio/apu.hpp>` alone also works) or, in C, `<xodk.h>`
 (`xodk_audio_` names). SDL's audio goes through the driver too (`src/engines/sdl3/audio`), so SDL titles get hardware
-mixing without this API. The samples `audio_stream`, `audio_midi`, `audio_spatial` and `audio_effects` show streaming,
-envelopes, HRTF and the effects.
+mixing without this API. The samples `audio_stream`, `audio_midi`, `audio_spatial`, `audio_effects` and `audio_synth` show
+streaming, envelopes, HRTF and the effects.
 
 ```cpp
 #include <cstdint>
