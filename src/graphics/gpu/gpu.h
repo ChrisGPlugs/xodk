@@ -171,6 +171,11 @@ void *xodk_gpu_allocate_memory(size_t bytes, size_t alignment);
 void xodk_gpu_free_memory(void *memory);
 void xodk_gpu_free_memory_after(void *memory, uint32_t fence);
 xodk_gpu_memory_statistics xodk_gpu_get_memory_statistics(void);
+
+// A render target's depth-stencil buffer of depth_format and width x height pixels, in one of the GPU's spare depth
+// tiles when one is free (a Z24S8 one is then culled: the GPU rejects hidden pixels early; *culled says so): null when no
+// memory, *pitch the pitch to draw it with. Freed with xodk_gpu_free_memory or xodk_gpu_free_memory_after.
+void *xodk_gpu_allocate_depth_buffer(uint32_t depth_format, uint32_t width, uint32_t height, uint32_t *pitch, bool *culled);
 uint32_t xodk_gpu_physical_address_of(const void *memory);
 
 void xodk_gpu_draw_arrays_blocks(xodk_gpu_primitive primitive, uint32_t start, uint32_t count);

@@ -291,6 +291,22 @@ void FreeMemory(void *memory);
 // frame).
 void FreeMemoryAfter(void *memory, uint32_t fence);
 
+// A render target's depth-stencil buffer of depthFormat (NV097_SET_SURFACE_FORMAT_ZETA_Z16 or _Z24S8), width x height
+// pixels, from the GPU heap, in one of the GPU's five spare depth tiles while one is free and its line fits a tile pitch.
+// The tile gets its own range of the depth compression tags the window's depth buffer leaves (76,800 in all: 19,200
+// left at 1280 x 720 with 32-bit depth), when they suffice: its depth is then stored compressed. In a tile a Z24S8
+// buffer is culled (the GPU rejects hidden pixels early, as with the window's depth buffer; culled says so), compressed
+// or not; a Z16 buffer only gets a tile with tags, for the bandwidth, since 16-bit depth is not culled. A tiled buffer
+// takes whole 16 KB blocks and its pitch is the tile's; otherwise pitch is a line's bytes rounded up to 64. Null when
+// there is no memory. Never for swizzled targets. Free it with FreeMemory or FreeMemoryAfter, which give the tile and
+// its tags back after waiting for the GPU to finish with it.
+struct DepthBufferMemory {
+    void *memory = nullptr;
+    uint32_t pitch = 0;
+    bool culled = false;  // in a tile: the GPU culls with it
+};
+[[nodiscard]] DepthBufferMemory AllocateDepthBuffer(uint32_t depthFormat, uint32_t width, uint32_t height);
+
 // What the GPU heap holds, in bytes: taken from the system, given out, waiting for a fence, and the largest free block.
 // Memory whose fence has passed counts as free (the call frees it first).
 struct MemoryStatistics {

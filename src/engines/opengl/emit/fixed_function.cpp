@@ -702,11 +702,29 @@ void WriteBlend(const Context &context, gpu::PushBuffer &push)
     }
 }
 
-// The front face's state; PlanDraw's passes send the back face's.
+namespace {
+
+// The GPU's occlusion culling (method 0x1D84): bit 1 culls by stencil, bit 0 by depth. Depth culling is left off while
+// the stencil test runs with a fail operation other than GL_KEEP on either face, as the hardware's documentation asks,
+// and on 16-bit depth buffers, where it rejects pixels of equal depth that GL_LEQUAL must keep.
+uint32_t OcclusionCulling(const Context &context)
+{
+    const StencilFaceState &faces = context.state.fixedFunction.stencil;
+    bool stencilChanges = context.state.stencil.test && HasStencil(context)
+                          && (faces.faces[STENCIL_FRONT].fail != GL_KEEP || faces.faces[faces.BackSlot()].fail != GL_KEEP);
+    bool depth16 = context.surface.hasDepth && context.surface.depthBits == 16;
+    uint32_t depth = stencilChanges || depth16 ? 0 : NV097_SET_OCCLUDE_ZSTENCIL_EN_OCCLUDE_ZEN;
+    return NV097_SET_OCCLUDE_ZSTENCIL_EN_OCCLUDE_STENCIL_EN | depth;
+}
+
+}  // namespace
+
+// The front face's state and the occlusion culling it allows; PlanDraw's passes send the back face's.
 void WriteStencil(const Context &context, gpu::PushBuffer &push)
 {
     push.SetStencilTestEnabled(context.state.stencil.test && HasStencil(context));
     WriteStencilFace(context, STENCIL_FRONT, push);
+    push.Method(NV097_SET_OCCLUDE_ZSTENCIL_EN, OcclusionCulling(context));
 }
 
 void WriteAlphaTest(const Context &context, gpu::PushBuffer &push)

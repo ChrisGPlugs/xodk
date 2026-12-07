@@ -70,6 +70,24 @@ reflections, multisampling) wait on it more than on anything else.
   program or the combiners where the shape matters.
 - **Shadow maps** (depth textures, `ARB_shadow`): draw depths with `glPolygonOffset` (factor 1 to 2, a few units) against
   self-shadowing; see `sdk/samples/graphics_opengl/gl_shadow`.
+- **Draw opaque geometry front to back:** the NV2A rejects hidden pixels before texturing them (Z-cull), on by default.
+  Sixteen full-screen layers of four textures (1.6, 640 x 480, `tests/gl_depth_culling`): 6.3 ms front to back, 75 ms
+  back to front, 68 ms with the culling off; one layer alone is 5 ms. Sort by distance as well as by state where pixels
+  cost (several textures, long combiner setups), and draw the sky or backdrop last.
+- **Z-cull needs a tiled depth buffer:** the window's depth buffer is tiled, and so are depth renderbuffers and
+  multisampled depth buffers (`gpu::AllocateDepthBuffer`), up to five at a time, each with its own share of the 76,800
+  depth compression tags the window's buffer leaves (19,200 at 1280 x 720 with 32-bit depth). A framebuffer object's
+  Z24S8 renderbuffer drawn front to back took 72 ms untiled, 8.7 ms tiled, 6.5 ms tiled with compression tags (as the
+  window's). Not culled: 16-bit depth (the hardware
+  rejects pixels of equal depth, so XODK's OpenGL turns depth culling off for it: prefer Z24S8 where fill costs most),
+  the sixth and later depth renderbuffers, power-of-two (swizzled) depth targets, depth textures, the window's 24-bit
+  depth at 1920 x 1080 (no tile pitch fits), and drawing with the stencil test on and a stencil-fail operation other
+  than `GL_KEEP`.
+- **Clear depth and stencil together:** the GPU stores a buffer compressed again only after a clear of both; a
+  depth-only clear leaves packets drawn uncompressed as they were. XODK's `glClear(GL_DEPTH_BUFFER_BIT)` clears the
+  stencil too while no draw has written it; a title that draws stencil should clear it with the depth each frame.
+  (The culling itself survived a depth-only clear after a frame of jagged depth: 6.3 ms either way on a 1.6.)
+- **Avoid `GL_ALWAYS` with depth writes** for big surfaces: the packets it writes cannot be stored compressed.
 - **Occlusion queries** for halos, lens flares and culling objects behind walls: `GL_QUERY_RESULT_AVAILABLE` never waits, so
   read last frame's answer.
 - **Bloom and screen effects** through a framebuffer object into a smaller texture (`gl_envmap`); keep render targets small
@@ -163,6 +181,11 @@ must too. Each was found on a console; xemu checks none.
 13. The combiners' half-bias mapping subtracts 128/255, not 1/2.
 14. Texture coordinates drift down the screen by about 1/32 of a pixel every 256 lines: one-texel-per-pixel copies of tall
     images need half a texel of care.
+15. Early depth rejection (Z-cull) and depth compression work only on a depth buffer inside one of the eight tile
+    regions, compression only with tags (76,800, in groups of 256, never shared between tiles), and culling only while
+    the ROP's "always read Z" bits (PGRAPH 0x400B80 bits 20, 27, 28) are off. 16-bit depth with depth culling on
+    rejects pixels of equal depth. The hardware keeps culling right through clears, depth function and mask changes,
+    polygon offset and target switches without help.
 
 ## 10. Audio and video: free on the CPU when the hardware does them
 

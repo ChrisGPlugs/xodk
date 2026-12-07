@@ -29,7 +29,7 @@ inline constexpr size_t STIPPLE_WORDS = 2 + 1 + STIPPLE_ROWS;
 inline constexpr size_t BLEND_WORDS = 14;
 // The blend a query's counting-only draw takes on top (emit/emitter.h CountsPixelsOnly).
 inline constexpr size_t COUNTING_BLEND_WORDS = 8;
-inline constexpr size_t STENCIL_WORDS = 16;
+inline constexpr size_t STENCIL_WORDS = 18;
 inline constexpr size_t ALPHA_TEST_WORDS = 6;
 inline constexpr size_t LOGIC_OPERATION_WORDS = 4;
 

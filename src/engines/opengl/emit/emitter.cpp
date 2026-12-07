@@ -101,10 +101,11 @@ void WriteViewport(const Context &context, gpu::PushBuffer &push)
     float zNear = std::min(transform.depthRange[0], transform.depthRange[1]) * context.surface.depthMaximum;
     float zFar = std::max(transform.depthRange[0], transform.depthRange[1]) * context.surface.depthMaximum;
     // Stencil writes and perspective-correct texturing; fixed-point Z depth (not W), as GL has it; no YCbCr conversion
-    // (the NV2A converts YUY2 and UYVY textures to RGB only when CONTROL0 asks).
+    // (the NV2A converts YUY2 and UYVY textures to RGB only when CONTROL0 asks). Depth compression stays on: it applies
+    // only to depth buffers in tiles with compression tags (gpu::AllocateDepthBuffer).
     push.SetControl0(true, false, false, true, false)
         .Method(NV097_SET_ZMIN_MAX_CONTROL, 1)
-        .Method(NV097_SET_COMPRESS_ZBUFFER_EN, context.surface.compressedDepth ? 1 : 0)
+        .Method(NV097_SET_COMPRESS_ZBUFFER_EN, 1)
         .SetClipMin(zNear)
         .SetClipMax(zFar)
         .SetViewportOffset(0.0f, 0.0f, 0.0f, 0.0f)
@@ -231,13 +232,41 @@ uint32_t PackColor(uint32_t surfaceFormat, const GLfloat color[4])
 }
 
 // The depth and stencil clear value of the 24-bit depth, 8-bit stencil buffer (or the 16-bit depth buffer).
-uint32_t PackDepthStencil(const Context &context)
+uint32_t PackDepthStencil(const Context &context, int stencil)
 {
     float maximum = context.surface.depthMaximum;
     uint32_t depth = static_cast<uint32_t>(std::lround(std::clamp(context.state.depth.clearValue, 0.0f, 1.0f) * maximum));
     if (maximum <= static_cast<float>(0xFFFF))
         return depth;
-    return (depth << 8) | (static_cast<uint32_t>(context.state.stencil.clearValue) & 0xFF);
+    return (depth << 8) | (static_cast<uint32_t>(stencil) & 0xFF);
+}
+
+// A depth clear of a Z24S8 buffer clears its stencil too, to the one value it holds, while GL has not let a draw write
+// it: the GPU then stores the cleared buffer compressed, which a depth-only clear does not do (the hardware's
+// documentation; measured in tests/gl_depth_culling). A stencil clear over the whole surface makes the stencil uniform
+// again. Returns the planes to clear and sets stencil to the stencil value to clear with.
+uint32_t PlanDepthStencilClear(Context &context, uint32_t planes, SurfaceRectangle rectangle, int &stencil)
+{
+    stencil = context.state.stencil.clearValue & 0xFF;
+    StencilContent *content = context.surface.hasStencil ? TargetStencilContent(context) : nullptr;
+    if (content == nullptr)
+        return planes;
+    if ((planes & gpu::CLEAR_STENCIL) != 0) {
+        bool whole = rectangle.x == 0 && rectangle.y == 0 && rectangle.width == context.surface.width && rectangle.height == context.surface.height;
+        if (whole || (content->uniform && content->value == stencil)) {
+            content->uniform = true;
+            content->value = stencil;
+        } else {
+            content->uniform = false;
+        }
+        return planes;
+    }
+    if ((planes & gpu::CLEAR_DEPTH) == 0 || !content->uniform)
+        return planes;
+    if (content->value < 0)
+        content->value = stencil;
+    stencil = content->value;
+    return planes | gpu::CLEAR_STENCIL;
 }
 
 // The CLEAR_SURFACE planes for mask, through the write masks; 0 when nothing is to be cleared.
@@ -442,6 +471,8 @@ void Clear(Context &context, GLbitfield mask)
     SurfaceRectangle rectangle = ScissorRectangle(context);
     if (planes == 0 || rectangle.width == 0 || rectangle.height == 0)
         return;
+    int stencil = 0;
+    planes = PlanDepthStencilClear(context, planes, rectangle, stencil);
     ClaimGpu(context);
     MarkAttachmentsUsed(context);
     constexpr size_t CLEAR_WORDS = 10;
@@ -457,7 +488,7 @@ void Clear(Context &context, GLbitfield mask)
     }
     push.SetClearRectangleHorizontal(rectangle.x, rectangle.x + rectangle.width)
         .SetClearRectangleVertical(rectangle.y, rectangle.y + rectangle.height)
-        .SetDepthStencilClearValue(PackDepthStencil(context))
+        .SetDepthStencilClearValue(PackDepthStencil(context, stencil))
         .SetColorClearValue(PackColor(context.surface.colorFormat, context.state.color.clearColor))
         .ClearSurface(planes);
     gpu::EndPush(push);

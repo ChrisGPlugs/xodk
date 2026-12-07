@@ -349,7 +349,14 @@ void DisconnectInterrupt()
 // methods it cannot hand over yet), handling the interrupts that may hold it up.
 void WaitForEngineIdle()
 {
+    constexpr uint32_t ENGINE_IDLE_TIMEOUT_TICKS = 2000;
+    uint32_t started = KeTickCount;
     while (Register32(NV_PGRAPH_STATUS) != NV_PGRAPH_STATUS_NOT_BUSY) {
+        if (KeTickCount - started > ENGINE_IDLE_TIMEOUT_TICKS) {
+            debug::output::Print("GPU: the 3D engine stayed busy for %u ms (status 0x%08lX)\n", static_cast<unsigned>(ENGINE_IDLE_TIMEOUT_TICKS),
+                                 static_cast<unsigned long>(Register32(NV_PGRAPH_STATUS)));
+            return;
+        }
         uint32_t status = Register32(NV_PMC_INTR_0);
         if ((status & NV_PMC_INTR_0_PGRAPH_PENDING) != 0)
             HandleGraphicsInterrupt();

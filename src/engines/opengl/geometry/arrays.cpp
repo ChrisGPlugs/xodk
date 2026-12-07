@@ -437,6 +437,7 @@ DrawWriter BeginDraw(Context &context, const VertexSetup &setup, AttributeMask u
     WriteDirtyState(context, push);
     MarkTexturesUsed(context);
     MarkAttachmentsUsed(context);
+    NoteStencilWrites(context);
     uint32_t formats[VERTEX_ATTRIBUTES];
     std::fill(std::begin(formats), std::end(formats), VertexFormatWord(gpu::VertexFormat::FLOAT, 0, 0));
     uint32_t offsets[VERTEX_ATTRIBUTES] = {};

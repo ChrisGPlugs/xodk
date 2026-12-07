@@ -473,6 +473,14 @@ extern "C" void *xodk_gpu_allocate_memory(size_t bytes, size_t alignment)
     return gpu::AllocateMemory(bytes, alignment);
 }
 
+extern "C" void *xodk_gpu_allocate_depth_buffer(uint32_t depth_format, uint32_t width, uint32_t height, uint32_t *pitch, bool *culled)
+{
+    gpu::DepthBufferMemory buffer = gpu::AllocateDepthBuffer(depth_format, width, height);
+    *pitch = buffer.pitch;
+    *culled = buffer.culled;
+    return buffer.memory;
+}
+
 extern "C" void xodk_gpu_free_memory(void *memory)
 {
     gpu::FreeMemory(memory);

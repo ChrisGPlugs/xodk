@@ -85,15 +85,14 @@ void SetClearRectangle(uint32_t x, uint32_t y, uint32_t width, uint32_t height)
     EndPush(push);
 }
 
-// Texture perspective and stencil writes on, depth clamping on, Z compression on for Z24S8 (the only format the driver
-// compresses), then the clip range.
+// Texture perspective and stencil writes on, depth clamping on, Z compression on (it applies only to depth buffers in
+// tiles with compression tags), then the clip range.
 void SetDepthRange(float zNear, float zFar)
 {
-    uint32_t compress = driver.depthFormat == NV097_SET_SURFACE_FORMAT_ZETA_Z24S8 ? 1 : 0;
     PushBuffer push = BeginPush();
     push.Method(NV097_SET_CONTROL0, NV097_SET_CONTROL0_TEXTUREPERSPECTIVE | NV097_SET_CONTROL0_STENCIL_WRITE_ENABLE)
         .Method(NV097_SET_ZMIN_MAX_CONTROL, 1)
-        .Method(NV097_SET_COMPRESS_ZBUFFER_EN, compress)
+        .Method(NV097_SET_COMPRESS_ZBUFFER_EN, 1)
         .SetClipMin(zNear)
         .SetClipMax(zFar);
     EndPush(push);

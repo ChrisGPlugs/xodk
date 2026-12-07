@@ -10,6 +10,7 @@
 
 #include "engines/opengl/framebuffer/framebuffers.h"
 
+#include "engines/opengl/emit/fixed_function.h"
 #include "engines/opengl/state/resources.h"
 #include <algorithm>
 #include <cstring>
@@ -246,8 +247,6 @@ Surface WindowSurface(const Context &context)
         return surface;
     }
     SetDepthBits(surface, attributes.depthBits > 0, attributes.stencilBits > 0, gpu::GetDepthFormat());
-    // The GPU's own depth buffer compresses its depth (Z24S8 only).
-    surface.compressedDepth = surface.hasDepth && surface.hasStencil;
     return surface;
 }
 
@@ -499,6 +498,26 @@ void MarkAttachmentsUsed(Context &context)
     }
 }
 
+StencilContent *TargetStencilContent(Context &context)
+{
+    FramebufferState &framebuffers = *context.framebuffers;
+    if (framebuffers.bound == nullptr)
+        return &framebuffers.windowStencil;
+    const Attachment &stencil = AttachmentAt(*framebuffers.bound, AttachmentPoint::STENCIL);
+    if (stencil.type == GL_RENDERBUFFER_EXT && stencil.renderbuffer != nullptr)
+        return &stencil.renderbuffer->stencilContent;
+    return nullptr;
+}
+
+void NoteStencilWrites(Context &context)
+{
+    if (!DrawWritesStencil(context))
+        return;
+    StencilContent *content = TargetStencilContent(context);
+    if (content != nullptr)
+        content->uniform = false;
+}
+
 void TextureStorageChanged(Context &context, const TextureObject &texture)
 {
     if (context.framebuffers != nullptr && HoldsTexture(context.framebuffers->bound, texture))
@@ -546,6 +565,7 @@ bool DefineRenderbuffer(Context &context, RenderbufferObject &renderbuffer, GLen
     FreeWhenUnused(context, renderbuffer.use, renderbuffer.memory);
     renderbuffer.use = GpuUse{};
     renderbuffer.memory = nullptr;
+    renderbuffer.stencilContent = StencilContent{};
     renderbuffer.internalFormat = internalFormat;
     renderbuffer.width = width;
     renderbuffer.height = height;
@@ -564,7 +584,15 @@ bool DefineRenderbuffer(Context &context, RenderbufferObject &renderbuffer, GLen
     renderbuffer.pitch = renderbuffer.swizzled ? std::max(lineBytes, PITCH_ALIGNMENT) : (lineBytes + PITCH_ALIGNMENT - 1) & ~(PITCH_ALIGNMENT - 1);
     renderbuffer.bytes = renderbuffer.swizzled ? size_t{lineBytes} * side(height) : size_t{renderbuffer.pitch} * side(height);
     if (width > 0 && height > 0) {
-        renderbuffer.memory = static_cast<uint8_t *>(gpu::AllocateMemory(std::max(renderbuffer.bytes, size_t{PITCH_ALIGNMENT}), RENDERBUFFER_ALIGNMENT));
+        if (format->depth && !renderbuffer.swizzled) {
+            // In one of the GPU's depth tiles when one is free, for culling and depth compression (gpu.hpp).
+            gpu::DepthBufferMemory depth = gpu::AllocateDepthBuffer(format->depthFormat, side(width), side(height));
+            renderbuffer.memory = static_cast<uint8_t *>(depth.memory);
+            renderbuffer.pitch = depth.pitch;
+            renderbuffer.bytes = size_t{depth.pitch} * side(height);
+        } else {
+            renderbuffer.memory = static_cast<uint8_t *>(gpu::AllocateMemory(std::max(renderbuffer.bytes, size_t{PITCH_ALIGNMENT}), RENDERBUFFER_ALIGNMENT));
+        }
         if (renderbuffer.memory == nullptr) {
             renderbuffer.width = renderbuffer.height = 0;
             RecordError(context, GL_OUT_OF_MEMORY);

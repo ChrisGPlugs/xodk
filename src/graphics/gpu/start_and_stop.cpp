@@ -44,11 +44,6 @@ constexpr uint32_t TIMER_HZ = 31250000;
 
 // Contiguous memory the GPU reaches: below 64 MB less the kernel's top pages.
 constexpr ULONG GPU_MEMORY_LIMIT = 0x03FFB000;
-constexpr uint32_t TILE_ALIGNMENT = 0x4000;
-
-// The pitches the tiles take; a tiled surface's pitch is one of them.
-constexpr uint32_t TILE_PITCHES[] = {0x0200, 0x0400, 0x0600, 0x0800, 0x0A00, 0x0C00, 0x0E00, 0x1000,
-                                     0x1400, 0x1800, 0x1C00, 0x2800, 0x3000, 0x3800, 0x5000, 0x7000};
 
 // The constants the fixed-function vertex programs read at c[-36] to c[-34].
 constexpr float FIXED_PIPELINE_CONSTANTS[12] = {0.0f, 0.5f, 1.0f, 2.0f, -1.0f, 0.0f, 1.0f, 2.0f, 0.0f, 0.0f, -1.0f, 0.0f};
@@ -97,16 +92,12 @@ void TimerFraction(uint32_t gpuHz, uint32_t *numerator, uint32_t *denominator)
     *denominator = bottom;
 }
 
-// A framebuffer's pitch, and whether it is tiled.
-struct SurfaceLayout {
-    uint32_t pitch;
-    bool tiled;
-};
+// The pitches the tiles take; a tiled surface's pitch is one of them.
+constexpr uint32_t TILE_PITCHES[] = {0x0200, 0x0400, 0x0600, 0x0800, 0x0A00, 0x0C00, 0x0E00, 0x1000,
+                                     0x1400, 0x1800, 0x1C00, 0x2800, 0x3000, 0x3800, 0x5000, 0x7000};
 
-// The layout of a surface of bytesPerLine: tiled at the smallest tile pitch that holds a line when that wastes at most
-// an eighth of each line (640, 720 and 1280 pixels wide), else untiled at bytesPerLine aligned to 64 (1920 pixels wide at
-// 32 bits, whose tile pitch would take a third more memory). The surface methods and the CRTC use the same pitch, which
-// must match the tile's: the 3D engine addresses a tiled surface by the tile's pitch.
+}  // namespace
+
 SurfaceLayout LayoutFor(uint32_t bytesPerLine)
 {
     uint32_t linePitch = (bytesPerLine + 0x3F) & 0xFFFFFFC0;
@@ -120,11 +111,12 @@ SurfaceLayout LayoutFor(uint32_t bytesPerLine)
     return SurfaceLayout{linePitch, false};
 }
 
-// bytes rounded up to the tiles' alignment.
 uint32_t TileAligned(uint32_t bytes)
 {
     return (bytes + TILE_ALIGNMENT - 1) & ~(TILE_ALIGNMENT - 1);
 }
+
+namespace {
 
 uint32_t AllocateGpuMemory(uint32_t bytes)
 {
@@ -414,7 +406,7 @@ void BindSubchannelsAndConstants()
         .Method(NV20_TCL_PRIMITIVE_3D_EDGE_FLAG, 1)
         .Method(NV20_TCL_PRIMITIVE_3D_TX_SHADER_OP, 0)
         .Method(NV20_TCL_PRIMITIVE_3D_TX_SHADER_PREVIOUS, 0x00210000)
-        .Method(NV097_SET_COMPRESS_ZBUFFER_EN, 0)
+        .Method(NV097_SET_COMPRESS_ZBUFFER_EN, 1)
         .Method(NV097_SET_SHADOW_ZSLOPE_THRESHOLD, 0x7F800000)
         .Method(NV097_SET_ZMIN_MAX_CONTROL, 1);
     EndPush(push);
@@ -457,6 +449,7 @@ InitializeResult CreateFramebuffers(const video::VideoMode &mode)
     driver.depthStencilPitch = 0;
     driver.depthStencilBytes = 0;
     driver.depthStencilMemoryBytes = 0;
+    driver.depthTagsEnd = 0;
     if (driver.depthBufferEnabled) {
         SurfaceLayout depth = LayoutFor((depthBits * driver.width) >> 3);
         driver.depthStencilPitch = depth.pitch;
@@ -465,10 +458,17 @@ InitializeResult CreateFramebuffers(const video::VideoMode &mode)
         driver.depthStencil = AllocateGpuMemory(driver.depthStencilMemoryBytes);
         if (driver.depthStencil == 0)
             return InitializeResult::OUT_OF_MEMORY;
-        // Depth compression on, for 32-bit depth; Z16 is left uncompressed (its compression settings are not known yet).
-        uint32_t compression = depth16 ? 0 : 0x84000001;
-        if (depth.tiled)
-            AssignTile(1, driver.depthStencil & PHYSICAL_ADDRESS_MASK, driver.depthStencilMemoryBytes, depth.pitch, 0, 0, compression);
+        // A depth tile with compression tags from 0 when they cover it (every mode up to 1280 x 960 at 32 bits; 1920 x
+        // 1080 Z16 too), for 16-bit depth without the 32-bit flag.
+        if (depth.tiled) {
+            uint32_t tags = CompressionTagsFor(driver.depthStencilMemoryBytes);
+            uint32_t flags = TILE_DEPTH;
+            if (tags <= COMPRESSION_TAGS) {
+                flags |= TILE_COMPRESSED | (depth16 ? 0 : TILE_DEPTH_32_BITS);
+                driver.depthTagsEnd = tags;
+            }
+            AssignTile(1, driver.depthStencil & PHYSICAL_ADDRESS_MASK, driver.depthStencilMemoryBytes, depth.pitch, 0, 0, flags);
+        }
     }
 
     driver.extraMemoryBytes = 0;
@@ -540,6 +540,8 @@ void SetDefaultRenderState(const video::VideoMode &mode)
         .Method(NV20_TCL_PRIMITIVE_3D_STENCIL_ENABLE, driver.depthFormat == NV097_SET_SURFACE_FORMAT_ZETA_Z24S8 ? 1 : 0);
     EndPush(push);
 
+    // The ROP's "always read Z" bits (20, 27 and 28) off: with them on the GPU culls no hidden pixels early (measured on a
+    // 1.6, 2026-12-06). Method 0x1D84 = 3 turns the culling by depth and by stencil on.
     bool laterRevision = (Register32(NV_PBUS_ROM_VERSION) & NV_PBUS_ROM_VERSION_MASK) != 0;
     uint32_t ropSettings = (laterRevision ? 0x45EAD10F : 0x45EAD10E) & ~0x18100000u;
     push = BeginPush();
@@ -967,8 +969,9 @@ void Shutdown()
         video::SetOutputEnabled(false);
 
     // The FIFO and the graphics engine as the kernel left them.
-    for (int tile = 0; tile < 8; tile++)
+    for (int tile = 0; tile < TILE_COUNT; tile++)
         ReleaseTile(tile, true);
+    ForgetDepthBufferTiles();
     Register32(NV_PFIFO_DMA_TIMESLICE) = NV_PFIFO_DMA_TIMESLICE_ALL_DISABLE;
     // Drains the FIFO and leaves the DMA pusher stopped.
     StopFifoForTiles();

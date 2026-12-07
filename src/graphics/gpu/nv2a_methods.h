@@ -649,6 +649,9 @@
 #       define NV097_SET_ANTI_ALIASING_CONTROL_ENABLE             (1 << 0)
 #       define NV097_SET_ANTI_ALIASING_CONTROL_SAMPLE_MASK        0xFFFF0000
 #   define NV097_SET_COMPRESS_ZBUFFER_EN                      0x00001D80
+#   define NV097_SET_OCCLUDE_ZSTENCIL_EN                      0x00001D84
+#       define NV097_SET_OCCLUDE_ZSTENCIL_EN_OCCLUDE_ZEN          (1 << 0)
+#       define NV097_SET_OCCLUDE_ZSTENCIL_EN_OCCLUDE_STENCIL_EN   (1 << 1)
 #   define NV097_SET_ZSTENCIL_CLEAR_VALUE                     0x00001D8C
 #   define NV097_SET_COLOR_CLEAR_VALUE                        0x00001D90
 #   define NV097_CLEAR_SURFACE                                0x00001D94

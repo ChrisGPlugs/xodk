@@ -518,8 +518,6 @@ struct Surface {
     // The window's: GL's bottom row is the surface's last line. A framebuffer object's is upside down to it (GL's bottom
     // row is the surface's first line, a texture's row 0), so the viewport flips and front faces turn.
     bool bottomUp = true;
-    // The GPU's own depth buffer, with its depth compression.
-    bool compressedDepth = false;
     // A framebuffer object's swizzled buffers, or its depth-stencil buffer standing in for a colour buffer it has not (both
     // cleared by drawing: framebuffer/framebuffers.h).
     bool swizzled = false;

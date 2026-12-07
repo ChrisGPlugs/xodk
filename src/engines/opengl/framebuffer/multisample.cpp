@@ -81,8 +81,13 @@ bool CreateMultisampleBuffers(Context &context, int samples, bool depthStencil, 
     size_t colorBytes = size_t{multisample.colorPitch} * samplesHigh;
     size_t depthBytes = depthStencil ? size_t{multisample.depthPitch} * samplesHigh : 0;
     multisample.color = static_cast<uint8_t *>(gpu::AllocateMemory(colorBytes, BUFFER_ALIGNMENT));
-    if (depthStencil)
-        multisample.depthStencil = static_cast<uint8_t *>(gpu::AllocateMemory(depthBytes, BUFFER_ALIGNMENT));
+    if (depthStencil) {
+        // In one of the GPU's depth tiles when one is free, for culling and depth compression (gpu.hpp).
+        gpu::DepthBufferMemory depth = gpu::AllocateDepthBuffer(depthFormat, samplesWide, samplesHigh);
+        multisample.depthStencil = static_cast<uint8_t *>(depth.memory);
+        multisample.depthPitch = depth.pitch;
+        depthBytes = size_t{depth.pitch} * samplesHigh;
+    }
     if (multisample.color == nullptr || (depthStencil && multisample.depthStencil == nullptr)) {
         debug::output::Print("OpenGL: %d samples a pixel need %u KiB of multisampled buffers (%u x %u samples); there is no memory for them\n",
                              mode == gpu::Antialiasing::FOUR_SAMPLES ? 4 : 2, static_cast<unsigned>((colorBytes + depthBytes) / 1024), samplesWide,

@@ -28,6 +28,15 @@ inline constexpr int MAX_COLOR_ATTACHMENTS = 1;
 
 // --- Renderbuffers
 
+// What a depth-stencil buffer's stencil holds, so a depth clear can clear the stencil with it: clearing depth and
+// stencil together is what lets the GPU store a cleared depth buffer compressed (and fast to cull); a depth-only clear
+// of a Z24S8 buffer leaves its packets as they were. uniform: every stencil value is value, or not yet defined by GL
+// (value -1: a new buffer, whose contents GL leaves undefined); false once a draw may have written stencil.
+struct StencilContent {
+    bool uniform = true;
+    int value = -1;
+};
+
 struct RenderbufferObject {
     GLuint name = 0;
     GLenum internalFormat = GL_RGBA;
@@ -44,6 +53,7 @@ struct RenderbufferObject {
     bool swizzled = false;
     uint32_t pitch = 0;
     GpuUse use;
+    StencilContent stencilContent;
 };
 
 // --- Framebuffer objects
@@ -110,6 +120,8 @@ struct FramebufferState {
     GLenum windowDrawBuffer = GL_BACK;
     GLenum windowReadBuffer = GL_BACK;
     MultisampleBuffers multisample;
+    // The window's stencil (its depth-stencil buffer's, or the multisampled one's).
+    StencilContent windowStencil;
     GLenum multisampleFilterHint = GL_DONT_CARE;
     // While the swap reduces the multisampled buffers, draws go to the back buffer.
     bool resolving = false;
@@ -138,6 +150,13 @@ void TargetSurface(Context &context);
 
 // Marks the bound framebuffer object's attachments as in use by the draw or clear about to be emitted.
 void MarkAttachmentsUsed(Context &context);
+
+// The stencil content of the depth-stencil buffer draws go to: the window's, or the bound framebuffer object's stencil
+// renderbuffer's; null for none or a texture's.
+[[nodiscard]] StencilContent *TargetStencilContent(Context &context);
+
+// A draw is about to be emitted: when it may write stencil, the target's stencil is no longer uniform.
+void NoteStencilWrites(Context &context);
 
 // A framebuffer object's texture was redefined or its storage replaced (texture/images.cpp calls it): the surface is set
 // again when the texture is attached to the bound framebuffer object.

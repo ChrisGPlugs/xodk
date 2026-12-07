@@ -168,6 +168,8 @@ struct DriverState {
     uint32_t depthStencilPitch = 0;
     uint32_t depthStencilBytes = 0;
     uint32_t depthStencilMemoryBytes = 0;
+    // The compression tags the window's depth buffer takes from 0 (0 when it has none).
+    uint32_t depthTagsEnd = 0;
     // Whether the render target set last has a depth-stencil buffer (ClearDepthStencil and FillDepthStencil skip it
     // otherwise, since the colour buffer stands in for it).
     bool targetHasDepthStencil = true;
@@ -213,9 +215,55 @@ void SetFifoChannel(uint32_t channel);
 // Waits until the FIFO has nothing queued for the tiles, then stops its DMA; returns the DMA push state to restore.
 uint32_t StopFifoForTiles();
 
+// Tiles: eight address ranges with their own pitch, through which every access to the memory goes. The 3D engine's early
+// depth rejection (Z-cull) works only on a depth buffer inside one (tests/gl_depth_culling, a 1.6, 2026-12-06). Tiles 0
+// to 2 hold the framebuffers (start_and_stop.cpp), the rest render targets' depth buffers (depth_buffers.cpp).
+inline constexpr uint32_t TILE_ALIGNMENT = 0x4000;
+inline constexpr int TILE_COUNT = 8;
+inline constexpr int FIRST_DEPTH_BUFFER_TILE = 3;
+
+// Depth compression: one tag a 64-byte packet of a depth tile, 76,800 in all, handed out in groups of 256 (a tile's
+// first tag is a multiple of 256). The window's depth buffer takes them from 0 (DriverState::depthTagsEnd).
+inline constexpr uint32_t COMPRESSION_TAGS = 76800;
+inline constexpr uint32_t COMPRESSION_TAG_GROUP = 256;
+inline constexpr uint32_t BYTES_PER_COMPRESSION_TAG = 64;
+// AssignTile's flags: a depth buffer's tile, with compression, and for 32-bit depth.
+inline constexpr uint32_t TILE_DEPTH = 0x00000001;
+inline constexpr uint32_t TILE_COMPRESSED = 0x80000000;
+inline constexpr uint32_t TILE_DEPTH_32_BITS = 0x04000000;
+
+// The compression tags a depth tile of bytes takes, rounded up to whole groups.
+[[nodiscard]] constexpr uint32_t CompressionTagsFor(uint32_t bytes)
+{
+    uint32_t tags = (bytes + BYTES_PER_COMPRESSION_TAG - 1) / BYTES_PER_COMPRESSION_TAG;
+    return (tags + COMPRESSION_TAG_GROUP - 1) / COMPRESSION_TAG_GROUP * COMPRESSION_TAG_GROUP;
+}
+
+// A surface's pitch, and whether it is tiled.
+struct SurfaceLayout {
+    uint32_t pitch;
+    bool tiled;
+};
+
+// The layout of a surface of bytesPerLine: tiled at the smallest tile pitch that holds a line when that wastes at most
+// an eighth of each line (640, 720 and 1280 pixels wide), else untiled at bytesPerLine aligned to 64 (1920 pixels wide at
+// 32 bits, whose tile pitch would take a third more memory). The surface methods and the CRTC use the same pitch, which
+// must match the tile's: the 3D engine addresses a tiled surface by the tile's pitch.
+[[nodiscard]] SurfaceLayout LayoutFor(uint32_t bytesPerLine);
+
+// bytes rounded up to the tiles' alignment.
+[[nodiscard]] uint32_t TileAligned(uint32_t bytes);
+
+// When memory is a depth buffer in a tile (AllocateDepthBuffer): waits for fence (0: none) and for the GPU to go idle,
+// gives the tile back and returns true (memory.cpp then frees the memory). False for any other memory.
+bool ReleaseDepthBufferTile(const void *memory, uint32_t fence);
+
+// Releases the tiles of the render targets' depth buffers (at shutdown; the GPU has stopped).
+void ForgetDepthBufferTiles();
+
 // Copies the framebuffer tiles the kernel set up into PGRAPH, and sets or releases one.
 void CopyTilesToGraphics();
-void AssignTile(int index, uint32_t address, uint32_t bytes, uint32_t pitch, uint32_t zStartTag, uint32_t zOffset, uint32_t flags);
+bool AssignTile(int index, uint32_t address, uint32_t bytes, uint32_t pitch, uint32_t zStartTag, uint32_t zOffset, uint32_t flags);
 void ReleaseTile(int index, bool clearZOffset);
 
 // A graphics object of objectClass with handle, in new instance memory.
@@ -228,7 +276,8 @@ void StartPushBuffer();
 // good; once the GPU is shut down, the push buffer reads as fully read (get = put).
 uint32_t ReadPusherGet();
 
-// Waits until the 3D engine is idle (not for the push buffer): for the driver's context switches and tile changes.
+// Waits until the 3D engine is idle (not for the push buffer): for the driver's context switches and tile changes. After
+// 2 s it reports the engine's status and returns.
 void WaitForEngineIdle();
 
 // Whether the pusher has read everything up to put.

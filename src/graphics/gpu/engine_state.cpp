@@ -14,6 +14,7 @@
 #include "graphics/gpu/driver.h"
 
 #include <iterator>
+#include <xodk/debug/output.hpp>
 
 namespace xodk::graphics::gpu {
 
@@ -226,9 +227,15 @@ void SetFifoChannel(uint32_t channel)
 
 uint32_t StopFifoForTiles()
 {
+    constexpr uint32_t DRAIN_TIMEOUT_TICKS = 2000;
+    uint32_t started = KeTickCount;
     while ((Register8(NV_PFIFO_CACHE1_STATUS) & NV_PFIFO_CACHE1_STATUS_LOW_MARK_EMPTY) == 0
            || (Register8(NV_PFIFO_RUNOUT_STATUS) & NV_PFIFO_RUNOUT_STATUS_LOW_MARK_EMPTY) == 0
            || (Register8(NV_PFIFO_CACHE1_DMA_PUSH) & NV_PFIFO_CACHE1_DMA_PUSH_STATE_BUSY) != 0) {
+        if (KeTickCount - started > DRAIN_TIMEOUT_TICKS) {
+            debug::output::Print("GPU: the FIFO did not drain in %u ms for a tile change\n", static_cast<unsigned>(DRAIN_TIMEOUT_TICKS));
+            break;
+        }
         HandleFifoInterrupt();
         if (Register32(NV_PGRAPH_INTR) != NV_PGRAPH_INTR_NOT_PENDING)
             HandleGraphicsInterrupt();
@@ -237,7 +244,8 @@ uint32_t StopFifoForTiles()
     }
     uint32_t savedDmaPush = Register32(NV_PFIFO_CACHE1_DMA_PUSH);
     Register32(NV_PFIFO_CACHE1_DMA_PUSH) = NV_PFIFO_CACHE1_DMA_PUSH_ACCESS_DISABLE;
-    while ((Register8(NV_PFIFO_CACHE1_DMA_PUSH) & NV_PFIFO_CACHE1_DMA_PUSH_STATE_BUSY) != 0) {
+    started = KeTickCount;
+    while ((Register8(NV_PFIFO_CACHE1_DMA_PUSH) & NV_PFIFO_CACHE1_DMA_PUSH_STATE_BUSY) != 0 && KeTickCount - started <= DRAIN_TIMEOUT_TICKS) {
         // Waits for the DMA pusher to stop.
     }
     return savedDmaPush;
@@ -276,8 +284,15 @@ void CopyTilesToGraphics()
     WriteTileRdi(0x04, config1);
 }
 
-// flags: bit 0 the tile's own flag, bit 31 depth compression on (zStartTag its first tag), bit 26 for 32-bit depth.
-void AssignTile(int index, uint32_t address, uint32_t bytes, uint32_t pitch, uint32_t zStartTag, uint32_t zOffset, uint32_t flags)
+// A tile's registers are written until their PFB and PGRAPH copies read back the same; this many tries at most.
+constexpr int TILE_WRITE_TRIES = 100;
+
+// flags: bit 0 a depth buffer's tile, bit 31 depth compression on (tags from zStartTag, a multiple of 256), bit 26 for
+// 32-bit depth. The limit and pitch go in before the address; each group of registers after the 3D engine is idle,
+// repeated until the copies agree (the order and checks of the hardware's own driver). The address's bit 0 makes the
+// tile valid and bit 1 makes it a depth tile: a depth buffer's tile has both (3). A colour tile keeps the 2 XODK has
+// always written (not valid, so colour buffers stay untiled), as tiling them has not been measured on a console yet.
+bool AssignTile(int index, uint32_t address, uint32_t bytes, uint32_t pitch, uint32_t zStartTag, uint32_t zOffset, uint32_t flags)
 {
     uint32_t savedDmaPush = StopFifoForTiles();
     uint32_t tile = static_cast<uint32_t>(index);
@@ -285,41 +300,49 @@ void AssignTile(int index, uint32_t address, uint32_t bytes, uint32_t pitch, uin
     uint32_t last = address + bytes - 1;
     volatile uint32_t *framebufferTile = &Register32(NV_PFB_TILE + tile * 16);
     volatile uint32_t *graphicsTile = &Register32(NV_PGRAPH_TILE_XBOX + tile * 16);
-    // The three copies must agree; repeated until they do.
-    do {
+    bool agreed = false;
+    for (int attempt = 0; attempt < TILE_WRITE_TRIES && !agreed; attempt++) {
         WaitForEngineIdle();
-        framebufferTile[0] = start;
-        graphicsTile[0] = start;
-        WriteTileRdi(0x10 + tile * 4, start);
         framebufferTile[1] = last;
-        graphicsTile[1] = last;
-        WriteTileRdi(0x30 + tile * 4, last);
         framebufferTile[2] = pitch;
+        graphicsTile[1] = last;
         graphicsTile[2] = pitch;
+        graphicsTile[0] = start;
+        framebufferTile[0] = start;
+        WriteTileRdi(0x10 + tile * 4, start);
+        WriteTileRdi(0x30 + tile * 4, last);
         WriteTileRdi(0x50 + tile * 4, pitch);
-    } while (framebufferTile[0] != graphicsTile[0] || (framebufferTile[1] & 0xFFFFC000) != (graphicsTile[1] & 0xFFFFC000)
-             || framebufferTile[2] != graphicsTile[2]);
+        agreed = framebufferTile[0] == graphicsTile[0] && framebufferTile[2] == graphicsTile[2]
+                 && (framebufferTile[1] & 0xFFFFC000) == (graphicsTile[1] & 0xFFFFC000);
+    }
 
-    if ((flags & 0x80000000) != 0) {
-        uint32_t startTag = (zStartTag >> 2) | 0x80000000 | (flags & 0x04000000);
+    if (agreed && (flags & 0x80000000) != 0) {
+        uint32_t compression = (zStartTag >> 2) | 0x80000000 | (flags & 0x04000000);
         volatile uint32_t &framebufferCompression = Register32(NV_PFB_ZCOMP + tile * 4);
         volatile uint32_t &graphicsCompression = Register32(NV_PGRAPH_ZCOMP_XBOX + tile * 4);
-        do {
+        agreed = false;
+        for (int attempt = 0; attempt < TILE_WRITE_TRIES && !agreed; attempt++) {
             WaitForEngineIdle();
-            framebufferCompression = startTag;
-            graphicsCompression = startTag;
-            WriteTileRdi(0x90 + tile * 4, startTag);
-        } while (framebufferCompression != graphicsCompression);
-        if (zOffset != 0) {
+            framebufferCompression = compression;
+            graphicsCompression = compression;
+            WriteTileRdi(0x90 + tile * 4, compression);
+            agreed = framebufferCompression == graphicsCompression;
+        }
+        if (agreed && zOffset != 0) {
             uint32_t encodedOffset = zOffset | tile | 0x80000000;
-            do {
+            agreed = false;
+            for (int attempt = 0; attempt < TILE_WRITE_TRIES && !agreed; attempt++) {
                 WaitForEngineIdle();
                 Register32(NV_PFB_ZCOMP_OFFSET) = encodedOffset;
                 Register32(NV_PGRAPH_ZCOMP_OFFSET_XBOX) = encodedOffset;
-            } while (Register32(NV_PFB_ZCOMP_OFFSET) != Register32(NV_PGRAPH_ZCOMP_OFFSET_XBOX));
+                agreed = Register32(NV_PFB_ZCOMP_OFFSET) == Register32(NV_PGRAPH_ZCOMP_OFFSET_XBOX);
+            }
         }
     }
     Register32(NV_PFIFO_CACHE1_DMA_PUSH) = savedDmaPush;
+    if (!agreed)
+        debug::output::Print("GPU: tile %u's registers did not take their values\n", static_cast<unsigned>(tile));
+    return agreed;
 }
 
 void ReleaseTile(int index, bool clearZOffset)
@@ -328,12 +351,14 @@ void ReleaseTile(int index, bool clearZOffset)
     uint32_t tile = static_cast<uint32_t>(index);
     volatile uint32_t &framebufferTile = Register32(NV_PFB_TILE + tile * 16);
     volatile uint32_t &graphicsTile = Register32(NV_PGRAPH_TILE_XBOX + tile * 16);
-    do {
+    bool agreed = false;
+    for (int attempt = 0; attempt < TILE_WRITE_TRIES && !agreed; attempt++) {
         WaitForEngineIdle();
         framebufferTile = 0;
         graphicsTile = 0;
         WriteTileRdi(0x10 + tile * 4, 0);
-    } while (framebufferTile != graphicsTile);
+        agreed = framebufferTile == graphicsTile;
+    }
     Register32(NV_PFB_ZCOMP + tile * 4) = 0;
     Register32(NV_PGRAPH_ZCOMP_XBOX + tile * 4) = 0;
     WriteTileRdi(0x90 + tile * 4, 0);

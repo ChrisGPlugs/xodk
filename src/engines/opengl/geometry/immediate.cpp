@@ -94,6 +94,7 @@ void Draw(Context &context, GLenum mode, const float (*vertices)[IMMEDIATE_VERTE
     WriteDirtyState(context, push);
     MarkTexturesUsed(context);
     MarkAttachmentsUsed(context);
+    NoteStencilWrites(context);
     uint32_t formats[VERTEX_ATTRIBUTES];
     std::fill(std::begin(formats), std::end(formats), VertexFormatWord(gpu::VertexFormat::FLOAT, 0, 0));
     for (uint32_t index = 0; index < ATTRIBUTES; index++) {
