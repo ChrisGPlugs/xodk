@@ -29,8 +29,8 @@ void ClaimGpu(Context &context);
 void WriteDirtyState(Context &context, gpu::PushBuffer &push);
 
 // The scissor rectangle in the surface's coordinates (top left origin), cut to the surface; the whole surface while the
-// scissor test is off. Empty (width or height 0) when nothing can be drawn: the hardware has no empty scissor, so draws
-// and clears are skipped then.
+// scissor test is off: what a clear writes. Empty (width or height 0) when nothing can be cleared: the hardware has no
+// empty window clip, so clears (and draws, DrawClipRectangle) are skipped then.
 struct SurfaceRectangle {
     uint32_t x;
     uint32_t y;
@@ -39,6 +39,12 @@ struct SurfaceRectangle {
 };
 
 [[nodiscard]] SurfaceRectangle ScissorRectangle(const Context &context);
+
+// The draws' window clip: the viewport cut to the scissor rectangle. GL clips primitives to the view volume before the
+// viewport transform (OpenGL 1.5 §2.11, §2.12), so nothing is drawn outside the viewport; the NV2A clips x and y only to
+// its guard band, so the window clip does it. Wide points and lines are cut at the viewport's edge too, where GL lets
+// them reach past it. Empty when the draws can write nothing.
+[[nodiscard]] SurfaceRectangle DrawClipRectangle(const Context &context);
 
 // Whether a draw can write no colour, depth or stencil value: the draw is then skipped, unless an occlusion query counts
 // it. The NV2A stops a draw that writes to neither surface with a colour and zeta buffer limit error,

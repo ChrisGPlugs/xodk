@@ -6,9 +6,10 @@ on the same core. `src/engines/opengl/README.md` in XODK's source has the full l
 
 ## What is there
 
-- **Core:** clears inside the scissor box and through the masks, matrix stacks, immediate mode, client arrays, buffer
-  objects, display lists, every primitive mode and array type, depth and two-sided stencil tests, culling, blending, the
-  alpha test, logic operations, `glReadPixels`, `glGet*`, `glGetError`.
+- **Core:** draws clipped to the viewport (split screen needs no scissor), clears inside the scissor box and through the
+  masks, matrix stacks, immediate mode, client arrays, buffer objects, display lists, every primitive mode and array type,
+  depth and two-sided stencil tests, culling, blending, the alpha test, logic operations, `glReadPixels`, `glGet*`,
+  `glGetError`.
 - **Fixed function:** lighting, fog, texture coordinate generation, clip planes, points, lines, polygon modes.
 - **Point sprites** (ARB_point_sprite, ARB_point_parameters): `GL_COORD_REPLACE` works on texture units 0 and 3 only;
   points are at most 63 pixels.

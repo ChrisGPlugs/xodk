@@ -176,6 +176,8 @@ extern "C" void APIENTRY glViewport(GLint x, GLint y, GLsizei width, GLsizei hei
     viewport[2] = std::min(width, MAX_VIEWPORT_SIDE);
     viewport[3] = std::min(height, MAX_VIEWPORT_SIDE);
     context->MarkDirty(Dirty::TRANSFORM);
+    // The draws' window clip is the viewport cut to the scissor box (emit/emitter.h, DrawClipRectangle).
+    context->MarkDirty(Dirty::SCISSOR);
 }
 
 extern "C" void APIENTRY glDepthRange(GLclampd zNear, GLclampd zFar)

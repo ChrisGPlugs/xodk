@@ -57,7 +57,7 @@ enum class Dirty : uint64_t {
     STENCIL = 1ull << 12,
     ALPHA_TEST = 1ull << 13,
     COLOR_MASK = 1ull << 14,
-    SCISSOR = 1ull << 15,
+    SCISSOR = 1ull << 15,          // the window clip: the scissor box and the viewport
     // The register combiners' constants alone (glCombinerParameterfvNV, glCombinerStageParameterfvNV): COMBINERS
     // writes them too, and this group writes only them when nothing else of the combiners changed.
     COMBINER_CONSTANTS = 1ull << 16,

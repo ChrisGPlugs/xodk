@@ -59,6 +59,30 @@ constexpr GroupWords GROUP_WORDS[] = {
     {Dirty::SCISSOR, 6},
 };
 
+// --- Window coordinates
+
+// A box of GL's window coordinates (x, y from the bottom left, width, height: the scissor box, the viewport) in the
+// surface's coordinates, cut to the surface; empty when nothing of it is on the surface.
+SurfaceRectangle BoxRectangle(const Context &context, const GLint box[4])
+{
+    const Surface &surface = context.surface;
+    auto surfaceWidth = static_cast<int64_t>(surface.width);
+    auto surfaceHeight = static_cast<int64_t>(surface.height);
+    int64_t left = std::clamp<int64_t>(box[0], 0, surfaceWidth);
+    int64_t right = std::clamp<int64_t>(int64_t{box[0]} + box[2], 0, surfaceWidth);
+    // GL's y counts up from the bottom: the window's last line, a framebuffer object's first.
+    int64_t top = std::clamp<int64_t>(surfaceHeight - (int64_t{box[1]} + box[3]), 0, surfaceHeight);
+    int64_t bottom = std::clamp<int64_t>(surfaceHeight - box[1], 0, surfaceHeight);
+    if (!surface.bottomUp) {
+        top = std::clamp<int64_t>(box[1], 0, surfaceHeight);
+        bottom = std::clamp<int64_t>(int64_t{box[1]} + box[3], 0, surfaceHeight);
+    }
+    if (right <= left || bottom <= top)
+        return SurfaceRectangle{0, 0, 0, 0};
+    return SurfaceRectangle{static_cast<uint32_t>(left), static_cast<uint32_t>(top), static_cast<uint32_t>(right - left),
+                            static_cast<uint32_t>(bottom - top)};
+}
+
 // --- The groups
 
 // A cglm matrix (columns) as the NV2A takes it (rows).
@@ -168,14 +192,20 @@ void WriteColorMask(const Context &context, gpu::PushBuffer &push)
 
 // The window clip rectangle: type 0 keeps the pixels inside it; its maximum is inclusive. An empty rectangle is never
 // sent (the draws are skipped instead).
+void WriteWindowClip(gpu::PushBuffer &push, const SurfaceRectangle &clip)
+{
+    push.Method(NV097_SET_WINDOW_CLIP_TYPE, 0)
+        .Method(NV097_SET_WINDOW_CLIP_HORIZONTAL, ((clip.x + clip.width - 1) << 16) | clip.x)
+        .Method(NV097_SET_WINDOW_CLIP_VERTICAL, ((clip.y + clip.height - 1) << 16) | clip.y);
+}
+
+// The draws' window clip (DrawClipRectangle).
 void WriteScissor(const Context &context, gpu::PushBuffer &push)
 {
-    SurfaceRectangle scissor = ScissorRectangle(context);
-    if (scissor.width == 0 || scissor.height == 0)
+    SurfaceRectangle clip = DrawClipRectangle(context);
+    if (clip.width == 0 || clip.height == 0)
         return;
-    push.Method(NV097_SET_WINDOW_CLIP_TYPE, 0)
-        .Method(NV097_SET_WINDOW_CLIP_HORIZONTAL, ((scissor.x + scissor.width - 1) << 16) | scissor.x)
-        .Method(NV097_SET_WINDOW_CLIP_VERTICAL, ((scissor.y + scissor.height - 1) << 16) | scissor.y);
+    WriteWindowClip(push, clip);
 }
 
 // --- Clearing
@@ -354,25 +384,22 @@ void WriteDirtyState(Context &context, gpu::PushBuffer &push)
 
 SurfaceRectangle ScissorRectangle(const Context &context)
 {
-    const Surface &surface = context.surface;
-    auto surfaceWidth = static_cast<int64_t>(surface.width);
-    auto surfaceHeight = static_cast<int64_t>(surface.height);
     if (!context.state.scissor.test)
-        return SurfaceRectangle{0, 0, surface.width, surface.height};
-    const GLint *box = context.state.scissor.box;
-    int64_t left = std::clamp<int64_t>(box[0], 0, surfaceWidth);
-    int64_t right = std::clamp<int64_t>(int64_t{box[0]} + box[2], 0, surfaceWidth);
-    // GL's y counts up from the bottom: the window's last line, a framebuffer object's first.
-    int64_t top = std::clamp<int64_t>(surfaceHeight - (int64_t{box[1]} + box[3]), 0, surfaceHeight);
-    int64_t bottom = std::clamp<int64_t>(surfaceHeight - box[1], 0, surfaceHeight);
-    if (!surface.bottomUp) {
-        top = std::clamp<int64_t>(box[1], 0, surfaceHeight);
-        bottom = std::clamp<int64_t>(int64_t{box[1]} + box[3], 0, surfaceHeight);
-    }
+        return SurfaceRectangle{0, 0, context.surface.width, context.surface.height};
+    return BoxRectangle(context, context.state.scissor.box);
+}
+
+SurfaceRectangle DrawClipRectangle(const Context &context)
+{
+    SurfaceRectangle scissor = ScissorRectangle(context);
+    SurfaceRectangle viewport = BoxRectangle(context, context.state.transform.viewport);
+    uint32_t left = std::max(scissor.x, viewport.x);
+    uint32_t top = std::max(scissor.y, viewport.y);
+    uint32_t right = std::min(scissor.x + scissor.width, viewport.x + viewport.width);
+    uint32_t bottom = std::min(scissor.y + scissor.height, viewport.y + viewport.height);
     if (right <= left || bottom <= top)
         return SurfaceRectangle{0, 0, 0, 0};
-    return SurfaceRectangle{static_cast<uint32_t>(left), static_cast<uint32_t>(top), static_cast<uint32_t>(right - left),
-                            static_cast<uint32_t>(bottom - top)};
+    return SurfaceRectangle{left, top, right - left, bottom - top};
 }
 
 bool WritesNothing(const Context &context)
@@ -398,8 +425,8 @@ bool SurfaceAcceptsDraws(Context &context)
 {
     if (!SurfaceIsComplete(context))
         return false;
-    SurfaceRectangle scissor = ScissorRectangle(context);
-    return scissor.width != 0 && scissor.height != 0 && !DrawWritesNothing(context);
+    SurfaceRectangle clip = DrawClipRectangle(context);
+    return clip.width != 0 && clip.height != 0 && !DrawWritesNothing(context);
 }
 
 // The clear values go in the block that clears: the driver's software methods overwrite them.
@@ -418,8 +445,16 @@ void Clear(Context &context, GLbitfield mask)
     ClaimGpu(context);
     MarkAttachmentsUsed(context);
     constexpr size_t CLEAR_WORDS = 10;
-    gpu::PushBuffer push = gpu::Reserve(DirtyStateWords(context) + CLEAR_WORDS);
+    constexpr size_t WINDOW_CLIP_WORDS = 6;
+    gpu::PushBuffer push = gpu::Reserve(DirtyStateWords(context) + CLEAR_WORDS + WINDOW_CLIP_WORDS);
     WriteDirtyState(context, push);
+    // The viewport does not limit a clear: while the draws' window clip is smaller than the scissor box, the clear takes
+    // the scissor box's and the next draw sets the draws' again.
+    SurfaceRectangle drawClip = DrawClipRectangle(context);
+    if (drawClip.x != rectangle.x || drawClip.y != rectangle.y || drawClip.width != rectangle.width || drawClip.height != rectangle.height) {
+        WriteWindowClip(push, rectangle);
+        context.MarkDirty(Dirty::SCISSOR);
+    }
     push.SetClearRectangleHorizontal(rectangle.x, rectangle.x + rectangle.width)
         .SetClearRectangleVertical(rectangle.y, rectangle.y + rectangle.height)
         .SetDepthStencilClearValue(PackDepthStencil(context))

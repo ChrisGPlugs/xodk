@@ -139,6 +139,9 @@ object) is not assembled again.
 - **Raster position and glDrawPixels:** `glRasterPos`, `glWindowPos` (GL 1.4), `glPixelZoom`; `glDrawPixels` draws colour
   images as a textured quad through the fragment operations (not texturing or fog); colour index, stencil and depth
   images are `GL_INVALID_OPERATION`.
+- **Viewport and clears:** draws are clipped to the viewport cut to the scissor box (the NV2A's window clip; its guard band
+  alone would let geometry past the viewport), and `glClear` to the scissor box only. Wide points and lines are cut at the
+  viewport's edge, where GL lets them reach past it (`tests/gl_viewport`).
 - **SDL's OpenGL renderer** (`SDL_CreateRenderer(window, "opengl")`) runs on these (rectangle textures, framebuffer objects
   for render targets, fixed function, no shaders); the NV2A renderer stays SDL's default.
 
