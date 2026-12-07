@@ -215,19 +215,20 @@ void SetFifoChannel(uint32_t channel);
 // Waits until the FIFO has nothing queued for the tiles, then stops its DMA; returns the DMA push state to restore.
 uint32_t StopFifoForTiles();
 
-// Tiles: eight address ranges with their own pitch, through which every access to the memory goes. The 3D engine's early
-// depth rejection (Z-cull) works only on a depth buffer inside one (tests/gl_depth_culling, a 1.6, 2026-12-06). Tiles 0
-// to 2 hold the framebuffers (start_and_stop.cpp), the rest render targets' depth buffers (depth_buffers.cpp).
+// Tiles: eight address ranges with their own pitch, through which every access to the memory goes, laid out so the GPU
+// reads and writes a surface in its own blocks. The 3D engine's early depth rejection (Z-cull) works only on a depth
+// buffer inside one (tests/gl_depth_culling, a 1.6, 2026-12-06). Tiles 0 to 2 hold the framebuffers (start_and_stop.cpp),
+// the rest, the spare tiles, render targets' buffers (tiled_buffers.cpp).
 inline constexpr uint32_t TILE_ALIGNMENT = 0x4000;
 inline constexpr int TILE_COUNT = 8;
-inline constexpr int FIRST_DEPTH_BUFFER_TILE = 3;
+inline constexpr int FIRST_SPARE_TILE = 3;
 
 // Depth compression: one tag a 64-byte packet of a depth tile, 76,800 in all, handed out in groups of 256 (a tile's
 // first tag is a multiple of 256). The window's depth buffer takes them from 0 (DriverState::depthTagsEnd).
 inline constexpr uint32_t COMPRESSION_TAGS = 76800;
 inline constexpr uint32_t COMPRESSION_TAG_GROUP = 256;
 inline constexpr uint32_t BYTES_PER_COMPRESSION_TAG = 64;
-// AssignTile's flags: a depth buffer's tile, with compression, and for 32-bit depth.
+// AssignTile's flags: a depth buffer's tile (without it, a colour buffer's), with compression, and for 32-bit depth.
 inline constexpr uint32_t TILE_DEPTH = 0x00000001;
 inline constexpr uint32_t TILE_COMPRESSED = 0x80000000;
 inline constexpr uint32_t TILE_DEPTH_32_BITS = 0x04000000;
@@ -254,12 +255,16 @@ struct SurfaceLayout {
 // bytes rounded up to the tiles' alignment.
 [[nodiscard]] uint32_t TileAligned(uint32_t bytes);
 
-// When memory is a depth buffer in a tile (AllocateDepthBuffer): waits for fence (0: none) and for the GPU to go idle,
-// gives the tile back and returns true (memory.cpp then frees the memory). False for any other memory.
-bool ReleaseDepthBufferTile(const void *memory, uint32_t fence);
+// When memory is a buffer in a spare tile (AllocateDepthBuffer, AllocateColorBuffer): waits for fence (0: none) and for
+// the GPU to go idle, gives the tile (and its compression tags) back and returns true (memory.cpp then frees the
+// memory). False for any other memory.
+bool ReleaseSpareTile(const void *memory, uint32_t fence);
 
-// Releases the tiles of the render targets' depth buffers (at shutdown; the GPU has stopped).
-void ForgetDepthBufferTiles();
+// Whether colour buffers are tiled (SetColorTilesEnabled; on by default).
+[[nodiscard]] bool ColorTilesEnabled();
+
+// Forgets what the spare tiles held (at shutdown, which releases every tile; the GPU has stopped).
+void ForgetSpareTiles();
 
 // Copies the framebuffer tiles the kernel set up into PGRAPH, and sets or releases one.
 void CopyTilesToGraphics();

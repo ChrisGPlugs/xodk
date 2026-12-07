@@ -473,12 +473,30 @@ extern "C" void *xodk_gpu_allocate_memory(size_t bytes, size_t alignment)
     return gpu::AllocateMemory(bytes, alignment);
 }
 
-extern "C" void *xodk_gpu_allocate_depth_buffer(uint32_t depth_format, uint32_t width, uint32_t height, uint32_t *pitch, bool *culled)
+extern "C" void *xodk_gpu_allocate_depth_buffer(uint32_t depth_format, uint32_t width, uint32_t height, uint32_t *pitch, bool *tiled)
 {
-    gpu::DepthBufferMemory buffer = gpu::AllocateDepthBuffer(depth_format, width, height);
+    gpu::SurfaceMemory buffer = gpu::AllocateDepthBuffer(depth_format, width, height);
     *pitch = buffer.pitch;
-    *culled = buffer.culled;
+    *tiled = buffer.tiled;
     return buffer.memory;
+}
+
+extern "C" void *xodk_gpu_allocate_color_buffer(uint32_t color_format, uint32_t width, uint32_t height, uint32_t *pitch, bool *tiled)
+{
+    gpu::SurfaceMemory buffer = gpu::AllocateColorBuffer(color_format, width, height);
+    *pitch = buffer.pitch;
+    *tiled = buffer.tiled;
+    return buffer.memory;
+}
+
+extern "C" void xodk_gpu_set_color_tiles_enabled(bool enabled)
+{
+    gpu::SetColorTilesEnabled(enabled);
+}
+
+extern "C" void *xodk_gpu_linear_view_of(const void *memory)
+{
+    return gpu::LinearViewOf(memory);
 }
 
 extern "C" void xodk_gpu_free_memory(void *memory)

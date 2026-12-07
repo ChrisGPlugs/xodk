@@ -168,7 +168,9 @@ bool WaitForFence(uint32_t fence, uint32_t timeoutMilliseconds);
 [[nodiscard]] uint32_t GetFramebufferHeight();
 [[nodiscard]] uint32_t GetFramebufferPitch();
 
-// The back buffer being drawn, the buffer on screen (null when it is not one of the GPU's), and extra buffer index.
+// The back buffer being drawn, the buffer on screen (null when it is not one of the GPU's), and extra buffer index, as
+// the CPU reads and writes them: through LinearViewOf, since the framebuffers are tiled. For the GPU's methods use
+// GetBackBufferTarget.
 [[nodiscard]] uint32_t *GetBackBuffer();
 [[nodiscard]] uint32_t *GetFrontBuffer();
 [[nodiscard]] uint32_t *GetExtraBuffer(int index);
@@ -291,21 +293,38 @@ void FreeMemory(void *memory);
 // frame).
 void FreeMemoryAfter(void *memory, uint32_t fence);
 
-// A render target's depth-stencil buffer of depthFormat (NV097_SET_SURFACE_FORMAT_ZETA_Z16 or _Z24S8), width x height
-// pixels, from the GPU heap, in one of the GPU's five spare depth tiles while one is free and its line fits a tile pitch.
-// The tile gets its own range of the depth compression tags the window's depth buffer leaves (76,800 in all: 19,200
-// left at 1280 x 720 with 32-bit depth), when they suffice: its depth is then stored compressed. In a tile a Z24S8
-// buffer is culled (the GPU rejects hidden pixels early, as with the window's depth buffer; culled says so), compressed
-// or not; a Z16 buffer only gets a tile with tags, for the bandwidth, since 16-bit depth is not culled. A tiled buffer
-// takes whole 16 KB blocks and its pitch is the tile's; otherwise pitch is a line's bytes rounded up to 64. Null when
-// there is no memory. Never for swizzled targets. Free it with FreeMemory or FreeMemoryAfter, which give the tile and
-// its tags back after waiting for the GPU to finish with it.
-struct DepthBufferMemory {
+// Buffers for render targets, from the GPU heap, in one of the GPU's five spare tiles while one is free and a line fits a
+// tile pitch (within an eighth). A tile lays the memory out so the GPU reads and writes the surface in blocks of its own;
+// a tiled buffer takes whole 16 KB blocks and its pitch is the tile's (pitch), otherwise pitch is a line's bytes rounded
+// up to 64. Null memory when there is none. Never for swizzled targets. Free them with FreeMemory or FreeMemoryAfter,
+// which give the tile (and its compression tags) back after waiting for the GPU to finish with it.
+struct SurfaceMemory {
     void *memory = nullptr;
     uint32_t pitch = 0;
-    bool culled = false;  // in a tile: the GPU culls with it
+    bool tiled = false;
 };
-[[nodiscard]] DepthBufferMemory AllocateDepthBuffer(uint32_t depthFormat, uint32_t width, uint32_t height);
+
+// A depth-stencil buffer of depthFormat (NV097_SET_SURFACE_FORMAT_ZETA_Z16 or _Z24S8), width x height pixels. Its tile
+// gets its own range of the depth compression tags the window's depth buffer leaves (76,800 in all: 19,200 left at 1280
+// x 720 with 32-bit depth), when they suffice: its depth is then stored compressed. A tiled Z24S8 buffer is culled (the
+// GPU rejects hidden pixels early, as with the window's depth buffer), compressed or not; a Z16 buffer only gets a tile
+// with tags, for the bandwidth, since 16-bit depth is not culled.
+[[nodiscard]] SurfaceMemory AllocateDepthBuffer(uint32_t depthFormat, uint32_t width, uint32_t height);
+
+// A colour buffer of colorFormat (NV097_SET_SURFACE_FORMAT_COLOR_LE_...), width x height pixels, in a colour tile while
+// colour tiles are on.
+[[nodiscard]] SurfaceMemory AllocateColorBuffer(uint32_t colorFormat, uint32_t width, uint32_t height);
+
+// Where the CPU reads and writes GPU memory in plain line order. Memory in a tile is laid out in the GPU's own blocks:
+// at its usual address the CPU sees it scrambled. Its alias in the GPU's frame-buffer window, 0xF0000000 + its physical
+// address, goes through the GPU's memory controller, which applies the tile's layout; that view is write-combined,
+// somewhat slower to write and much slower to read, so it is for reading back and touching up surfaces, not for
+// streaming. Memory in no tile is returned as it is.
+[[nodiscard]] void *LinearViewOf(const void *memory);
+
+// Whether colour buffers are tiled: the framebuffers made by the next Initialize, and colour buffers allocated from here
+// on (on by default). Off, they are laid out plainly, as XODK did before it tiled them: for measuring what tiles save.
+void SetColorTilesEnabled(bool enabled);
 
 // What the GPU heap holds, in bytes: taken from the system, given out, waiting for a fence, and the largest free block.
 // Memory whose fence has passed counts as free (the call frees it first).

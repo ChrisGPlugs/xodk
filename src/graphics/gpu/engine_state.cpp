@@ -290,13 +290,12 @@ constexpr int TILE_WRITE_TRIES = 100;
 // flags: bit 0 a depth buffer's tile, bit 31 depth compression on (tags from zStartTag, a multiple of 256), bit 26 for
 // 32-bit depth. The limit and pitch go in before the address; each group of registers after the 3D engine is idle,
 // repeated until the copies agree (the order and checks of the hardware's own driver). The address's bit 0 makes the
-// tile valid and bit 1 makes it a depth tile: a depth buffer's tile has both (3). A colour tile keeps the 2 XODK has
-// always written (not valid, so colour buffers stay untiled), as tiling them has not been measured on a console yet.
+// tile valid and bit 1 makes it a depth tile: a colour buffer's tile is 1, a depth buffer's 3.
 bool AssignTile(int index, uint32_t address, uint32_t bytes, uint32_t pitch, uint32_t zStartTag, uint32_t zOffset, uint32_t flags)
 {
     uint32_t savedDmaPush = StopFifoForTiles();
     uint32_t tile = static_cast<uint32_t>(index);
-    uint32_t start = address | 2 | (flags & 1);
+    uint32_t start = address | 1 | ((flags & TILE_DEPTH) << 1);
     uint32_t last = address + bytes - 1;
     volatile uint32_t *framebufferTile = &Register32(NV_PFB_TILE + tile * 16);
     volatile uint32_t *graphicsTile = &Register32(NV_PGRAPH_TILE_XBOX + tile * 16);

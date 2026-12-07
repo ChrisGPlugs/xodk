@@ -305,8 +305,8 @@ void FreeMemory(void *memory)
 {
     if (memory == nullptr)
         return;
-    // A depth buffer's tile goes back first (outside the heap's lock: the wait for the GPU collects freed memory).
-    ReleaseDepthBufferTile(memory, 0);
+    // A buffer's spare tile goes back first (outside the heap's lock: the wait for the GPU collects freed memory).
+    ReleaseSpareTile(memory, 0);
     Heap &heap = TheHeap();
     std::lock_guard guard(heap.lock);
     auto allocation = heap.allocations.find(reinterpret_cast<uintptr_t>(memory));
@@ -320,7 +320,7 @@ void FreeMemoryAfter(void *memory, uint32_t fence)
 {
     if (memory == nullptr)
         return;
-    if (HasPassed(fence) || ReleaseDepthBufferTile(memory, fence)) {
+    if (HasPassed(fence) || ReleaseSpareTile(memory, fence)) {
         FreeMemory(memory);
         return;
     }

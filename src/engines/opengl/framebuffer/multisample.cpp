@@ -80,10 +80,12 @@ bool CreateMultisampleBuffers(Context &context, int samples, bool depthStencil, 
     multisample.depthFormat = depthFormat;
     size_t colorBytes = size_t{multisample.colorPitch} * samplesHigh;
     size_t depthBytes = depthStencil ? size_t{multisample.depthPitch} * samplesHigh : 0;
+    // The colour samples stay untiled: the resolve samples them as a texture, and the texture units read tiled memory
+    // poorly (the hardware's documentation). The depth buffer goes in a spare tile when one is free, for culling and
+    // depth compression (gpu.hpp).
     multisample.color = static_cast<uint8_t *>(gpu::AllocateMemory(colorBytes, BUFFER_ALIGNMENT));
     if (depthStencil) {
-        // In one of the GPU's depth tiles when one is free, for culling and depth compression (gpu.hpp).
-        gpu::DepthBufferMemory depth = gpu::AllocateDepthBuffer(depthFormat, samplesWide, samplesHigh);
+        gpu::SurfaceMemory depth = gpu::AllocateDepthBuffer(depthFormat, samplesWide, samplesHigh);
         multisample.depthStencil = static_cast<uint8_t *>(depth.memory);
         multisample.depthPitch = depth.pitch;
         depthBytes = size_t{depth.pitch} * samplesHigh;

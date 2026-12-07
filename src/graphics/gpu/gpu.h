@@ -172,10 +172,17 @@ void xodk_gpu_free_memory(void *memory);
 void xodk_gpu_free_memory_after(void *memory, uint32_t fence);
 xodk_gpu_memory_statistics xodk_gpu_get_memory_statistics(void);
 
-// A render target's depth-stencil buffer of depth_format and width x height pixels, in one of the GPU's spare depth
-// tiles when one is free (a Z24S8 one is then culled: the GPU rejects hidden pixels early; *culled says so): null when no
-// memory, *pitch the pitch to draw it with. Freed with xodk_gpu_free_memory or xodk_gpu_free_memory_after.
-void *xodk_gpu_allocate_depth_buffer(uint32_t depth_format, uint32_t width, uint32_t height, uint32_t *pitch, bool *culled);
+// Render targets' depth-stencil (depth_format) and colour (color_format) buffers of width x height pixels, in one of the
+// GPU's spare tiles when one is free (*tiled says so; a tiled Z24S8 buffer is culled: the GPU rejects hidden pixels
+// early): null when there is no memory, *pitch the pitch to draw with. Freed with xodk_gpu_free_memory or
+// xodk_gpu_free_memory_after. xodk_gpu_set_color_tiles_enabled turns colour tiles off or on (for measuring).
+void *xodk_gpu_allocate_depth_buffer(uint32_t depth_format, uint32_t width, uint32_t height, uint32_t *pitch, bool *tiled);
+void *xodk_gpu_allocate_color_buffer(uint32_t color_format, uint32_t width, uint32_t height, uint32_t *pitch, bool *tiled);
+void xodk_gpu_set_color_tiles_enabled(bool enabled);
+
+// Where the CPU reads and writes GPU memory in plain line order: for memory in a tile, its alias at 0xF0000000 + its
+// physical address (write-combined, slow to read); other memory as it is.
+void *xodk_gpu_linear_view_of(const void *memory);
 uint32_t xodk_gpu_physical_address_of(const void *memory);
 
 void xodk_gpu_draw_arrays_blocks(xodk_gpu_primitive primitive, uint32_t start, uint32_t count);

@@ -421,8 +421,8 @@ void BindSubchannelsAndConstants()
     EndPush(push);
 }
 
-// The colour buffers (tile 0), the depth-stencil buffer when there is one (tile 1; compressed when Z24S8), and the extra
-// buffers (tile 2); each in its tile only when LayoutFor tiles it.
+// The colour buffers (tile 0), the depth-stencil buffer when there is one (tile 1, with compression tags from 0), and the
+// extra buffers (tile 2); each in its tile only when LayoutFor tiles it, the colour ones only while colour tiles are on.
 InitializeResult CreateFramebuffers(const video::VideoMode &mode)
 {
     int colorBits = ColorBitsPerPixel(driver.colorFormat, mode.bitsPerPixel);
@@ -442,7 +442,7 @@ InitializeResult CreateFramebuffers(const video::VideoMode &mode)
         return InitializeResult::OUT_OF_MEMORY;
     for (int index = 0; index < MAX_FRAMEBUFFERS; index++)
         driver.framebuffers[index] = index < driver.framebufferCount ? driver.framebufferMemory + index * driver.framebufferBytes : 0;
-    if (color.tiled)
+    if (color.tiled && ColorTilesEnabled())
         AssignTile(0, driver.framebufferMemory & PHYSICAL_ADDRESS_MASK, driver.framebufferMemoryBytes, color.pitch, 0, 0, 0);
 
     driver.depthStencil = 0;
@@ -479,7 +479,7 @@ InitializeResult CreateFramebuffers(const video::VideoMode &mode)
             return InitializeResult::OUT_OF_MEMORY;
         for (int index = 0; index < driver.extraBufferCount; index++)
             driver.extraBuffers[index] = extraMemory + index * driver.framebufferBytes;
-        if (color.tiled)
+        if (color.tiled && ColorTilesEnabled())
             AssignTile(2, extraMemory & PHYSICAL_ADDRESS_MASK, driver.extraMemoryBytes, color.pitch, 0, 0, 0);
     }
     return InitializeResult::SUCCESS;
@@ -971,7 +971,7 @@ void Shutdown()
     // The FIFO and the graphics engine as the kernel left them.
     for (int tile = 0; tile < TILE_COUNT; tile++)
         ReleaseTile(tile, true);
-    ForgetDepthBufferTiles();
+    ForgetSpareTiles();
     Register32(NV_PFIFO_DMA_TIMESLICE) = NV_PFIFO_DMA_TIMESLICE_ALL_DISABLE;
     // Drains the FIFO and leaves the DMA pusher stopped.
     StopFifoForTiles();

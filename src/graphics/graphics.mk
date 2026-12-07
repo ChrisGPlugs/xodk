@@ -12,7 +12,7 @@ GRAPHICS_SOURCES := \
     src/graphics/gpu/lighting.cpp \
     src/graphics/gpu/lighting_curves.cpp \
     src/graphics/gpu/memory.cpp \
-    src/graphics/gpu/depth_buffers.cpp \
+    src/graphics/gpu/tiled_buffers.cpp \
     src/graphics/gpu/fences.cpp \
     src/graphics/gpu/reports.cpp \
     src/graphics/gpu/swizzle.cpp \

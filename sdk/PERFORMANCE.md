@@ -44,6 +44,17 @@ reflections, multisampling) wait on it more than on anything else.
   targets and added back once cost a fraction of that; a demo that looked 60 fps in xemu ran parts at 13 to 30 fps on a
   1.6 until its full-screen layers were merged into single passes and its effects drawn small.
 
+- **Tiled colour buffers:** the window's colour buffers and colour renderbuffers sit in the GPU's tiles
+  (`gpu::AllocateColorBuffer`), so the GPU writes them in its own blocks. 1.6, 1280 x 720, eight full-screen passes:
+  32-bit blended 29.4 to 20.6 ms, textured layers 30.5-33.7 to 22.2-25.6 ms; 16-bit blended 17.8 to 17.1 ms, layered
+  17.1 to 16.1 ms (`tests/gl_color_tiles`). Second Reality Remastered at 720p R5G6B5: RAYSCRL 42.5 to 46.3 fps on
+  average, 3DSINFLD 51.4 to 57.8, the U2E city 53.2 to 54.8 (its densest stretch 32-37 to 34-39), against the same
+  SDK untiled and without Z-cull work. Multisampled colour stays untiled: the resolve samples it as a texture, and the
+  texture units read tiled memory poorly.
+- **The CPU sees a tiled buffer scrambled** at its usual address. `gpu::GetBackBuffer` and its kin, and
+  `gpu::LinearViewOf`, give the alias at 0xF0000000 + physical address, where the GPU's memory controller undoes the
+  tile layout; it is write-combined and slow to read, so read back as little as possible.
+
 ## 3. Frame pacing
 
 - **Swap interval 1:** a frame that misses the blank waits for the next. A 21 ms frame alternates 30 and 60 fps, which feels
@@ -186,6 +197,9 @@ must too. Each was found on a console; xemu checks none.
     the ROP's "always read Z" bits (PGRAPH 0x400B80 bits 20, 27, 28) are off. 16-bit depth with depth culling on
     rejects pixels of equal depth. The hardware keeps culling right through clears, depth function and mask changes,
     polygon offset and target switches without help.
+16. A tile's memory is laid out in the GPU's blocks: the CPU must reach it through the frame-buffer window at
+    0xF0000000 + physical address (`gpu::LinearViewOf`), and a tile's address word needs bit 0 to be valid (bit 1 makes
+    it a depth tile); change a tile only while the GPU is idle.
 
 ## 10. Audio and video: free on the CPU when the hardware does them
 

@@ -584,12 +584,14 @@ bool DefineRenderbuffer(Context &context, RenderbufferObject &renderbuffer, GLen
     renderbuffer.pitch = renderbuffer.swizzled ? std::max(lineBytes, PITCH_ALIGNMENT) : (lineBytes + PITCH_ALIGNMENT - 1) & ~(PITCH_ALIGNMENT - 1);
     renderbuffer.bytes = renderbuffer.swizzled ? size_t{lineBytes} * side(height) : size_t{renderbuffer.pitch} * side(height);
     if (width > 0 && height > 0) {
-        if (format->depth && !renderbuffer.swizzled) {
-            // In one of the GPU's depth tiles when one is free, for culling and depth compression (gpu.hpp).
-            gpu::DepthBufferMemory depth = gpu::AllocateDepthBuffer(format->depthFormat, side(width), side(height));
-            renderbuffer.memory = static_cast<uint8_t *>(depth.memory);
-            renderbuffer.pitch = depth.pitch;
-            renderbuffer.bytes = size_t{depth.pitch} * side(height);
+        if (!renderbuffer.swizzled) {
+            // In one of the GPU's spare tiles when one is free: a depth buffer's for culling and depth compression, a
+            // colour buffer's for the GPU's tiled layout (gpu.hpp).
+            gpu::SurfaceMemory surface = format->depth ? gpu::AllocateDepthBuffer(format->depthFormat, side(width), side(height))
+                                                       : gpu::AllocateColorBuffer(format->colorFormat, side(width), side(height));
+            renderbuffer.memory = static_cast<uint8_t *>(surface.memory);
+            renderbuffer.pitch = surface.pitch;
+            renderbuffer.bytes = size_t{surface.pitch} * side(height);
         } else {
             renderbuffer.memory = static_cast<uint8_t *>(gpu::AllocateMemory(std::max(renderbuffer.bytes, size_t{PITCH_ALIGNMENT}), RENDERBUFFER_ALIGNMENT));
         }
@@ -671,7 +673,8 @@ bool ReadSurface(Context &context, ReadableSurface &surface)
             surface.memory = surface.unswizzled.data();
             surface.pitch = color->width * bytesPerPixel;
         } else {
-            surface.memory = color->memory;
+            // A tiled renderbuffer is read through the GPU's linear view of it (gpu.hpp).
+            surface.memory = static_cast<const uint8_t *>(gpu::LinearViewOf(color->memory));
             surface.pitch = color->pitch;
         }
         return true;
@@ -683,7 +686,7 @@ bool ReadSurface(Context &context, ReadableSurface &surface)
     surface.alphaBits = context.attributes.alphaBits;
     const MultisampleBuffers &multisample = framebuffers.multisample;
     if (multisample.mode != gpu::Antialiasing::NONE) {
-        surface.memory = multisample.color;
+        surface.memory = static_cast<const uint8_t *>(gpu::LinearViewOf(multisample.color));
         surface.pitch = multisample.colorPitch;
         surface.samplesAcross = gpu::SamplesAcross(multisample.mode);
         surface.samplesDown = gpu::SamplesDown(multisample.mode);

@@ -25,7 +25,7 @@
 // geometry, and stencil kept through a depth-only glClear. Then more framebuffer objects than there are spare tiles and
 // compression tags, deleted and made again (tiles and tags given back and taken again).
 //     gl_depth_culling: PASS|FAIL <target>: <scene> (<what the pixels show>)
-// then "gl_depth_culling: done, P passed, F failed".
+// then "gl_depth_culling: done, P passed, F failed", and the status stays up over a dark grey screen.
 
 #include <GL/gl.h>
 #include <GL/glext.h>
@@ -643,12 +643,11 @@ int main()
     std::printf("gl_depth_culling: done, %d passed, %d failed\n", passed, failed);
     status::Finish();
 
+    // A calm last screen: dark grey under the status (the timing scene's noise textures look like a broken picture).
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
-    glDepthFunc(GL_LEQUAL);
-    SetTexturing(true);
+    glClearColor(0.15f, 0.15f, 0.15f, 1.0f);
     for (;;) {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        DrawLayers(true);
         status::DrawOverFrame();
         gl::SwapBuffers();
     }

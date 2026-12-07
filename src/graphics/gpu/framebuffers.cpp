@@ -271,7 +271,7 @@ uint32_t GetFramebufferPitch()
 
 uint32_t *GetBackBuffer()
 {
-    return reinterpret_cast<uint32_t *>(driver.framebuffers[driver.backIndex]);
+    return static_cast<uint32_t *>(LinearViewOf(reinterpret_cast<void *>(driver.framebuffers[driver.backIndex])));
 }
 
 // The buffer the CRTC scans out now: the flips go through PCRTC_START, so it is looked up there.
@@ -282,7 +282,7 @@ uint32_t *GetFrontBuffer()
     uint32_t scanout = Register32(PCRTC_START) & PHYSICAL_ADDRESS_MASK;
     for (uint32_t framebuffer : driver.framebuffers) {
         if (framebuffer != 0 && (framebuffer & PHYSICAL_ADDRESS_MASK) == scanout)
-            return reinterpret_cast<uint32_t *>(framebuffer);
+            return static_cast<uint32_t *>(LinearViewOf(reinterpret_cast<void *>(framebuffer)));
     }
     return nullptr;
 }
@@ -291,7 +291,7 @@ uint32_t *GetExtraBuffer(int index)
 {
     if (index < 0 || index >= driver.extraBufferCount)
         return nullptr;
-    return reinterpret_cast<uint32_t *>(driver.extraBuffers[index]);
+    return static_cast<uint32_t *>(LinearViewOf(reinterpret_cast<void *>(driver.extraBuffers[index])));
 }
 
 void TargetBackBuffer()
