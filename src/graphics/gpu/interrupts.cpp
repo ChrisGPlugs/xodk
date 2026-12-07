@@ -365,8 +365,9 @@ void WaitForEngineIdle()
     }
 }
 
-// Until the pusher has read up to put and the 3D engine is idle; after IDLE_TIMEOUT_TICKS it reports what is still
-// busy and returns.
+// Until the pusher has read up to put, the FIFO's cache has handed every method to the 3D engine and the engine is idle;
+// after IDLE_TIMEOUT_TICKS it reports what is still busy and returns. The cache counts: a flip stall holds the next
+// frame's methods there while the engine reads as idle, and the CPU must not write their target before they ran.
 void WaitForIdle()
 {
     constexpr uint32_t IDLE_TIMEOUT_TICKS = 2000;
@@ -376,6 +377,17 @@ void WaitForIdle()
             debug::output::Print("GPU: the push buffer was not read within %u ms\n", static_cast<unsigned>(IDLE_TIMEOUT_TICKS));
             return;
         }
+    }
+    while (driver.running && !FifoLowMarkEmpty()) {
+        if (KeTickCount - started > IDLE_TIMEOUT_TICKS) {
+            debug::output::Print("GPU: the FIFO's cache did not empty within %u ms\n", static_cast<unsigned>(IDLE_TIMEOUT_TICKS));
+            return;
+        }
+        uint32_t status = Register32(NV_PMC_INTR_0);
+        if ((status & NV_PMC_INTR_0_PGRAPH_PENDING) != 0)
+            HandleGraphicsInterrupt();
+        if ((status & NV_PMC_INTR_0_PCRTC_PENDING) != 0)
+            HandleVerticalBlank();
     }
     WaitForEngineIdle();
     // Every fence has passed: the memory waiting for one is free.

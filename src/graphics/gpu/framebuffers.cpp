@@ -378,11 +378,15 @@ void FillDepthStencil(uint32_t depthFormat, uint32_t depth, uint8_t stencil, uin
 
 // With two or three buffers, the frame is queued by a software method once the GPU has drawn it, and the next back
 // buffer is targeted at once: the GPU switches to it in order, after the queued frame's methods, and its flip stall holds
-// the next frame's drawing until that buffer is off screen. At most framebufferCount - 1 frames wait for a vertical
-// blank. With one buffer the frame is already on screen: FinishFrame waits for the next vertical blank.
+// the next frame's drawing until that buffer is off screen. With three buffers at most one frame waits for a vertical
+// blank, so the next back buffer is never the one on screen: with two waiting, the flip stall let the GPU draw into the
+// buffer on screen (a 1.6, a title drawing faster than the display: its frames blinked, and the CPU's writes after
+// WaitForIdle went to the screen). With two buffers one frame waits, and the flip stall holds the next one. With one
+// buffer the frame is already on screen: FinishFrame waits for the next vertical blank.
 bool FinishFrame()
 {
-    if (driver.framebufferCount > 1 && driver.framesFinished - driver.framesShown >= static_cast<uint32_t>(driver.framebufferCount - 1))
+    uint32_t waitingAtMost = driver.framebufferCount > 2 ? static_cast<uint32_t>(driver.framebufferCount - 2) : 1;
+    if (driver.framebufferCount > 1 && driver.framesFinished - driver.framesShown >= waitingAtMost)
         return false;
     // The frame's fence: memory freed with FreeMemoryAfter during the frame is reused once the GPU has drawn it.
     static_cast<void>(InsertFence());

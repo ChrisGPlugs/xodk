@@ -416,15 +416,16 @@ uint32_t MeasureSwaps(int interval, int frames)
     return gpu::GetVerticalBlankCount() - start;
 }
 
-// Whether two swaps right after a vertical blank (the frame queue drained first) return before the next one.
-bool SwapsWithoutWaiting(int interval)
+// Whether that many swaps right after a vertical blank (the frame queue drained first) return before the next one. With three
+// buffers one frame may wait for a vertical blank (a second would put the next frame on the buffer on screen).
+bool SwapsWithoutWaiting(int interval, int swaps)
 {
     SDL_GL_SetSwapInterval(interval);
     for (int settle = 0; settle < 4; settle++)
         gpu::WaitForVerticalBlank();
     uint32_t start = gpu::WaitForVerticalBlank();
-    SDL_GL_SwapWindow(SDL_GL_GetCurrentWindow());
-    SDL_GL_SwapWindow(SDL_GL_GetCurrentWindow());
+    for (int swap = 0; swap < swaps; swap++)
+        SDL_GL_SwapWindow(SDL_GL_GetCurrentWindow());
     return gpu::GetVerticalBlankCount() == start;
 }
 
@@ -440,8 +441,8 @@ void TestSwapIntervals()
     Report(one >= FRAMES - 1 && one <= FRAMES + 3, "swap interval 1: a vertical blank a frame", detail);
     Report(two >= 2 * FRAMES - 1 && two <= 2 * FRAMES + 4, "swap interval 2: two vertical blanks a frame", detail);
     Report(zero <= FRAMES + 3, "swap interval 0: no more than one vertical blank a frame", detail);
-    Report(SwapsWithoutWaiting(0), "swap interval 0: two swaps with free back buffers do not wait");
-    Report(!SwapsWithoutWaiting(1), "swap interval 1: the second swap waits for a vertical blank");
+    Report(SwapsWithoutWaiting(0, 1), "swap interval 0: a swap with a free back buffer does not wait");
+    Report(!SwapsWithoutWaiting(1, 2), "swap interval 1: the second swap waits for a vertical blank");
     SDL_GL_SetSwapInterval(1);
 }
 

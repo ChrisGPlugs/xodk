@@ -221,6 +221,9 @@ must too. Each was found on a console; xemu checks none.
 16. A tile's memory is laid out in the GPU's blocks: the CPU must reach it through the frame-buffer window at
     0xF0000000 + physical address (`gpu::LinearViewOf`), and a tile's address word needs bit 0 to be valid (bit 1 makes
     it a depth tile); change a tile only while the GPU is idle.
+17. The flip stall does not keep the GPU off the buffer on screen when every other buffer holds a frame waiting for a
+    vertical blank: with three buffers and two frames waiting, the next frame drew into the picture on screen (a test
+    drawing faster than the display blinked). XODK lets one frame wait with three buffers (`gpu::FinishFrame`).
 
 ## 10. Audio and video: free on the CPU when the hardware does them
 
