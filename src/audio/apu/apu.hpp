@@ -112,7 +112,8 @@ struct Envelope {
 struct Voice;
 
 // Runs at DISPATCH_LEVEL (in the APU's DPC) when a stream's buffer has played. It may queue a buffer
-// (QueueBuffer); it must not stop or destroy the voice.
+// (QueueBuffer); it must not stop or destroy the voice. It may use float and SSE code: the float state of the thread
+// the DPC interrupted is saved around it, and it starts with a new thread's (rounding to nearest, exceptions masked).
 using BufferCallback = void (*)(Voice *voice, void *context);
 
 // A voice, which the caller allocates and keeps alive until DestroyVoice. Its members are the driver's: they mirror the

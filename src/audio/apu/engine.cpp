@@ -219,9 +219,52 @@ BOOLEAN NTAPI ServiceInterrupt(PKINTERRUPT, PVOID)
     return TRUE;
 }
 
+// The x87 control word and MXCSR a thread starts with: rounding to nearest, 53-bit x87 precision, every exception masked.
+constexpr uint16_t THREAD_X87_CONTROL_WORD = 0x027F;
+constexpr uint32_t THREAD_MXCSR = 0x1F80;
+
+// The float state of the thread the DPC interrupted, saved before the first stream callback runs and put back when the
+// DPC ends. A DPC runs on whichever thread it interrupts and the kernel saves no float state for it, while a callback is
+// title code that clang compiles to SSE and x87 instructions even without float variables (64-bit atomics and copies go
+// through XMM registers on the Pentium III): unsaved, a callback changed the interrupted thread's results (NaN pixels
+// in a title, tests/float_state). Each callback starts with a new thread's float state.
+class CallbackFloatState {
+public:
+    CallbackFloatState() = default;
+    CallbackFloatState(const CallbackFloatState &) = delete;
+    CallbackFloatState &operator=(const CallbackFloatState &) = delete;
+
+    ~CallbackFloatState()
+    {
+        if (saved)
+            KeRestoreFloatingPointState(&save);
+    }
+
+    // Before each callback: saves the interrupted thread's state the first time, and sets a new thread's state.
+    void PrepareCallback()
+    {
+        if (!saved)
+            saved = NT_SUCCESS(KeSaveFloatingPointState(&save));
+        // Without a saved state (the kernel is out of memory), the interrupted thread's control words are left alone.
+        if (!saved)
+            return;
+        __asm__ volatile("fninit\n\t"
+                         "fldcw %0\n\t"
+                         "ldmxcsr %1"
+                         :
+                         : "m"(THREAD_X87_CONTROL_WORD), "m"(THREAD_MXCSR));
+    }
+
+private:
+    // Not zeroed: clang zeroes a structure this size through an XMM register, before anything is saved.
+    KFLOATING_SAVE save;
+    bool saved = false;
+};
+
 // Unlocks the played buffers of the started streams and runs their callbacks, then marks the idle voices stopped.
 void NTAPI RunDeferredWork(PKDPC, PVOID, PVOID, PVOID)
 {
+    CallbackFloatState floatState;
     for (uint32_t word = 0; word < MAX_VOICES / 32; word++) {
         uint32_t taken = ~freeVoices[word];
         while (taken != 0) {
@@ -240,8 +283,10 @@ void NTAPI RunDeferredWork(PKDPC, PVOID, PVOID, PVOID)
                     continue;
                 UnlockBuffer(*buffer);
                 voice->queuedBuffers[list] = nullptr;
-                if (voice->callback != nullptr)
+                if (voice->callback != nullptr) {
+                    floatState.PrepareCallback();
                     voice->callback(voice, voice->callbackContext);
+                }
             }
         }
     }
