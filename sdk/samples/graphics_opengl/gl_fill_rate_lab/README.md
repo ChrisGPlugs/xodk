@@ -8,7 +8,9 @@ the GPU's time for each setting on screen. Sixteen large textured panels overlap
 the HD modes), with a backdrop behind them.
 - **Draw order:** front to back, the GPU rejects hidden pixels before texturing them (Z-cull), the backdrop drawn last;
   or back to front.
-- **Depth buffer:** 24-bit (Z24S8, culled) or 16-bit (Z16, never culled).
+- **Z-cull:** on, or off with `xodk::graphics::gl::SetDepthCullingEnabled(false)`, for measuring what it saves (titles
+  leave it on).
+- **Depth buffer:** 24-bit (Z24S8) or 16-bit (Z16, never culled).
 - **Colour:** 32-bit or 16-bit (R5G6B5), half the bytes for each pixel.
 - **Multisampling:** off, 2x or 4x. Without the memory for it, the settings stay as they were and the screen says why.
 - **Colour tiles:** the window's colour buffers in the GPU's tiles (`gpu::SetColorTilesEnabled`) or not; multisampled
@@ -19,8 +21,6 @@ the HD modes), with a backdrop behind them.
 - Depth buffer, colour, multisampling and colour tiles make the window and the context again.
 
 **xemu ignores tiles and Z-cull** and draws on the PC's GPU: its times say nothing. Compare settings on a console.
-
-OpenGL has no switch for Z-cull alone; the depth buffer setting shows its effect (16-bit depth is not culled).
 
 **Controls:** D-pad up and down choose a setting, left, right or A change it, BACK ends the title.
 

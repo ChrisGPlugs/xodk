@@ -8,13 +8,14 @@
 //
 // Settings, chosen with the D-pad:
 // - draw order: front to back, so the GPU rejects hidden pixels before texturing them (Z-cull), or back to front;
+// - Z-cull: on, or off through xodk::graphics::gl::SetDepthCullingEnabled (for measuring: titles leave it on);
 // - depth buffer: 24-bit (Z24S8, culled) or 16-bit (Z16, which the GPU does not cull);
 // - colour: 32-bit (A8R8G8B8) or 16-bit (R5G6B5), half the bytes for every pixel written;
 // - multisampling: off, 2x or 4x;
 // - colour tiles: the window's colour buffers in the GPU's tiles (xodk::graphics::gpu::SetColorTilesEnabled) or not;
 // - vertex data: floats (36 bytes a vertex) or shorts and bytes the GPU reads as they are (16 bytes).
-// The depth buffer, colour, multisampling and colour tiles make the window and the OpenGL context again; draw order and
-// vertex data change at once.
+// The depth buffer, colour, multisampling and colour tiles make the window and the OpenGL context again; draw order,
+// Z-cull and vertex data change at once.
 //
 // The scene's GPU time is measured each frame from an idle GPU to glFinish after the scene's last draw (the text and
 // the swap left out), averaged over half a second, and logged to the debug output once a second. The last few settings
@@ -53,6 +54,7 @@ constexpr float DEGREES_PER_RADIAN = 180.0f / std::numbers::pi_v<float>;
 
 enum class Row : uint8_t {
     DRAW_ORDER,
+    DEPTH_CULLING,
     DEPTH_BUFFER,
     COLOUR,
     MULTISAMPLING,
@@ -63,6 +65,7 @@ enum class Row : uint8_t {
 
 struct Settings {
     bool frontToBack = true;
+    bool depthCulling = true;
     bool depth24 = true;
     bool colour32 = true;
     int samples = 1;  // 1, 2 or 4
@@ -75,6 +78,8 @@ const char *RowName(Row row)
     switch (row) {
     case Row::DRAW_ORDER:
         return "Draw order";
+    case Row::DEPTH_CULLING:
+        return "Z-cull";
     case Row::DEPTH_BUFFER:
         return "Depth buffer";
     case Row::COLOUR:
@@ -95,8 +100,12 @@ std::string DescribeValue(Row row, const Settings &settings)
     switch (row) {
     case Row::DRAW_ORDER:
         return settings.frontToBack ? "front to back, backdrop last" : "back to front, backdrop first";
+    case Row::DEPTH_CULLING:
+        if (!settings.depth24)
+            return settings.depthCulling ? "on (16-bit depth is never culled)" : "off";
+        return settings.depthCulling ? "on" : "off";
     case Row::DEPTH_BUFFER:
-        return settings.depth24 ? "24-bit, Z-cull" : "16-bit, no Z-cull";
+        return settings.depth24 ? "24-bit" : "16-bit";
     case Row::COLOUR:
         return settings.colour32 ? "32-bit" : "16-bit";
     case Row::MULTISAMPLING:
@@ -116,6 +125,7 @@ std::string DescribeValue(Row row, const Settings &settings)
 std::string DescribeSettings(const Settings &settings)
 {
     std::string text = settings.frontToBack ? "front to back" : "back to front";
+    text += settings.depthCulling ? ", cull" : ", no cull";
     text += settings.depth24 ? ", Z24" : ", Z16";
     text += settings.colour32 ? ", 32-bit" : ", 16-bit";
     text += settings.samples == 1 ? ", 1x" : ", " + std::to_string(settings.samples) + "x";
@@ -130,6 +140,9 @@ bool ChangeValue(Row row, Settings &settings, int step)
     switch (row) {
     case Row::DRAW_ORDER:
         settings.frontToBack = !settings.frontToBack;
+        return false;
+    case Row::DEPTH_CULLING:
+        settings.depthCulling = !settings.depthCulling;
         return false;
     case Row::DEPTH_BUFFER:
         settings.depth24 = !settings.depth24;
@@ -427,6 +440,11 @@ bool Open(Graphics &graphics, const SDL_DisplayMode &mode, const Settings &setti
     SDL_GL_SetSwapInterval(1);
     SDL_GetWindowSizeInPixels(graphics.window, &graphics.width, &graphics.height);
     CreateResources(graphics);
+    // A new context starts with the culling on.
+    if (!xodk::graphics::gl::SetDepthCullingEnabled(settings.depthCulling)) {
+        SDL_SetError("no current OpenGL context");
+        return false;
+    }
     return true;
 }
 
@@ -860,6 +878,8 @@ int main()
                     return Fail("Window or context");
             } else {
                 settings = asked;
+                if (!xodk::graphics::gl::SetDepthCullingEnabled(settings.depthCulling))
+                    return Fail("No current OpenGL context");
             }
             settlingFrames = SETTLING_FRAMES;
             sceneSum = 0.0;

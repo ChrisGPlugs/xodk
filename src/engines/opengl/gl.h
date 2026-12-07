@@ -54,6 +54,8 @@ xodk_gl_context_attributes xodk_gl_get_attributes(const xodk_gl_context *context
 void xodk_gl_swap_buffers(void);
 bool xodk_gl_set_swap_interval(int interval);
 int xodk_gl_get_swap_interval(void);
+// Z-cull in the current context's draws, on by default: for measuring what it saves. False without a context.
+bool xodk_gl_set_depth_culling_enabled(bool enabled);
 xodk_gl_procedure xodk_gl_get_proc_address(const char *name);
 
 // XODK's OpenGL extension for vertex programs assembled offline (tools/vertex_program_assembler): loads count words of

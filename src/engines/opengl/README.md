@@ -151,7 +151,7 @@ The internals are in `xodk::graphics::gl`:
 
 | Folder or file | What it holds |
 |---|---|
-| `gl.hpp`, `gl.h`, `c_api.cpp` | the native context API (`CreateContext`, `MakeCurrent`, `SwapBuffers`, `SetSwapInterval`, `GetProcAddress`, ...) and its C twin |
+| `gl.hpp`, `gl.h`, `c_api.cpp` | the native context API (`CreateContext`, `MakeCurrent`, `SwapBuffers`, `SetSwapInterval`, `SetDepthCullingEnabled`, `GetProcAddress`, ...) and its C twin |
 | `framebuffer/` | framebuffer objects, renderbuffers, the draw surface and its render target, read-back (`framebuffers.*`), the window's multisampled buffers and reduction (`multisample.cpp`), the GL's own quads: reduction and drawn clears (`internal_passes.cpp`) |
 | `sync/` | occlusion queries on the report slots, query and fence objects (`sync.*`) |
 | `state/` | the context: GL 1.5's state groups, dirty bits, initial state, lifetime and swaps (`context.cpp`), capabilities not applied (`capabilities.cpp`), fixed-function state (`fixed_function.*`), fences after objects' last draws (`resources.*`), display lists (`display_lists.*`), vertex program objects and the microcode cache (`vertex_program.*`) |

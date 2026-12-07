@@ -93,6 +93,11 @@ void SwapBuffers();
 [[nodiscard]] bool SetSwapInterval(int interval);
 [[nodiscard]] int GetSwapInterval();
 
+// Whether the GPU rejects hidden pixels before texturing them (Z-cull) in the current context's draws: on by default,
+// and where the hardware allows it (sdk/PERFORMANCE.md, section 4). For measuring what the culling saves; leave it on.
+// False without a context.
+[[nodiscard]] bool SetDepthCullingEnabled(bool enabled);
+
 // The address of a GL or GL ES entry point (glClear, glBindBufferARB, ...) by name, or null when XODK has no such
 // function; what SDL_GL_GetProcAddress returns.
 using Procedure = void (*)();

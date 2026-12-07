@@ -8,18 +8,20 @@
 // hardware rejects pixels of equal depth), so the Z16 renderbuffer's timing is for the record.
 //
 // Timing, for the window and framebuffer objects with 24-bit and 16-bit depth renderbuffers: sixteen full-screen layers
-// of four textures each, drawn front to back and back to front with the culling on, and front to back with it turned off
-// (method 0x1D84 = 0), each timed from the clear to the GPU going idle (the fastest of a few frames). With the culling,
-// front to back costs little more than one layer. Then, on the window, the same layers front to back after a frame of
+// of four textures each, drawn front to back and back to front with the culling on, front to back with it turned off by
+// the method alone (0x1D84 = 0) and by gl::SetDepthCullingEnabled(false) (after a stencil state change, which must not
+// turn it back on), and front to back once it is on again; each timed from the clear to the GPU going idle (the fastest
+// of a few frames). With the culling, front to back costs little more than one layer; the GL's switch must cost what the
+// method does. Then, on the window, the same layers front to back after a frame of
 // jagged depth and a clear of depth alone or of depth and stencil together, sent as methods (the hardware stores a
 // buffer compressed again only after the second), and after glClear(GL_DEPTH_BUFFER_BIT) (which XODK sends as the
 // second while the stencil is unused). xemu neither culls nor compresses: its lines are deviations, not failures.
-//     gl_depth_culling: RESULT <target> culled front <us> back <us> unculled front <us>
+//     gl_depth_culling: RESULT <target> culled front <us> back <us> unculled front <us> (method <us>) culled again <us>
 //     gl_depth_culling: RESULT window after jagged depth: depth clear <us>, depth and stencil clear <us>, glClear <us>
 //
 // Correctness, on each target: the pixels a scene leaves (read back with glReadPixels) against what GL requires, in
 // scenes that would go wrong if the culling kept stale depth or skipped stencil work: another target drawn in between,
-// GL_ALWAYS and GL_GEQUAL pushing depth back, the depth function turning round, writes masked off, polygon offset, a
+// GL_ALWAYS and GL_GEQUAL pushing depth back, the culling turned off, the depth function turning round, writes masked off, polygon offset, a
 // scissored depth clear, clears to 0.3 and to 0, the depth test off, interpenetrating quads, a second pass at equal
 // depth, the stencil test, stencil counted on depth failure (shadow volumes) and on stencil failure behind nearer
 // geometry, and stencil kept through a depth-only glClear. Then more framebuffer objects than there are spare tiles and
@@ -63,6 +65,8 @@ constexpr int EXTRA_FRAMEBUFFERS = 6;
 int passed = 0;
 int failed = 0;
 double cyclesPerMicrosecond = 733.0;
+// Whether this GPU culls at all (the window's first timing says): xemu does not, and its timings vary too much to compare.
+bool gpuCulls = false;
 
 // Counts and logs a check: "gl_depth_culling: PASS|FAIL <target>: <check> (<detail>)".
 void Report(bool ok, const char *target, const char *check, const char *detail)
@@ -208,6 +212,18 @@ void SetOcclusionCulling(uint32_t value)
     gpu::EndPush(push);
 }
 
+// The GL's own switch for the culling (gl::SetDepthCullingEnabled), which takes effect at the next draw.
+void SetDepthCulling(bool enabled)
+{
+    bool taken = gl::SetDepthCullingEnabled(enabled);
+    GLenum error = glGetError();
+    if (!taken || error != GL_NO_ERROR) {
+        char detail[64];
+        std::snprintf(detail, sizeof(detail), "%s, GL error 0x%04X", taken ? "taken" : "refused", error);
+        Report(false, "context", enabled ? "SetDepthCullingEnabled(true)" : "SetDepthCullingEnabled(false)", detail);
+    }
+}
+
 // A frame of jagged depth over the window: cells whose corners each have their own depth, so few 64-byte packets of the
 // depth buffer can be stored compressed.
 void DrawJaggedDepth()
@@ -323,12 +339,33 @@ void TimeTarget(const Target &target)
     double culledFront = TimeLayers(true);
     double culledBack = TimeLayers(false);
     SetOcclusionCulling(0);
-    double unculledFront = TimeLayers(true);
+    double methodUnculledFront = TimeLayers(true);
     SetOcclusionCulling(OCCLUSION_CULLING_ON);
+    SetDepthCulling(false);
+    // A stencil state change sends the culling again: it must stay off.
+    glStencilFunc(GL_ALWAYS, 0, 0xFF);
+    double unculledFront = TimeLayers(true);
+    SetDepthCulling(true);
+    double culledAgain = TimeLayers(true);
     SetTexturing(false);
-    std::printf("gl_depth_culling: RESULT %s culled front %.0f us back %.0f us unculled front %.0f us\n", target.name, culledFront, culledBack,
-                unculledFront);
+    std::printf("gl_depth_culling: RESULT %s culled front %.0f us back %.0f us unculled front %.0f us (method %.0f us) culled again %.0f us\n",
+                target.name, culledFront, culledBack, unculledFront, methodUnculledFront, culledAgain);
     char detail[96];
+    if (target.framebuffer == 0)
+        gpuCulls = culledFront < methodUnculledFront / 2.0;
+    std::snprintf(detail, sizeof(detail), "%.1f ms, the method %.1f ms", unculledFront / 1000.0, methodUnculledFront / 1000.0);
+    if (unculledFront > methodUnculledFront * 0.85 && unculledFront < methodUnculledFront * 1.15)
+        Report(true, target.name, "SetDepthCullingEnabled(false) costs what the method does", detail);
+    else if (gpuCulls)
+        Report(false, target.name, "SetDepthCullingEnabled(false) costs what the method does", detail);
+    else
+        status::Report(status::Verdict::DEVIATION, "gl_depth_culling: DEVIATION %s: switch and method not compared (%s; xemu does not cull)\n",
+                       target.name, detail);
+    std::snprintf(detail, sizeof(detail), "%.1f ms against %.1f ms unculled", culledAgain / 1000.0, unculledFront / 1000.0);
+    if (target.culled && culledAgain < unculledFront / 2.0)
+        Report(true, target.name, "SetDepthCullingEnabled(true) culls again", detail);
+    else if (target.culled)
+        status::Report(status::Verdict::DEVIATION, "gl_depth_culling: DEVIATION %s: not culled again (%s; xemu does not cull)\n", target.name, detail);
     std::snprintf(detail, sizeof(detail), "%.1f ms against %.1f ms unculled", culledFront / 1000.0, unculledFront / 1000.0);
     if (!target.culled) {
         status::Report(status::Verdict::INFO, "gl_depth_culling: INFO %s: not culled, as the GPU does not cull Z16 (%s)\n", target.name, detail);
@@ -481,6 +518,13 @@ void CheckInterpenetrating(const Target &target)
 void CheckScenes(const Target &target, const Target &other)
 {
     status::SetDetail("scenes %s", target.name);
+    SetDepthCulling(false);
+    BeginScene(target);
+    DrawLeft(0.3f, RED);
+    DrawFull(0.6f, GREEN);
+    Check(target, "the culling turned off (nearer kept, farther hidden)", "red", "green");
+    SetDepthCulling(true);
+
     BeginScene(target);
     DrawFull(0.9f, RED);
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, other.framebuffer);

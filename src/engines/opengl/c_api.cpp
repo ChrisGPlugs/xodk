@@ -89,6 +89,11 @@ extern "C" int xodk_gl_get_swap_interval(void)
     return gl::GetSwapInterval();
 }
 
+extern "C" bool xodk_gl_set_depth_culling_enabled(bool enabled)
+{
+    return gl::SetDepthCullingEnabled(enabled);
+}
+
 extern "C" xodk_gl_procedure xodk_gl_get_proc_address(const char *name)
 {
     return gl::GetProcAddress(name);

@@ -48,6 +48,8 @@ Set with `SDL_GL_SetAttribute` before `SDL_CreateWindow` (`gl::ContextAttributes
 - -1 counts as 1.
 - `<GL/gl.h>` declares every entry point (no `GL_GLEXT_PROTOTYPES` needed). `<SDL3/SDL_opengl.h>` is the same header.
 - `SDL_GL_GetProcAddress` finds every one XODK has and returns null for the others.
+- `xodk::graphics::gl::SetDepthCullingEnabled(false)` (`xodk_gl_set_depth_culling_enabled`) turns Z-cull off in the
+  current context, for measuring what it saves; leave it on.
 - OpenGL ES 1.1 titles keep `glContextInit` and `glFlipNV2A`. While no OpenGL context is current, the shared entry
   points (`glClear`, `glDrawArrays`, ...) run OpenGL ES.
 

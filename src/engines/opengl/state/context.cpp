@@ -445,6 +445,17 @@ bool SetSwapInterval(int interval)
     return true;
 }
 
+// The culling is sent with the stencil state (emit/fixed_function.cpp, WriteStencil), so that group is sent again.
+bool SetDepthCullingEnabled(bool enabled)
+{
+    Context *context = currentContext;
+    if (context == nullptr)
+        return false;
+    context->depthCulling = enabled;
+    context->MarkDirty(Dirty::STENCIL);
+    return true;
+}
+
 int GetSwapInterval()
 {
     Context *context = currentContext;

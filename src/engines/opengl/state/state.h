@@ -552,6 +552,8 @@ struct Context {
     bool stageSignaturesKnown = false;
     ObjectTables objects;
     int swapInterval = 1;
+    // Whether draws may cull hidden pixels early (SetDepthCullingEnabled).
+    bool depthCulling = true;
     // The vertical blank count when the last frame was queued, for the swap interval.
     uint32_t lastSwapVerticalBlank = 0;
     // The vertex programs.

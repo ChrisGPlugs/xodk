@@ -92,6 +92,8 @@ reflections, multisampling) wait on it more than on anything else.
   Sixteen full-screen layers of four textures (1.6, 640 x 480, `tests/gl_depth_culling`): 6.3 ms front to back, 75 ms
   back to front, 68 ms with the culling off; one layer alone is 5 ms. Sort by distance as well as by state where pixels
   cost (several textures, long combiner setups), and draw the sky or backdrop last.
+  `gl::SetDepthCullingEnabled(false)` turns the culling off, for measuring what it saves (`gl_fill_rate_lab`); leave
+  it on.
 - **Z-cull needs a tiled depth buffer:** the window's depth buffer is tiled, and so are depth renderbuffers and
   multisampled depth buffers (`gpu::AllocateDepthBuffer`), up to five at a time, each with its own share of the 76,800
   depth compression tags the window's buffer leaves (19,200 at 1280 x 720 with 32-bit depth). A framebuffer object's
