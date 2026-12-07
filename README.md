@@ -65,6 +65,9 @@ Debugging over the network or serial needs the **[OXOS](https://github.com/koosc
 </tr>
 </table>
 
+<p><b>VS Code: Screenshot on a console</b>, saved as a PNG in the project's <code>build/screenshots/</code> and opened beside the code<br>
+<img src="docs/images/vscode_screenshot.jpg" alt="VS Code with the XODK extension: Screenshot on a console running Second Reality Remastered, the console's screen opened beside the code" width="900"></p>
+
 Set-up: [`sdk/docs/debugging.md`](sdk/docs/debugging.md)
 
 ## Getting started
