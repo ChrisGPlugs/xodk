@@ -39,6 +39,11 @@ reflections, multisampling) wait on it more than on anything else.
 - **Fewer buffers:** double buffering instead of the default triple (`SDL_HINT_VIDEO_DOUBLE_BUFFER`); no depth buffer for
   2D titles (`XODK_DEPTH_BUFFER "0"` with SDL's renderer).
 
+- **What a full-screen pass costs** (1.6, 720p, 32-bit, measured in a demo title): a blended full-screen pass about 3 ms,
+  each extra texture unit on it about 1 ms more. Glows, bloom, smoke and light shafts drawn into half- or quarter-size
+  targets and added back once cost a fraction of that; a demo that looked 60 fps in xemu ran parts at 13 to 30 fps on a
+  1.6 until its full-screen layers were merged into single passes and its effects drawn small.
+
 ## 3. Frame pacing
 
 - **Swap interval 1:** a frame that misses the blank waits for the next. A 21 ms frame alternates 30 and 60 fps, which feels
@@ -88,6 +93,7 @@ source tree: 8.7 to 26 microseconds a draw on a 1.6.
 - **Vertex program constants:** only changed registers are sent; switching between a few resident programs reloads nothing.
 - **Buffer objects** are read in place; client arrays are copied into the staging ring every draw (about twice the cost for
   a small mesh). Display lists keep vertices in GPU memory too. Use buffer objects for anything not changing every frame.
+- **`glBegin`/`glEnd` costs about 3 microseconds a vertex** on a 1.6: draw anything over a few dozen vertices from arrays.
 - **Indices always go into the push buffer** (no index fetch on the NV2A), two bytes each. Use 16-bit indices (copied as
   they are) with `glDrawRangeElements` or an element array buffer, so the range is not scanned.
 - **Fewer, larger draws:** merge static geometry by material. RedBaboon went from 41 to a locked 60 fps on a 1.6 by baking
@@ -111,6 +117,8 @@ source tree: 8.7 to 26 microseconds a draw on a 1.6.
   Mipmap anything minified: faster as well as cleaner.
 - **Anisotropic filtering** costs texture reads; leave it off unless a surface needs it.
 - **Texture memory** is freed once the GPU has drawn the frames using it; replacing textures every frame churns the GPU heap.
+- **Allocate render targets ahead:** making GPU memory costs about 50 to 100 ms per MB on a 1.6 (under OXOS), so a bloom
+  target made at a scene's first frame stalls it. Make targets during a loading screen or a dark moment and reuse them.
 - **1080i** is 1920 x 1080 of fill: plan its effects apart (16-bit, fewer layers), or offer 720p and 480p.
 
 ## 8. The CPU
@@ -128,6 +136,9 @@ source tree: 8.7 to 26 microseconds a draw on a 1.6.
 - **Size and start-up:** exceptions cost nothing until thrown, but `<iostream>`, `std::format` and SDL's full start-up cost
   XBE size and start-up time ([`docs/porting.md`](docs/porting.md), "Title size"). A title calling `SDL_Init` links all SDL subsystems (about
   950 KB); at run time start only those it uses.
+- **Worker threads need the main thread to sleep:** a lower-priority loader thread got no processor time at all while the
+  main thread drew frame after frame. Sleep until shortly before the vertical blank (a few ms) while background work is
+  queued, or give the worker the same priority.
 - **Stack:** the main thread has 256 KB, every other thread 128 KB (`XODK_THREAD_STACK_SIZE`); ports with large stack
   buffers need more ([`docs/porting.md`](docs/porting.md)).
 
