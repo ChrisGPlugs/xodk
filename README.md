@@ -19,15 +19,18 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 ## What's in it
 
 - **C++23:** LLVM 21, libc++, exceptions, threads
-- **OpenGL 1.5:** all hardware-accelerated on the NV2A, no software rendering: programmable vertex shaders, register combiners, texture shaders
+- **OpenGL 1.5:** all hardware-accelerated on the NV2A, no software rendering: programmable vertex shaders, register combiners, texture shaders,
+  occlusion and GPU timer queries; Z-cull and tiled buffers on by default
 - **GPU:** push buffer API, video modes up to 1080i
 - **SDL3:** image, ttf, mixer, net
 - **Audio DSP:** the Xbox APU's hardware voices, 3D HRTF, reverb and effects
-- **Video:** MPEG-1/2 up to 720p, accelerated with MMX/SSE and GPU colour conversion
+- **Video:** MPEG-1/2 up to 720p, accelerated with MMX/SSE and GPU colour conversion, full screen or on any 3D object's texture, with sound
 - **Input:** pads, wheels, sticks, rumble, hot-plug
-- **Console:** LED, saves, settings, drives, title launching
+- **Console:** LED, settings, drives, title launching
+- **File support:** saves a power cut cannot break, INI settings, JSON, zip archives
 - **Network:** sockets, TLS, HTTPS
 - **xemu developer workflow:** end to end in xemu, on OXOS's pre-built xemu images
+- **Performance guide:** [`PERFORMANCE.md`](sdk/PERFORMANCE.md), measured console speed and the NV2A's rules, ships in the SDK
 
 ## Debugging
 
@@ -38,6 +41,7 @@ Debugging over the network or serial needs the **[OXOS](https://github.com/koosc
 - **Attach Debugger:** any running title, XODK or retail built with XDK 4721 onwards (earlier ones over serial)
 - **XODK Debug Dash:** the same feel as the XDK's debug dashboard; receives and launches builds
 - **gdb:** plain `gdb-multiarch` over the network or serial (`make debug`), so any gdb front end works: CLion, Emacs, scripts
+- **Screenshots:** the console's screen as a PNG from VS Code or `xodk screenshot`, under 2 s at 720p (OXOS 0.6.8 or later)
 
 <table>
 <tr>

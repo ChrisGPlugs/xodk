@@ -39,17 +39,18 @@
 <path d="M340,810.0 C450,810.0 390,589.0 500,589.0" class="base" stroke="#39ff88"/><path d="M340,810.0 C450,810.0 390,589.0 500,589.0" class="flow" stroke="#39ff88" filter="url(#glow)"/>
 <path d="M340,860.0 C450,860.0 390,606.5 500,606.5" class="base" stroke="#39ff88"/><path d="M340,860.0 C450,860.0 390,606.5 500,606.5" class="flow" stroke="#39ff88" filter="url(#glow)"/>
 <path d="M340,910.0 C450,910.0 390,624.0 500,624.0" class="base" stroke="#39ff88"/><path d="M340,910.0 C450,910.0 390,624.0 500,624.0" class="flow" stroke="#39ff88" filter="url(#glow)"/>
-<path d="M780,368.5 C890,368.5 830,180.0 940,180.0" class="base" stroke="#22e6ff"/><path d="M780,368.5 C890,368.5 830,180.0 940,180.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
-<path d="M780,391.6 C890,391.6 830,246.0 940,246.0" class="base" stroke="#22e6ff"/><path d="M780,391.6 C890,391.6 830,246.0 940,246.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
-<path d="M780,414.7 C890,414.7 830,312.0 940,312.0" class="base" stroke="#22e6ff"/><path d="M780,414.7 C890,414.7 830,312.0 940,312.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
-<path d="M780,437.8 C890,437.8 830,378.0 940,378.0" class="base" stroke="#22e6ff"/><path d="M780,437.8 C890,437.8 830,378.0 940,378.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
-<path d="M780,460.9 C890,460.9 830,444.0 940,444.0" class="base" stroke="#22e6ff"/><path d="M780,460.9 C890,460.9 830,444.0 940,444.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
-<path d="M780,484.0 C890,484.0 830,510.0 940,510.0" class="base" stroke="#22e6ff"/><path d="M780,484.0 C890,484.0 830,510.0 940,510.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
-<path d="M780,507.1 C890,507.1 830,576.0 940,576.0" class="base" stroke="#22e6ff"/><path d="M780,507.1 C890,507.1 830,576.0 940,576.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
-<path d="M780,530.2 C890,530.2 830,642.0 940,642.0" class="base" stroke="#22e6ff"/><path d="M780,530.2 C890,530.2 830,642.0 940,642.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
-<path d="M780,553.3 C890,553.3 830,708.0 940,708.0" class="base" stroke="#22e6ff"/><path d="M780,553.3 C890,553.3 830,708.0 940,708.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
-<path d="M780,576.4 C890,576.4 830,774.0 940,774.0" class="base" stroke="#22e6ff"/><path d="M780,576.4 C890,576.4 830,774.0 940,774.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
-<path d="M780,599.5 C890,599.5 830,840.0 940,840.0" class="base" stroke="#22e6ff"/><path d="M780,599.5 C890,599.5 830,840.0 940,840.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,360.0 C890,360.0 830,114.0 940,114.0" class="base" stroke="#22e6ff"/><path d="M780,360.0 C890,360.0 830,114.0 940,114.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,380.9 C890,380.9 830,180.0 940,180.0" class="base" stroke="#22e6ff"/><path d="M780,380.9 C890,380.9 830,180.0 940,180.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,401.8 C890,401.8 830,246.0 940,246.0" class="base" stroke="#22e6ff"/><path d="M780,401.8 C890,401.8 830,246.0 940,246.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,422.7 C890,422.7 830,312.0 940,312.0" class="base" stroke="#22e6ff"/><path d="M780,422.7 C890,422.7 830,312.0 940,312.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,443.6 C890,443.6 830,378.0 940,378.0" class="base" stroke="#22e6ff"/><path d="M780,443.6 C890,443.6 830,378.0 940,378.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,464.5 C890,464.5 830,444.0 940,444.0" class="base" stroke="#22e6ff"/><path d="M780,464.5 C890,464.5 830,444.0 940,444.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,485.5 C890,485.5 830,510.0 940,510.0" class="base" stroke="#22e6ff"/><path d="M780,485.5 C890,485.5 830,510.0 940,510.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,506.4 C890,506.4 830,576.0 940,576.0" class="base" stroke="#22e6ff"/><path d="M780,506.4 C890,506.4 830,576.0 940,576.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,527.3 C890,527.3 830,642.0 940,642.0" class="base" stroke="#22e6ff"/><path d="M780,527.3 C890,527.3 830,642.0 940,642.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,548.2 C890,548.2 830,708.0 940,708.0" class="base" stroke="#22e6ff"/><path d="M780,548.2 C890,548.2 830,708.0 940,708.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,569.1 C890,569.1 830,774.0 940,774.0" class="base" stroke="#22e6ff"/><path d="M780,569.1 C890,569.1 830,774.0 940,774.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
+<path d="M780,590.0 C890,590.0 830,840.0 940,840.0" class="base" stroke="#22e6ff"/><path d="M780,590.0 C890,590.0 830,840.0 940,840.0" class="flow" stroke="url(#outflow)" filter="url(#glow)"/>
 <rect x="40" y="88.0" width="300" height="44" rx="10" fill="#140d26" stroke="#ff9a2e" stroke-opacity="0.55"/>
 <rect x="40" y="96.0" width="4" height="28" rx="2" fill="#ff9a2e" filter="url(#glow)"/>
 <text x="56" y="107.0" class="t" font-size="15">nxdk</text><text x="56" y="124.0" class="s">XboxDev: kernel, Win32, pbkit, USB, cxbe</text>
@@ -101,36 +102,39 @@
 <rect x="40" y="888.0" width="300" height="44" rx="10" fill="#140d26" stroke="#39ff88" stroke-opacity="0.55"/>
 <rect x="40" y="896.0" width="4" height="28" rx="2" fill="#39ff88" filter="url(#glow)"/>
 <text x="56" y="907.0" class="t" font-size="15">OXOS</text><text x="56" y="924.0" class="s">kernel and debugger (oxos_gdb)</text>
+<rect x="940" y="86.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
+<circle cx="960" cy="114.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
+<text x="976" y="110.0" class="t">OpenGL 1.5 + NV20</text><text x="976" y="129.0" class="s">combiners, FBOs, Z-cull, timer queries</text>
 <rect x="940" y="152.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
 <circle cx="960" cy="180.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
-<text x="976" y="176.0" class="t">OpenGL 1.5 + NV20</text><text x="976" y="195.0" class="s">combiners, texture shaders, FBOs</text>
+<text x="976" y="176.0" class="t">GPU</text><text x="976" y="195.0" class="s">push buffer, video modes to 1080i, math</text>
 <rect x="940" y="218.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
 <circle cx="960" cy="246.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
-<text x="976" y="242.0" class="t">GPU</text><text x="976" y="261.0" class="s">push buffer, video modes to 1080i, math</text>
+<text x="976" y="242.0" class="t">SDL3, complete</text><text x="976" y="261.0" class="s">renderer, audio, pads, keyboard</text>
 <rect x="940" y="284.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
 <circle cx="960" cy="312.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
-<text x="976" y="308.0" class="t">SDL3, complete</text><text x="976" y="327.0" class="s">renderer, audio, pads, keyboard</text>
+<text x="976" y="308.0" class="t">C17 and C++23</text><text x="976" y="327.0" class="s">exceptions, threads, filesystem</text>
 <rect x="940" y="350.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
 <circle cx="960" cy="378.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
-<text x="976" y="374.0" class="t">C17 and C++23</text><text x="976" y="393.0" class="s">exceptions, threads, filesystem</text>
+<text x="976" y="374.0" class="t">Audio DSP</text><text x="976" y="393.0" class="s">Xbox APU: hardware voices, HRTF, reverb</text>
 <rect x="940" y="416.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
 <circle cx="960" cy="444.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
-<text x="976" y="440.0" class="t">Audio DSP</text><text x="976" y="459.0" class="s">Xbox APU: hardware voices, HRTF, reverb</text>
+<text x="976" y="440.0" class="t">Video</text><text x="976" y="459.0" class="s">MPEG-1/2 720p30, on screen or textures</text>
 <rect x="940" y="482.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
 <circle cx="960" cy="510.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
-<text x="976" y="506.0" class="t">Video</text><text x="976" y="525.0" class="s">MPEG-1/2 720p30: MMX/SSE, GPU colour</text>
+<text x="976" y="506.0" class="t">Input</text><text x="976" y="525.0" class="s">pads, wheels, sticks, rumble, hot-plug</text>
 <rect x="940" y="548.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
 <circle cx="960" cy="576.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
-<text x="976" y="572.0" class="t">Input</text><text x="976" y="591.0" class="s">pads, wheels, sticks, rumble, hot-plug</text>
+<text x="976" y="572.0" class="t">Console</text><text x="976" y="591.0" class="s">LED, settings, drives, title launching</text>
 <rect x="940" y="614.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
 <circle cx="960" cy="642.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
-<text x="976" y="638.0" class="t">Console</text><text x="976" y="657.0" class="s">LED, saves, settings, drives, launching</text>
+<text x="976" y="638.0" class="t">File support</text><text x="976" y="657.0" class="s">saves, INI, JSON, zip archives</text>
 <rect x="940" y="680.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
 <circle cx="960" cy="708.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
 <text x="976" y="704.0" class="t">Network</text><text x="976" y="723.0" class="s">sockets, Winsock, HTTPS</text>
 <rect x="940" y="746.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
 <circle cx="960" cy="774.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
-<text x="976" y="770.0" class="t">Debugging</text><text x="976" y="789.0" class="s">gdb + VS Code on real consoles</text>
+<text x="976" y="770.0" class="t">Debugging</text><text x="976" y="789.0" class="s">gdb, VS Code, screenshots on consoles</text>
 <rect x="940" y="812.0" width="300" height="56" rx="12" fill="#0c1a26" stroke="#22e6ff" stroke-opacity="0.5"/>
 <circle cx="960" cy="840.0" r="5" fill="#22e6ff" filter="url(#glow)"/>
 <text x="976" y="836.0" class="t">One SDK</text><text x="976" y="855.0" class="s">one xodk.mk, one libxodk.a, stock kernels</text>
