@@ -112,6 +112,18 @@ void SoundOutput::Start()
     started = apu::StartVoice(voice) == apu::Result::SUCCESS;
 }
 
+void SoundOutput::Pause()
+{
+    if (started)
+        (void)apu::PauseVoice(voice);
+}
+
+void SoundOutput::Resume()
+{
+    if (started)
+        (void)apu::StartVoice(voice);
+}
+
 // --- Writing ahead of the voice
 
 void SoundOutput::Silence(uint64_t firstFrame, uint64_t endFrame)

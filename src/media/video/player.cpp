@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // Video playback (<xodk/media/video.hpp>): opening a video, playing it full screen with its sound, and the frame by
-// frame calls. Play runs on the calling thread, in one loop:
+// frame calls with their sound. Play runs on the calling thread, in one loop:
 //
-//   - the sound is decoded and written up to SOUND_AHEAD_SECONDS ahead of where the APU plays it (sound_output.h);
+//   - the sound is decoded and written ahead of where the APU plays it (sound_track.h);
 //   - the next picture is decoded, and its time on the sound's clock worked out: its time from the first picture, plus
 //     how much later the first picture's time stamp is than the earliest of the two streams' first stamps (the earlier
 //     stream starts first, the later one after silence or a held clock);
@@ -20,13 +20,17 @@
 //
 // Without sound the processor's clock stands in for the sound's. Reading the file (for either stream) is counted apart
 // from decoding the picture and the sound.
+//
+// Frame by frame, StartSound plays the sound on the same kind of track, kept written ahead by NextFrame and
+// GetSoundSeconds, whose clock is the title's: Rewind starts the sound again from the start, and a seek starts it again
+// at the first picture NextFrame decodes there, as Play's seeks do.
 
 #include <xodk/media/video.hpp>
 
 #include "media/video/audio_decoder.h"
 #include "media/video/picture_renderer.h"
 #include "media/video/program_stream.h"
-#include "media/video/sound_output.h"
+#include "media/video/sound_track.h"
 #include "media/video/video_decoder.h"
 
 #include <algorithm>
@@ -51,6 +55,12 @@ struct Video {
     AudioDecoder audio;
     PictureRenderer renderer;
     Information information{};
+    // The frame by frame calls' sound (StartSound), its picture offset (as Play's), and after a seek, whether it waits
+    // for NextFrame's first picture there to start again, and the time asked for, which the clock says until then.
+    SoundTrack frameSound;
+    double framePictureOffset = 0.0;
+    bool frameSoundWaitsForPicture = false;
+    double frameSoundSeekSeconds = 0.0;
 };
 
 namespace {
@@ -181,22 +191,60 @@ VideoDecoder &GetDecoder(Video &video)
     return *video.decoder;
 }
 
+PictureRenderer &GetRenderer(Video &video)
+{
+    return video.renderer;
+}
+
 // --- Frame by frame
 
 bool NextFrame(Video &video, Frame *frame)
 {
+    bool decoded = false;
     try {
-        return video.decoder->Decode(frame, nullptr);
+        decoded = video.decoder->Decode(frame, nullptr);
     } catch (const std::bad_alloc &) {
-        return false;
+        decoded = false;
     }
+    if (decoded && video.frameSoundWaitsForPicture) {
+        // The first picture after a seek: the sound starts again at its time.
+        video.frameSoundWaitsForPicture = false;
+        const bool wasPaused = video.frameSound.IsPaused();
+        video.frameSound.Align(frame->time);
+        video.frameSound.Feed();
+        video.frameSound.StartClock(frame->time + video.framePictureOffset);
+        if (wasPaused)
+            video.frameSound.Pause();
+    }
+    video.frameSound.Feed();
+    return decoded;
 }
+
+namespace {
+
+// Starts the frame by frame sound again from the video's start, paused when it was (the stream is at its start).
+void RestartFrameSound(Video &video)
+{
+    const bool wasPaused = video.frameSound.IsPaused();
+    video.frameSoundWaitsForPicture = false;
+    if (!video.frameSound.Restart())
+        return;
+    video.framePictureOffset = video.frameSound.WriteLeadingSilence(video.stream);
+    video.frameSound.Feed();
+    video.frameSound.StartClock(0.0);
+    if (wasPaused)
+        video.frameSound.Pause();
+}
+
+}  // namespace
 
 void Rewind(Video &video)
 {
     video.stream.Rewind();
     video.decoder->Rewind();
     video.audio.Rewind();
+    if (video.frameSound.IsOpen())
+        RestartFrameSound(video);
 }
 
 bool Seek(Video &video, double seconds)
@@ -213,7 +261,71 @@ bool Seek(Video &video, double seconds)
     }
     video.decoder->Resynchronize(landed);
     video.audio.Rewind();
+    if (video.frameSound.IsOpen()) {
+        const bool wasPaused = video.frameSound.IsPaused();
+        if (video.frameSound.Restart()) {
+            video.frameSoundWaitsForPicture = true;
+            video.frameSoundSeekSeconds = target;
+            if (wasPaused)
+                video.frameSound.Pause();
+        }
+    }
     return true;
+}
+
+// --- Sound, frame by frame
+
+const char *DescribeSoundResult(SoundResult result)
+{
+    switch (result) {
+    case SoundResult::STARTED:
+        return "started";
+    case SoundResult::NO_SOUND:
+        return "the video has no sound the player decodes";
+    case SoundResult::NO_VOICE:
+        return "no APU voice or memory for the sound";
+    }
+    return "unknown result";
+}
+
+SoundResult StartSound(Video &video, float volume)
+{
+    StopSound(video);
+    if (video.information.audioCodec == AudioCodec::NONE)
+        return SoundResult::NO_SOUND;
+    video.stream.Rewind();
+    video.decoder->Rewind();
+    video.audio.Rewind();
+    if (!video.frameSound.Open(video.stream, video.audio, video.information.sampleRate, volume))
+        return SoundResult::NO_VOICE;
+    video.framePictureOffset = video.frameSound.WriteLeadingSilence(video.stream);
+    video.frameSound.Feed();
+    video.frameSound.StartClock(0.0);
+    return SoundResult::STARTED;
+}
+
+void StopSound(Video &video)
+{
+    video.frameSound.Close();
+    video.frameSoundWaitsForPicture = false;
+}
+
+void PauseSound(Video &video, bool paused)
+{
+    if (paused)
+        video.frameSound.Pause();
+    else
+        video.frameSound.Resume();
+}
+
+double GetSoundSeconds(Video &video)
+{
+    if (!video.frameSound.IsOpen())
+        return 0.0;
+    if (video.frameSoundWaitsForPicture)
+        return video.frameSoundSeekSeconds;
+    video.frameSound.Feed();
+    return video.frameSound.Now() - video.framePictureOffset;
 }
 
 bool DrawFrame(Video &video, const Frame &frame, const Rectangle &target)
@@ -229,19 +341,14 @@ bool DrawFrame(Video &video, const Frame &frame, const Rectangle &target)
 
 namespace {
 
-// The sound written ahead of the voice: enough for the longest picture decode, which the loop cannot break into.
-constexpr double SOUND_AHEAD_SECONDS = 0.75;
-
 // A picture later than this many frames is skipped, though never more than MAX_SKIPPED_IN_A_ROW in a row.
 constexpr double SKIP_LATENESS_FRAMES = 1.0;
 constexpr uint32_t MAX_SKIPPED_IN_A_ROW = 4;
 
-// How long the loop waits for a back buffer, or for the sound to finish, before it gives up on it.
+// How long the loop waits for a back buffer, or for the sound to finish (beyond the sound written ahead), before it
+// gives up on it.
 constexpr double BACK_BUFFER_TIMEOUT_SECONDS = 2.0;
-constexpr double DRAIN_MARGIN_SECONDS = 1.0;
-
-// A voice that has not moved for this long has stopped: the processor's clock takes over.
-constexpr double SOUND_STALL_SECONDS = 0.5;
+constexpr double DRAIN_SECONDS = 1.75;
 
 // The speed lines' interval, and the span the drift is averaged over at the start and the end.
 constexpr double LOG_INTERVAL_SECONDS = 5.0;
@@ -363,16 +470,15 @@ private:
     // Moves to seekTarget, decodes the first picture there into frame and starts the sound and the clock again at its
     // time; false when there is no picture there (the end).
     [[nodiscard]] bool SeekTo(Frame *frame, int *storage);
-    // Drops the sound before pictureTime (seconds from the first picture), or writes silence up to where it starts.
-    void AlignSound(double pictureTime);
     // Makes frame (in the renderer's set storage, or copied into one when it is -1) the picture to draw, draws it and
     // queues it at due; ENDED when it went on (or a back buffer never came free), or how it stopped.
     PlayResult ShowPicture(const Frame &frame, int storage, const PictureArea &source, const Rectangle &target, double due);
-    // The clock: seconds of the sound played (or of the processor's clock without sound) since the start.
+    // The clock: seconds of the sound played (or of the processor's clock without sound) since the start, on the
+    // pictures' due times.
     double Now();
     // Asks shouldStop and control: true when they asked to stop or to seek (stopRequested or seekRequested says which).
     [[nodiscard]] bool Interrupted();
-    // Decodes and writes sound until SOUND_AHEAD_SECONDS are queued (or the sound has ended).
+    // Keeps the sound written ahead, counting its time.
     void FeedSound();
     // Decodes the next picture (into frame, storage the renderer's set it is in), counting its time.
     [[nodiscard]] bool DecodePicture(Frame *frame, int *storage);
@@ -388,19 +494,11 @@ private:
 
     Video &video;
     const PlayOptions &options;
-    SoundOutput sound;
+    // The sound and the clock (started at 0, and at a seek's first picture's due time).
+    SoundTrack track;
     bool withSound = false;
-    bool soundEnded = false;
-    std::array<int16_t, AudioDecoder::MAX_FRAME_SAMPLES * 2> soundFrame{};
-    // The decoded sound not written yet (it did not fit), and how much of it.
-    uint32_t pendingSoundFrames = 0;
+    // When the playing (or the last seek) started, for the counts.
     Clock::time_point start;
-    // Whether the processor's clock stands in for the sound's (no sound, or the sound ended or stalled), its offset to
-    // the sound's when it took over, and when the voice last moved.
-    bool processorClock = false;
-    double processorOffset = 0.0;
-    // The clock's time (on the picture's due times) where it was last started: 0 at the start, a seek's first picture's.
-    double clockOffset = 0.0;
     // How much later the first picture's time stamp is than the earliest of the two streams' first stamps.
     double pictureOffset = 0.0;
     // The time of the picture on the screen (seconds from the first picture), and what the callbacks asked for.
@@ -411,8 +509,6 @@ private:
     Clock::time_point seekAsked;
     uint32_t seeks = 0;
     double longestSeek = 0.0;
-    uint64_t lastPlayedFrames = 0;
-    double lastAdvance = 0.0;
     double screenRefresh = 1.0 / DEFAULT_REFRESH_HZ;
     double framePeriod = 1.0 / 30.0;
     Totals totals;
@@ -462,25 +558,7 @@ bool Playback::DecodePicture(Frame *frame, int *storage)
 
 double Playback::Now()
 {
-    const double processor = SecondsBetween(start, Clock::now());
-    if (withSound && !processorClock) {
-        const double clock = sound.GetClockSeconds();
-        const uint64_t played = sound.GetPlayedFrames();
-        if (played != lastPlayedFrames) {
-            lastPlayedFrames = played;
-            lastAdvance = processor;
-        }
-        const bool stalled = processor - lastAdvance > SOUND_STALL_SECONDS;
-        const bool finished = soundEnded && pendingSoundFrames == 0 && sound.GetQueuedFrames() == 0;
-        if (!stalled && !finished)
-            return clockOffset + clock;
-        // The sound has played out before the picture (or its voice stopped): the processor's clock goes on from it.
-        processorClock = true;
-        processorOffset = clock - processor;
-        if (stalled)
-            debug::output::Print("video: the sound stopped playing; the picture goes on by the processor's clock\n");
-    }
-    return clockOffset + processor + processorOffset;
+    return track.Now();
 }
 
 bool Playback::Interrupted()
@@ -516,23 +594,7 @@ void Playback::FeedSound()
         return;
     (void)TakeReadingMilliseconds();
     auto started = Clock::now();
-    const auto ahead = static_cast<uint32_t>(SOUND_AHEAD_SECONDS * video.information.sampleRate);
-    while (sound.GetQueuedFrames() < ahead) {
-        if (pendingSoundFrames == 0) {
-            if (soundEnded)
-                break;
-            pendingSoundFrames = video.audio.Decode(soundFrame.data());
-            if (pendingSoundFrames == 0) {
-                soundEnded = true;
-                sound.FinishWriting();
-                break;
-            }
-        }
-        if (sound.GetWritableFrames() < pendingSoundFrames)
-            break;
-        sound.Write(soundFrame.data(), pendingSoundFrames);
-        pendingSoundFrames = 0;
-    }
+    track.Feed();
     const double read = TakeReadingMilliseconds();
     const double spent = MillisecondsSince(started) - read;
     totals.sound += spent;
@@ -568,18 +630,20 @@ void Playback::Log(bool final)
         return;
     double now = SecondsBetween(start, Clock::now());
     if (final) {
-        LogTotals("played", now, totals, withSound ? sound.GetGapCount() : 0);
+        LogTotals("played", now, totals, withSound ? track.GetOutput().GetGapCount() : 0);
         return;
     }
     if (now - lastLogTime < LOG_INTERVAL_SECONDS)
         return;
-    LogTotals("last", now - lastLogTime, interval, withSound ? sound.GetGapCount() : 0);
+    LogTotals("last", now - lastLogTime, interval, withSound ? track.GetOutput().GetGapCount() : 0);
     interval = Totals{};
     lastLogTime = now;
 }
 
 PlayResult Playback::Run(PlayStatistics &statistics)
 {
+    // Play has the sound to itself: the frame by frame sound stops.
+    StopSound(video);
     if (graphics::video::GetMode().width == 0 && !graphics::video::SetMode(640, 480, 32, graphics::video::DEFAULT_REFRESH_HZ))
         return PlayResult::NO_DISPLAY;
     // A title that started the GPU with gpu::Initialize owns it alone: Play then draws with it without a hold of its own.
@@ -608,7 +672,7 @@ PlayResult Playback::Run(PlayStatistics &statistics)
         result = PlayResult::OUT_OF_MEMORY;
     }
     Finish(statistics);
-    sound.Close();
+    track.Close();
     video.stream.SetAudioKept(false);
     video.decoder->SetStorageProvider(nullptr);
     ShowBlack();
@@ -626,23 +690,9 @@ PlayResult Playback::PlayFrames()
     video.decoder->Rewind();
     video.decoder->SetStorageProvider(&video.renderer);
     readingTaken = video.stream.GetReadingTime();
-    withSound = options.sound && video.stream.HasAudio() && video.audio.Start(video.stream) && sound.Open(video.information.sampleRate, options.volume);
-    if (!withSound)
-        video.stream.SetAudioKept(false);
-    const double videoStart = video.stream.GetVideoStartTime();
-    const double audioStart = withSound ? video.stream.GetAudioStartTime() : videoStart;
-    const double earliest = std::min(videoStart, audioStart);
+    withSound = options.sound && track.Open(video.stream, video.audio, video.information.sampleRate, options.volume);
     // The later stream waits: the sound with silence written before it, the picture by its time.
-    pictureOffset = videoStart - earliest;
-    if (withSound) {
-        auto silence = static_cast<uint32_t>((audioStart - earliest) * video.information.sampleRate);
-        soundFrame.fill(0);
-        while (silence > 0 && sound.GetWritableFrames() > 0) {
-            uint32_t count = std::min({silence, AudioDecoder::MAX_FRAME_SAMPLES, sound.GetWritableFrames()});
-            sound.Write(soundFrame.data(), count);
-            silence -= count;
-        }
-    }
+    pictureOffset = track.WriteLeadingSilence(video.stream);
     PictureArea source{};
     Rectangle target{};
     FitPicture(video.information, options.fit, screenWidth, screenHeight, &source, &target);
@@ -669,8 +719,7 @@ PlayResult Playback::PlayFrames()
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     start = Clock::now();
-    if (withSound)
-        sound.Start();
+    track.StartClock(0.0);
 
     // A seek the callbacks ask for interrupts the step it came in (a wait, the end) and is made at the loop's top.
     uint32_t skippedInARow = 0;
@@ -721,8 +770,7 @@ PlayResult Playback::PlayOut(double lastPictureTime)
     if (!WaitUntil(lastPictureTime + framePeriod))
         return PlayResult::STOPPED;
     auto draining = Clock::now();
-    const double limit = SOUND_AHEAD_SECONDS + DRAIN_MARGIN_SECONDS;
-    while (withSound && sound.GetQueuedFrames() > 0 && SecondsBetween(draining, Clock::now()) < limit) {
+    while (withSound && track.GetOutput().GetQueuedFrames() > 0 && SecondsBetween(draining, Clock::now()) < DRAIN_SECONDS) {
         if (Interrupted())
             return PlayResult::STOPPED;
         FeedSound();
@@ -731,69 +779,20 @@ PlayResult Playback::PlayOut(double lastPictureTime)
     return PlayResult::ENDED;
 }
 
-void Playback::AlignSound(double pictureTime)
-{
-    double soundTime = 0.0;
-    if (!video.stream.FindSoundResumeTime(&soundTime))
-        return;
-    const uint32_t rate = video.information.sampleRate;
-    if (soundTime > pictureTime) {
-        // The sound starts later: silence until it does (at most what the ring holds).
-        auto silence = static_cast<uint32_t>((soundTime - pictureTime) * rate);
-        soundFrame.fill(0);
-        while (silence > 0 && sound.GetWritableFrames() > 0) {
-            const uint32_t count = std::min({silence, AudioDecoder::MAX_FRAME_SAMPLES, sound.GetWritableFrames()});
-            sound.Write(soundFrame.data(), count);
-            silence -= count;
-        }
-        return;
-    }
-    // The sound starts earlier: its frames before the picture are decoded and dropped, the frame across it cut.
-    auto drop = static_cast<uint64_t>((pictureTime - soundTime) * rate);
-    while (drop > 0) {
-        const uint32_t decoded = video.audio.Decode(soundFrame.data());
-        if (decoded == 0) {
-            soundEnded = true;
-            sound.FinishWriting();
-            return;
-        }
-        if (decoded <= drop) {
-            drop -= decoded;
-            continue;
-        }
-        const auto kept = static_cast<uint32_t>(decoded - drop);
-        std::copy(soundFrame.begin() + static_cast<std::ptrdiff_t>(drop * 2), soundFrame.begin() + static_cast<std::ptrdiff_t>(decoded * 2),
-                  soundFrame.begin());
-        pendingSoundFrames = kept;
-        drop = 0;
-    }
-}
-
 bool Playback::SeekTo(Frame *frame, int *storage)
 {
     seekRequested = false;
     const double asked = std::clamp(seekTarget, 0.0, video.information.durationSeconds);
-    if (withSound) {
-        withSound = sound.Restart();
-        if (!withSound)
-            video.stream.SetAudioKept(false);
-    }
-    soundEnded = false;
-    pendingSoundFrames = 0;
+    if (withSound)
+        withSound = track.Restart();
     if (!Seek(video, asked) || !DecodePicture(frame, storage))
         return false;
     if (withSound)
-        AlignSound(frame->time);
+        track.Align(frame->time);
     // The clock starts again at the picture's time: the processor's, or the sound's once it is written ahead.
-    clockOffset = frame->time + pictureOffset;
-    processorClock = false;
-    processorOffset = 0.0;
-    lastPlayedFrames = 0;
-    lastAdvance = 0.0;
     FeedSound();
     start = Clock::now();
-    if (withSound)
-        sound.Start();
+    track.StartClock(frame->time + pictureOffset);
     positionSeconds = frame->time;
     const double spent = MillisecondsSince(seekAsked);
     seeks++;
@@ -866,8 +865,8 @@ void Playback::Finish(PlayStatistics &statistics)
     statistics.longestDriftMilliseconds = totals.shown > 0 ? totals.longestDrift : 0.0;
     statistics.earliestDriftMilliseconds = totals.shown > 0 ? totals.earliestDrift : 0.0;
     statistics.soundPlayed = withSound;
-    statistics.soundGaps = withSound ? sound.GetGapCount() : 0;
-    statistics.soundClockRate = withSound && played > 0.0 && seeks == 0 ? sound.GetClockSeconds() / played : 0.0;
+    statistics.soundGaps = withSound ? track.GetOutput().GetGapCount() : 0;
+    statistics.soundClockRate = withSound && played > 0.0 && seeks == 0 ? track.GetOutput().GetClockSeconds() / played : 0.0;
     statistics.seeks = seeks;
     statistics.longestSeekMilliseconds = longestSeek;
 

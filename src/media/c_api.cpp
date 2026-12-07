@@ -40,6 +40,7 @@ static_assert(offsetof(xodk_media_frame, red_difference) == offsetof(video::Fram
 static_assert(sizeof(xodk_media_rectangle) == sizeof(video::Rectangle));
 static_assert(XODK_MEDIA_OPEN_OUT_OF_MEMORY == static_cast<int>(video::OpenResult::OUT_OF_MEMORY));
 static_assert(XODK_MEDIA_PLAY_OUT_OF_MEMORY == static_cast<int>(video::PlayResult::OUT_OF_MEMORY));
+static_assert(XODK_MEDIA_SOUND_NO_VOICE == static_cast<int>(video::SoundResult::NO_VOICE));
 static_assert(XODK_MEDIA_AUDIO_MP3 == static_cast<int>(video::AudioCodec::MP3));
 static_assert(XODK_MEDIA_VIDEO_MPEG2 == static_cast<int>(video::VideoCodec::MPEG2));
 static_assert(XODK_MEDIA_FIT_STRETCH == static_cast<int>(video::Fit::STRETCH));
@@ -76,6 +77,11 @@ extern "C" const char *xodk_media_describe_audio_codec(uint8_t codec)
 extern "C" const char *xodk_media_describe_video_codec(uint8_t codec)
 {
     return video::DescribeVideoCodec(static_cast<video::VideoCodec>(codec));
+}
+
+extern "C" const char *xodk_media_describe_sound_result(xodk_media_sound_result result)
+{
+    return video::DescribeSoundResult(static_cast<video::SoundResult>(result));
 }
 
 extern "C" xodk_media_open_result xodk_media_open_video(const char *path, xodk_media_video **opened)
@@ -128,4 +134,26 @@ extern "C" bool xodk_media_seek(xodk_media_video *opened, double seconds)
 extern "C" bool xodk_media_draw_frame(xodk_media_video *opened, const xodk_media_frame *frame, const xodk_media_rectangle *target)
 {
     return video::DrawFrame(VideoOf(opened), *reinterpret_cast<const video::Frame *>(frame), *reinterpret_cast<const video::Rectangle *>(target));
+}
+
+// xodk_media_draw_frame_to_texture is in video/frame_texture.cpp, so that only a title calling it links OpenGL.
+
+extern "C" xodk_media_sound_result xodk_media_start_sound(xodk_media_video *opened, float volume)
+{
+    return static_cast<xodk_media_sound_result>(video::StartSound(VideoOf(opened), volume));
+}
+
+extern "C" void xodk_media_stop_sound(xodk_media_video *opened)
+{
+    video::StopSound(VideoOf(opened));
+}
+
+extern "C" void xodk_media_pause_sound(xodk_media_video *opened, bool paused)
+{
+    video::PauseSound(VideoOf(opened), paused);
+}
+
+extern "C" double xodk_media_get_sound_seconds(xodk_media_video *opened)
+{
+    return video::GetSoundSeconds(VideoOf(opened));
 }

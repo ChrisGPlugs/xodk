@@ -166,7 +166,7 @@ Each is a complete title with its own README, in [`sdk/samples/`](sdk/samples/).
 <table>
 <tr>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/media/video_player/"><img src="sdk/samples/media/video_player/screenshot.png" alt="video_player" width="300" height="225"></a><br><b><a href="sdk/samples/media/video_player/">video_player</a></b><br><sub>MPEG-1/2 video with sound, seeking</sub></td>
-<td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/media/video_on_mesh/"><img src="sdk/samples/media/video_on_mesh/screenshot.png" alt="video_on_mesh" width="300" height="225"></a><br><b><a href="sdk/samples/media/video_on_mesh/">video_on_mesh</a></b><br><sub>a looping clip as the texture of 3D objects</sub></td>
 <td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
 </tr>
 </table>

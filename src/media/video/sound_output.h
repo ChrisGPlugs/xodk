@@ -30,6 +30,9 @@ public:
 
     // Starts the voice from the ring's start.
     void Start();
+    // Pauses the started voice where it is, and lets it go on from there; the clock stands still in between.
+    void Pause();
+    void Resume();
     // Throws away the sound written and starts over as Open left it (a stopped voice over a silent ring, the counts at
     // 0), keeping the APU: a new voice replaces the old one. False when there is no voice for it (the sound is then
     // closed).

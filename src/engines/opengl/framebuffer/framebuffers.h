@@ -162,6 +162,14 @@ void NoteStencilWrites(Context &context);
 // again when the texture is attached to the bound framebuffer object.
 void TextureStorageChanged(Context &context, const TextureObject &texture);
 
+// Lets another client of the GPU (the video player's DrawFrameToTexture) draw into level 0 of the current context's 2D
+// or rectangle texture name: makes the texture's storage one the GPU draws into (as a framebuffer object's), waits for
+// the drawing so far, sets the render target to the level and calls draw with its width and height; then marks the
+// texture in use by that drawing and the GL's surface and texture stages to be set again at its next draw (draw claims
+// the GPU's state, so the rest is sent again too). False, with nothing drawn, without a current context, or when the
+// texture's level 0 is not a colour image the GPU draws into.
+[[nodiscard]] bool DrawIntoTexture(GLuint name, const std::function<void(uint32_t width, uint32_t height)> &draw);
+
 // Detaches a texture or renderbuffer about to be deleted from every framebuffer object.
 void DetachTexture(Context &context, const TextureObject &texture);
 void DetachRenderbuffer(Context &context, const RenderbufferObject &renderbuffer);

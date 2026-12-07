@@ -83,4 +83,7 @@ private:
     bool shadersMade = false;
 };
 
+// The renderer of a video, which DrawFrame and DrawFrameToTexture draw with (player.cpp).
+[[nodiscard]] PictureRenderer &GetRenderer(Video &video);
+
 }  // namespace xodk::media::video

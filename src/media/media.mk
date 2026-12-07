@@ -19,8 +19,10 @@ MEDIA_SOURCES := \
     src/media/video/mpeg2_macroblocks.cpp \
     src/media/video/audio_decoder.cpp \
     src/media/video/sound_output.cpp \
+    src/media/video/sound_track.cpp \
     src/media/video/picture_renderer.cpp \
     src/media/video/player.cpp \
+    src/media/video/frame_texture.cpp \
     src/media/c_api.cpp
 
 PL_MPEG := third_party/pl_mpeg
@@ -32,6 +34,8 @@ MEDIA_OBJECTS := $(call xodk_objects,$(MEDIA_SOURCES))
 $(MEDIA_OBJECTS): $(XODK)/src/media/media.mk
 $(MEDIA_OBJECTS): EXTRA_FLAGS := -I$(XODK)/src -isystem $(XODK)/$(PL_MPEG)
 $(call xodk_objects,src/media/video/audio_decoder.cpp): EXTRA_FLAGS += -isystem $(XODK)/$(DR_LIBS)
+# DrawFrameToTexture reaches the OpenGL engine's private framebuffer header, built with the engine's own flags.
+$(call xodk_objects,src/media/video/frame_texture.cpp): EXTRA_FLAGS += -DCGLM_ALL_UNALIGNED -DGL_GLEXT_PROTOTYPES
 $(MEDIA_OBJECTS): PRIVATE_SYMBOL_PREFIXES := plm_
 
 # pl_mpeg's implementation: its header compiled as C, with its file reading on the C library's stdio (its header uses

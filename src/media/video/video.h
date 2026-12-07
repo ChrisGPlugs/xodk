@@ -33,6 +33,12 @@ typedef enum xodk_media_play_result {
     XODK_MEDIA_PLAY_OUT_OF_MEMORY = 3,
 } xodk_media_play_result;
 
+typedef enum xodk_media_sound_result {
+    XODK_MEDIA_SOUND_STARTED = 0,
+    XODK_MEDIA_SOUND_NO_SOUND = 1,
+    XODK_MEDIA_SOUND_NO_VOICE = 2,
+} xodk_media_sound_result;
+
 // The values of xodk_media_information's audio_codec.
 #define XODK_MEDIA_AUDIO_NONE 0
 #define XODK_MEDIA_AUDIO_MP1 1
@@ -142,6 +148,7 @@ const char *xodk_media_describe_open_result(xodk_media_open_result result);
 const char *xodk_media_describe_play_result(xodk_media_play_result result);
 const char *xodk_media_describe_audio_codec(uint8_t codec);
 const char *xodk_media_describe_video_codec(uint8_t codec);
+const char *xodk_media_describe_sound_result(xodk_media_sound_result result);
 
 xodk_media_open_result xodk_media_open_video(const char *path, xodk_media_video **video);
 void xodk_media_close_video(xodk_media_video *video);
@@ -157,6 +164,13 @@ bool xodk_media_next_frame(xodk_media_video *video, xodk_media_frame *frame);
 void xodk_media_rewind(xodk_media_video *video);
 bool xodk_media_seek(xodk_media_video *video, double seconds);
 bool xodk_media_draw_frame(xodk_media_video *video, const xodk_media_frame *frame, const xodk_media_rectangle *target);
+// texture is an OpenGL texture name (GLuint); only a title calling this links OpenGL for it.
+bool xodk_media_draw_frame_to_texture(xodk_media_video *video, const xodk_media_frame *frame, unsigned int texture);
+
+xodk_media_sound_result xodk_media_start_sound(xodk_media_video *video, float volume);
+void xodk_media_stop_sound(xodk_media_video *video);
+void xodk_media_pause_sound(xodk_media_video *video, bool paused);
+double xodk_media_get_sound_seconds(xodk_media_video *video);
 
 #ifdef __cplusplus
 }

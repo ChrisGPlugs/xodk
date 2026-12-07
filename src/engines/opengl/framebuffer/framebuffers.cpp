@@ -476,6 +476,49 @@ void TargetSurface(Context &context)
     gpu::TargetBackBuffer();
 }
 
+bool DrawIntoTexture(GLuint name, const std::function<void(uint32_t width, uint32_t height)> &draw)
+{
+    Context *context = CurrentContext();
+    if (context == nullptr)
+        return false;
+    auto found = context->objects.textures.find(name);
+    if (found == context->objects.textures.end() || found->second == nullptr)
+        return false;
+    TextureObject &texture = *found->second;
+    if (texture.target != GL_TEXTURE_2D && texture.target != GL_TEXTURE_RECTANGLE_ARB)
+        return false;
+    MakeStorageRenderable(*context, texture);
+    Attachment attachment;
+    attachment.type = GL_TEXTURE;
+    attachment.name = name;
+    attachment.texture = &texture;
+    std::optional<AttachedImage> image = TextureImage(attachment);
+    if (!image || !image->color)
+        return false;
+    gpu::RenderTarget target;
+    target.color = image->memory;
+    target.colorFormat = image->colorFormat;
+    target.colorPitch = image->pitch;
+    target.width = image->width;
+    target.height = image->height;
+    target.swizzled = image->swizzled;
+    // As TargetSurface: the drawing so far (which may sample the texture) finishes first.
+    gpu::PushBuffer push = gpu::Reserve(2);
+    push.WaitForIdle();
+    gpu::EndPush(push);
+    if (!gpu::SetRenderTarget(target)) {
+        context->MarkDirty(Dirty::SURFACE);
+        return false;
+    }
+    draw(image->width, image->height);
+    MarkUsed(*context, texture.use);
+    // The next draw sets the GL's own surface again, and binds the texture stages again so their cache drops the
+    // texture's old texels.
+    context->MarkDirty(Dirty::SURFACE);
+    context->MarkDirty(Dirty::TEXTURE_UNITS);
+    return true;
+}
+
 bool SurfaceIsComplete(Context &context)
 {
     const FramebufferObject *bound = context.framebuffers->bound;

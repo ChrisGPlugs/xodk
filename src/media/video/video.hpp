@@ -4,8 +4,9 @@
 // Video playback: MPEG program stream files (.mpg, MPEG-1 or
 // MPEG-2 systems) with MPEG-1 or MPEG-2 video (main profile, 4:2:0: progressive or interlaced, frame or field
 // pictures) and MPEG audio sound (Layer I, II or III: MP1, MP2, MP3), played full screen with their sound by one call,
-// or decoded frame by frame and drawn by the title. The picture is converted from Y, Cb and Cr to RGB on the GPU (the
-// register combiners), not on the processor. The C API is <xodk/media/video.h>.
+// or decoded frame by frame and drawn by the title (onto the screen, or into an OpenGL texture) with the sound played
+// beside it on its clock. The picture is converted from Y, Cb and Cr to RGB on the GPU (the register combiners), not
+// on the processor. The C API is <xodk/media/video.h>.
 //
 //     video::Video *clip = nullptr;
 //     video::OpenResult opened = video::Open("D:\\intro.mpg", &clip);
@@ -218,12 +219,13 @@ struct Frame {
 // rows (the top field in the even rows).
 [[nodiscard]] bool NextFrame(Video &video, Frame *frame);
 
-// Goes back to the start of the video.
+// Goes back to the start of the video (and of its sound, when StartSound started it).
 void Rewind(Video &video);
 
 // Moves to about seconds from the first picture (clamped to 0 and the duration; 0 rewinds): NextFrame then gives the
-// first picture of the group of pictures there, its time within about a group of pictures of seconds. False when the
-// file cannot be read there (the video is then at its start).
+// first picture of the group of pictures there, its time within about a group of pictures of seconds, and the sound
+// (when StartSound started it) starts again at that picture. False when the file cannot be read there (the video is
+// then at its start).
 [[nodiscard]] bool Seek(Video &video, double seconds);
 
 // A rectangle of the screen in pixels.
@@ -239,5 +241,56 @@ struct Rectangle {
 // changed or freed once DrawFrame returns. The 3D engine's state is changed (as Play); draw after the title's
 // clear and before gpu::FinishFrame. False when there is no GPU memory for the copy.
 [[nodiscard]] bool DrawFrame(Video &video, const Frame &frame, const Rectangle &target);
+
+// Draws frame (as DrawFrame) into level 0 of the OpenGL texture texture of the current context, converted to RGB on
+// the GPU as DrawFrame does, the picture stretched over the whole level, its top row the texture's first (t = 0). The
+// texture is the title's: a GL_TEXTURE_2D or GL_TEXTURE_RECTANGLE_ARB whose level 0 is an RGB or RGBA image a
+// framebuffer object could draw into (given with GL_BGRA, it needs no conversion the first time it is drawn into). XODK's
+// OpenGL keeps a 2D texture of power-of-two sides swizzled and any other size linear (not mipmapped, clamped), so a
+// texture of the picture's own size (glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_BGRA,
+// GL_UNSIGNED_BYTE, nullptr)) takes it texel for texel at any size the decoder gives. Draw with the texture after it; a
+// mipmapped texture's other levels are left as they are. OpenGL's state is as the title left it (the bound framebuffer,
+// the viewport, the combiners, the texture stages). False without a current context, when the texture has no such
+// level 0, or when there is no GPU memory for the copy. Only titles that call it link OpenGL for it. The C API is
+// xodk_media_draw_frame_to_texture.
+[[nodiscard]] bool DrawFrameToTexture(Video &video, const Frame &frame, unsigned int texture);
+
+// --- Sound, frame by frame
+
+// The sound of a video decoded frame by frame, played by the player itself on an APU voice of its own and kept written
+// ahead by NextFrame and GetSoundSeconds (call one of them at least every half second; each frame is usual). Its clock
+// is GetSoundSeconds: show a picture once the clock reaches its time.
+//
+//     if (video::StartSound(*clip, 1.0f) != video::SoundResult::STARTED) ...
+//     for (;;) {
+//         double now = video::GetSoundSeconds(*clip);
+//         while (haveNext && next.time <= now) { draw next; haveNext = video::NextFrame(*clip, &next); }
+//         if (!haveNext && now >= lastTime + 1.0 / framesPerSecond) { video::Rewind(*clip); haveNext = ...; }  // loop
+//     }
+
+enum class SoundResult : uint8_t {
+    STARTED,
+    NO_SOUND,  // the video has no sound, or none the player decodes
+    NO_VOICE,  // the APU, a free voice or the memory for the sound is not there
+};
+
+[[nodiscard]] const char *DescribeSoundResult(SoundResult result);
+
+// Starts the video over from its start (as Rewind) with its sound at volume (0 to 1), and the clock at the start. Play
+// stops it (Play plays the sound itself); so do StopSound and Close.
+[[nodiscard]] SoundResult StartSound(Video &video, float volume);
+
+// Stops the sound and gives its voice back. Does nothing without sound.
+void StopSound(Video &video);
+
+// Pauses the sound and its clock where they are, or lets them go on. Rewind and Seek keep a paused sound paused.
+void PauseSound(Video &video, bool paused);
+
+// The clock: the time of the sound playing now, in seconds from the first picture (a Frame's time is on the same
+// scale), the silence played while the decoding was behind left out. Once the sound has played out (at the end of the
+// video), the processor's clock goes on from it, so the last pictures still come due. After Rewind it starts again at
+// 0; after Seek it says the time asked for until NextFrame decodes the first picture there, then goes on from that
+// picture's time. 0 without sound.
+[[nodiscard]] double GetSoundSeconds(Video &video);
 
 }  // namespace xodk::media::video
