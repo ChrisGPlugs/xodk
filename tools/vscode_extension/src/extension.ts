@@ -8,6 +8,7 @@
 
 import { ChildProcess, spawn } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { emptyI386Elf } from './empty_elf';
@@ -159,6 +160,156 @@ async function tool(args: string[], quiet = false, target?: Console): Promise<{ 
 function ftpArguments(target: Console): string[] {
     return ['--ftp', target.ftpAddress!, ...(target.ftpActiveAddress ? ['--active-address', target.ftpActiveAddress] : []),
         ...(settings().get<string>('deployFolder', '') ? ['--folder', settings().get<string>('deployFolder', '')] : [])];
+}
+
+// --- Screenshots
+
+// What a debug session's adapter said last: whether the title is stopped, and the debug console's output while a
+// screenshot listens for `monitor display`'s answer.
+interface SessionWatch {
+    stopped: boolean;
+    listener?: (text: string) => void;
+    stoppedWaiters: (() => void)[];
+}
+const watches = new Map<string, SessionWatch>();
+
+function watchOf(session: vscode.DebugSession): SessionWatch {
+    let watch = watches.get(session.id);
+    if (!watch) {
+        watch = { stopped: false, stoppedWaiters: [] };
+        watches.set(session.id, watch);
+    }
+    return watch;
+}
+
+const sessionTracker: vscode.DebugAdapterTrackerFactory = {
+    createDebugAdapterTracker(session: vscode.DebugSession) {
+        return {
+            onDidSendMessage(message: { type?: string; event?: string; body?: { output?: string } }) {
+                if (message.type !== 'event') {
+                    return;
+                }
+                const watch = watchOf(session);
+                if (message.event === 'stopped') {
+                    watch.stopped = true;
+                    watch.stoppedWaiters.splice(0).forEach((resolve) => resolve());
+                } else if (message.event === 'continued') {
+                    watch.stopped = false;
+                } else if (message.event === 'output' && message.body?.output) {
+                    watch.listener?.(message.body.output);
+                }
+            },
+            onExit() {
+                watches.delete(session.id);
+            },
+        };
+    },
+};
+
+// The XODK debug session on target, if one runs.
+function sessionOn(target: Console): vscode.DebugSession | undefined {
+    const session = vscode.debug.activeDebugSession;
+    const token = session?.configuration.xodkSession as string | undefined;
+    return token !== undefined && sessions.get(token)?.target.id === target.id ? session : undefined;
+}
+
+// Where screenshots go: the workspace's build/screenshots (all build output under build/), else the user's home folder.
+function screenshotPath(target: Console): string {
+    const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const folder = workspace ? path.join(workspace, 'build', 'screenshots') : os.homedir();
+    fs.mkdirSync(folder, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15);
+    const name = (target.name || 'console').replace(/[^A-Za-z0-9_.-]+/g, '_');
+    return path.join(folder, `${name}_${stamp}.png`);
+}
+
+// The debugger's line naming the frame on screen (tools/xodk/xodk.py, parse_display).
+const DISPLAY_LINE = /framebuffer\s+(none|0x[0-9a-fA-F]+\s+width\s+\d+\s+height\s+\d+\s+pitch\s+\d+\s+format\s+\w+)/;
+const BYTES_PER_PIXEL: Record<string, number> = { X8R8G8B8: 4, R5G6B5: 2, X1R5G5B5: 2 };
+// The GPU's linear view of memory: tiled buffers read untiled through it.
+const LINEAR_VIEW = 0xF0000000;
+const READ_CHUNK = 0x10000;
+
+// Inside a debug session gdb owns the console's debugger: the frame is read through the session (paused for it if it
+// runs, resumed afterwards), then the SDK's tool makes the PNG.
+async function screenshotThroughSession(session: vscode.DebugSession, out: string): Promise<boolean> {
+    const watch = watchOf(session);
+    const wasRunning = !watch.stopped;
+    let threadId = 0;
+    if (wasRunning) {
+        const stopped = new Promise<void>((resolve) => watch.stoppedWaiters.push(resolve));
+        const threads = await session.customRequest('threads') as { threads: { id: number }[] };
+        threadId = threads.threads[0]?.id ?? 0;
+        await session.customRequest('pause', { threadId });
+        await Promise.race([stopped, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+    try {
+        let said = '';
+        watch.listener = (text) => said += text;
+        await Promise.resolve(session.customRequest('evaluate', { expression: '-exec monitor display', context: 'repl' })).catch(() => undefined);
+        for (let waited = 0; !DISPLAY_LINE.test(said) && waited < 3000; waited += 100) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        watch.listener = undefined;
+        const line = said.match(DISPLAY_LINE);
+        if (!line) {
+            void vscode.window.showErrorMessage('XODK: the console\'s debugger has no `monitor display` (screenshots need OXOS 0.6.8 or later)');
+            return false;
+        }
+        const fields = line[1].split(/\s+/);
+        if (fields[0] === 'none') {
+            void vscode.window.showErrorMessage('XODK: the console\'s display is off');
+            return false;
+        }
+        const physical = parseInt(fields[0], 16);
+        const width = Number(fields[2]);
+        const height = Number(fields[4]);
+        const pitch = Number(fields[6]);
+        const length = pitch * (height - 1) + width * (BYTES_PER_PIXEL[fields[8]] ?? 4);
+        const pixels = Buffer.alloc(length);
+        for (let offset = 0; offset < length; offset += READ_CHUNK) {
+            const count = Math.min(READ_CHUNK, length - offset);
+            const reply = await session.customRequest('readMemory', { memoryReference: `0x${(LINEAR_VIEW + physical + offset).toString(16)}`, count }) as
+                { data?: string };
+            Buffer.from(reply.data ?? '', 'base64').copy(pixels, offset);
+        }
+        const raw = `${out}.raw`;
+        fs.writeFileSync(raw, pixels);
+        const result = await tool(['screenshot', '--pixels', raw, '--display', line[0], out]);
+        fs.rmSync(raw, { force: true });
+        return result.code === 0;
+    } finally {
+        watch.listener = undefined;
+        if (wasRunning) {
+            await Promise.resolve(session.customRequest('continue', { threadId })).catch(() => undefined);
+        }
+    }
+}
+
+async function takeScreenshot(target: Console): Promise<void> {
+    const out = screenshotPath(target);
+    const session = sessionOn(target);
+    const taken = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'XODK: taking a screenshot' }, async () => {
+        if (session) {
+            return screenshotThroughSession(session, out);
+        }
+        if (!target.debuggerAddress) {
+            void vscode.window.showErrorMessage(`XODK: screenshots need ${target.name}'s debugger on the network`);
+            return false;
+        }
+        let ok = false;
+        await exclusive(target, async () => {
+            const result = await tool(['screenshot', target.debuggerAddress!, out], false, target);
+            ok = result.code === 0;
+            if (!ok) {
+                void vscode.window.showErrorMessage('XODK: the screenshot failed (see the XODK output)');
+            }
+        });
+        return ok;
+    });
+    if (taken && fs.existsSync(out)) {
+        await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(out), { preview: false, viewColumn: vscode.ViewColumn.Beside });
+    }
 }
 
 // --- Network or serial
@@ -989,6 +1140,7 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     }));
     context.subscriptions.push(output, serialLog, statusItem, { dispose: () => [...bridges.keys()].forEach((device) => stopBridge(device)) },
         vscode.debug.registerDebugConfigurationProvider('xodk', new DebugConfigurations()),
+        vscode.debug.registerDebugAdapterTrackerFactory('cppdbg', sessionTracker),
         vscode.workspace.onDidChangeConfiguration((event) => {
             if (event.affectsConfiguration('xodk')) {
                 void refreshConsoles(view);
@@ -1062,6 +1214,10 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     register('xodk.startDash', (item: ConsoleItem) => startDash(item.entry, view));
     register('xodk.useSerial', (item: ConsoleItem) => useSerialPort(item.entry, true, view));
     register('xodk.useNetwork', (item: ConsoleItem) => useSerialPort(item.entry, false, view));
+    register('xodk.screenshot', (given?: ConsoleItem) => {
+        const target = chosen(given, ConsoleItem)?.entry ?? selectedConsole();
+        return target ? takeScreenshot(target) : vscode.window.showErrorMessage('XODK: pick a console first');
+    });
     register('xodk.stopTitle', () => endSession(true));
     register('xodk.detach', () => endSession(false));
     // The Stop and Detach buttons show while an XODK session is the active one.

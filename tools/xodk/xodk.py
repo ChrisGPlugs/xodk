@@ -8,6 +8,8 @@ usage:
               [--active-address ADDRESS] [--launcher PATH] [--no-wait] [--timeout SECONDS]
   xodk wait HOST[:PORT] [--timeout SECONDS]
   xodk monitor HOST[:PORT] COMMAND...
+  xodk screenshot HOST[:PORT] OUT.png
+  xodk screenshot --pixels FILE --display TEXT OUT.png
   xodk console info|reboot --ftp HOST[:PORT] [--active-address ADDRESS] [--folder DRIVE_PATH]
   xodk console launch NAME|PATH [--ftp HOST[:PORT]] [--console HOST[:PORT]] [--active-address ADDRESS] [--folder DRIVE_PATH]
   xodk console delete NAME --ftp HOST[:PORT] [--active-address ADDRESS] [--folder DRIVE_PATH]
@@ -46,6 +48,14 @@ debugger's packets go to gdb and the console's log lines are printed here; a NUL
 tells the console's debugger a PC is on the port. --status asks once at the start what runs (`monitor info`; the title
 pauses for a moment and resumes).
 wait: returns once the debugger answers a packet: gdb connecting before that can stall in xemu's port forward.
+screenshot: saves the picture on the console's screen as a PNG. The debugger names the frame on screen (`monitor
+display`: its physical address, size, pitch and format, OXOS 0.6.8 and its oxos_gdb 1.2.0 on); the pixels are read through the GPU's
+linear view (0xF0000000 + physical), where tiled buffers read untiled. The title pauses while the frame is read (a
+moment) and then resumes. The picture is the frame on screen: a whole one, which the GPU no longer draws into. The
+debugger lets the GPU finish what it can first (`gpu idle`); a title whose GPU waits on its own interrupts, which do not
+run while it is stopped, answers `gpu busy`, which changes nothing about the picture. Binary reads (`x`) where the
+debugger has them, else hex (`m`). --pixels and --display turn a frame read some other way (VS Code's
+debug session) into the PNG: the bytes from the linear view and `monitor display`'s answer.
 monitor: sends gdb's `monitor COMMAND` to the debugger and prints its answer (e.g. `xodk monitor oxos-gdb.local wait on`).
 vscode: the SDK's VS Code files (TEMPLATE, the SDK's vscode/) into OUT (a title's .vscode/) with the SDK's path and the
 title's debug build folder filled in; files already in OUT stay as they are.
@@ -70,6 +80,7 @@ import signal
 import socket
 import select
 import struct
+import zlib
 import subprocess
 import sys
 import termios
@@ -164,6 +175,9 @@ class RemoteDebugger:
     def __init__(self, host, port, timeout=10):
         self.connection = socket.create_connection((host, port), timeout=timeout)
         self.connection.settimeout(timeout)
+        # Each packet waits for its answer: without TCP_NODELAY the acknowledgement and the next packet sit out the
+        # delayed-ACK timer, about 45 ms a packet (a screenshot took 82 s in xemu, 5 s with it).
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.pending = b""
 
     def close(self):
@@ -188,11 +202,14 @@ class RemoteDebugger:
     def reply(self):
         while self._read_byte() != b"$":
             pass  # an acknowledgement or noise before the packet
-        body = b""
-        while (byte := self._read_byte()) != b"#":
-            body += byte
-        self._read_byte()
-        self._read_byte()
+        # The body up to `#` and its two checksum digits, taken from what was received in whole pieces (a byte at a
+        # time copied each 4 KB reply over and over).
+        while (end := self.pending.find(b"#")) < 0 or len(self.pending) < end + 3:
+            more = self.connection.recv(65536)
+            if not more:
+                raise ConnectionError("the debugger closed the connection")
+            self.pending += more
+        body, self.pending = self.pending[:end], self.pending[end + 3:]
         self.connection.sendall(b"+")
         return body
 
@@ -216,12 +233,90 @@ class RemoteDebugger:
                 continue
             return text, body == b"OK"
 
+    def features(self):
+        """The largest packet the debugger takes (qSupported's PacketSize, 4096 when it does not say), and whether it
+        answers binary memory reads (`x`, binary-upload+)."""
+        self.send(b"qSupported")
+        answer = self.reply()
+        match = re.search(rb"PacketSize=([0-9a-fA-F]+)", answer)
+        return (int(match.group(1), 16) if match else 4096), b"binary-upload+" in answer
+
+    def read_memory(self, address, length, chunk, window=1, binary=False):
+        """Reads length bytes from the target's memory at address, chunk bytes per packet, with up to window packets
+        sent before their answers come (the debugger answers them in order; a round trip per packet is what costs, not
+        the bytes). binary: `x` reads (raw bytes with escapes; a reply may be shorter than asked when its escapes take
+        room, and the rest is asked for again), else `m` (hex)."""
+        requests = [(offset, min(chunk, length - offset)) for offset in range(0, length, chunk)]
+        data = bytearray(length)
+        sent = 0
+        index = 0
+        while index < len(requests):
+            while sent < len(requests) and sent < index + window:
+                request_offset, request_count = requests[sent]
+                body = f"{'x' if binary else 'm'}{address + request_offset:x},{request_count:x}".encode()
+                self.connection.sendall(b"$" + body + b"#" + f"{sum(body) % 256:02x}".encode())
+                sent += 1
+            offset, count = requests[index]
+            body = self.reply()
+            if body.startswith(b"E") and len(body) == 3:
+                raise ConnectionError(f"the debugger could not read {count} bytes at 0x{address + offset:08x} ({body.decode()})")
+            if binary:
+                if not body.startswith(b"b"):
+                    raise ConnectionError(f"unexpected answer to a binary read: {body[:16]!r}")
+                got = unescape_binary(body[1:])
+            else:
+                got = bytes.fromhex(expand_run_lengths(body).decode())
+            if not got or len(got) > count:
+                raise ConnectionError(f"the debugger answered {len(got)} bytes for {count} at 0x{address + offset:08x}")
+            data[offset:offset + len(got)] = got
+            if len(got) < count:
+                requests.append((offset + len(got), count - len(got)))
+            index += 1
+        return bytes(data)
+
+    def send_and_reply(self, body):
+        self.send(body)
+        return self.reply()
+
     def detach(self):
         self.send(b"D")
         try:
             self.reply()
         except (socket.timeout, ConnectionError):
             pass
+
+
+def expand_run_lengths(body):
+    """Undoes the remote protocol's run-length encoding: `X*n` is X repeated ord(n) - 29 more times (GDB's documentation)."""
+    if b"*" not in body:
+        return body
+    out = bytearray()
+    index = 0
+    while index < len(body):
+        if body[index:index + 1] == b"*" and out:
+            out += out[-1:] * (body[index + 1] - 29)
+            index += 2
+            continue
+        out += body[index:index + 1]
+        index += 1
+    return bytes(out)
+
+
+def unescape_binary(body):
+    """A binary reply's bytes: `}` followed by a byte stands for that byte ^ 0x20 (GDB's documentation)."""
+    if b"}" not in body:
+        return body
+    out = bytearray()
+    escaped = False
+    for byte in body:
+        if escaped:
+            out.append(byte ^ 0x20)
+            escaped = False
+        elif byte == 0x7D:
+            escaped = True
+        else:
+            out.append(byte)
+    return bytes(out)
 
 
 def close_with_reset(connection):
@@ -813,6 +908,118 @@ def monitor(arguments):
     finally:
         debugger.close()
     sys.exit(0 if accepted else 1)
+
+
+LINEAR_VIEW = 0xF0000000  # the GPU's linear view of all memory: tiled buffers read untiled through it
+READ_WINDOW = 32  # memory reads in flight at once
+PIXEL_FORMATS = {"X8R8G8B8": 4, "R5G6B5": 2, "X1R5G5B5": 2}
+
+
+def parse_display(text):
+    """The frame on screen from `monitor display`: (physical, width, height, pitch, format), or None when the display is off."""
+    if re.search(r"framebuffer\s+none", text):
+        return None
+    match = re.search(r"framebuffer\s+(0x[0-9a-fA-F]+)\s+width\s+(\d+)\s+height\s+(\d+)\s+pitch\s+(\d+)\s+format\s+(\w+)", text)
+    if not match:
+        raise ValueError(f"unexpected answer to `monitor display`: {text.strip()!r}")
+    physical, width, height, pitch, pixel_format = match.groups()
+    if pixel_format not in PIXEL_FORMATS:
+        raise ValueError(f"unknown pixel format {pixel_format}")
+    return int(physical, 16), int(width), int(height), int(pitch), pixel_format
+
+
+def rgb_rows(pixels, width, height, pitch, pixel_format):
+    """The frame's rows as packed RGB bytes."""
+    rows = []
+    for y in range(height):
+        row = pixels[y * pitch:y * pitch + width * PIXEL_FORMATS[pixel_format]]
+        out = bytearray(width * 3)
+        if pixel_format == "X8R8G8B8":
+            out[0::3] = row[2::4]
+            out[1::3] = row[1::4]
+            out[2::3] = row[0::4]
+        else:
+            values = struct.unpack(f"<{width}H", row)
+            if pixel_format == "R5G6B5":
+                red, green, blue = ([(v >> 11) & 31 for v in values], [(v >> 5) & 63 for v in values], [v & 31 for v in values])
+                out[0::3] = bytes((r << 3) | (r >> 2) for r in red)
+                out[1::3] = bytes((g << 2) | (g >> 4) for g in green)
+            else:
+                red, green, blue = ([(v >> 10) & 31 for v in values], [(v >> 5) & 31 for v in values], [v & 31 for v in values])
+                out[0::3] = bytes((r << 3) | (r >> 2) for r in red)
+                out[1::3] = bytes((g << 3) | (g >> 2) for g in green)
+            out[2::3] = bytes((b << 3) | (b >> 2) for b in blue)
+        rows.append(bytes(out))
+    return rows
+
+
+def write_png(path, width, height, rows):
+    """An 8-bit RGB PNG (the PNG specification: signature, IHDR, IDAT of filter-0 rows, IEND)."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    raw = b"".join(b"\0" + row for row in rows)
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+    pathlib.Path(path).write_bytes(png)
+
+
+def read_screen(host, port):
+    """Stops the title, asks the debugger for the frame on screen and reads it: (`monitor display`'s answer, whether it
+    was accepted, the frame's bytes or None, the seconds the read took). The title runs on afterwards."""
+    debugger = RemoteDebugger(host, port)
+    try:
+        debugger.stop()
+        text, accepted = debugger.monitor("display")
+        display = parse_display(text) if accepted and "framebuffer" in text else None
+        pixels, seconds = None, 0.0
+        if display is not None:
+            physical, width, height, pitch, pixel_format = display
+            # A reply is `$`, the data (hex: two characters a byte; binary: `b`, the bytes and escapes), `#` and the checksum.
+            size, binary = debugger.features()
+            chunk = max(256, size - 8 if binary else (size - 8) // 2)
+            started = time.monotonic()
+            pixels = debugger.read_memory(LINEAR_VIEW + physical, pitch * (height - 1) + width * PIXEL_FORMATS[pixel_format], chunk,
+                                          READ_WINDOW, binary)
+            seconds = time.monotonic() - started
+        debugger.detach()
+        return text, accepted, pixels, seconds
+    finally:
+        debugger.close()
+
+
+def screenshot(arguments):
+    arguments.debugger, arguments.out = (None, arguments.places[0]) if len(arguments.places) == 1 else arguments.places[:2]
+    if arguments.pixels:
+        display = parse_display(arguments.display or "")
+        if display is None:
+            fail("the console's display is off")
+        physical, width, height, pitch, pixel_format = display
+        pixels = pathlib.Path(arguments.pixels).read_bytes()
+        write_png(arguments.out, width, height, rgb_rows(pixels, width, height, pitch, pixel_format))
+        print(json.dumps({"path": str(arguments.out), "width": width, "height": height, "format": pixel_format}))
+        return
+    if not arguments.debugger:
+        fail("screenshot needs the debugger, HOST[:PORT]")
+    host, port = host_and_port(arguments.debugger, DEBUGGER_PORT)
+    # A second try after a moment: right after another connection (a `monitor` a moment before, a title starting) the
+    # debugger sometimes does not answer the first one (seen once on a 1.6).
+    for attempt in range(2):
+        try:
+            text, accepted, pixels, seconds = read_screen(host, port)
+            break
+        except (OSError, ConnectionError, ValueError) as error:
+            if attempt == 1:
+                fail(f"{debugger_name(host, port)}: {error or 'timed out'}")
+            time.sleep(1)
+    if not accepted or "framebuffer" not in text:
+        fail(f"{debugger_name(host, port)} has no `monitor display` (screenshots need OXOS 0.6.8 or later, with its oxos_gdb 1.2.0)")
+    display = parse_display(text)
+    if display is None:
+        fail("the console's display is off")
+    physical, width, height, pitch, pixel_format = display
+    write_png(arguments.out, width, height, rgb_rows(pixels, width, height, pitch, pixel_format))
+    say(f"{arguments.out}: {width} x {height} {pixel_format}, read in {seconds:.1f} s")
+    print(json.dumps({"path": str(arguments.out), "width": width, "height": height, "format": pixel_format}))
 
 
 # --- The serial bridge
@@ -1652,6 +1859,12 @@ def main():
     monitor_parser.add_argument("debugger")
     monitor_parser.add_argument("command", nargs="+")
     monitor_parser.set_defaults(run=monitor)
+
+    screenshot_parser = commands.add_parser("screenshot", help="save the console's screen as a PNG (through the debugger)")
+    screenshot_parser.add_argument("places", nargs="+", metavar="[HOST[:PORT]] OUT.png", help="the debugger, then the PNG to write")
+    screenshot_parser.add_argument("--pixels", help="the frame's bytes, read already (with --display)")
+    screenshot_parser.add_argument("--display", help="`monitor display`'s answer for --pixels")
+    screenshot_parser.set_defaults(run=screenshot)
 
     console_parser = commands.add_parser("console", help="the console's launcher: facts, titles, launch, delete, reboot, deploy folder")
     console_commands = console_parser.add_subparsers(dest="console_command", required=True)

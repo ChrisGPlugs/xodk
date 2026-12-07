@@ -65,6 +65,9 @@ Actions on a console:
   network is quiet, and a failed attach whose debugger went quiet offers the switch.
 - **Show activity**, **Reboot**, **Start/Stop Xemu** (with its window; `xodk.xemuWindow` off runs it without one; Start Xemu creates an
   instance first when there is none); on a dev build **Launch** and **Delete**.
+- **Screenshot** (on a console, or the camera on the debug toolbar while debugging): saves what the console shows as a
+  PNG in the workspace's `build/screenshots/` (with no folder open, the home folder) and opens it. The title pauses while the picture is read and then runs on.
+  Needs OXOS 0.6.8 or later with its debugger (oxos_gdb 1.2.0) on the network.
 - One action at a time per console: a second Deploy & Launch while one is under way (or a session runs) is refused.
 
 Ending a session (the debug toolbar):
@@ -105,6 +108,7 @@ For a title:
 
 - `make debug`: as F5. `XODK_CONSOLE=`, `XODK_FTP=`, `XODK_FTP_ACTIVE=` are the settings above.
 - `make deploy`: only sends and starts the title.
+- `xodk screenshot HOST[:PORT] OUT.png`: saves the console's screen (16- or 32-bit, tiled or not) as a PNG through its debugger.
 - Breakpoints can be set before the title runs.
 - gdb follows the console from one title into the next, stops at a crash on its source line, and shows threads.
 - The title's debug output (`xodk::debug::output`, `printf`) appears in gdb's console.

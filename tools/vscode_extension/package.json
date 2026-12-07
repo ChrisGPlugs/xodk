@@ -105,7 +105,7 @@
             },
             {
                 "command": "xodk.launchXbe",
-                "title": "Launch XBE\u2026",
+                "title": "Launch XBE…",
                 "category": "XODK",
                 "icon": "$(rocket)"
             },
@@ -117,7 +117,7 @@
             },
             {
                 "command": "xodk.useSerial",
-                "title": "Debug over a serial port\u2026",
+                "title": "Debug over a serial port…",
                 "category": "XODK"
             },
             {
@@ -169,6 +169,12 @@
                 "title": "Detach (the title keeps running)",
                 "category": "XODK",
                 "icon": "$(debug-disconnect)"
+            },
+            {
+                "command": "xodk.screenshot",
+                "title": "Screenshot",
+                "category": "XODK",
+                "icon": "$(device-camera)"
             }
         ],
         "menus": {
@@ -289,6 +295,11 @@
                     "command": "xodk.launchXbe",
                     "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
                     "group": "2_console@0"
+                },
+                {
+                    "command": "xodk.screenshot",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "group": "2_console@3"
                 }
             ],
             "commandPalette": [
@@ -370,6 +381,10 @@
                 }
             ],
             "debug/toolBar": [
+                {
+                    "command": "xodk.screenshot",
+                    "when": "xodk.debugging"
+                },
                 {
                     "command": "xodk.stopTitle",
                     "when": "xodk.debugging"
