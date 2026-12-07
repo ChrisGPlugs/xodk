@@ -257,7 +257,7 @@ void KeepPictureUntilNextFrame();
 uint32_t WaitForVerticalBlank();
 [[nodiscard]] uint32_t GetVerticalBlankCount();
 
-// --- Reports: the pixels that passed the depth and stencil tests (occlusion queries)
+// --- Reports: the pixels that passed the depth and stencil tests (occlusion queries) and the GPU's time (timer queries)
 
 // The 3D engine counts the pixels its draws write while NV097_SET_ZPASS_PIXEL_COUNT_ENABLE is 1 (NV097_CLEAR_REPORT_VALUE
 // with NV097_CLEAR_REPORT_VALUE_TYPE_ZPASS_PIXEL_CNT sets the count to 0), and NV097_GET_REPORT writes the count into a
@@ -277,6 +277,18 @@ void ClearReport(uint32_t slot);
 
 // The count the GPU last wrote into slot (0 before it wrote one).
 [[nodiscard]] uint32_t ReadReport(uint32_t slot);
+
+// The 64-bit time stamp the GPU wrote into slot with the report (0 before it wrote one): the GPU's time once the draws
+// before the report were done, so the difference between two reports is the GPU's time for the work between them (as
+// OpenGL's GL_TIME_ELAPSED queries measure). Nanoseconds on GetGpuTime's clock: on a 1.6 two reports around 1 to 16
+// full-screen layers fell between GetGpuTime readings and matched the CPU's time within 3% (tests/gl_timer_query). xemu
+// writes the same fixed number into every report (XEMU_REPORT_TIME): no time can be read from it there.
+[[nodiscard]] uint64_t ReadReportTime(uint32_t slot);
+inline constexpr uint64_t XEMU_REPORT_TIME = 0x0011223344556677;
+
+// The GPU's own timer (PTIMER), read as one 64-bit value: nanoseconds, as the driver sets PTIMER up (it counts at
+// 31.25 MHz, each count adding 32). It runs in xemu too.
+[[nodiscard]] uint64_t GetGpuTime();
 
 // --- Memory the GPU reads (vertices, indices, textures, render targets)
 

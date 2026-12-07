@@ -132,14 +132,19 @@ bool xodk_gpu_has_passed(uint32_t fence);
 bool xodk_gpu_wait_for_fence(uint32_t fence, uint32_t timeout_milliseconds);
 uint32_t xodk_gpu_get_last_fence(void);
 
-// Report slots for the 3D engine's pixel counts (gpu::ReportOffset, gpu::ClearReport, gpu::IsReportWritten,
-// gpu::ReadReport).
+// Report slots for the 3D engine's pixel counts and time stamps (gpu::ReportOffset, gpu::ClearReport,
+// gpu::IsReportWritten, gpu::ReadReport).
 #define XODK_GPU_REPORT_SLOTS 256
 #define XODK_GPU_REPORT_HANDLE 18
 uint32_t xodk_gpu_report_offset(uint32_t slot);
 void xodk_gpu_clear_report(uint32_t slot);
 bool xodk_gpu_is_report_written(uint32_t slot);
 uint32_t xodk_gpu_read_report(uint32_t slot);
+// A report's time stamp (gpu::ReadReportTime; xemu writes XODK_GPU_XEMU_REPORT_TIME into every report) and the GPU's
+// timer in nanoseconds (gpu::GetGpuTime).
+#define XODK_GPU_XEMU_REPORT_TIME 0x0011223344556677ull
+uint64_t xodk_gpu_read_report_time(uint32_t slot);
+uint64_t xodk_gpu_get_gpu_time(void);
 
 uint32_t xodk_gpu_get_framebuffer_width(void);
 uint32_t xodk_gpu_get_framebuffer_height(void);

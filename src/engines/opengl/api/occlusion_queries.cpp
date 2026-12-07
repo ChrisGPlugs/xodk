@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// Occlusion queries (GL 1.5 §4.1.6, ARB_occlusion_query, NV_occlusion_query) and NV_fence: argument checks and the query
-// and fence objects of sync/sync.h. NV_occlusion_query's objects are the GL 1.5 query objects (one namespace). Neither
-// is compiled into display lists. GL_QUERY_RESULT_AVAILABLE and glTestFenceNV never wait; GL_QUERY_RESULT and
-// glFinishFenceNV wait for the GPU (a few seconds at most).
+// Occlusion queries (GL 1.5 §4.1.6, ARB_occlusion_query, NV_occlusion_query), timer queries (EXT_timer_query,
+// ARB_timer_query) and NV_fence: argument checks and the query and fence objects of sync/sync.h. NV_occlusion_query's
+// objects are the GL 1.5 query objects (one namespace); a query object keeps the target it was first used with. One
+// GL_SAMPLES_PASSED and one GL_TIME_ELAPSED query may be active at once. None of them is compiled into display lists.
+// GL_QUERY_RESULT_AVAILABLE and glTestFenceNV never wait; GL_QUERY_RESULT and glFinishFenceNV wait for the GPU (a few
+// seconds at most).
 
 #include "engines/opengl/api/api.h"
 
@@ -16,8 +18,9 @@ namespace {
 
 using Kind = StateValue::Kind;
 
-// The counts are the report's 32 bits.
+// The counts are the report's 32 bits; times are 64-bit nanoseconds.
 constexpr GLint COUNTER_BITS = 32;
+constexpr GLint TIMER_BITS = 64;
 // How long glFinishFenceNV waits for its fence.
 constexpr uint32_t FENCE_TIMEOUT_MILLISECONDS = 5000;
 
@@ -67,6 +70,8 @@ void DeleteQueries(GLsizei count, const GLuint *names)
             // An active query ends with its deletion.
             if (sync.active == query)
                 EndPixelQuery(*context, *query);
+            if (sync.activeTimer == query)
+                EndTimerQuery(*context, *query);
             ReleaseQuerySlot(*context, *query);
         }
         sync.queries.erase(found);
@@ -82,26 +87,54 @@ GLboolean IsQueryName(GLuint name)
     return found != context->sync->queries.end() && found->second ? GL_TRUE : GL_FALSE;
 }
 
-void BeginQuery(GLenum target, GLuint name)
+// The query that is active on target now: the occlusion query or the GL_TIME_ELAPSED one.
+QueryObject *ActiveQuery(const SyncState &sync, GLenum target)
 {
-    Context *context = ContextForCommand();
-    if (context == nullptr)
-        return;
-    if (target != GL_SAMPLES_PASSED) {
-        RecordError(*context, GL_INVALID_ENUM);
-        return;
-    }
-    SyncState &sync = *context->sync;
-    if (name == 0 || sync.active != nullptr) {
-        RecordError(*context, GL_INVALID_OPERATION);
-        return;
+    return target == GL_TIME_ELAPSED ? sync.activeTimer : sync.active;
+}
+
+// The query object name names, made when it does not exist yet; null (GL_INVALID_OPERATION recorded) when name is 0, or
+// the query is active or was used with another target before.
+QueryObject *QueryForCommand(Context &context, GLuint name, GLenum target)
+{
+    SyncState &sync = *context.sync;
+    if (name == 0) {
+        RecordError(context, GL_INVALID_OPERATION);
+        return nullptr;
     }
     std::unique_ptr<QueryObject> &object = sync.queries[name];
     if (!object) {
         object = std::make_unique<QueryObject>();
         object->name = name;
     }
-    BeginPixelQuery(*context, *object);
+    QueryObject *query = object.get();
+    if (query == sync.active || query == sync.activeTimer || (query->target != 0 && query->target != target)) {
+        RecordError(context, GL_INVALID_OPERATION);
+        return nullptr;
+    }
+    return query;
+}
+
+void BeginQuery(GLenum target, GLuint name)
+{
+    Context *context = ContextForCommand();
+    if (context == nullptr)
+        return;
+    if (target != GL_SAMPLES_PASSED && target != GL_TIME_ELAPSED) {
+        RecordError(*context, GL_INVALID_ENUM);
+        return;
+    }
+    if (ActiveQuery(*context->sync, target) != nullptr) {
+        RecordError(*context, GL_INVALID_OPERATION);
+        return;
+    }
+    QueryObject *query = QueryForCommand(*context, name, target);
+    if (query == nullptr)
+        return;
+    if (target == GL_TIME_ELAPSED)
+        BeginTimerQuery(*context, *query);
+    else
+        BeginPixelQuery(*context, *query);
 }
 
 void EndQuery(GLenum target)
@@ -109,25 +142,28 @@ void EndQuery(GLenum target)
     Context *context = ContextForCommand();
     if (context == nullptr)
         return;
-    if (target != GL_SAMPLES_PASSED) {
+    if (target != GL_SAMPLES_PASSED && target != GL_TIME_ELAPSED) {
         RecordError(*context, GL_INVALID_ENUM);
         return;
     }
-    QueryObject *active = context->sync->active;
+    QueryObject *active = ActiveQuery(*context->sync, target);
     if (active == nullptr) {
         RecordError(*context, GL_INVALID_OPERATION);
         return;
     }
-    EndPixelQuery(*context, *active);
+    if (target == GL_TIME_ELAPSED)
+        EndTimerQuery(*context, *active);
+    else
+        EndPixelQuery(*context, *active);
 }
 
-// The query object name names for glGetQueryObject, or null (GL_INVALID_OPERATION: none, or the active one).
+// The query object name names for glGetQueryObject, or null (GL_INVALID_OPERATION: none, or an active one).
 QueryObject *QueryForResult(Context &context, GLuint name)
 {
     SyncState &sync = *context.sync;
     auto found = sync.queries.find(name);
     QueryObject *query = found != sync.queries.end() ? found->second.get() : nullptr;
-    if (query == nullptr || query == sync.active) {
+    if (query == nullptr || query == sync.active || query == sync.activeTimer) {
         RecordError(context, GL_INVALID_OPERATION);
         return nullptr;
     }
@@ -136,7 +172,7 @@ QueryObject *QueryForResult(Context &context, GLuint name)
 
 // GL_QUERY_RESULT (GL_PIXEL_COUNT_NV) or GL_QUERY_RESULT_AVAILABLE (GL_PIXEL_COUNT_AVAILABLE_NV) of a query; false for
 // another name (GL_INVALID_ENUM recorded).
-bool QueryResult(GLuint name, GLenum parameter, GLuint *value)
+bool QueryResult(GLuint name, GLenum parameter, uint64_t *value)
 {
     Context *context = ContextForCommand();
     if (context == nullptr)
@@ -150,9 +186,25 @@ bool QueryResult(GLuint name, GLenum parameter, GLuint *value)
     QueryObject *query = QueryForResult(*context, name);
     if (query == nullptr)
         return false;
-    bool arrived = PixelQueryAvailable(*context, *query, result);
+    bool arrived = QueryResultAvailable(*context, *query, result);
     *value = result ? query->result : (arrived ? GL_TRUE : GL_FALSE);
     return true;
+}
+
+// A result for the 32-bit and signed getters: times past their range read as the largest value.
+GLuint ResultAsUnsigned(uint64_t result)
+{
+    return result > UINT32_MAX ? UINT32_MAX : static_cast<GLuint>(result);
+}
+
+GLint ResultAsSigned(uint64_t result)
+{
+    return result > INT32_MAX ? INT32_MAX : static_cast<GLint>(result);
+}
+
+GLint64 ResultAsSigned64(uint64_t result)
+{
+    return result > INT64_MAX ? INT64_MAX : static_cast<GLint64>(result);
 }
 
 // --- Fences
@@ -210,29 +262,37 @@ extern "C" void APIENTRY glEndQuery(GLenum target)
     EndQuery(target);
 }
 
+// GL_TIMESTAMP has no active query: its GL_CURRENT_QUERY reads 0.
 extern "C" void APIENTRY glGetQueryiv(GLenum target, GLenum name, GLint *value)
 {
     Context *context = ContextForCommand();
     if (context == nullptr)
         return;
-    if (target != GL_SAMPLES_PASSED || (name != GL_QUERY_COUNTER_BITS && name != GL_CURRENT_QUERY)) {
+    bool knownTarget = target == GL_SAMPLES_PASSED || target == GL_TIME_ELAPSED || target == GL_TIMESTAMP;
+    if (!knownTarget || (name != GL_QUERY_COUNTER_BITS && name != GL_CURRENT_QUERY)) {
         RecordError(*context, GL_INVALID_ENUM);
         return;
     }
-    const QueryObject *active = context->sync->active;
-    *value = name == GL_QUERY_COUNTER_BITS ? COUNTER_BITS : (active != nullptr ? static_cast<GLint>(active->name) : 0);
+    if (name == GL_QUERY_COUNTER_BITS) {
+        *value = target == GL_SAMPLES_PASSED ? COUNTER_BITS : TIMER_BITS;
+        return;
+    }
+    const QueryObject *active = target == GL_TIMESTAMP ? nullptr : ActiveQuery(*context->sync, target);
+    *value = active != nullptr ? static_cast<GLint>(active->name) : 0;
 }
 
 extern "C" void APIENTRY glGetQueryObjectuiv(GLuint name, GLenum parameter, GLuint *value)
 {
-    static_cast<void>(QueryResult(name, parameter, value));
+    uint64_t result = 0;
+    if (QueryResult(name, parameter, &result))
+        *value = ResultAsUnsigned(result);
 }
 
 extern "C" void APIENTRY glGetQueryObjectiv(GLuint name, GLenum parameter, GLint *value)
 {
-    GLuint result = 0;
+    uint64_t result = 0;
     if (QueryResult(name, parameter, &result))
-        *value = static_cast<GLint>(result);
+        *value = ResultAsSigned(result);
 }
 
 extern "C" void APIENTRY glGenQueriesARB(GLsizei count, GLuint *names)
@@ -312,14 +372,53 @@ extern "C" void APIENTRY glEndOcclusionQueryNV()
 
 extern "C" void APIENTRY glGetOcclusionQueryuivNV(GLuint name, GLenum parameter, GLuint *value)
 {
-    static_cast<void>(QueryResult(name, parameter, value));
+    glGetQueryObjectuiv(name, parameter, value);
 }
 
 extern "C" void APIENTRY glGetOcclusionQueryivNV(GLuint name, GLenum parameter, GLint *value)
 {
-    GLuint result = 0;
+    glGetQueryObjectiv(name, parameter, value);
+}
+
+// --- EXT_timer_query and ARB_timer_query (GL_TIME_ELAPSED goes through glBeginQuery and glEndQuery above)
+
+extern "C" void APIENTRY glQueryCounter(GLuint name, GLenum target)
+{
+    GuardAllocations([&] {
+        Context *context = ContextForCommand();
+        if (context == nullptr)
+            return;
+        if (target != GL_TIMESTAMP) {
+            RecordError(*context, GL_INVALID_ENUM);
+            return;
+        }
+        if (QueryObject *query = QueryForCommand(*context, name, GL_TIMESTAMP))
+            CountTimestamp(*context, *query);
+    });
+}
+
+extern "C" void APIENTRY glGetQueryObjectui64v(GLuint name, GLenum parameter, GLuint64 *value)
+{
+    uint64_t result = 0;
     if (QueryResult(name, parameter, &result))
-        *value = static_cast<GLint>(result);
+        *value = result;
+}
+
+extern "C" void APIENTRY glGetQueryObjecti64v(GLuint name, GLenum parameter, GLint64 *value)
+{
+    uint64_t result = 0;
+    if (QueryResult(name, parameter, &result))
+        *value = ResultAsSigned64(result);
+}
+
+extern "C" void APIENTRY glGetQueryObjectui64vEXT(GLuint name, GLenum parameter, GLuint64 *value)
+{
+    glGetQueryObjectui64v(name, parameter, value);
+}
+
+extern "C" void APIENTRY glGetQueryObjecti64vEXT(GLuint name, GLenum parameter, GLint64 *value)
+{
+    glGetQueryObjecti64v(name, parameter, value);
 }
 
 // --- NV_fence

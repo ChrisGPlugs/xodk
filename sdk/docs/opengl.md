@@ -18,7 +18,7 @@ on the same core. `src/engines/opengl/README.md` in XODK's source has the full l
 - **The NV2A's pipeline:** ARB_vertex_program, NV_vertex_program, NV_register_combiners(2) (eight general combiners with
   per-stage constants, and the final combiner), NV_texture_shader(2).
 - **Render to texture and more:** framebuffer objects, depth textures and shadow maps (ARB_shadow), multisampling,
-  occlusion queries, NV_fence, `GL_OUT_OF_MEMORY`.
+  occlusion queries, timer queries (EXT_timer_query, ARB_timer_query), NV_fence, `GL_OUT_OF_MEMORY`.
 - A capability XODK does not apply is recorded by `glEnable` and named once on the debug output.
 
 ## Context attributes
@@ -165,6 +165,20 @@ words besides its indices; unchanged state costs nothing, so sorting draws by st
   (`waitCycles`, at 733 MHz).
 - Titles with frames that large: `gpu::SetPushBufferSize(2 * 1024 * 1024)` before the window is made, so the CPU builds the
   next frame while the GPU draws this one.
+
+## Measuring GPU time
+
+- `glBeginQuery(GL_TIME_ELAPSED, query)` ... `glEndQuery(GL_TIME_ELAPSED)`: the GPU's time for the draws between them, in
+  nanoseconds (`glGetQueryObjectui64v`, or the EXT names). The GPU writes a time stamp before and after, each once the
+  draws before it are done. One timer query and one occlusion query may run at once.
+- `glQueryCounter(query, GL_TIMESTAMP)`: the GPU's time when the draws before it are done; `glGetInteger64v(GL_TIMESTAMP)`:
+  its time now (`gpu::GetGpuTime`, the GPU's timer in nanoseconds).
+- Read results a frame or two later: `GL_QUERY_RESULT_AVAILABLE` never waits, `GL_QUERY_RESULT` waits for the GPU.
+- Not kept in display lists.
+- **xemu writes a fixed time stamp:** its timer queries give 0 (the debug output says so once); its GPU timer runs, but
+  measure GPU time on a console.
+- Without GL: `gpu::ReadReportTime(slot)` is a report's raw time stamp, `gpu::GetGpuTime()` the timer
+  (`xodk_gpu_read_report_time`, `xodk_gpu_get_gpu_time`).
 
 ## Texture memory
 

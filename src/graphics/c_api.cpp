@@ -55,6 +55,7 @@ static_assert(offsetof(xodk_gpu_render_target, antialiasing) == offsetof(gpu::Re
 static_assert(XODK_GPU_ANTIALIASING_FOUR_SAMPLES == static_cast<int>(gpu::Antialiasing::FOUR_SAMPLES));
 static_assert(XODK_GPU_REPORT_SLOTS == gpu::REPORT_SLOTS);
 static_assert(XODK_GPU_REPORT_HANDLE == gpu::REPORT_HANDLE);
+static_assert(XODK_GPU_XEMU_REPORT_TIME == gpu::XEMU_REPORT_TIME);
 static_assert(sizeof(xodk_gpu_memory_statistics) == sizeof(gpu::MemoryStatistics));
 static_assert(offsetof(xodk_gpu_memory_statistics, region_count) == offsetof(gpu::MemoryStatistics, regionCount));
 static_assert(sizeof(xodk_gpu_push_buffer_statistics) == sizeof(gpu::PushBufferStatistics));
@@ -321,6 +322,16 @@ extern "C" bool xodk_gpu_is_report_written(uint32_t slot)
 extern "C" uint32_t xodk_gpu_read_report(uint32_t slot)
 {
     return gpu::ReadReport(slot);
+}
+
+extern "C" uint64_t xodk_gpu_read_report_time(uint32_t slot)
+{
+    return gpu::ReadReportTime(slot);
+}
+
+extern "C" uint64_t xodk_gpu_get_gpu_time(void)
+{
+    return gpu::GetGpuTime();
 }
 
 extern "C" xodk_gpu_render_target xodk_gpu_get_back_buffer_target(void)

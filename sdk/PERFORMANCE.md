@@ -16,6 +16,10 @@ and memory on the original Xbox: a 733 MHz Pentium III and an NV2A GPU sharing 6
   - `gpu::GetPushBufferStatistics()` (`xodk_gpu_get_push_buffer_statistics`): words written and `waitCycles`, the CPU's
     wait for push buffer room. That wait is GPU time, though a title's "submit" timer counts it as CPU.
   - Time in the swap (`SDL_GL_SwapWindow`) waiting for the vertical blank is spare, not cost.
+  - The GPU's own time: a `GL_TIME_ELAPSED` query around the frame (or around one pass) gives it in nanoseconds, from
+    time stamps the GPU writes as it finishes the draws, read a frame later. A fence polled by a thread is only as exact
+    as its polling (about 1 ms). xemu's time stamps are fixed: its timer queries give 0
+    ([`docs/opengl.md`](docs/opengl.md), "Measuring GPU time").
   - A CPU-bound frame gains nothing from GPU savings (16-bit colour, fewer passes), and the other way round.
 - Log a line per frame (frame time, CPU time, GPU wait, triangles, draws, push buffer bytes) and a slow-frame report naming
   the part that took the time; read them from the serial or debugger output.

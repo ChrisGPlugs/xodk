@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// State queries and errors (GL 1.5 §2.5, §6.1): glGetError, glGetString, and glGetBooleanv, glGetIntegerv, glGetFloatv
-// and glGetDoublev for the state the context keeps (the api files' own state through state_value.h), each value
-// converted to the type asked for as §6.1.2 says.
+// State queries and errors (GL 1.5 §2.5, §6.1): glGetError, glGetString, and glGetBooleanv, glGetIntegerv, glGetFloatv,
+// glGetDoublev and glGetInteger64v (ARB_timer_query) for the state the context keeps (the api files' own state through
+// state_value.h), each value converted to the type asked for as §6.1.2 says.
 
 #include "engines/opengl/api/api.h"
 
@@ -38,7 +38,7 @@ constexpr const char *EXTENSIONS = "GL_ARB_multitexture GL_ARB_texture_env_add G
                                    // The framebuffers, shadows, multisampling, queries and fences.
                                    "GL_EXT_framebuffer_object GL_EXT_packed_depth_stencil GL_ARB_depth_texture GL_SGIX_depth_texture "
                                    "GL_ARB_shadow GL_ARB_multisample GL_NV_multisample_filter_hint GL_ARB_occlusion_query "
-                                   "GL_NV_occlusion_query GL_NV_fence";
+                                   "GL_NV_occlusion_query GL_EXT_timer_query GL_ARB_timer_query GL_NV_fence";
 
 using Kind = StateValue::Kind;
 
@@ -373,6 +373,22 @@ extern "C" void APIENTRY glGetDoublev(GLenum name, GLdouble *values)
 {
     Query(name, [values](int index, const StateValue &value) {
         values[index] = value.values[index];
+    });
+}
+
+// GL_TIMESTAMP (ARB_timer_query) is the GPU's time now in nanoseconds (gpu::GetGpuTime), on the clock of glQueryCounter's
+// time stamps; the other names are glGetIntegerv's values.
+extern "C" void APIENTRY glGetInteger64v(GLenum name, GLint64 *values)
+{
+    if (name == GL_TIMESTAMP) {
+        Context *context = CurrentContext();
+        if (context == nullptr || IsInsideBeginEnd(*context))
+            return;
+        values[0] = static_cast<GLint64>(gpu::GetGpuTime());
+        return;
+    }
+    Query(name, [values](int index, const StateValue &value) {
+        values[index] = value.kind == Kind::NORMALIZED ? ToInteger(value, index) : std::llround(value.values[index]);
     });
 }
 

@@ -12,7 +12,7 @@ points are plain C functions (`__stdcall`, as on Windows), so C and C++ titles u
     environments with GL_COMBINE on four units, buffer objects, a staging ring for client arrays, display lists, every
     primitive mode and array type;
   - vertex programs, NV_register_combiners(2) and NV_texture_shader(2), framebuffer objects, depth textures, multisampling,
-    occlusion queries and fences (below).
+    occlusion and timer queries and fences (below).
 - **OpenGL ES 1.1** (`<GLES/gl.h>`), the same core: `glContextInit(width, height)` makes a context for the video mode and
   makes it current, `glFlipNV2A()` shows the frame (`gl::SwapBuffers`), `glSwapInterval(frames)` sets the swap interval,
   `glShowFPSNV2A(enable)` draws the frame rate. ES entry points GL lacks (`glFrustumf`, `glOrthof`, the fixed-point forms)
@@ -135,6 +135,11 @@ object) is not assembled again.
   objects. `GL_QUERY_RESULT_AVAILABLE` never waits, `GL_QUERY_RESULT` waits. A draw that writes nothing (as occlusion tests
   draw bounding boxes) is drawn while a query counts with every channel blended as (0, 1), since the NV2A refuses a draw
   that writes nothing.
+- **EXT_timer_query, ARB_timer_query:** `GL_TIME_ELAPSED` writes a report at `glBeginQuery` and one at `glEndQuery` and
+  gives the difference of their time stamps; `glQueryCounter(GL_TIMESTAMP)` gives one report's time stamp;
+  `glGetInteger64v(GL_TIMESTAMP)` reads PTIMER (`gpu::GetGpuTime`). All in nanoseconds, 64 counter bits. A timer and an
+  occlusion query may be active together (separate active slots in `sync/`); a query keeps its first target. xemu writes
+  the fixed time stamp `gpu::XEMU_REPORT_TIME`, read as 0.
 - **NV_fence** on the GPU layer's fences (`GL_ALL_COMPLETED_NV`).
 - **Raster position and glDrawPixels:** `glRasterPos`, `glWindowPos` (GL 1.4), `glPixelZoom`; `glDrawPixels` draws colour
   images as a textured quad through the fragment operations (not texturing or fog); colour index, stencil and depth
@@ -153,7 +158,7 @@ The internals are in `xodk::graphics::gl`:
 |---|---|
 | `gl.hpp`, `gl.h`, `c_api.cpp` | the native context API (`CreateContext`, `MakeCurrent`, `SwapBuffers`, `SetSwapInterval`, `SetDepthCullingEnabled`, `GetProcAddress`, ...) and its C twin |
 | `framebuffer/` | framebuffer objects, renderbuffers, the draw surface and its render target, read-back (`framebuffers.*`), the window's multisampled buffers and reduction (`multisample.cpp`), the GL's own quads: reduction and drawn clears (`internal_passes.cpp`) |
-| `sync/` | occlusion queries on the report slots, query and fence objects (`sync.*`) |
+| `sync/` | occlusion and timer queries on the report slots, query and fence objects (`sync.*`) |
 | `state/` | the context: GL 1.5's state groups, dirty bits, initial state, lifetime and swaps (`context.cpp`), capabilities not applied (`capabilities.cpp`), fixed-function state (`fixed_function.*`), fences after objects' last draws (`resources.*`), display lists (`display_lists.*`), vertex program objects and the microcode cache (`vertex_program.*`) |
 | `emit/` | the emitter: each dirty group as NV2A methods with a bound on its words, so a draw or clear is one push buffer block; glClear; fixed-function groups and two-pass draws (`fixed_function.*`); texture stages and combiners (`emit_textures.*`); the vertex program, its constants and state bindings (`emit_vertex_program.*`) |
 | `texture/` | texture objects, formats and pixel conversion (`formats.cpp`, NV_texture_shader's in `shader_formats.cpp`), storage, uploads, copies and mipmaps (`images.cpp`), S3TC compression (`compression.cpp`), what each stage samples (`stages.cpp`), texture environments as combiners (`environment.cpp`), texture shader stages and consistency (`texture_shader.*`) |
