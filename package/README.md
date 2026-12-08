@@ -34,6 +34,12 @@ Copy `hello_world/` anywhere to start your own title; point its `include` line a
 
 Consoles need OXOS with its debugger (`oxos_gdb`); set-up for consoles and xemu: `xodk/docs/debugging.md`.
 
+## Coding agents
+
+`xodk/CLAUDE.md` is a guide for AI coding agents (Claude Code reads it): the console, the rules that keep titles fast
+(`xodk/PERFORMANCE.md`), how an agent builds, deploys, screenshots and debugs a title by itself, and the code style (`xodk/docs/cpp_style.md`). `hello_world/CLAUDE.md`
+brings it in, so a title started from `hello_world/` has it.
+
 ## Licences
 
 XODK is MIT (`LICENSE`). The third-party code inside it keeps its own licences: `xodk/THIRD_PARTY.md` lists them, and

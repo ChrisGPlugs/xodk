@@ -5,6 +5,7 @@
 port answers `monitor display` and memory reads from a made-up frame. Each pixel format, a pitch wider than the picture,
 the run-length encoding of replies, a display that is off, an older debugger without `monitor display`, and a frame
 read elsewhere (--pixels, as VS Code's debug session does)."""
+import json
 import os
 import socket
 import struct
@@ -210,6 +211,21 @@ debugger = StandInDebugger("monitor commands: info, title, wait, launch\n", b"")
 debugger.start()
 result = screenshot([f"127.0.0.1:{debugger.port}", os.path.join(folder, "old.png")])
 check(result.returncode != 0 and "0.6.8" in result.stdout + result.stderr, "an older debugger is named as too old")
+
+# `xodk status`: the debugger's `monitor info` line as JSON, the host from XODK_CONSOLE when none is named.
+STATUS_LINE = ("oxos_gdb name=oxos-gdb ip=10.0.0.9 mac=00:0D:3A:00:00:01 port=2159 transport=network attached=0 waiting=1 "
+               "kernel=0.6.8 title_id=584F0001 title_name=My%20Title title=\\Device\\Harddisk0\\Partition1\\XODK-DEV\\my title\\default.xbe")
+debugger = StandInDebugger(STATUS_LINE, b"")
+debugger.start()
+result = subprocess.run([sys.executable, "-I", TOOL, "status"], capture_output=True, text=True, timeout=60,
+                        env={**os.environ, "XODK_CONSOLE": f"127.0.0.1:{debugger.port}"})
+try:
+    facts = json.loads(result.stdout.splitlines()[0])
+except (IndexError, ValueError):
+    facts = {}
+check(result.returncode == 0 and facts.get("waiting") == "1" and facts.get("title_name") == "My Title"
+      and facts.get("title", "").endswith("my title\\default.xbe"), f"status reads `monitor info` from XODK_CONSOLE ({result.stderr.strip()})")
+check("wait for gdb" in result.stdout + result.stderr, "status says that titles wait for gdb")
 
 print(f"screenshot_host: {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

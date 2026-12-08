@@ -7,14 +7,29 @@
 
 #include <xodk/debug/output.hpp>
 #include "runtime/kernel/kernel.h"
+#include <cstddef>
 
 namespace xodk::debug::output {
+
+// The most text one DbgPrint passes on whole: OXOS's formats into a 256-byte line, a stock kernel's into more.
+constexpr size_t KERNEL_PIECE_BYTES = 255;
 
 void PrintArguments(const char *format, va_list arguments)
 {
     char line[LINE_BYTES];
     RtlVsnprintf(line, sizeof(line), format, arguments);
-    DbgPrint("%s", line);
+    // A longer line goes out in pieces, so none is cut off by the kernel.
+    char piece[KERNEL_PIECE_BYTES + 1];
+    for (const char *rest = line; *rest != '\0';) {
+        size_t length = 0;
+        while (length < KERNEL_PIECE_BYTES && rest[length] != '\0') {
+            piece[length] = rest[length];
+            length++;
+        }
+        piece[length] = '\0';
+        DbgPrint("%s", piece);
+        rest += length;
+    }
 }
 
 void Print(const char *format, ...)

@@ -121,6 +121,8 @@ from the PC one to one, so an FTP client on the PC in passive mode (a file manag
 | `SITE LAUNCH PATH` | starts an XBE, or a folder's `default.xbe`; the reply (`200 Launching PATH`) comes first |
 | `SITE INFO` | `200 ` and the facts below |
 | `SITE TITLES` | the title folders and their titles, one per line between `200-Titles` and `200 End`, fields separated by tabs: `folder PATH deploy\|other`, then `title FOLDER XBE NAME` for each XBE |
+| `SITE EXTENSIONS` | OXOS's kernel extensions, one per line between `200-Extensions (reported\|files)` and `200 End`, fields separated by tabs: `NAME FILE STATE NEXT VERSION STATUS`. STATE is this start's (`installed,listed,enabled,loaded` or `failed:REASON`), NEXT is `on` or `off` as `oxos_extensions.ini` says now (the next start's) |
+| `SITE EXTENSION NAME ON\|OFF` | turns an installed extension (`oxos_gdb`, the debugger) on or off in `oxos_extensions.ini`, as the EXTENSIONS tab's APPLY does, every other line kept; it takes effect at the next start (`SITE REBOOT`) |
 | `SITE DEPLOY-FOLDER PATH` | makes the title folder PATH the deploy folder, in `xodk_dash.ini` and at once |
 | `SITE REBOOT`, `SITE POWEROFF` | restarts the console (cold) or switches it off |
 | `SITE DASHBOARD` | leaves for the dashboard |

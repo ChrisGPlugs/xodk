@@ -1,0 +1,26 @@
+# The pad input test's controls after `press A` and `stick LEFT 1 0` (run_pad_test.py sends those two on their own):
+# `xodk pad play drive.pad`. One command per line; `wait SECONDS` pauses.
+stick LEFT 0 0
+trigger LEFT 0.5 0.3
+trigger RIGHT 1 0.3
+press B
+press X
+press Y
+press LEFT_THUMB
+press RIGHT_THUMB 0.2
+press BLACK
+press WHITE
+press BACK
+dpad UP
+dpad DOWN
+dpad LEFT
+dpad RIGHT
+stick LEFT 0 1 0.3
+stick RIGHT -1 0 0.3
+stick RIGHT 0 -1 0.3
+wait 0.5
+# START and Y together end the title's recording.
+down START
+down Y
+wait 0.5
+release

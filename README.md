@@ -28,10 +28,14 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 - **Video:** MPEG-1/2 up to 720p, accelerated with MMX/SSE and GPU colour conversion, full screen or on any 3D object's texture, with sound
 - **Input:** pads, wheels, sticks, rumble, hot-plug
 - **Console:** LED, settings, drives, title launching
+- **Title helpers:** sound effects on APU voice pools, on-screen text, frame statistics with each pass's GPU time
 - **File support:** saves a power cut cannot break, INI settings, JSON, zip archives
 - **Network:** sockets, TLS, HTTPS
 - **xemu developer workflow:** end to end in xemu, on OXOS's pre-built xemu images
-- **Performance guide:** [`PERFORMANCE.md`](sdk/PERFORMANCE.md), measured console speed and the NV2A's rules, ships in the SDK
+- **Performance guide:** [`PERFORMANCE.md`](sdk/PERFORMANCE.md), measured console speed and the NV2A's rules, and an
+  [effects cookbook](sdk/docs/effects.md) of the NV2A's looks with their costs, ship in the SDK
+- **Agent guide:** [`CLAUDE.md`](sdk/CLAUDE.md) ships in the SDK, so coding agents build, run, play, debug and tune titles
+  on a console or xemu with no one at the console
 
 ## Debugging
 
@@ -43,6 +47,11 @@ Debugging over the network or serial needs the **[OXOS](https://github.com/koosc
 - **XODK Debug Dash:** the same feel as the XDK's debug dashboard; receives and launches builds
 - **gdb:** plain `gdb-multiarch` over the network or serial (`make debug`), so any gdb front end works: CLion, Emacs, scripts
 - **Screenshots:** the console's screen as a PNG from VS Code or `xodk screenshot`, under 2 s at 720p (OXOS 0.6.8 or later)
+- **Virtual Controller:** play a console's or xemu's title from VS Code or `xodk pad`, any port, buttons held for chords (a
+  console needs OXOS 0.6.9's remote pad)
+- **Logs and status without stopping the title:** `xodk log`, `xodk status` (OXOS 0.6.9)
+- **Console set-up from the PC:** `xodk doctor` says what is missing, `xodk console setup` installs the dash, and the
+  debugger is turned on through XODK Dash (VS Code: Enable Debugger)
 
 <table>
 <tr>
@@ -66,8 +75,22 @@ Debugging over the network or serial needs the **[OXOS](https://github.com/koosc
 </tr>
 </table>
 
-<p><b>VS Code: Screenshot on a console</b>, saved as a PNG in the project's <code>build/screenshots/</code> and opened beside the code<br>
+<p><b>VS Code: Screenshot on a console</b>, saved as a PNG in the project's <code>build/screenshots/</code> and opened in the editor<br>
 <img src="docs/images/vscode_screenshot.jpg" alt="VS Code with the XODK extension: Screenshot on a console running Second Reality Remastered, the console's screen opened beside the code" width="900"></p>
+
+<p><b>VS Code: the Virtual Controller</b> on the active console, beside the XODK Consoles list (a 1.4 and xemu, both on XODK Dash)<br>
+<img src="docs/images/vscode_virtual_controller.jpg" alt="VS Code with the XODK extension: the XODK Consoles list with a 1.4 console and an xemu, and the Virtual Controller panel with the OXOS XODK logo, triggers, sticks, d-pad and buttons, connected to xemu's virtual pad" width="882"></p>
+
+<table>
+<tr>
+<th width="50%">The Virtual Controller on a console (OXOS's remote pad)</th>
+<th width="50%">The console's screen: the gamepad sample sees the same input</th>
+</tr>
+<tr>
+<td><img src="docs/images/virtual_controller_console.png" alt="The Virtual Controller on a 1.6 console over OXOS's remote pad, port 1, with A and WHITE held, the left stick up and left and the right trigger at 80%" width="450"></td>
+<td><img src="docs/images/virtual_controller_gamepad.png" alt="The console's screen: XODK's gamepad sample shows a Controller S on port 1 with A and WHITE pressed, the left stick up and left and the right trigger at 79%" width="450"></td>
+</tr>
+</table>
 
 Set-up: [`sdk/docs/debugging.md`](sdk/docs/debugging.md)
 
@@ -146,6 +169,11 @@ Each is a complete title with its own README, in [`sdk/samples/`](sdk/samples/).
 <td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_frame_pacing/"><img src="sdk/samples/graphics_opengl/gl_frame_pacing/screenshot.png" alt="gl_frame_pacing" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_frame_pacing/">gl_frame_pacing</a></b><br><sub>a steady 60 or 30 fps: CPU and GPU times, fences, no stalls</sub></td>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_fill_rate_lab/"><img src="sdk/samples/graphics_opengl/gl_fill_rate_lab/screenshot.png" alt="gl_fill_rate_lab" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_fill_rate_lab/">gl_fill_rate_lab</a></b><br><sub>Z-cull, 16-bit colour, tiles, multisampling: each timed live</sub></td>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_compressed_textures/"><img src="sdk/samples/graphics_opengl/gl_compressed_textures/screenshot.png" alt="gl_compressed_textures" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_compressed_textures/">gl_compressed_textures</a></b><br><sub>DDS textures made at build time, a cube map compressed on the console</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_per_pixel_lighting/"><img src="sdk/samples/graphics_opengl/gl_per_pixel_lighting/screenshot.png" alt="gl_per_pixel_lighting" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_per_pixel_lighting/">gl_per_pixel_lighting</a></b><br><sub>per-pixel diffuse and specular: a vertex program and eight combiner stages</sub></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_water/"><img src="sdk/samples/graphics_opengl/gl_water/screenshot.png" alt="gl_water" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_water/">gl_water</a></b><br><sub>rippling reflections with a texture shader's offset read</sub></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_glow/"><img src="sdk/samples/graphics_opengl/gl_glow/screenshot.png" alt="gl_glow" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_glow/">gl_glow</a></b><br><sub>glow gathered small in BGRA targets, blurred and added once</sub></td>
 </tr>
 </table>
 

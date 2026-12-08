@@ -19,7 +19,8 @@ and memory on the original Xbox: a 733 MHz Pentium III and an NV2A GPU sharing 6
   - The GPU's own time: a `GL_TIME_ELAPSED` query around the frame (or around one pass) gives it in nanoseconds, from
     time stamps the GPU writes as it finishes the draws, read a frame later. A fence polled by a thread is only as exact
     as its polling (about 1 ms). xemu's time stamps are fixed: its timer queries give 0
-    ([`docs/opengl.md`](docs/opengl.md), "Measuring GPU time").
+    ([`docs/opengl.md`](docs/opengl.md), "Measuring GPU time"). In an OpenGL title the frame statistics do it for the
+    frame and for each pass (`gl::BeginPass`, `gl::EndPass`), with the untimed rest, on one line a second.
   - A CPU-bound frame gains nothing from GPU savings (16-bit colour, fewer passes), and the other way round.
 - Log a line per frame (frame time, CPU time, GPU wait, triangles, draws, push buffer bytes) and a slow-frame report naming
   the part that took the time; read them from the serial or debugger output.
@@ -68,6 +69,18 @@ reflections, multisampling) wait on it more than on anything else.
 
 ## 3. Frame pacing
 
+- **Show a splash at once.** From the launch until the title's first swap the screen is black, and the player sees a
+  console that seems to have hung. Make the window and context, draw a splash (a logo, the title's name) and swap it
+  first, before loading anything; then load behind it with a meter or some motion, so the screen never freezes or goes
+  black for more than a moment. Load on a thread (files, decoding, compression) and do the GPU uploads in short steps
+  between the splash's frames: one long step freezes the splash. `showcase/neon_alley` shows its splash within a quarter
+  of a second and makes seconds of textures behind it. A small XBE also starts sooner (section 8, "Size and start-up").
+  - **Order:** `SDL_Init(SDL_INIT_VIDEO)`, the window and context (about 20 ms at 720p on a 1.6), the splash, then
+    `SDL_InitSubSystem(SDL_INIT_GAMEPAD)` and audio. The gamepad start-up waits for USB to settle so the pads plugged in
+    are there when it returns: 0.2 s with nothing plugged in, up to 1.5 s with pads behind hubs. Called first, that is
+    black screen.
+  - **One swap is enough:** the frame swapped stays on screen while the CPU works without swapping again (a 1.6 kept a
+    single swapped frame up through 8 s of busy CPU).
 - **Swap interval 1:** a frame that misses the blank waits for the next. A 21 ms frame alternates 30 and 60 fps, which feels
   worse than a steady 30. Fit under 16.7 ms (16-bit did it for the demo, which felt far more responsive), or use interval 2
   for a steady 30.
@@ -78,6 +91,9 @@ reflections, multisampling) wait on it more than on anything else.
   once behind the loading screen (one title's first big scene took 55 ms until it did).
 
 ## 4. The pixel pipeline: use the NV2A's own features
+
+What each effect costs at 720p on a 1.6 (per-pixel lighting, water, glow, reflections) is in
+[`docs/effects.md`](docs/effects.md), with the sample that measures it.
 
 - **Register combiners:** eight general stages and the final combiner (`NV_register_combiners`, `NV_register_combiners2`
   with per-stage constants). Per-pixel lighting with bump maps, specular, fog and shadow terms fits one pass: `neon_alley`

@@ -136,6 +136,11 @@
                 "category": "XODK"
             },
             {
+                "command": "xodk.enableDebugger",
+                "title": "Enable Debugger (restarts the console)",
+                "category": "XODK"
+            },
+            {
                 "command": "xodk.showActivity",
                 "title": "Show activity (SITE INFO)",
                 "category": "XODK"
@@ -154,7 +159,7 @@
             },
             {
                 "command": "xodk.stopXemu",
-                "title": "Stop Xemu",
+                "title": "Power Off",
                 "category": "XODK",
                 "icon": "$(debug-stop)"
             },
@@ -175,6 +180,17 @@
                 "title": "Screenshot",
                 "category": "XODK",
                 "icon": "$(device-camera)"
+            },
+            {
+                "command": "xodk.virtualController",
+                "title": "Virtual Controller",
+                "category": "XODK",
+                "icon": "$(game)"
+            },
+            {
+                "command": "xodk.powerOff",
+                "title": "Power Off",
+                "category": "XODK"
             }
         ],
         "menus": {
@@ -203,27 +219,27 @@
             "view/item/context": [
                 {
                     "command": "xodk.deployAndLaunch",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "inline"
                 },
                 {
                     "command": "xodk.attach",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "1_debug@1"
                 },
                 {
                     "command": "xodk.attachWithoutSymbols",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "1_debug@2"
                 },
                 {
                     "command": "xodk.deployAndLaunch",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "1_debug@3"
                 },
                 {
                     "command": "xodk.useSerial",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual)?$/",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual)?(\\.debuggerOff)?$/",
                     "group": "3_transport@1"
                 },
                 {
@@ -233,18 +249,33 @@
                 },
                 {
                     "command": "xodk.startDash",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "2_console@0"
                 },
                 {
                     "command": "xodk.showActivity",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "2_console@1"
                 },
                 {
+                    "command": "xodk.enableDebugger",
+                    "when": "view == xodkConsoles && viewItem =~ /\\.debuggerOff$/",
+                    "group": "inline"
+                },
+                {
+                    "command": "xodk.enableDebugger",
+                    "when": "view == xodkConsoles && viewItem =~ /\\.debuggerOff$/",
+                    "group": "2_console@3"
+                },
+                {
                     "command": "xodk.reboot",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "2_console@2"
+                },
+                {
+                    "command": "xodk.powerOff",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
+                    "group": "2_console@3"
                 },
                 {
                     "command": "xodk.startXemu",
@@ -268,7 +299,7 @@
                 },
                 {
                     "command": "xodk.removeConsole",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole\\.manual(\\.serial|\\.port)?$/",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole\\.manual(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "4_list"
                 },
                 {
@@ -293,13 +324,23 @@
                 },
                 {
                     "command": "xodk.launchXbe",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "2_console@0"
                 },
                 {
                     "command": "xodk.screenshot",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?$/",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "2_console@3"
+                },
+                {
+                    "command": "xodk.virtualController",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
+                    "group": "inline"
+                },
+                {
+                    "command": "xodk.virtualController",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
+                    "group": "3_xemu"
                 }
             ],
             "commandPalette": [
@@ -551,6 +592,16 @@
                     "type": "string",
                     "default": "",
                     "description": "The SDK's folder (empty: what the open title builds against)."
+                },
+                "xodk.xemuVirtualPad": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Start xemu with a virtual pad on controller port 1 (Linux, needs write access to /dev/uinput), for the Virtual Controller panel and `xodk pad`. Port 1 then takes no real controller; turn it off to play with a real one."
+                },
+                "xodk.screenshotBeside": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Open screenshots in a split beside the editor instead of in the editor area itself."
                 }
             }
         }

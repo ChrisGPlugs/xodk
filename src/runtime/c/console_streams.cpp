@@ -10,8 +10,9 @@
 
 namespace {
 
-// The longest piece written to the debug output at once; a longer line goes out in pieces.
-constexpr size_t LINE_LENGTH = 256;
+// The longest piece written to the debug output at once; a longer line goes out in pieces. OXOS's DbgPrint formats into
+// a 256-byte line, so a piece holds at most 255 characters.
+constexpr size_t LINE_LENGTH = 255;
 
 // A stream with the text gathered since its last line end. picolibc locks the stream around every call to it.
 struct ConsoleStream {

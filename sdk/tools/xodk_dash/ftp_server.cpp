@@ -29,6 +29,8 @@
 #include "activity.hpp"
 #include "console_status.hpp"
 #include "dash_settings.hpp"
+#include "extension_settings.hpp"
+#include "extensions.hpp"
 #include "titles.hpp"
 #include "disk_transfers.hpp"
 #include "file_system.hpp"
@@ -762,6 +764,110 @@ private:
         SendAll(control, reply.data(), reply.size());
     }
 
+    // SITE EXTENSIONS: OXOS's kernel extensions as the EXTENSIONS tab lists them, one per line between "200-" and "200 End",
+    // fields separated by tabs:
+    //     NAME<TAB>FILE<TAB>STATE<TAB>NEXT<TAB>VERSION<TAB>STATUS
+    // STATE is what the kernel did for this launch: words joined by "," from installed, listed, enabled, loaded, and
+    // failed:REASON ("reported" when the kernel says, "files" when only C: does). NEXT is on or off as oxos_extensions.ini
+    // says now, which is what the next start loads. VERSION and STATUS are the extension's, empty when it has none.
+    void Extensions()
+    {
+        auto clean = [](std::string text) {
+            for (char &character : text) {
+                if (character == '\t' || character == '\r' || character == '\n')
+                    character = ' ';
+            }
+            return text;
+        };
+        const console_status::ConsoleStatus status = console_status::Get();
+        if (!status.oxosKernel) {
+            Reply(550, "Extensions are OXOS's: this kernel has none");
+            return;
+        }
+        namespace ini = xodk::runtime::files::ini;
+        ini::Document settings;
+        bool readable = ini::Document::LoadFile(console_status::EXTENSIONS_SETTINGS_PATH, &settings) == ini::Result::SUCCESS;
+        std::string reply = std::string("200-Extensions (") + (status.extensionsReported ? "reported" : "files") + ")\r\n";
+        for (const extensions::Extension &extension : status.extensions) {
+            std::string state;
+            auto add = [&state](const char *word) {
+                state += state.empty() ? word : std::string(",") + word;
+            };
+            if ((extension.state & extensions::INSTALLED) != 0)
+                add("installed");
+            if ((extension.state & extensions::LISTED) != 0)
+                add("listed");
+            if ((extension.state & extensions::ENABLED) != 0)
+                add("enabled");
+            if ((extension.state & extensions::LOADED) != 0)
+                add("loaded");
+            if ((extension.state & extensions::FAILED) != 0)
+                add((std::string("failed:") + extensions::DescribeReason(extension.reason)).c_str());
+            bool next = readable ? settings.GetBoolValue(extension.name, "enabled", false) : extensions::IsEnabled(extension);
+            reply += " " + clean(extension.name) + "\t" + clean(extension.file) + "\t" + (state.empty() ? "none" : state) + "\t" + (next ? "on" : "off")
+                     + "\t" + clean(extension.version) + "\t" + clean(extension.statusText) + "\r\n";
+        }
+        reply += "200 End\r\n";
+        SendAll(control, reply.data(), reply.size());
+    }
+
+    // SITE EXTENSION NAME ON|OFF: turns an installed extension on or off in oxos_extensions.ini, as the EXTENSIONS tab's
+    // APPLY does. The kernel loads or leaves extensions only when a title starts, so it takes effect at the next start
+    // (SITE REBOOT, or any launch).
+    void ExtensionSwitch(const std::string &argument)
+    {
+        size_t gap = argument.find(' ');
+        std::string name = argument.substr(0, gap);
+        std::string choice = gap == std::string::npos ? "" : ToUpper(argument.substr(gap + 1));
+        if (name.empty() || (choice != "ON" && choice != "OFF")) {
+            Reply(501, "SITE EXTENSION NAME ON or OFF");
+            return;
+        }
+        const console_status::ConsoleStatus status = console_status::Get();
+        if (!status.oxosKernel) {
+            Reply(550, "Extensions are OXOS's: this kernel has none");
+            return;
+        }
+        const extensions::Extension *extension = extensions::Find(status.extensions, name.c_str());
+        // An extension no list names (the kernel lists only what oxos_extensions.ini names): its file decides.
+        extensions::Extension unlisted{};
+        if (extension == nullptr) {
+            std::string path = std::string("C:\\OXOS\\extensions\\") + name + ".xos";
+            struct stat fileStatus {};
+            if (stat(path.c_str(), &fileStatus) == 0) {
+                unlisted.name = name;
+                unlisted.file = path;
+                unlisted.state = extensions::INSTALLED;
+                extension = &unlisted;
+            }
+        }
+        if (extension == nullptr || !extensions::CanSwitch(*extension)) {
+            Reply(550, "%s is not installed in C:\\OXOS\\extensions", name.c_str());
+            return;
+        }
+        namespace ini = xodk::runtime::files::ini;
+        ini::Document settings;
+        ini::Result loaded = ini::Document::LoadFile(console_status::EXTENSIONS_SETTINGS_PATH, &settings);
+        if (loaded != ini::Result::SUCCESS && loaded != ini::Result::FILE_NOT_FOUND) {
+            Reply(550, "oxos_extensions.ini could not be read: %s", ini::DescribeResult(loaded));
+            return;
+        }
+        size_t slash = extension->file.find_last_of("\\/");
+        std::string file = slash == std::string::npos ? extension->file : extension->file.substr(slash + 1);
+        bool on = choice == "ON";
+        if (!extension_settings::SetExtensionEnabled(&settings, extension->name, file, on)) {
+            Reply(550, "%s cannot be named in oxos_extensions.ini", extension->name.c_str());
+            return;
+        }
+        ini::Result saved = settings.SaveFile(console_status::EXTENSIONS_SETTINGS_PATH);
+        if (saved != ini::Result::SUCCESS) {
+            Reply(550, "oxos_extensions.ini could not be written: %s", ini::DescribeResult(saved));
+            return;
+        }
+        Log(LogKind::INFO, "%s: %s %s", peer.c_str(), on ? "enabling" : "disabling", extension->name.c_str());
+        Reply(200, "%s is %s from the next start (SITE REBOOT)", extension->name.c_str(), on ? "on" : "off");
+    }
+
     // SITE DEPLOY-FOLDER PATH: makes PATH (a title folder, as a drive path or an FTP path) the deploy folder.
     void DeployFolder(const std::string &argument)
     {
@@ -878,6 +984,10 @@ private:
             Info();
         } else if (what == "TITLES") {
             Titles();
+        } else if (what == "EXTENSIONS") {
+            Extensions();
+        } else if (what == "EXTENSION") {
+            ExtensionSwitch(rest);
         } else if (what == "DEPLOY-FOLDER") {
             DeployFolder(rest);
         } else if (what == "FORMAT-EXFAT") {
@@ -885,7 +995,8 @@ private:
         } else if (what == "DELETE-ALL-PARTITIONS") {
             DeleteAllPartitions(rest);
         } else {
-            Reply(504, "SITE LAUNCH PATH, INFO, TITLES, DEPLOY-FOLDER PATH, REBOOT, POWEROFF, DASHBOARD, FORMAT-EXFAT or DELETE-ALL-PARTITIONS");
+            Reply(504, "SITE LAUNCH PATH, INFO, TITLES, EXTENSIONS, EXTENSION NAME ON|OFF, DEPLOY-FOLDER PATH, REBOOT, POWEROFF, DASHBOARD, "
+                       "FORMAT-EXFAT or DELETE-ALL-PARTITIONS");
         }
     }
 

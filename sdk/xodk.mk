@@ -46,6 +46,7 @@
 # Debugging (sdk/docs/debugging.md): on a console with OXOS's debugger (oxos_gdb); xemu is a
 # console too, at the addresses `make xemu` prints.
 #     make deploy          sends build/xbox/ to the console's development folder and starts it, waiting for gdb
+#     make run             the same, started at once without waiting for gdb (the debugger's wait turned off)
 #     make debug           a debug build, deployed, then gdb in this terminal attached to the console
 #     make vscode          .vscode/ beside the Makefile for XODK's VS Code extension: F5 (files already there stay);
 #                          make vscode_manual writes the C/C++ extension's configurations instead
@@ -54,7 +55,9 @@
 #     make xemu_settings   writes those settings into .vscode/settings.json; make xemu_stop stops xemu
 #     make xemu_gdb_server an extra: the title's disc under xemu's own GDB server at localhost:XODK_XEMU_GDB_SERVER
 #     make symbols         build/debug/main.elf, for another debugger front end
-# Their settings: XODK_CONSOLE (the debugger, HOST[:PORT]: oxos-gdb.local:2159), XODK_FTP (the FTP server, HOST[:PORT];
+# Their settings: XODK_TARGET (console, the default, or xemu: the running xemu's addresses), XODK_CONSOLE (the debugger,
+# HOST[:PORT]: oxos-gdb.local:2159), XODK_CONSOLE_MAC (the console's MAC: the tools follow its dash by it when the dash's
+# address changes; `xodk discover --save` writes it and XODK_CONSOLE), XODK_FTP (the FTP server, HOST[:PORT];
 # empty: found by broadcast), XODK_FTP_ACTIVE (active-mode FTP back to this address; xemu: 10.0.2.2), XODK_DEPLOY_NAME
 # (the folder name), XODK_DEPLOY_FOLDER (the console's folder for titles: else the one the console names, else
 # E:\XODK-DEV), XODK_GDB (gdb-multiarch), XODK_XEMU (xemu), XODK_XEMU_FOLDER (~/.xodk/xemu), XODK_XEMU_LOCK (a lock
@@ -80,6 +83,7 @@ SOURCE_ROOT := $(CURDIR)
 XODK_BUILD_ROOT := $(BUILD)
 ifeq ($(XODK_DEBUG),yes)
 override BUILD := $(BUILD)/debug
+# Debug builds only: the -O2 default for the others is set with the toolchain (make/toolchain.mk).
 XODK_OPTIMIZE ?= -O0
 endif
 # The outputs (default.xbe with the title's data files, and the ISO) are in OUTPUT; everything else (objects, main.exe,
@@ -255,6 +259,21 @@ XODK_DEPLOY_OPTIONS = --name $(XODK_DEPLOY_NAME) $(if $(strip $(XODK_DEPLOY_FOLD
 XODK_GDB := $(or $(strip $(XODK_GDB)),gdb-multiarch)
 XODK_XEMU := $(or $(strip $(XODK_XEMU)),xemu)
 XODK_XEMU_FOLDER := $(or $(strip $(XODK_XEMU_FOLDER)),$(HOME)/.xodk/xemu)
+# XODK_TARGET=xemu sends the title to the running xemu of XODK_XEMU_FOLDER instead of the console: its addresses replace
+# XODK_CONSOLE and XODK_FTP, whatever local.mk says, so one word chooses where a build goes.
+XODK_TARGET ?= console
+ifeq ($(XODK_TARGET),xemu)
+override XODK_CONSOLE := $(shell $(XODK_TOOL) xemu address $(XODK_XEMU_FOLDER) console 2>/dev/null)
+override XODK_FTP := $(shell $(XODK_TOOL) xemu address $(XODK_XEMU_FOLDER) ftp 2>/dev/null)
+override XODK_FTP_ACTIVE :=
+ifeq ($(XODK_CONSOLE),)
+ifneq ($(filter deploy run debug wait_for_console,$(MAKECMDGOALS)),)
+$(error XODK_TARGET=xemu, but no xemu runs for $(XODK_XEMU_FOLDER): start it with make xemu)
+endif
+endif
+else ifneq ($(XODK_TARGET),console)
+$(error XODK_TARGET is console or xemu, not $(XODK_TARGET))
+endif
 XODK_XEMU_LOCK ?=
 XODK_GNU_OBJCOPY ?= objcopy
 # The PC's ports xemu forwards to its FTP server and debugger (not 2159, which a serial bridge takes), and xemu's own
@@ -275,7 +294,7 @@ $(BUILD)/main.elf: $(BUILD)/main.exe
 	$(QUIET)$(XODK_GNU_OBJCOPY) --redefine-syms=$(BUILD)/main.elf.names -O elf32-i386 $< $@ \
 	    || { echo "XODK: main.elf needs GNU objcopy with pe-i386 and elf32-i386 (binutils); set XODK_GNU_OBJCOPY" >&2; rm -f $@; exit 1; }
 
-.PHONY: symbols deploy debug wait_for_console vscode_manual print-sdk xemu_setup xemu xemu_settings xemu_gdb_server xemu_stop vscode print-xbox-dir print-symbols print-iso
+.PHONY: symbols deploy run debug wait_for_console vscode_manual print-sdk xemu_setup xemu xemu_settings xemu_gdb_server xemu_stop vscode print-xbox-dir print-symbols print-iso
 symbols: $(BUILD)/main.elf
 
 # For scripts: the output folder's, the ISO's and the symbol file's absolute paths, one line and nothing else.
@@ -288,6 +307,8 @@ print-iso:
 
 deploy: all
 	$(XODK_TOOL) deploy $(XBOX_DIR) $(XODK_DEPLOY_OPTIONS)
+run: all
+	$(XODK_TOOL) deploy $(XBOX_DIR) $(XODK_DEPLOY_OPTIONS) --no-wait
 
 # Before gdb attaches: the debugger answers (gdb connecting earlier can stall in xemu's port forward).
 wait_for_console:

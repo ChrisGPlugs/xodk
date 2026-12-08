@@ -15,7 +15,7 @@ namespace xodk::debug::output {
 inline constexpr unsigned int LINE_BYTES = 512;
 
 // Prints format with printf's integer, character, string and pointer conversions (the kernel's formatter: no floating
-// point, which a DPC must not touch anyway).
+// point, which a DPC must not touch anyway). Floats are formatted with snprintf first and printed as text ("%s").
 void Print(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void PrintArguments(const char *format, va_list arguments) __attribute__((format(printf, 1, 0)));
 

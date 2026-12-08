@@ -27,8 +27,9 @@ inline constexpr const char *DRIVE_LETTERS = "CEFGXYZ";
 // Maps the hard disk's partitions to their usual letters (storage::MountHardDiskDrives) and returns the letters mapped.
 std::string MountDrives();
 
-// The folder argument names, from folder (the session's), into resolved. False when a name holds a character a file
-// name cannot have, or the path does not start with a drive the root lists.
+// The folder argument names, from folder (the session's), into resolved: an FTP path (/E/XODK-DEV; a relative one from
+// folder) or a drive path (E:\XODK-DEV). False when a name holds a character a file name cannot have, or the path does
+// not start with a drive the root lists.
 [[nodiscard]] bool ResolvePath(const PathParts &folder, const std::string &argument, PathParts *resolved);
 
 // "/F/games/demo", or "/" for the root.

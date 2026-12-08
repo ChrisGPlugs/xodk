@@ -85,6 +85,7 @@ XODK_VERSION := $(or $(VERSION),$(shell git -C $(XODK) describe --tags --match '
 dash: sdk
 	$(QUIET)$(MAKE) --no-print-directory -C $(XODK_SDK)/tools/xodk_dash XODK_DASH_VERSION=$(XODK_VERSION)
 	$(QUIET)cp -p $(XODK_SDK)/tools/xodk_dash/build/xbox/default.xbe $(XODK_SDK)/tools/xodk_dash/xodk_dash.xbe
+	$(QUIET)printf '%s\n' '$(XODK_VERSION)' > $(XODK_SDK)/tools/xodk_dash/xodk_dash.version
 
 # XODK Dash's logo drawn into PNG files at both screen sizes (sdk/tools/xodk_dash/xodk_dash_logo_*.png, kept in git): the
 # dash shows them without SDL_image. Run after changing xodk_dash_logo.svg.

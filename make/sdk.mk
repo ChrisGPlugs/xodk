@@ -12,7 +12,7 @@
 # headers before compiling anything, so its libraries are built against the very headers that ship.
 #
 #     build/sdk/xodk/
-#         xodk.mk  README.md  PERFORMANCE.md  LICENSE  THIRD_PARTY.md  docs/ (the topic pages)
+#         xodk.mk  README.md  PERFORMANCE.md  CLAUDE.md (the guide for coding agents)  LICENSE  THIRD_PARTY.md  docs/ (the topic pages, cpp_style.md)
 #         LICENSES/  the licence texts; third_party/ each component's own licence and copyright notice
 #         source/    cxbe's source (GPL-2.0-or-later), which ships beside its binary in bin/
 #         make/      toolchain.mk, rules.mk (included by xodk.mk), print_flags.mk (for bin/xodk-cc and friends)
@@ -116,11 +116,15 @@ $(XODK_SDK)/lib/%.a: $(LIBRARIES)/%.a
 # --- The fragment, the documents and the samples
 
 XODK_SDK_DOCS := $(patsubst $(XODK)/sdk/%,$(XODK_SDK)/%,$(wildcard $(XODK)/sdk/docs/*.md))
+# XODK's code style (docs/cpp_style.md), which the SDK's code and samples follow and the agent guide asks titles to follow.
+XODK_SDK_STYLE_GUIDE := $(XODK_SDK)/docs/cpp_style.md
 XODK_SDK_FILES := \
     $(XODK_SDK)/xodk.mk \
     $(XODK_SDK)/README.md \
     $(XODK_SDK)/PERFORMANCE.md \
+    $(XODK_SDK)/CLAUDE.md \
     $(XODK_SDK_DOCS) \
+    $(XODK_SDK_STYLE_GUIDE) \
     $(XODK_SDK)/THIRD_PARTY.md \
     $(XODK_SDK)/make/toolchain.mk \
     $(XODK_SDK)/make/rules.mk \
@@ -130,7 +134,10 @@ XODK_SDK_FILES := \
     $(XODK_HOST_TOOLS)/xodk \
     $(addprefix $(XODK_HOST_TOOLS)/,xodk-cc xodk-c++ xodk-link xodk-ar)
 
-$(XODK_SDK)/xodk.mk $(XODK_SDK)/README.md $(XODK_SDK)/PERFORMANCE.md $(XODK_SDK_DOCS): $(XODK_SDK)/%: $(XODK)/sdk/%
+$(XODK_SDK)/xodk.mk $(XODK_SDK)/README.md $(XODK_SDK)/PERFORMANCE.md $(XODK_SDK)/CLAUDE.md $(XODK_SDK_DOCS): $(XODK_SDK)/%: $(XODK)/sdk/%
+	@mkdir -p $(@D)
+	$(QUIET)cp -p $< $@
+$(XODK_SDK_STYLE_GUIDE): $(XODK)/docs/cpp_style.md
 	@mkdir -p $(@D)
 	$(QUIET)cp -p $< $@
 $(XODK_SDK)/THIRD_PARTY.md: $(XODK)/THIRD_PARTY.md
@@ -195,7 +202,7 @@ sdk_folders:
 	$(QUIET)cp -p $(XODK)/third_party/ca_certificates/cacert.pem $(XODK_SDK)/share/certificates/mozilla_ca_bundle.pem
 	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ $(XODK)/sdk/samples/ $(XODK_SDK)/samples/
 	$(QUIET)rsync -a --delete $(XODK)/sdk/vscode/ $(XODK_SDK)/vscode/
-	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ --exclude xodk_dash.xbe $(XODK)/sdk/tools/ $(XODK_SDK)/tools/
+	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ --exclude xodk_dash.xbe --exclude xodk_dash.version $(XODK)/sdk/tools/ $(XODK_SDK)/tools/
 	$(QUIET)rm -rf $(XODK_SDK)/vscode_extension
 	$(QUIET)cp -p $(XODK)/package/README.md $(XODK_PACKAGE)/README.md
 	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ $(XODK)/package/hello_world/ $(XODK_PACKAGE)/hello_world/
@@ -207,10 +214,17 @@ sdk_folders:
 # The host tools are built for this machine, so a package is for one host system.
 XODK_HOST_SYSTEM := $(shell uname -s | tr A-Z a-z)_$(shell uname -m)
 
+# The guide for coding agents (sdk/CLAUDE.md) must name only what the SDK has: every package checks it.
+.PHONY: check_agent_guide
+check_agent_guide: sdk
+	@echo "[ CHECK] CLAUDE.md"
+	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/CLAUDE.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+
 .PHONY: package
 package: sdk dash vscode_extension
 ifeq ($(VERSION),)
 	$(error make package needs VERSION=X.Y.Z)
 endif
+	$(QUIET)$(MAKE) --no-print-directory check_agent_guide
 	@echo "[ ZIP  ] xodk_v$(VERSION)_$(XODK_HOST_SYSTEM).zip"
 	$(QUIET)python3 -I $(XODK)/tools/make_sdk_package.py $(XODK_PACKAGE) $(XODK_PACKAGE)/xodk_v$(VERSION)_$(XODK_HOST_SYSTEM).zip

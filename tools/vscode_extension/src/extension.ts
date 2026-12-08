@@ -19,6 +19,7 @@ import { ConsoleRegistry, ConsoleState, Title, TitleFolder, TitleXbe } from './r
 import { readXemuFolder, scanNetwork } from './discovery';
 import { Helpers, planSession, SessionSettings, TitlePaths } from './session';
 import { lastJson, run } from './tool';
+import { ControllerTarget, controllerFollows, showController } from './virtual_pad';
 import { bridgeLine, debuggerWentQuiet, SerialFacts, takeSerialLine, withSerialPort } from './transport';
 import { Answer, parseAnswer } from './answers';
 
@@ -308,7 +309,9 @@ async function takeScreenshot(target: Console): Promise<void> {
         return ok;
     });
     if (taken && fs.existsSync(out)) {
-        await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(out), { preview: false, viewColumn: vscode.ViewColumn.Beside });
+        // In the editor area itself (xodk.screenshotBeside: in a split beside it).
+        const column = settings().get<boolean>('screenshotBeside', false) ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active;
+        await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(out), { preview: false, viewColumn: column });
     }
 }
 
@@ -511,6 +514,43 @@ async function pickConsole(): Promise<Console | undefined> {
 function select(target: Console): void {
     void context.workspaceState.update(SELECTED_KEY, target.id);
     updateStatus();
+    controllerFollows(controllerTarget(target));
+}
+
+// What the Virtual Controller drives for a console: an xemu's virtual pad, or a real console's remote pad through the
+// tool's relay for the chosen port (it starts one when none runs).
+function controllerTarget(target: Console): ControllerTarget {
+    if (target.xemuFolder) {
+        return { id: target.id, name: target.name, xemuFolder: target.xemuFolder };
+    }
+    const debuggerAddress = target.debuggerAddress;
+    if (!debuggerAddress) {
+        return { id: target.id, name: target.name };
+    }
+    return {
+        id: target.id, name: target.name, socketFor: async (player: number) => {
+            const result = await tool(['pad', '--console', debuggerAddress, '--player', String(player), 'socket'], true, target);
+            const socketPath = result.output.trim().split('\n').pop() ?? '';
+            if (result.code !== 0 || !socketPath.startsWith('/')) {
+                void vscode.window.showErrorMessage(`XODK: the console's remote pad did not start: ${result.output.trim()}`);
+                return undefined;
+            }
+            return socketPath;
+        },
+    };
+}
+
+// Whether this user can make a virtual input device (Linux uinput): xemu's virtual pad needs it.
+function uinputWritable(): boolean {
+    if (process.platform !== 'linux') {
+        return false;
+    }
+    try {
+        fs.accessSync('/dev/uinput', fs.constants.W_OK);
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 // --- The view
@@ -527,9 +567,13 @@ class ConsoleItem extends vscode.TreeItem {
         const ftpLine = entry.ftpAddress && `FTP: ${entry.ftpAddress}${entry.ftpActiveAddress ? ` (active, back to ${entry.ftpActiveAddress})` : ''}`;
         this.tooltip = [...entry.details, ftpLine]
             .filter((line) => line).join('\n');
-        this.contextValue = entry.source === 'xemu' ? (entry.xemuRunning ? 'xodkConsole.xemuRunning' : 'xodkConsole.xemuStopped')
+        // A console whose XODK Dash answers but whose debugger is turned off (OXOS ships it off): Enable Debugger.
+        const debuggerOff = entry.ftpAddress !== undefined && entry.debuggerState === 'disabled';
+        this.contextValue = (entry.source === 'xemu' ? (entry.xemuRunning ? 'xodkConsole.xemuRunning' : 'xodkConsole.xemuStopped')
             : (entry.source === 'manual' ? 'xodkConsole.manual' : 'xodkConsole')
-                + (entry.serialDevice ? '.port' : serialPorts()[entry.id] ? '.serial' : '');
+                + (entry.serialDevice ? '.port' : serialPorts()[entry.id] ? '.serial' : '')) + (debuggerOff ? '.debuggerOff' : '');
+        if (debuggerOff)
+            this.description = [this.description, 'debugger off'].filter((part) => part).join(', ');
         this.iconPath = new vscode.ThemeIcon(entry.source === 'xemu' ? 'vm' : 'device-desktop',
             entry.stale ? new vscode.ThemeColor('disabledForeground') : undefined);
         this.command = { command: 'xodk.selectConsole', title: 'Make active', arguments: [this] };
@@ -1211,6 +1255,25 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     });
     register('xodk.reboot', async (item: ConsoleItem) => needsFtp(item) && await confirm(`Restart ${item.entry.name}?`) &&
         exclusive(item.entry, () => toolAction('restarting the console', ['console', 'reboot', ...ftpArguments(item.entry)], view)));
+    // One controller panel: it drives the console chosen (or, from the palette, the active one) and follows the active
+    // console as it changes.
+    register('xodk.virtualController', (item?: ConsoleItem) => {
+        const target = chosen(item, ConsoleItem)?.entry ?? selectedConsole();
+        if (!target) {
+            void vscode.window.showErrorMessage('XODK: pick a console first');
+            return;
+        }
+        if (chosen(item, ConsoleItem)) {
+            select(target);
+        }
+        showController(controllerTarget(target));
+    });
+    register('xodk.enableDebugger', async (item: ConsoleItem) => needsFtp(item) &&
+        await confirm(`Turn the debugger (oxos_gdb) on and restart ${item.entry.name}?`) &&
+        exclusive(item.entry, () => toolAction('turning the debugger on and restarting the console',
+            ['console', 'extension', 'oxos_gdb', 'on', '--reboot', ...ftpArguments(item.entry)], view)));
+    register('xodk.powerOff', async (item: ConsoleItem) => needsFtp(item) && await confirm(`Switch ${item.entry.name} off?`) &&
+        exclusive(item.entry, () => toolAction('switching the console off', ['console', 'poweroff', ...ftpArguments(item.entry)], view)));
     register('xodk.startDash', (item: ConsoleItem) => startDash(item.entry, view));
     register('xodk.useSerial', (item: ConsoleItem) => useSerialPort(item.entry, true, view));
     register('xodk.useNetwork', (item: ConsoleItem) => useSerialPort(item.entry, false, view));
@@ -1261,7 +1324,9 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     // Started with its window (xodk.xemuWindow): the console to watch while titles run on it.
     const startXemu = (folder: string, name: string) => toolAction(`starting ${name}`, ['xemu', 'start', folder,
         ...(settings().get<string>('xemuPath', '') ? ['--xemu', settings().get<string>('xemuPath', '')] : []),
-        ...(settings().get<boolean>('xemuWindow', true) ? ['--window'] : [])], view);
+        ...(settings().get<boolean>('xemuWindow', true) ? ['--window'] : []),
+        // The virtual pad for the Virtual Controller panel and `xodk pad`, where Linux lets this user make one.
+        ...(settings().get<boolean>('xemuVirtualPad', true) && uinputWritable() ? ['--pad'] : [])], view);
     // A new xemu instance in folder: OXOS's latest release (its BIOS, and its xemu disk with OXOS installed) with its
     // debugger turned on and the SDK's own XODK Dash, made without a window. Whether it was made.
     const createXemu = async (folder: string): Promise<boolean> => {

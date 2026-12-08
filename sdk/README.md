@@ -83,7 +83,7 @@ xodk/
   source/         cxbe's source (GPL-2.0-or-later), shipped beside its binary
   LICENSE         XODK's licence (MIT) and its copyright holders
   LICENSES/       the licence texts; third_party/ holds each bundled component's own licence and notice
-  README.md  PERFORMANCE.md  THIRD_PARTY.md
+  README.md  PERFORMANCE.md  CLAUDE.md (for coding agents)  THIRD_PARTY.md
 ```
 
 ## The API at a glance
@@ -100,16 +100,16 @@ Every area follows one pattern:
 
 | Area | Headers (all in `<xodk.hpp>`) | What it does |
 |---|---|---|
-| system | `xodk/console/`: `storage`, `saves`, `system`, `title`, `memory`, `threads`, `front_panel`, `console_settings`, `debug_screen`, `debug_output` | drives and free space, dashboard saves, kernel version, CPU and board temperatures, CPU use, the running title and launching others, rebooting and switching off, contiguous memory, thread priorities, LED, language, region, TV standard, locale, time zone, text on screen, debug output |
+| system | `xodk/console/`: `storage`, `saves`, `system`, `front_panel`, `settings`; `xodk/title/title.hpp`; `xodk/runtime/`: `memory`, `threads`; `xodk/debug/`: `screen`, `output` | drives and free space, dashboard saves, kernel version, CPU and board temperatures, CPU use, the running title and launching others, rebooting and switching off, contiguous memory, thread priorities, LED, language, region, TV standard, locale, time zone, text on screen, debug output |
 | graphics | `xodk/graphics/`: `video`, `gpu`, `gpu/push_buffer`, `image`, `swizzle` | video modes, the NV2A (push buffer, framebuffers, vertical blank, GPU memory, its timer and report time stamps), PNG/JPEG/BMP/TGA into textures, DXT compression and DDS files ([OpenGL](docs/opengl.md#dds-files)) |
 | math | `xodk/math/math.hpp` | vectors, matrices, quaternions in the GPU's layout; perspective, look-at, viewport |
-| audio | `xodk/audio/`: `apu`, `effects` | hardware voices (static, streamed, envelopes, 3D HRTF); DSP effects ([audio](docs/audio.md)) |
+| audio | `xodk/audio/`: `apu`, `effects`, `voice_pool` | hardware voices (static, streamed, envelopes, 3D HRTF); sound effects on a pool of voices; DSP effects ([audio](docs/audio.md)) |
 | input | `xodk/input/`: `usb`, `xid` | the USB host, controllers and other Xbox input devices |
 | crypto | `xodk/crypto/hash.hpp` | SHA-256 of bytes, files and streams, digests as hex |
 | files | `xodk/runtime/files/`: `safe_save`, `ini`, `json`, `zip` | files saved so a power cut never leaves half of one; INI settings files edited without disturbing hand edits; JSON documents; zip archives ([files](docs/files.md)) |
 | network | `xodk/network/`: `network`, `sockets`, `tls`, `settings`, `nic`; `<sys/socket.h>`, `<netdb.h>`, `<winsock2.h>`, ... | DHCP or the console's settings, TCP/UDP, DNS, POSIX and Winsock sockets, TLS 1.2/1.3, HTTPS, downloads ([networking](docs/networking.md)) |
 | media | `xodk/media/video.hpp` | MPEG-1/2 `.mpg` files played full screen with sound, or decoded frame by frame with their sound, into OpenGL textures too ([media](docs/media.md)) |
-| OpenGL 1.5 | `GL/gl.h`, `GL/glext.h`, `xodk/graphics/gl.hpp` | fixed function, vertex programs, register combiners, texture shaders, FBOs, shadow maps, multisampling, occlusion and timer queries ([OpenGL](docs/opengl.md)) |
+| OpenGL 1.5 | `GL/gl.h`, `GL/glext.h`, `xodk/graphics/gl.hpp`, `xodk/graphics/gl/`: `text`, `frame_statistics` | fixed function, vertex programs, register combiners, texture shaders, FBOs, shadow maps, multisampling, occlusion and timer queries; text on screen; frame statistics ([OpenGL](docs/opengl.md)) |
 | OpenGL ES 1.1 | `GLES/gl.h` | on the same core as OpenGL 1.5, started with `glContextInit` |
 | SDL3 | `SDL3/SDL.h`, `SDL_image.h`, `SDL_ttf.h`, `SDL_mixer.h`, `SDL_net.h` | XODK's video, NV2A renderer, audio, gamepad, thread and file backends ([SDL3](docs/sdl3.md)) |
 
@@ -131,15 +131,18 @@ and exceptions when the Makefile sets `XODK_EXCEPTIONS := yes` ([porting](docs/p
 | Page | Covers |
 |---|---|
 | [`docs/sdl3.md`](docs/sdl3.md) | SDL3 on the console: modes, hints, message boxes, the on-screen keyboard, toasts, the renderer's GPU properties, SDL_image, SDL_mixer, SDL_net |
-| [`docs/opengl.md`](docs/opengl.md) | OpenGL 1.5 and ES 1.1: what is there, context attributes, memory per mode, 16-bit colour, draw costs, measuring GPU time, S3TC |
-| [`docs/audio.md`](docs/audio.md) | the DSP effects: I3DL2 reverb, effect chains, speaker mode, measured costs |
+| [`docs/opengl.md`](docs/opengl.md) | OpenGL 1.5 and ES 1.1: what is there, context attributes, memory per mode, 16-bit colour, draw costs, measuring GPU time, frame statistics, text on screen, S3TC |
+| [`docs/effects.md`](docs/effects.md) | the effects cookbook: each look, the NV2A feature that makes it, the sample to copy, its cost; quality tiers at 720p |
+| [`docs/audio.md`](docs/audio.md) | sound effects on a voice pool, stopping and restarting voices, gain staging; the DSP effects: I3DL2 reverb, effect chains, speaker mode, measured costs |
 | [`docs/files.md`](docs/files.md) | safe saves, INI and JSON settings files, zip archives |
 | [`docs/networking.md`](docs/networking.md) | POSIX and Winsock sockets, `xodk::network`, limits, TLS and HTTPS |
 | [`docs/system.md`](docs/system.md) | drives, D:, saves the dashboard lists |
 | [`docs/media.md`](docs/media.md) | video files: formats, playback, seeking |
-| [`docs/debugging.md`](docs/debugging.md) | gdb and VS Code on a console and in xemu, deploying, debug builds |
+| [`docs/debugging.md`](docs/debugging.md) | gdb and VS Code on a console and in xemu, deploying, debug builds, logs and screenshots, driving a controller from the PC (`xodk pad`, VS Code's Virtual Controller) |
 | [`docs/porting.md`](docs/porting.md) | building libraries, what ported code sees, bundled libraries, the main thread's stack, title size |
 | [`PERFORMANCE.md`](PERFORMANCE.md) | making titles fast: measuring, 16-bit colour, the combiners, draw costs, the NV2A's rules |
+| [`docs/cpp_style.md`](docs/cpp_style.md) | the C++ style XODK's code and the samples are written in, recommended for titles |
+| [`CLAUDE.md`](CLAUDE.md) | the guide for AI coding agents: the console, the performance rules, and building, deploying, playing, screenshotting and debugging titles from a terminal, lights-off |
 | [`samples/README.md`](samples/README.md) | every sample with its screenshot; each sample's own README says what it shows |
 | `tools/xodk_dash/README.md` | XODK Dash, the debug dashboard |
 

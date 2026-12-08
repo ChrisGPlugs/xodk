@@ -63,7 +63,7 @@ Actions on a console:
   own network card driver, retail titles built before XDK 4721). gdb then goes through the serial port you pick (the
   extension runs the bridge); files and the launcher still go over the network. The console stays listed while the
   network is quiet, and a failed attach whose debugger went quiet offers the switch.
-- **Show activity**, **Reboot**, **Start/Stop Xemu** (with its window; `xodk.xemuWindow` off runs it without one; Start Xemu creates an
+- **Show activity**, **Reboot**, **Power Off**, **Start Xemu** (with its window; `xodk.xemuWindow` off runs it without one; Start Xemu creates an
   instance first when there is none); on a dev build **Launch** and **Delete**.
 - **Screenshot** (on a console, or the camera on the debug toolbar while debugging): saves what the console shows as a
   PNG in the workspace's `build/screenshots/` (with no folder open, the home folder) and opens it. The title pauses while the picture is read and then runs on.
@@ -107,11 +107,22 @@ For a title:
 ## From a terminal
 
 - `make debug`: as F5. `XODK_CONSOLE=`, `XODK_FTP=`, `XODK_FTP_ACTIVE=` are the settings above.
-- `make deploy`: only sends and starts the title.
-- `xodk screenshot HOST[:PORT] OUT.png`: saves the console's screen (16- or 32-bit, tiled or not) as a PNG through its debugger.
+- `make deploy`: sends the title and starts it waiting for gdb at its first instruction (a black screen until gdb
+  attaches). The debugger keeps that wait for the title's later starts.
+- `make run`: sends the title and starts it at once, turning the debugger's wait off: the way to run a title without gdb.
+- `xodk screenshot HOST[:PORT] OUT.png`: saves the console's screen (16- or 32-bit, tiled or not) as a PNG through its
+  debugger; `--wait-for-title NAME` first waits until that title runs and draws.
+- `xodk discover` lists the consoles' XODK Dash and debugger addresses; `xodk status HOST` shows what runs and whether
+  titles wait for gdb (`waiting`). The tool takes `XODK_CONSOLE`, `XODK_CONSOLE_MAC` and `XODK_FTP` from the environment
+  or `local.mk`; `xodk discover --save` writes the console's into `local.mk`. With the debugger on, the dash has a network
+  address of its own, which changes when the debugger is turned off: leave `XODK_FTP` empty, and the tools find the dash
+  by the console's MAC.
 - Breakpoints can be set before the title runs.
 - gdb follows the console from one title into the next, stops at a crash on its source line, and shows threads.
-- The title's debug output (`xodk::debug::output`, `printf`) appears in gdb's console.
+- The title's debug output (`xodk::debug::output`, `printf`) appears in gdb's console. `xodk::debug::output::Print` has no
+  floating point: format floats with `snprintf` and print the text.
+- Frame rate, CPU and GPU time, draws and free memory every few seconds: `gl::BeginFrame` and `gl::EndFrame`
+  ([frame statistics](opengl.md#frame-statistics)), to the debug output and to a log file for runs without gdb.
 - **Attaching by hand while another title runs:** every title is linked at 0x10000, so tell the debugger which title your
   symbols belong to: `monitor title NAME` in gdb (or VS Code's Debug Console) before setting breakpoints, or `title =` in
   `oxos_gdb.ini`. F5 does it for you.
@@ -181,6 +192,63 @@ make xemu_stop       # stops it
 - Setup installs this SDK's XODK Dash (`--launcher-xbe` another) and gives it the passive ports and the address
   127.0.0.1 for its PASV replies, so a file manager on the PC in passive mode reaches them.
 - One xemu per folder. `XODK_XEMU_LOCK` names a lock file xemu holds while it runs, for machines where scripts share xemu.
+
+## Driving the pad
+
+On Linux, controller port 1 of an xemu can be driven from a terminal, by an agent or a script as by a person, or from VS Code's Virtual Controller panel (right-click a running xemu):
+
+A real console's controller is driven the same way with `--console HOST` (`bin/xodk pad --console 192.0.2.79 press START`,
+and VS Code's Virtual Controller on a console). It goes through OXOS's remote pad: the debugger takes the pad's state over
+UDP and `oxos_usb` plays it as a controller on that port (`--player 1` to `4`), for any title, retail ones too. Both
+extensions must be on (`bin/xodk console extension oxos_usb on --reboot`); while `oxos_usb` runs, original controllers'
+memory units and headsets do not work. A relay in the background resends the pad's state every 50 ms while something is
+held, and unplugs it after two minutes at rest with nothing connected to it (VS Code's Virtual Controller stays
+connected, so its pad stays plugged in however long it is idle). The pad is plugged in when the relay starts (the first `xodk pad --console`
+command, `state` will do), and the tool then waits 2 s for the title to find it: a title that waits for a controller (its
+`NAME: ready` line) sees one only from then.
+
+```
+bin/xodk xemu start ~/.xodk/xemu --pad    # the pad is made by default when xemu runs without its window
+bin/xodk pad press A                      # down, held 0.5 s, up
+bin/xodk pad stick LEFT 1 0 0.5           # the left stick fully right for half a second, then back to the centre
+bin/xodk pad play walk_and_jump.pad       # a script
+```
+
+| Command | Does |
+|---|---|
+| `press BUTTON [SECONDS]` | down, held SECONDS (0.5), up |
+| `hold BUTTON SECONDS` | the same, SECONDS required |
+| `down BUTTON`, `up BUTTON` | stays down or up |
+| `stick LEFT\|RIGHT X Y [SECONDS]` | -1 to 1, X to the right, Y up (SDL reports up as negative); back to the centre after SECONDS when given |
+| `trigger LEFT\|RIGHT VALUE [SECONDS]` | 0 to 1; back to 0 after SECONDS when given |
+| `dpad UP\|DOWN\|LEFT\|RIGHT [SECONDS]` | pressed SECONDS (0.5) |
+| `release` | every control back to neutral |
+| `unplug` / `plug` | the controller pulled out, or plugged in again (it starts plugged in); VS Code's PLUGGED IN button |
+| `state` | what is held now, as JSON |
+| `play FILE` | one command per line, `wait SECONDS` lines between them, `#` comments; the waits keep the script's own time |
+
+- Buttons: `A B X Y BLACK WHITE START BACK LEFT_THUMB RIGHT_THUMB`, in any case. Each command returns once it is done, so
+  `press A 2` takes two seconds; `down` several buttons for a chord.
+- `--xemu FOLDER` names another xemu folder (default `~/.xodk/xemu`). Each folder's xemu gets a pad of its own, so several
+  xemus run side by side without taking each other's input. An xemu started some other way, with xemu's own binding of new
+  pads on, may still put a virtual pad on one of its free ports.
+- How it works: `xemu start` starts a small helper (`xodk xemu pad-server`, its socket and PID file in `FOLDER/run/`)
+  that makes a virtual Xbox 360 pad through Linux's uinput, named after the folder, and binds xemu's port 1 to that pad
+  alone (`auto_bind = false` in `run/xemu.toml`): a real controller on the PC does not take port 1. It also sets
+  `background_input_capture = true`, since an offscreen xemu never has the focus. `xemu stop` removes the pad.
+  xemu gives the 360 pad's left shoulder to WHITE and its right one to BLACK; the pad does the same.
+- With its window (`make xemu`) xemu binds the PC's real controllers as usual, for a person playing; `--pad` makes the
+  virtual one there too, `--no-pad` leaves it out offscreen.
+- It needs write access to `/dev/uinput`. On a desktop session a udev rule gives it to the logged-in user (the
+  `steam-devices` package installs the same rule):
+  ```
+  echo 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-xodk-uinput.rules
+  sudo udevadm control --reload && sudo udevadm trigger
+  ```
+  Over SSH, without a seat, use `GROUP="input", MODE="0660"` in place of `TAG+="uaccess"` and add the user to the group
+  `input` (then log in again). `xodk pad` prints these steps when it cannot make the pad.
+- macOS and Windows have no uinput: there the pad cannot be driven from a terminal; a person plays with a controller or
+  xemu's keyboard binding.
 
 ## xemu's own GDB server
 

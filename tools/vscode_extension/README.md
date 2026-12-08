@@ -9,9 +9,17 @@ Debug XODK titles on original Xbox consoles and in xemu through OXOS's debugger 
   console (the status bar shows it). It works with no folder open.
 - **On a console:** Attach, Attach (no symbols) (any title, a retail one too: registers, threads, the call stack,
   disassembly, memory, gdb commands in the Debug Console), Deploy & Launch, Launch XBE..., Start XODK Debug Dash,
-  Show activity, Screenshot, Reboot, Start/Stop Xemu; on a title or an XBE: Launch; on a dev build in the deploy folder: Delete too;
+  Show activity, Screenshot, Reboot, Power Off (an xemu: Start Xemu, Power Off); on a title or an XBE: Launch; on a dev build in the deploy folder: Delete too;
   on another title folder: Set as Deploy Folder. One action at a time per console: another one
   waits until the first ends.
+- **Virtual Controller** (on a console or a running xemu, its game-pad button, or the command palette): one panel with an
+  Xbox pad that drives the active console and follows it when another is made active (an xemu's port 1, or a real
+  console's port 1 to 4 through OXOS's remote pad): click and hold the buttons, drag the sticks, slide the triggers, or use keys while the panel has
+  focus (Enter START, Space A, WASD the left stick, arrows the right stick, TFGH or the numpad the d-pad). It uses the virtual pad `xodk xemu start` makes
+  (Linux, with write access to `/dev/uinput`; setting `xodk.xemuVirtualPad`, on by default, which leaves port 1 to it).
+  Real consoles follow once OXOS's debugger takes pad input.
+- **Debugger off:** a console whose XODK Dash answers with OXOS's debugger turned off (OXOS ships it off) shows "debugger
+  off" and an Enable Debugger button: it turns `oxos_gdb` on through the dash and restarts the console.
 - **+ Add a console:** on the network, or on a serial port of this PC (the extension runs the bridge and shows the serial
   log). Serial has so far been tried only on a Modxo modchip's serial port.
 - **Debug over a serial port…:** per console, for titles that hold the network card for themselves; gdb goes through the

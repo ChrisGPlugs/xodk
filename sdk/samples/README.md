@@ -42,6 +42,11 @@ them with `make samples` at the top of XODK's source tree. The XBE lands in `bui
 <td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_fill_rate_lab/"><img src="graphics_opengl/gl_fill_rate_lab/screenshot.png" alt="gl_fill_rate_lab" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_fill_rate_lab/">gl_fill_rate_lab</a></b><br><sub>Z-cull, 16-bit colour, tiles, multisampling: each timed live</sub></td>
 <td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_compressed_textures/"><img src="graphics_opengl/gl_compressed_textures/screenshot.png" alt="gl_compressed_textures" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_compressed_textures/">gl_compressed_textures</a></b><br><sub>DDS textures made at build time, a cube map compressed on the console</sub></td>
 </tr>
+<tr>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_per_pixel_lighting/"><img src="graphics_opengl/gl_per_pixel_lighting/screenshot.png" alt="gl_per_pixel_lighting" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_per_pixel_lighting/">gl_per_pixel_lighting</a></b><br><sub>per-pixel diffuse and specular: a vertex program and eight combiner stages</sub></td>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_water/"><img src="graphics_opengl/gl_water/screenshot.png" alt="gl_water" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_water/">gl_water</a></b><br><sub>rippling reflections with a texture shader's offset read</sub></td>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_glow/"><img src="graphics_opengl/gl_glow/screenshot.png" alt="gl_glow" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_glow/">gl_glow</a></b><br><sub>glow gathered small in BGRA targets, blurred and added once</sub></td>
+</tr>
 </table>
 
 ## Graphics: GPU

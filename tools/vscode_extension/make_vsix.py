@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 XODK contributors
 """Packages XODK's VS Code extension as a .vsix (a zip VS Code installs with `code --install-extension FILE`), without
 vsce: the manifest files VS Code reads, and under extension/ the package.json, the compiled JavaScript, the SDK's xodk
-tool (so the extension needs no SDK for its console actions), the README and the licence.
+tool (so the extension needs no SDK for its console actions), its pictures (media/), the README and the licence.
 
 usage: make_vsix.py SOURCE_FOLDER COMPILED_FOLDER XODK_TOOL LICENCE OUT.vsix
 Entries are sorted and carry a fixed time, so the same input always gives the same file."""
@@ -22,6 +22,7 @@ CONTENT_TYPES = """<?xml version="1.0" encoding="utf-8"?>
 <Default Extension=".py" ContentType="text/x-python"/>
 <Default Extension=".md" ContentType="text/markdown"/>
 <Default Extension=".txt" ContentType="text/plain"/>
+<Default Extension=".png" ContentType="image/png"/>
 <Default Extension=".vsixmanifest" ContentType="text/xml"/>
 </Types>
 """
@@ -74,6 +75,8 @@ def main():
              "extension/tool/xodk.py": tool.read_bytes()}
     for script in sorted(compiled.glob("*.js")):
         files[f"extension/out/{script.name}"] = script.read_bytes()
+    for picture in sorted((source / "media").glob("*.png")):
+        files[f"extension/media/{picture.name}"] = picture.read_bytes()
     temporary = out.with_suffix(".part")
     with zipfile.ZipFile(temporary, "w") as archive:
         add(archive, "[Content_Types].xml", CONTENT_TYPES)

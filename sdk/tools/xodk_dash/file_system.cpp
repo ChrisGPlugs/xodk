@@ -6,6 +6,8 @@
 
 #include "file_system.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <sys/stat.h>
@@ -37,8 +39,12 @@ std::string MountDrives()
     return xodk::console::storage::MountHardDiskDrives();
 }
 
-bool ResolvePath(const PathParts &folder, const std::string &argument, PathParts *resolved)
+bool ResolvePath(const PathParts &folder, const std::string &given, PathParts *resolved)
 {
+    // A drive path (E:\XODK-DEV\title, E:/XODK-DEV) names the same place as /E/XODK-DEV/title.
+    bool drivePath = given.size() >= 2 && std::isalpha(static_cast<unsigned char>(given[0])) && given[1] == ':' &&
+                     (given.size() == 2 || given[2] == '\\' || given[2] == '/');
+    std::string argument = drivePath ? "/" + given.substr(0, 1) + "/" + given.substr(std::min<size_t>(given.size(), 3)) : given;
     bool absolute = !argument.empty() && (argument[0] == '/' || argument[0] == '\\');
     PathParts parts = absolute ? PathParts{} : folder;
     std::string part;

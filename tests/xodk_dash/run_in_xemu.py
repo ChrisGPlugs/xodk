@@ -187,6 +187,7 @@ def ftp_checks():
         except ftplib.error_perm:
             pass
     check("CWD into a new folder", ftp.cwd("/E/xodk_dash_test").startswith("250"))
+    check("CWD to a drive path", ftp.cwd("E:\\xodk_dash_test").startswith("250") and ftp.pwd() == "/E/xodk_dash_test", ftp.pwd())
     made = ftp.mkd("sub")
     check("MKD and RMD", made == "/E/xodk_dash_test/sub" and ftp.rmd("sub").startswith("250"), made)
 
@@ -242,6 +243,14 @@ def ftp_checks():
     facts = dict(item.split("=", 1) for item in info[4:].split(";") if "=" in item)
     check("SITE INFO", info.startswith("200 ") and facts.get("dash") == "xodk_dash" and facts.get("console") == "" and facts.get("dev_folder") == "E:\\XODK-DEV"
           and facts.get("dev_folder_ftp") == "/E/XODK-DEV", info)
+    listing = ftp.sendcmd("SITE EXTENSIONS")
+    check("SITE EXTENSIONS lists the extensions", listing.startswith("200-Extensions") and listing.rstrip().endswith("200 End"), listing.replace("\r\n", " | "))
+    refused = None
+    try:
+        ftp.sendcmd("SITE EXTENSION no_such_extension ON")
+    except ftplib.error_perm as error:
+        refused = str(error)
+    check("SITE EXTENSION refuses an extension that is not installed", refused is not None and refused.startswith("550"), refused)
     unknown = None
     try:
         ftp.sendcmd("SITE NOSUCH")
@@ -890,8 +899,18 @@ def run_suites(suites, arguments):
     while waiting or running:
         while waiting and len(running) < arguments.jobs:
             suite = waiting.pop(0)
-            command = [sys.executable, "-I", os.path.abspath(__file__)] + [argument for argument in sys.argv[1:] if not argument.startswith("--suite")]
-            command = [part for part in command if part not in suites] + ["--suite", suite]
+            # Every argument but the suites (--suite NAME, --suite=NAME, and the names after --suite, "all" too).
+            given, skip = [], False
+            for argument in sys.argv[1:]:
+                if skip:
+                    skip = False
+                    continue
+                if argument == "--suite":
+                    skip = True
+                    continue
+                if not argument.startswith("--suite="):
+                    given.append(argument)
+            command = [sys.executable, "-I", os.path.abspath(__file__)] + given + ["--suite", suite]
             log = open(pathlib.Path(tempfile.gettempdir()) / f"xodk_dash_{suite}_{os.getpid()}.log", "w")
             running[suite] = (subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT), log)
         for suite, (process, log) in list(running.items()):

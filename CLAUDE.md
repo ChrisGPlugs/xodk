@@ -67,6 +67,8 @@ and ES 1.1, one `libxodk.a`, the standard libraries in `include/stdlib/` and `li
   itself (a hardware rule, a reason), or cite a public document or a file in the tree.
 - **Commit messages: one short sentence** (what changed and why), no body, no lists, no test results.
 - **No machine-specific paths in committed code**: tests pick free ports and temporary folders at run time.
+- **Agent worktrees:** remove a worktree once its work is merged. VS Code's git opens every worktree's submodules as repositories (a few
+  dozen worktrees made hundreds, which hung VS Code on close).
 - **Processes:**
   - Never `pkill -f PATTERN`; it matches its own shell. Kill by PID (pid files), or match the process name (`pkill -x xemu`).
   - Everything that waits gets a timeout: a socket read, a subprocess, a polling loop. xemu sometimes freezes outright.
@@ -92,7 +94,8 @@ on a console (what changed, the numbers, which title), so title developers and l
 ## Testing
 - Each change comes with the tests that cover it: host tests in `tests/*_host`, and titles in `tests/` that run in xemu or on a console.
 - **xemu runs offscreen** in automated tests (`SDL_VIDEODRIVER=offscreen`), so no window pops up on the developer's desktop. Offscreen xemu
-  takes no screenshots: check through FTP, serial output and SITE INFO.
+  has no window to capture: take its screen through the debugger (`xodk screenshot`, below; OXOS's release bios), or check through FTP,
+  serial output and SITE INFO.
 - Tests run several xemus at once: each picks free ports and uses its own work folder and disk copy (`tests/common/xemu_console.py`), with
   no global lock. Put files on the disk copy before boot (OXOS's `write_files`) instead of uploading through xemu's NAT FTP (about 0.2 MB/s),
   unless FTP is under test; run many checks per boot.
@@ -104,6 +107,8 @@ on a console (what changed, the numbers, which title), so title developers and l
   - For the debugger (`tests/remote_debugging`, F5), use OXOS's release bios; a serial build whose `oxos_gdb` has no memory for the network
     transport falls back to serial and never answers on TCP 2159.
   - When a test fails on old trees too, suspect the kernel, the disk image or xemu before the change.
+- **Console test titles** print `NAME: PASS check (detail)` or `NAME: FAIL ...` per check and `NAME: done, N passed, M failed` at the end
+  to the debug output (serial and the debugger); a runner waits for the `done` line, with a timeout.
 - `make vscode_extension_test` runs the VS Code extension's tests (plain `npm test` lacks its build folder).
 
 ## Building, packaging and the title layout
@@ -116,6 +121,18 @@ on a console (what changed, the numbers, which title), so title developers and l
   (`XODK_DISC_FILES`).
 - XODK publishes its own releases (github.com/kooscode/xodk/releases): the SDK zip, tagged `vX.Y.Z`, with the OXOS it was tested
   with in the notes. Titles (and OXOS's own apps) pin an XODK release rather than building XODK from source.
+- Before tagging a release, look through the repository's open issues and pull requests and fix what belongs in it.
+- **Every release updates the agent steering docs.** `sdk/CLAUDE.md` ships in the SDK as the guide for coding agents building titles
+  (with `package/hello_world/CLAUDE.md` importing it). Before a release, read it and `sdk/PERFORMANCE.md` against everything the
+  release changes (APIs, settings, tools, samples, debugger features, hardware rules, measured costs) and bring both up to date;
+  a change that adds one of those updates the guide as it updates the README. `make package` runs `make check_agent_guide`,
+  which fails when the guide names a file, sample, setting, namespace, `xodk` command or make target that does not exist, but
+  it cannot see what the guide leaves out: that part is the review's.
+- **Releases go XODK first, then OXOS:** OXOS's release takes XODK Dash and builds its apps from a pinned XODK release
+  (version and SHA-256 in OXOS's `tools/xodk_version.mk`). So: XODK's regression runs against OXOS's current build, XODK is
+  tagged, packaged and released; OXOS pins it, rebuilds, runs its own regression and releases; then XODK's notes are
+  edited to link that OXOS release (`make xemu_setup` downloads OXOS's latest, so xemu gets its debugger only then).
+- Tag the release in the clone before packaging: XODK Dash takes its version from `git describe` (an untagged tree shows `0.1.8-39-g...`).
 - Build a release package from a clean clone (`make package VERSION=X.Y.Z`), so nothing uncommitted gets in, and check the zip holds no
   personal paths.
 - Before a release, run `make sample_screenshots` and look at `build/sample_screenshots/index.html`: every sample booted on OXOS in
@@ -132,6 +149,24 @@ on a console (what changed, the numbers, which title), so title developers and l
 Titles are deployed and debugged on consoles running OXOS (github.com/kooscode/oxos) with its debugger extension `oxos_gdb`, and XODK Dash
 as the launcher; `sdk/docs/debugging.md` has the set-up. Deploys go to `E:\XODK-DEV\<title>` unless the console names another folder.
 Ask the console's owner before powering a console on or off, turn it off after experiments, and never run two netboot servers at once.
+- **Screenshots:** `xodk screenshot HOST[:PORT] OUT.png` (`bin/xodk` in the SDK, `tools/xodk/xodk.py` here; VS Code's Screenshot does
+  the same) reads the GPU's front buffer through `oxos_gdb` while any title runs, in about 2 s at 720p (OXOS 0.6.8 or later). Use it to
+  look at a console's or an xemu's screen; no capture card is needed. A video capture is only for motion and sound.
+- **XODK Dash as the boot dashboard:** put `dashboard_1 = C:\OXOS\apps\xodk_dash.xbe` first in the `[dashboard]` list of
+  `C:\OXOS\oxos_settings.ini` (OXOS tries the list in order), so a console boots ready for deploys, and set `[boot_video]`
+  `boot_video_enabled = no` on development consoles (about 8 s off each cold boot).
+- **FTP to XODK Dash:** paths are `/C/OXOS/...`, `/E/XODK-DEV/...` (`C:/...` gets 553). Send many files in one session. A running title
+  has no FTP server: the deploy tools start XODK Dash through the debugger first (`monitor launch C:\OXOS\apps\xodk_dash.xbe`).
+- **A console that does not answer:** check the FTP and debugger ports before power-cycling; a console that got no network address at boot
+  needs a power cycle. `xodk doctor` checks this PC and every console on the network; `xodk console extension oxos_gdb on --reboot`
+  turns a console's debugger on through XODK Dash, and safe mode (holding B at power-on) is the way back when nothing answers.
+- **Every debugger client detaches:** a connection that ends without gdb's `D` leaves OXOS's debugger before oxos_gdb 1.2.1
+  holding the console (a frozen title or dash). The tools send `D` on every path, error paths included; keep it so.
+- **Each stop pauses the title:** a screenshot (1.5 s at 720p), `monitor`, a gdb attach. Ask over UDP where it can be done
+  (`xodk status`, `xodk log`, `--wait-for-title` watching), and space screenshots out: back-to-back stops starve a title.
+- **Controllers from the PC:** `xodk pad` drives xemu's virtual pad (Linux uinput) or, with `--console`, OXOS's remote pad
+  (oxos_gdb and oxos_usb on). A new remote pad takes the title about a second to find, so the relay plugs it in and waits
+  2 s before the first press; VS Code's Virtual Controller keeps its relay, and so its pad, alive while open.
 
 ## Related projects
 | What | Where |
