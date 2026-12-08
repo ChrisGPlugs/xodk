@@ -31,3 +31,16 @@ $(VERTEX_PROGRAM_ASSEMBLER): $(VERTEX_PROGRAM_ASSEMBLER_SOURCES) $(XODK)/src/gra
 	$(QUIET)$(HOST_CXX) -std=c++23 -O2 $(XODK_PATH_MAP) -I$(XODK_SDK)/include -I$(XODK)/src -o $@ $(VERTEX_PROGRAM_ASSEMBLER_SOURCES)
 XODK_TOOLS += $(VERTEX_PROGRAM_ASSEMBLER)
 
+# The texture compressor on the build machine (tools/texture_compressor): pictures to DDS files of DXT blocks with their
+# mipmap levels, with the image module's own compressor (src/graphics/image), stb_image reading the pictures and stb_dxt
+# compressing the blocks. xodk.mk runs it for a title's XODK_TEXTURES.
+TEXTURE_COMPRESSOR := $(XODK_HOST_TOOLS)/texture_compressor
+TEXTURE_COMPRESSOR_SOURCES := $(XODK)/tools/texture_compressor/main.cpp \
+    $(addprefix $(XODK)/src/graphics/image/,block_compression.cpp compressed_images.cpp dds_files.cpp file_reading.cpp)
+$(TEXTURE_COMPRESSOR): $(TEXTURE_COMPRESSOR_SOURCES) $(XODK)/src/graphics/image/image_private.h | $(XODK_STAGED_HEADERS)
+	@mkdir -p $(@D)
+	@echo "[ HOST ] texture_compressor"
+	$(QUIET)$(HOST_CXX) -std=c++23 -O2 $(XODK_PATH_MAP) -I$(XODK_SDK)/include -I$(XODK)/src -isystem $(XODK)/third_party/stb -o $@ \
+	    $(TEXTURE_COMPRESSOR_SOURCES)
+XODK_TOOLS += $(TEXTURE_COMPRESSOR)
+

@@ -39,7 +39,7 @@ marked **open** below.
 | libjpeg-turbo | 2.0.4 (`third_party/libjpeg-turbo`) | IJG + BSD-3-Clause + Zlib | title | Old pin; to update. Headers ship |
 | cglm | 0.9.6 (`third_party/cglm`) | MIT | title | 3D maths inside `xodk::math` and OpenGL; not a public header |
 | yyjson | 0.13.0 (`third_party/yyjson`, unchanged) | MIT | title | The parser and writer of `xodk::runtime::files::json` (`make/yyjson.mk`); not a public header, its `yyjson_` names are private inside libxodk.a |
-| stb | 6b5799b (`third_party/stb`) | MIT or public domain | title | stb_dxt: the OpenGL core's S3TC compression on upload |
+| stb | 6b5799b (`third_party/stb`) | MIT or public domain | title, host | stb_dxt: DXT compression (`src/graphics/image/block_compression.cpp`, for `image::Compress` and the OpenGL core's S3TC compression on upload); stb_image: image loading. On the build machine, `tools/texture_compressor` reads pictures with stb_image and compresses them with stb_dxt |
 | arena | 30a1d31 (`third_party/arena`) | CC0-1.0 | none | Not built since the OpenGL core replaced the OpenGL ES engine; to be removed |
 | Mesa's `GL/gl.h` | as in libglvnd 1.7 (`src/engines/opengl/include/GL/gl.h`) | MIT | title | The OpenGL 1.5 header; XODK sets `APIENTRY` and `GL_GLEXT_PROTOTYPES` at the two places marked `XODK:` |
 | Khronos `GL/glext.h` | 20220530 (`src/engines/opengl/include/GL/glext.h`, unchanged) | MIT | title | The extension header `<GL/gl.h>` includes |

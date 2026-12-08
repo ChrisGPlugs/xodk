@@ -21,6 +21,7 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 - **C++23:** LLVM 21, libc++, exceptions, threads
 - **OpenGL 1.5:** all hardware-accelerated on the NV2A, no software rendering: programmable vertex shaders, register combiners, texture shaders,
   occlusion and GPU timer queries; Z-cull and tiled buffers on by default
+- **Compressed textures:** DXT textures from DDS files, made from PNG or JPEG at build time by the SDK's texture compressor
 - **GPU:** push buffer API, video modes up to 1080i
 - **SDL3:** image, ttf, mixer, net
 - **Audio DSP:** the Xbox APU's hardware voices, 3D HRTF, reverb and effects
@@ -144,7 +145,7 @@ Each is a complete title with its own README, in [`sdk/samples/`](sdk/samples/).
 <tr>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_frame_pacing/"><img src="sdk/samples/graphics_opengl/gl_frame_pacing/screenshot.png" alt="gl_frame_pacing" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_frame_pacing/">gl_frame_pacing</a></b><br><sub>a steady 60 or 30 fps: CPU and GPU times, fences, no stalls</sub></td>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_fill_rate_lab/"><img src="sdk/samples/graphics_opengl/gl_fill_rate_lab/screenshot.png" alt="gl_fill_rate_lab" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_fill_rate_lab/">gl_fill_rate_lab</a></b><br><sub>Z-cull, 16-bit colour, tiles, multisampling: each timed live</sub></td>
-<td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_compressed_textures/"><img src="sdk/samples/graphics_opengl/gl_compressed_textures/screenshot.png" alt="gl_compressed_textures" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_compressed_textures/">gl_compressed_textures</a></b><br><sub>DDS textures made at build time, a cube map compressed on the console</sub></td>
 </tr>
 </table>
 

@@ -26,6 +26,10 @@ GRAPHICS_SOURCES := \
     src/graphics/shader/gpu_methods.cpp \
     src/graphics/video/video_modes.cpp \
     src/graphics/image/image_loading.cpp \
+    src/graphics/image/file_reading.cpp \
+    src/graphics/image/block_compression.cpp \
+    src/graphics/image/compressed_images.cpp \
+    src/graphics/image/dds_files.cpp \
     src/graphics/c_api.cpp
 
 GRAPHICS_ARCHIVE := $(LIBRARIES)/libxodk_graphics.a
@@ -34,8 +38,8 @@ GRAPHICS_OBJECTS := $(call xodk_objects,$(GRAPHICS_SOURCES))
 $(GRAPHICS_OBJECTS): $(XODK)/src/graphics/graphics.mk
 # Private headers are named from src ("graphics/gpu/driver.h").
 $(GRAPHICS_OBJECTS): EXTRA_FLAGS := -I$(XODK)/src
-# The image decoder, stb_image, compiled into the image loading only.
-$(call xodk_objects,src/graphics/image/image_loading.cpp): EXTRA_FLAGS += -isystem $(XODK)/third_party/stb
+# The image decoder, stb_image, compiled into the image loading only; the DXT compressor, stb_dxt, into the block compression.
+$(call xodk_objects,src/graphics/image/image_loading.cpp src/graphics/image/block_compression.cpp): EXTRA_FLAGS += -isystem $(XODK)/third_party/stb
 $(GRAPHICS_ARCHIVE): $(GRAPHICS_OBJECTS)
 XODK_ARCHIVES += $(GRAPHICS_ARCHIVE)
 

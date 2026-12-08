@@ -15,6 +15,7 @@
 #pragma once
 
 #include "engines/opengl/state/state.h"
+#include "graphics/image/image_private.h"
 #include <optional>
 
 namespace xodk::graphics::gl {
@@ -88,6 +89,11 @@ struct InternalFormat {
 // blocks (glCompressedTexImage); without it they are uncompressed: glTexImage compresses only where
 // FindCompressingFormat says so, in place of this.
 [[nodiscard]] std::optional<InternalFormat> FindInternalFormat(GLenum internalFormat, GLenum userFormat, GLenum userType, bool compressedUpload);
+
+// --- Compressed images (texture/compressed_image_upload.cpp)
+
+// UploadCompressedImage (<xodk/graphics/gl.hpp>) of blocks held elsewhere (the C API's).
+[[nodiscard]] bool UploadCompressedImage(const image::CompressedImageView &image);
 
 // --- S3TC compression on upload (texture/compression.cpp)
 

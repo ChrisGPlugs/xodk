@@ -52,6 +52,7 @@ int main()
 | `make XODK_DEBUG=yes` | the debug build in `build/debug/` ([debugging](docs/debugging.md)) |
 
 - Assets: copy or symlink them into `build/xbox/`, or list them in `XODK_DISC_FILES`.
+- Textures: list pictures in `XODK_TEXTURES` and the build compresses them into DDS files ([OpenGL](docs/opengl.md#dds-files)).
 - `XODK_TITLE_ID` is the title's own ID, used for its saves ([system](docs/system.md)).
 - Every setting (data files, C++ exceptions, extra flags and libraries) is listed at the top of `xodk.mk`.
 
@@ -71,7 +72,7 @@ xodk/
     libxodk.a     everything above in one library; only what a title uses ends up in its XBE
     libc.a  libc++.a  libc++abi.a  libunwind.a  libclang_rt.builtins.a   the standard libraries
     sdl_opengl.o  links SDL's OpenGL support into titles that use OpenGL with SDL (xodk.mk decides)
-  bin/            cxbe (EXE to XBE), extract-xiso (disc images), vertex_program_assembler,
+  bin/            cxbe (EXE to XBE), extract-xiso (disc images), vertex_program_assembler, texture_compressor (DDS files),
                   check_kernel_imports.py, compact_unwind_tables.py, xodk-cc / xodk-c++ / xodk-link / xodk-ar, xodk
   make/           toolchain.mk and rules.mk (xodk.mk includes them), print_flags.mk (for bin/xodk-cc)
   share/          certificates/mozilla_ca_bundle.pem: the certificate authorities for HTTPS (XODK_CA_BUNDLE = yes puts it on the disc)
@@ -100,7 +101,7 @@ Every area follows one pattern:
 | Area | Headers (all in `<xodk.hpp>`) | What it does |
 |---|---|---|
 | system | `xodk/console/`: `storage`, `saves`, `system`, `title`, `memory`, `threads`, `front_panel`, `console_settings`, `debug_screen`, `debug_output` | drives and free space, dashboard saves, kernel version, CPU and board temperatures, CPU use, the running title and launching others, rebooting and switching off, contiguous memory, thread priorities, LED, language, region, TV standard, locale, time zone, text on screen, debug output |
-| graphics | `xodk/graphics/`: `video`, `gpu`, `gpu/push_buffer`, `image`, `swizzle` | video modes, the NV2A (push buffer, framebuffers, vertical blank, GPU memory, its timer and report time stamps), PNG/JPEG/BMP/TGA into textures |
+| graphics | `xodk/graphics/`: `video`, `gpu`, `gpu/push_buffer`, `image`, `swizzle` | video modes, the NV2A (push buffer, framebuffers, vertical blank, GPU memory, its timer and report time stamps), PNG/JPEG/BMP/TGA into textures, DXT compression and DDS files ([OpenGL](docs/opengl.md#dds-files)) |
 | math | `xodk/math/math.hpp` | vectors, matrices, quaternions in the GPU's layout; perspective, look-at, viewport |
 | audio | `xodk/audio/`: `apu`, `effects` | hardware voices (static, streamed, envelopes, 3D HRTF); DSP effects ([audio](docs/audio.md)) |
 | input | `xodk/input/`: `usb`, `xid` | the USB host, controllers and other Xbox input devices |

@@ -7,7 +7,6 @@
 #include "graphics/image/image_private.h"
 
 #include <bit>
-#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <xodk/graphics/gpu.hpp>
@@ -27,13 +26,6 @@ namespace xodk::graphics::image {
 namespace {
 
 constexpr uint32_t BYTES_PER_PIXEL = 4;
-
-struct FileCloser {
-    void operator()(FILE *file) const
-    {
-        fclose(file);
-    }
-};
 
 struct DecodedPixelsFreer {
     void operator()(stbi_uc *pixels) const
@@ -60,9 +52,11 @@ const char *DescribeLoadResult(LoadResult result)
     case LoadResult::READ_FAILED:
         return "the file could not be read";
     case LoadResult::UNREADABLE:
-        return "not a PNG, JPEG, BMP or TGA image, or a damaged one";
+        return "not a PNG, JPEG, BMP or TGA image (a DDS file for LoadDDS), or a damaged one";
     case LoadResult::OUT_OF_MEMORY:
         return "out of memory";
+    case LoadResult::UNSUPPORTED:
+        return "a DDS file of another kind than DXT1 to DXT5 in 2D or a whole cube map";
     }
     return "unknown result";
 }
@@ -89,17 +83,10 @@ LoadResult LoadFromMemory(const void *data, size_t bytes, Image *image)
 
 LoadResult Load(const char *path, Image *image)
 {
-    std::unique_ptr<FILE, FileCloser> file(fopen(path, "rb"));
-    if (file == nullptr)
-        return LoadResult::CANNOT_OPEN;
-    if (fseek(file.get(), 0, SEEK_END) != 0)
-        return LoadResult::READ_FAILED;
-    long size = ftell(file.get());
-    if (size < 0 || fseek(file.get(), 0, SEEK_SET) != 0)
-        return LoadResult::READ_FAILED;
-    std::vector<unsigned char> bytes(static_cast<size_t>(size));
-    if (fread(bytes.data(), 1, bytes.size(), file.get()) != bytes.size())
-        return LoadResult::READ_FAILED;
+    std::vector<uint8_t> bytes;
+    LoadResult result = ReadWholeFile(path, &bytes);
+    if (result != LoadResult::SUCCESS)
+        return result;
     return LoadFromMemory(bytes.data(), bytes.size(), image);
 }
 

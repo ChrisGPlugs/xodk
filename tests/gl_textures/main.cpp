@@ -6,14 +6,16 @@
 // and rectangle textures; glTexSubImage into a swizzled texture; mipmap generation; the wrap modes and filters; the
 // texture environment's modes and GL_COMBINE functions on two units; palettes; glCopyTexImage2D and glGetTexImage; cube
 // maps and 3D textures; DXT1, DXT3 and DXT5 blocks, their GPU memory, and S3TC compression on upload from
-// glTexImage2D's pixels; textures deleted giving their GPU memory back (gpu::GetMemoryStatistics and the system's free
-// memory return to where they were once a fence has passed); non-square mipmapped textures given level by level (DXT5
-// blocks read back and given again, RGBA levels); the errors of bad arguments; and running out of memory (textures
-// until GPU memory and the C heap are gone, then a texture, a list and a buffer: GL_OUT_OF_MEMORY each, and the context
-// draws on once they are freed). Each check draws textured quads into the back buffer, reads the pixels back with
-// glReadPixels and prints "gl_textures: PASS ..." or "gl_textures: FAIL ..." to the debug output; the title then keeps
-// showing the last scene. While the checks run the display shows the status screen (tests/common/test_status.hpp) in
-// place of the GPU's frames; the frames drawn afterwards carry the status's name, counts and verdict at the top.
+// glTexImage2D's pixels; DDS files (quadrants.dds, which the build makes from quadrants.png through XODK_TEXTURES) and
+// compressed cube maps through gl::UploadCompressedImage and its C twin; textures deleted giving their GPU memory back
+// (gpu::GetMemoryStatistics and the system's free memory return to where they were once a fence has passed); non-square
+// mipmapped textures given level by level (DXT5 blocks read back and given again, RGBA levels); the errors of bad
+// arguments; and running out of memory (textures until GPU memory and the C heap are gone, then a texture, a list and a
+// buffer: GL_OUT_OF_MEMORY each, and the context draws on once they are freed). Each check draws textured quads into
+// the back buffer, reads the pixels back with glReadPixels and prints "gl_textures: PASS ..." or "gl_textures: FAIL
+// ..." to the debug output; the title then keeps showing the last scene. While the checks run the display shows the
+// status screen (tests/common/test_status.hpp) in place of the GPU's frames; the frames drawn afterwards carry the
+// status's name, counts and verdict at the top.
 
 #include <GL/gl.h>
 #include <GL/glext.h>
@@ -24,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <xodk.h>
 #include <xodk.hpp>
 #include <vector>
 
@@ -1074,6 +1077,98 @@ void TestCompressedMemory()
     CheckNoError("compression on upload leaves no error");
 }
 
+// --- Compressed images (image::LoadDDS, image::Compress, gl::UploadCompressedImage)
+
+// The DDS file texture_compressor made of quadrants.png (64 x 64, opaque red, green, blue and white quadrants) at build time.
+constexpr const char *QUADRANTS_DDS = "D:\\quadrants.dds";
+constexpr uint32_t QUADRANTS_DDS_LEVELS = 7;
+
+void TestCompressedImages()
+{
+    ResetState();
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glEnable(GL_TEXTURE_2D);
+    image::CompressedImage quadrants;
+    image::LoadResult loaded = image::LoadDDS(QUADRANTS_DDS, &quadrants);
+    Report(loaded == image::LoadResult::SUCCESS && quadrants.width == 64 && quadrants.format == image::CompressedFormat::DXT1
+               && quadrants.levelCount == QUADRANTS_DDS_LEVELS,
+           "the build's quadrants.dds: 64 x 64 DXT1 with 7 levels", image::DescribeLoadResult(loaded));
+    GLuint texture = NewTexture(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    size_t before = UsedGpuBytes();
+    Report(gl::UploadCompressedImage(quadrants), "UploadCompressedImage of quadrants.dds");
+    // 2 KB, then 512, 128 and four levels of one 8-byte block: 2720 bytes, rounded to the heap's 128-byte blocks.
+    ReportBytes("its GPU memory is its blocks", UsedGpuBytes() - before, 2816);
+    CheckQuadrants("quadrants.dds", 16, 100, RGB_EXPECTED, 8);
+    // The smallest level (1 x 1, drawn on one pixel) is the average of the four quadrants.
+    Quad(96, 100, 1);
+    CheckPixel("quadrants.dds minified to its last level", 96, 100, 128, 128, 128, 12);
+    GLint maximumLevel = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, &maximumLevel);
+    Report(maximumLevel == static_cast<GLint>(QUADRANTS_DDS_LEVELS - 1), "GL_TEXTURE_MAX_LEVEL is the last level");
+    std::vector<uint8_t> blocks(image::FindLevel(quadrants, 0, 1).bytes);
+    glGetCompressedTexImage(GL_TEXTURE_2D, 1, blocks.data());
+    Report(std::memcmp(blocks.data(), image::FindLevel(quadrants, 0, 1).blocks, blocks.size()) == 0, "level 1 reads back as the file's blocks");
+    glDeleteTextures(1, &texture);
+
+    // One level of RGBA pixels compressed here: GL_TEXTURE_MAX_LEVEL 0 makes it complete at the default minification filter.
+    std::vector<uint8_t> rgba = QuadrantImage(32);
+    image::Image pixels{32, 32, {}};
+    for (size_t texel = 0; texel < rgba.size() / 4; texel++) {
+        const uint8_t *bytes = &rgba[texel * 4];
+        uint32_t pixel = static_cast<uint32_t>(bytes[3]) << 24 | static_cast<uint32_t>(bytes[0]) << 16 | static_cast<uint32_t>(bytes[1]) << 8 | bytes[2];
+        pixels.pixels.push_back(pixel);
+    }
+    image::CompressedImage single;
+    bool compressed = image::Compress(pixels, image::ChooseCompressedFormat(pixels), image::Mipmaps::NONE, image::CompressionQuality::FAST, &single);
+    Report(compressed && single.format == image::CompressedFormat::DXT5 && single.levelCount == 1, "Compress of the quadrants' alpha chooses DXT5");
+    texture = NewTexture(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
+    Report(gl::UploadCompressedImage(single), "UploadCompressedImage of one level");
+    CheckQuadrants("one compressed level at the default minification filter", 176, 100, RGB_EXPECTED, 8);
+    glDeleteTextures(1, &texture);
+
+    // A cube map of one colour a face, every level, as CheckCubeFaces draws it.
+    glDisable(GL_TEXTURE_2D);
+    glEnable(GL_TEXTURE_CUBE_MAP);
+    std::array<image::Image, 6> faces;
+    for (size_t face = 0; face < faces.size(); face++) {
+        const uint8_t *color = CUBE_FACE_COLORS[face];
+        uint32_t pixel = 0xFF000000u | static_cast<uint32_t>(color[0]) << 16 | static_cast<uint32_t>(color[1]) << 8 | color[2];
+        faces[face] = image::Image{16, 16, std::vector<uint32_t>(16 * 16, pixel)};
+    }
+    image::CompressedImage cube;
+    compressed = image::CompressCubeMap(faces, image::CompressedFormat::DXT1, image::Mipmaps::ALL, image::CompressionQuality::FAST, &cube);
+    GLuint cubeTexture = NewCubeMap();
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    Report(compressed && gl::UploadCompressedImage(cube), "UploadCompressedImage of a DXT1 cube map");
+    CheckCubeFaces("compressed cube map", LevelShade::FULL, LevelShade::FULL);
+    glDeleteTextures(1, &cubeTexture);
+    glDisable(GL_TEXTURE_CUBE_MAP);
+    glEnable(GL_TEXTURE_2D);
+
+    // Sides that are not powers of two: refused with GL's error; an error the title had not read stays.
+    pixels = image::Image{12, 8, std::vector<uint32_t>(12 * 8, 0xFFFFFFFFu)};
+    compressed = image::Compress(pixels, image::CompressedFormat::DXT1, image::Mipmaps::NONE, image::CompressionQuality::FAST, &single);
+    texture = NewTexture(GL_TEXTURE_2D);
+    Report(compressed && !gl::UploadCompressedImage(single) && glGetError() == GL_INVALID_VALUE, "12 x 8 is refused with GL_INVALID_VALUE");
+    glEnable(GL_INVALID_ENUM);
+    Report(gl::UploadCompressedImage(quadrants) && glGetError() == GL_INVALID_ENUM, "an earlier error stays for glGetError");
+    glDeleteTextures(1, &texture);
+
+    // The C API: the same file, the same pixels.
+    xodk_compressed_image file;
+    texture = NewTexture(GL_TEXTURE_2D);
+    bool uploaded = xodk_image_load_dds(QUADRANTS_DDS, &file) == XODK_IMAGE_LOAD_SUCCESS && file.level_count == QUADRANTS_DDS_LEVELS
+                    && xodk_gl_upload_compressed_image(&file);
+    Report(uploaded, "xodk_image_load_dds and xodk_gl_upload_compressed_image");
+    CheckQuadrants("quadrants.dds through the C API", 256, 100, RGB_EXPECTED, 8);
+    xodk_image_free_compressed(&file);
+    Report(file.blocks == nullptr, "xodk_image_free_compressed empties the image");
+    glDeleteTextures(1, &texture);
+    CheckNoError("compressed images leave no error");
+}
+
 // --- Non-square mipmapped textures given level by level
 
 // 512 x 256 has ten levels; from level 8 (2 x 1) on the narrow side stays 1.
@@ -1441,7 +1536,7 @@ int main()
         return 1;
     }
     std::printf("gl_textures: start\n");
-    status::Start("gl_textures", 13, status::Display::OVER_GPU);
+    status::Start("gl_textures", 14, status::Display::OVER_GPU);
     status::Begin("formats");
     TestFormats();
     status::Begin("sizes and updates");
@@ -1460,6 +1555,8 @@ int main()
     TestCompressed();
     status::Begin("compressed memory");
     TestCompressedMemory();
+    status::Begin("compressed images");
+    TestCompressedImages();
     status::Begin("non-square levels");
     TestWideLevelByLevel();
     status::Begin("deleted texture memory");

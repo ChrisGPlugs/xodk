@@ -201,3 +201,33 @@ words besides its indices; unchanged state costs nothing, so sorting draws by st
 - Other sizes and targets, and the generic `GL_COMPRESSED_RGB` and `GL_COMPRESSED_RGBA`, are stored uncompressed, as GL
   allows (`GL_TEXTURE_COMPRESSED` says which).
 - `glGetTexImage` reads a compressed level as zeros; `glGetCompressedTexImage` gives its blocks.
+
+### DDS files
+
+The fastest way to compressed textures: compress on the PC, ship DDS files, upload their blocks as they are.
+
+- **At build time:** list the pictures (PNG, JPEG, BMP, TGA; power-of-two sides) in `XODK_TEXTURES`. The build writes a
+  DDS file of each into `build/xbox/` at its own path (`art/wall.png` becomes `art/wall.dds`), with every mipmap level.
+  - Each picture gets the format its alpha needs: DXT1 when opaque, DXT1 with one-bit alpha when every pixel is opaque or
+    fully transparent, else DXT5.
+  - `bin/texture_compressor` does the work and runs on its own too:
+    `texture_compressor [--format dxt1|dxt1a|dxt3|dxt5] [--no-mipmaps] [--fast] PICTURE OUT.dds`. For a cube map, pass
+    `--cube-map` and the six faces in the order +X -X +Y -Y +Z -Z. `XODK_TEXTURE_OPTIONS` passes options to every picture.
+- **At run time:** `image::LoadDDS` reads the file, then `gl::UploadCompressedImage` makes it the bound `GL_TEXTURE_2D`
+  (`GL_TEXTURE_CUBE_MAP` for a cube map), every level, and sets `GL_TEXTURE_MAX_LEVEL` to its last one. In C:
+  `xodk_image_load_dds` and `xodk_gl_upload_compressed_image`.
+  ```cpp
+  xodk::graphics::image::CompressedImage wall;
+  if (xodk::graphics::image::LoadDDS("D:\\art\\wall.dds", &wall) == xodk::graphics::image::LoadResult::SUCCESS) {
+      glBindTexture(GL_TEXTURE_2D, texture);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+      xodk::graphics::gl::UploadCompressedImage(wall);
+  }
+  ```
+- **Other tools' DDS files load too**, ported titles' art included:
+  - DXT1 to DXT5, and DX10 headers with BC1 to BC3. DXT2 and DXT4 load as DXT3 and DXT5 with `premultipliedAlpha` set:
+    blend them with `GL_ONE`.
+  - 2D textures and whole cube maps.
+  - Uncompressed, volume and array files are refused (`LoadResult::UNSUPPORTED`).
+- **Compressing on the console:** `image::Compress` and `image::CompressCubeMap` turn pixels made at run time into the same
+  blocks, with their mipmaps, on any thread. `image::SaveDDS` writes them to a file, to cache the work for the next start.

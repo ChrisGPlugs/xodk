@@ -4,6 +4,8 @@
 // The C API of OpenGL contexts (<xodk/graphics/gl.h>): each function is one call into its C++ twin
 // (docs/cpp_style.md §8). The C structures carry the C++ ones' layouts, checked here.
 
+#include "engines/opengl/texture/textures.h"
+
 #include <cstddef>
 #include <xodk/graphics/gl.h>
 #include <xodk/graphics/gl.hpp>
@@ -92,6 +94,13 @@ extern "C" int xodk_gl_get_swap_interval(void)
 extern "C" bool xodk_gl_set_depth_culling_enabled(bool enabled)
 {
     return gl::SetDepthCullingEnabled(enabled);
+}
+
+extern "C" bool xodk_gl_upload_compressed_image(const xodk_compressed_image *image)
+{
+    return gl::UploadCompressedImage(image::CompressedImageView{image->width, image->height, static_cast<image::CompressedFormat>(image->format),
+                                                                image->premultiplied_alpha, image->face_count, image->level_count, image->blocks,
+                                                                image->bytes});
 }
 
 extern "C" xodk_gl_procedure xodk_gl_get_proc_address(const char *name)

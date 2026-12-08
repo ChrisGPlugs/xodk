@@ -156,8 +156,12 @@ source tree: 8.7 to 26 microseconds a draw on a 1.6.
 - **Cull before drawing:** frustum culling in chunks (about 1 000 triangles), fog culling (nothing past the fog's end), LOD
   meshes and impostors (trees, crowds). Every triangle not sent saves CPU, push buffer and GPU time.
 - **Bake what does not move:** static lighting in vertex colours or light maps.
-- **Compress textures:** DXT1 is a quarter of 16-bit, an eighth of 32-bit (256 x 256 DXT1 is 32 KB). `glTexImage2D` with an
-  S3TC internal format compresses on upload, or ship blocks with `glCompressedTexImage2D`. DXT5 for alpha.
+- **Compress textures:** DXT1 is a quarter of 16-bit, an eighth of 32-bit (256 x 256 DXT1 is 32 KB). DXT5 for alpha.
+  - Best: compress on the PC. List the pictures in `XODK_TEXTURES` and load the DDS files the build makes
+    (`image::LoadDDS`, `gl::UploadCompressedImage`). The console only copies the blocks, and the PC's compressor uses its
+    best mode.
+  - `glTexImage2D` with an S3TC internal format compresses on upload, on the thread that calls it. `image::Compress` does
+    the same work on any thread.
 - **Power-of-two textures** are swizzled with mipmaps and sample fastest; other sizes are linear, without mipmaps, clamped.
   Mipmap anything minified: faster as well as cleaner.
 - **Anisotropic filtering** costs texture reads; leave it off unless a surface needs it.

@@ -50,7 +50,7 @@ in GPU memory too. Indices always go into the push buffer (the NV2A has no index
 - **Layout:** power-of-two textures are swizzled with their mipmaps. Non-power-of-two 2D and `GL_TEXTURE_RECTANGLE_ARB`
   textures are linear: level 0 only, clamped. Paletted and DXT textures need power-of-two sides.
 - **S3TC:** DXT blocks are stored as given (`glCompressedTexImage2D`); `glTexImage2D` with an S3TC internal format
-  compresses power-of-two 2D and cube map images on upload (`compression.cpp`, stb_dxt); other images stay uncompressed.
+  compresses power-of-two 2D and cube map images on upload (`compression.cpp`, with the image module's DXT compressor); other images stay uncompressed.
 - **Borders:** border texels are dropped; `GL_CLAMP_TO_BORDER` takes the border colour.
 - **Level of detail:** `GL_TEXTURE_BASE_LEVEL` moves a 2D or 3D texture's start to that level where it starts on a 128-byte
   boundary, else it is the LOD clamp; `GL_TEXTURE_MIN_LOD` and `GL_TEXTURE_MAX_LOD` are the unit's LOD clamps.
@@ -161,7 +161,7 @@ The internals are in `xodk::graphics::gl`:
 | `sync/` | occlusion and timer queries on the report slots, query and fence objects (`sync.*`) |
 | `state/` | the context: GL 1.5's state groups, dirty bits, initial state, lifetime and swaps (`context.cpp`), capabilities not applied (`capabilities.cpp`), fixed-function state (`fixed_function.*`), fences after objects' last draws (`resources.*`), display lists (`display_lists.*`), vertex program objects and the microcode cache (`vertex_program.*`) |
 | `emit/` | the emitter: each dirty group as NV2A methods with a bound on its words, so a draw or clear is one push buffer block; glClear; fixed-function groups and two-pass draws (`fixed_function.*`); texture stages and combiners (`emit_textures.*`); the vertex program, its constants and state bindings (`emit_vertex_program.*`) |
-| `texture/` | texture objects, formats and pixel conversion (`formats.cpp`, NV_texture_shader's in `shader_formats.cpp`), storage, uploads, copies and mipmaps (`images.cpp`), S3TC compression (`compression.cpp`), what each stage samples (`stages.cpp`), texture environments as combiners (`environment.cpp`), texture shader stages and consistency (`texture_shader.*`) |
+| `texture/` | texture objects, formats and pixel conversion (`formats.cpp`, NV_texture_shader's in `shader_formats.cpp`), storage, uploads, copies and mipmaps (`images.cpp`), S3TC compression (`compression.cpp`), compressed images and DDS files as textures (`compressed_image_upload.cpp`), what each stage samples (`stages.cpp`), texture environments as combiners (`environment.cpp`), texture shader stages and consistency (`texture_shader.*`) |
 | `geometry/` | immediate mode batched into inline arrays (`immediate.cpp`), array draws from buffers and staged client arrays with inline indices (`arrays.cpp`), buffer objects' memory (`buffers.*`), the staging ring (`staging.cpp`), primitive modes, attributes and vertex formats (`primitives.cpp`) |
 | `api/` | the `gl*` entry points: argument checks and state writes (or list recording); `procedures.cpp` searches the procedure table `opengl.mk` generates (`tools/generate_gl_procedure_table.py`) from every entry point defined here |
 | `include/GL/`, `include/GLES/` | `GL/gl.h` (Mesa's, MIT, with `APIENTRY` and `GL_GLEXT_PROTOTYPES` set by XODK), Khronos' `glext.h` and the ES 1.1 headers (MIT) |

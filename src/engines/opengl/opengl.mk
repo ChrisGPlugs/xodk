@@ -21,8 +21,6 @@ GL_OBJECTS := $(call xodk_objects,$(GL_SOURCES))
 $(GL_OBJECTS): $(XODK)/$(GL_ENGINE)/opengl.mk
 # cglm with unaligned loads (matrices also come from title pointers), and the extension prototypes of <GLES/glext.h>.
 $(GL_OBJECTS): EXTRA_FLAGS := -I$(XODK)/src -DCGLM_ALL_UNALIGNED -DGL_GLEXT_PROTOTYPES
-# S3TC compression on upload uses stb_dxt.
-$(call xodk_objects,$(GL_ENGINE)/texture/compression.cpp): EXTRA_FLAGS += -isystem $(XODK)/third_party/stb
 $(GL_ARCHIVE): $(GL_OBJECTS)
 XODK_ARCHIVES += $(GL_ARCHIVE)
 

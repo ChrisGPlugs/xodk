@@ -6,6 +6,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <xodk/graphics/image.h>
 
 #ifndef __cplusplus
 #include <stdbool.h>
@@ -56,6 +57,8 @@ bool xodk_gl_set_swap_interval(int interval);
 int xodk_gl_get_swap_interval(void);
 // Z-cull in the current context's draws, on by default: for measuring what it saves. False without a context.
 bool xodk_gl_set_depth_culling_enabled(bool enabled);
+// The compressed image as the bound GL_TEXTURE_2D (GL_TEXTURE_CUBE_MAP for a cube map), every level as its blocks.
+bool xodk_gl_upload_compressed_image(const xodk_compressed_image *image);
 xodk_gl_procedure xodk_gl_get_proc_address(const char *name);
 
 // XODK's OpenGL extension for vertex programs assembled offline (tools/vertex_program_assembler): loads count words of

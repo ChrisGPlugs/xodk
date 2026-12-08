@@ -18,6 +18,7 @@
 #pragma once
 
 #include <cstdint>
+#include <xodk/graphics/image.hpp>
 
 namespace xodk::graphics::gl {
 
@@ -97,6 +98,20 @@ void SwapBuffers();
 // and where the hardware allows it (sdk/PERFORMANCE.md, section 4). For measuring what the culling saves; leave it on.
 // False without a context.
 [[nodiscard]] bool SetDepthCullingEnabled(bool enabled);
+
+// A compressed image (a DDS file's, from image::LoadDDS, or image::Compress's) as the texture bound to the active unit's
+// GL_TEXTURE_2D, or GL_TEXTURE_CUBE_MAP for a cube map: each level of each face through glCompressedTexImage2D, kept as
+// the blocks it is (the GPU decodes them as it samples), and GL_TEXTURE_MAX_LEVEL at its last level, so an image with
+// fewer levels than the full chain still mipmaps. The filters and wrapping stay the title's. The NV2A takes compressed
+// textures with power-of-two sides only. False when GL refuses a level (GL's error then says why) or without a context.
+//
+//     xodk::graphics::image::CompressedImage wall;
+//     if (xodk::graphics::image::LoadDDS("D:\\textures\\wall.dds", &wall) == xodk::graphics::image::LoadResult::SUCCESS) {
+//         glBindTexture(GL_TEXTURE_2D, texture);
+//         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+//         xodk::graphics::gl::UploadCompressedImage(wall);
+//     }
+[[nodiscard]] bool UploadCompressedImage(const image::CompressedImage &image);
 
 // The address of a GL or GL ES entry point (glClear, glBindBufferARB, ...) by name, or null when XODK has no such
 // function; what SDL_GL_GetProcAddress returns.

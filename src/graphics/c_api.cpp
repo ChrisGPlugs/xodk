@@ -6,6 +6,7 @@
 
 #include "graphics/image/image_private.h"
 
+#include <array>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdlib>
@@ -66,6 +67,10 @@ static_assert(XODK_GPU_COLOR_TARGET_HANDLE == gpu::COLOR_TARGET_HANDLE && XODK_G
 static_assert(XODK_GPU_ALL_MEMORY_LIMIT == gpu::ALL_MEMORY_LIMIT && XODK_GPU_DMA_CLASS_3D == gpu::DMA_CLASS_3D);
 static_assert(XODK_IMAGE_LOAD_OUT_OF_MEMORY == static_cast<int>(image::LoadResult::OUT_OF_MEMORY));
 static_assert(XODK_IMAGE_TEXTURE_SWIZZLED == static_cast<int>(image::TextureLayout::SWIZZLED));
+static_assert(XODK_IMAGE_LOAD_UNSUPPORTED == static_cast<int>(image::LoadResult::UNSUPPORTED));
+static_assert(XODK_IMAGE_DXT5 == static_cast<int>(image::CompressedFormat::DXT5));
+static_assert(XODK_IMAGE_MIPMAPS_ALL == static_cast<int>(image::Mipmaps::ALL));
+static_assert(XODK_IMAGE_COMPRESSION_BEST == static_cast<int>(image::CompressionQuality::BEST));
 static_assert(XODK_SHADER_ASSEMBLE_INVALID_SETUP == static_cast<int>(shader::AssembleResult::INVALID_SETUP));
 static_assert(XODK_SHADER_PROGRAM_SLOTS == shader::PROGRAM_SLOTS && XODK_SHADER_FIRST_CONSTANT_REGISTER == shader::FIRST_CONSTANT_REGISTER);
 static_assert(XODK_SHADER_LAST_CONSTANT_REGISTER == shader::LAST_CONSTANT_REGISTER);
@@ -720,6 +725,106 @@ extern "C" void xodk_image_free(xodk_image *converted)
 extern "C" void *xodk_image_create_texture(const xodk_image *converted, xodk_image_texture_layout layout)
 {
     return image::CreateTextureFromPixels(converted->width, converted->height, converted->pixels, static_cast<image::TextureLayout>(layout));
+}
+
+// --- Compressed images
+
+namespace {
+
+// The C compressed image takes the C++ one's blocks in memory of its own, which xodk_image_free_compressed releases.
+bool HandOverCompressed(const image::CompressedImage &compressed, xodk_compressed_image *converted)
+{
+    *converted = xodk_compressed_image{};
+    auto *blocks = static_cast<uint8_t *>(std::malloc(compressed.blocks.empty() ? 1 : compressed.blocks.size()));
+    if (blocks == nullptr)
+        return false;
+    std::memcpy(blocks, compressed.blocks.data(), compressed.blocks.size());
+    *converted = xodk_compressed_image{compressed.width,     compressed.height,     static_cast<xodk_image_compressed_format>(compressed.format),
+                                       compressed.premultipliedAlpha, compressed.faceCount, compressed.levelCount, blocks, compressed.blocks.size()};
+    return true;
+}
+
+image::CompressedImageView ViewOf(const xodk_compressed_image *converted)
+{
+    return image::CompressedImageView{converted->width,      converted->height,     static_cast<image::CompressedFormat>(converted->format),
+                                      converted->premultiplied_alpha, converted->face_count, converted->level_count, converted->blocks, converted->bytes};
+}
+
+xodk_image_load_result HandOverLoaded(image::LoadResult result, const image::CompressedImage &loaded, xodk_compressed_image *converted)
+{
+    *converted = xodk_compressed_image{};
+    if (result != image::LoadResult::SUCCESS)
+        return static_cast<xodk_image_load_result>(result);
+    return HandOverCompressed(loaded, converted) ? XODK_IMAGE_LOAD_SUCCESS : XODK_IMAGE_LOAD_OUT_OF_MEMORY;
+}
+
+}  // namespace
+
+extern "C" const char *xodk_image_describe_compressed_format(xodk_image_compressed_format format)
+{
+    return image::DescribeCompressedFormat(static_cast<image::CompressedFormat>(format));
+}
+
+extern "C" xodk_compressed_level xodk_image_find_level(const xodk_compressed_image *converted, uint32_t face, uint32_t level)
+{
+    image::CompressedLevel found = image::FindLevel(ViewOf(converted), face, level);
+    return xodk_compressed_level{found.width, found.height, found.blocks, found.bytes};
+}
+
+extern "C" xodk_image_load_result xodk_image_load_dds(const char *path, xodk_compressed_image *converted)
+{
+    image::CompressedImage loaded;
+    return HandOverLoaded(image::LoadDDS(path, &loaded), loaded, converted);
+}
+
+extern "C" xodk_image_load_result xodk_image_load_dds_from_memory(const void *data, size_t bytes, xodk_compressed_image *converted)
+{
+    image::CompressedImage loaded;
+    return HandOverLoaded(image::LoadDDSFromMemory(data, bytes, &loaded), loaded, converted);
+}
+
+extern "C" bool xodk_image_save_dds(const xodk_compressed_image *converted, const char *path)
+{
+    return image::SaveDDS(ViewOf(converted), path);
+}
+
+extern "C" xodk_image_compressed_format xodk_image_choose_compressed_format(const xodk_image *converted)
+{
+    size_t count = static_cast<size_t>(converted->width) * converted->height;
+    return static_cast<xodk_image_compressed_format>(image::ChooseCompressedFormat(converted->pixels, count));
+}
+
+extern "C" bool xodk_image_compress(const xodk_image *converted, xodk_image_compressed_format format, xodk_image_mipmaps mipmaps,
+                                    xodk_image_compression_quality quality, xodk_compressed_image *compressed)
+{
+    image::CompressedImage result;
+    std::array<const uint32_t *, 1> faces = {converted->pixels};
+    *compressed = xodk_compressed_image{};
+    return image::CompressPixels(faces, converted->width, converted->height, static_cast<image::CompressedFormat>(format),
+                                 static_cast<image::Mipmaps>(mipmaps), static_cast<image::CompressionQuality>(quality), &result)
+           && HandOverCompressed(result, compressed);
+}
+
+extern "C" bool xodk_image_compress_cube_map(const xodk_image *converted, xodk_image_compressed_format format, xodk_image_mipmaps mipmaps,
+                                             xodk_image_compression_quality quality, xodk_compressed_image *compressed)
+{
+    image::CompressedImage result;
+    std::array<const uint32_t *, 6> faces;
+    *compressed = xodk_compressed_image{};
+    for (size_t face = 0; face < faces.size(); face++) {
+        if (converted[face].width != converted[0].width || converted[face].height != converted[0].height)
+            return false;
+        faces[face] = converted[face].pixels;
+    }
+    return image::CompressPixels(faces, converted[0].width, converted[0].height, static_cast<image::CompressedFormat>(format),
+                                 static_cast<image::Mipmaps>(mipmaps), static_cast<image::CompressionQuality>(quality), &result)
+           && HandOverCompressed(result, compressed);
+}
+
+extern "C" void xodk_image_free_compressed(xodk_compressed_image *converted)
+{
+    std::free(converted->blocks);
+    *converted = xodk_compressed_image{};
 }
 
 // --- Shaders

@@ -17,6 +17,11 @@
 #                                             title's saves folder E:\UDATA\<ID> (<xodk/console/saves.hpp>); FFFF0002 if unset
 #     XODK_DISC_FILES := assets music.ogg       files and folders (relative to the Makefile) copied into build/xbox/; files
 #                                             inside the folders may have spaces in their names, the names listed here not
+#     XODK_TEXTURES := art/wall.png art/sky.jpg  pictures (PNG, JPEG, BMP, TGA, relative to the Makefile, sides powers of two)
+#                                             compressed into DDS files of DXT blocks with their mipmap levels, in
+#                                             build/xbox/ at their own paths (art/wall.dds): DXT1, DXT1 with one-bit alpha or
+#                                             DXT5 by each picture's alpha (bin/texture_compressor; XODK_TEXTURE_OPTIONS adds
+#                                             its options). Load them with image::LoadDDS and gl::UploadCompressedImage
 #     XODK_THREAD_STACK_SIZE := 262144        the stack of each thread made without a size (std::thread, SDL's threads, C11
 #                                             threads), in bytes: 128 KB by default. Each stack is memory set aside for the
 #                                             whole life of the thread. main's stack is set apart (docs/porting.md)
@@ -113,6 +118,7 @@ $(filter $(XODK)/lib/%,$(XODK_LINKED)):
 endif
 CXBE := $(XODK_HOST_TOOLS)/cxbe
 EXTRACT_XISO := $(XODK_HOST_TOOLS)/extract-xiso
+TEXTURE_COMPRESSOR := $(XODK_HOST_TOOLS)/texture_compressor
 
 XODK_MISSING := $(filter-out $(wildcard $(XODK_LINKED) $(CXBE) $(XODK)/include/xodk),$(XODK_LINKED) $(CXBE) $(XODK)/include/xodk)
 ifneq ($(XODK_MISSING),)
@@ -149,9 +155,10 @@ ISO_NAME := $(subst /,_,$(subst \,_,$(subst :,_,$(subst *,_,$(subst ?,_,$(subst 
 ISO_NAME := $(subst $(XODK_SPACE),_,$(subst $(XODK_COMMA),_,$(subst $(XODK_OPEN),_,$(subst $(XODK_CLOSE),_,$(ISO_NAME)))))
 ISO := $(OUTPUT)/$(ISO_NAME).iso
 DISC_FILES := $(addprefix $(XBOX_DIR)/,$(XODK_DISC_FILES)) $(if $(filter yes,$(XODK_CA_BUNDLE)),$(XBOX_DIR)/ca_bundle.pem)
+TEXTURES := $(addprefix $(XBOX_DIR)/,$(addsuffix .dds,$(basename $(XODK_TEXTURES))))
 
 .PHONY: all iso clean
-all: $(XBOX_DIR)/default.xbe $(DISC_FILES) $(if $(filter yes,$(XODK_DEBUG)),$(BUILD)/main.elf)
+all: $(XBOX_DIR)/default.xbe $(DISC_FILES) $(TEXTURES) $(if $(filter yes,$(XODK_DEBUG)),$(BUILD)/main.elf)
 iso: $(ISO)
 
 # SDL's OpenGL support (SDL_GL_*, SDL's "opengl" renderer) brings the whole OpenGL engine with it, so it is linked only
@@ -209,11 +216,20 @@ $(XBOX_DIR)/%: $(CURDIR)/% $(if $(strip $(XODK_DISC_FILES)),$(DISC_FILES_CHANGED
 	@echo "[ COPY ] $*"
 	$(QUIET)rm -rf "$@" && cp -R "$<" "$@"
 
+# The title's pictures compressed into DDS files, made again when the picture or the compressor changes.
+define XODK_TEXTURE_RULE
+$(XBOX_DIR)/%.dds: $(CURDIR)/%.$(1) $(TEXTURE_COMPRESSOR)
+	@mkdir -p $$(@D)
+	@echo "[ DDS  ] $$*.dds"
+	$(QUIET)$(TEXTURE_COMPRESSOR) $(XODK_TEXTURE_OPTIONS) "$$<" "$$@" >/dev/null
+endef
+$(foreach extension,png PNG jpg JPG jpeg JPEG bmp BMP tga TGA,$(eval $(call XODK_TEXTURE_RULE,$(extension))))
+
 # extract-xiso loses its way in symlinked folders, so the image is made from a copy of build/xbox/ with the links
 # followed (hard links where the files allow it). It is made again at every `make iso`: files put into build/xbox/ by
 # hand are not known to make.
 .PHONY: $(ISO)
-$(ISO): $(XBOX_DIR)/default.xbe $(DISC_FILES) $(EXTRACT_XISO)
+$(ISO): $(XBOX_DIR)/default.xbe $(DISC_FILES) $(TEXTURES) $(EXTRACT_XISO)
 	@echo "[ ISO  ] $(ISO_NAME).iso"
 	$(QUIET)rm -rf $(BUILD)/iso && { cp -RlL $(XBOX_DIR) $(BUILD)/iso 2>/dev/null || { rm -rf $(BUILD)/iso && cp -RL $(XBOX_DIR) $(BUILD)/iso; }; }
 	$(QUIET)$(EXTRACT_XISO) -c $(BUILD)/iso $@ >/dev/null && rm -rf $(BUILD)/iso
