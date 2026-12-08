@@ -7,8 +7,9 @@
 // shrinking with distance (glPointParameterfv's GL_POINT_DISTANCE_ATTENUATION, between GL_POINT_SIZE_MIN and _MAX).
 // GL_COORD_REPLACE on texture unit 0 runs the texture's coordinates across each square, so a soft round dot made at
 // start-up shapes it; the NV2A replaces the coordinates of units 0 and 3 only. Sparks add their light (GL_ONE), smoke
-// blends over what is behind it; neither writes depth, so they need no sorting against each other. BACK on a pad (or
-// Escape) ends the title; the frame rate and particle count go to the debug output once a second.
+// blends over what is behind it; neither writes depth, so they need no sorting against each other. The particle counts
+// and the frame rate show at the top left (gl::PrintString), and the frame statistics (gl::BeginFrame, gl::EndFrame) go
+// to the debug output every two seconds. BACK on a pad (or Escape) ends the title.
 
 #include <GL/gl.h>
 #include <GL/glext.h>
@@ -28,6 +29,7 @@ constexpr int WIDTH = 640;
 constexpr int HEIGHT = 480;
 constexpr float FULL_TURN = 2.0f * std::numbers::pi_v<float>;
 
+namespace gl = xodk::graphics::gl;
 using xodk::math::Vector3;
 
 // The randomness every particle's start draws from.
@@ -229,6 +231,16 @@ void DrawParticles()
     glDepthMask(GL_TRUE);
 }
 
+// --- The counts on screen
+
+// The particle counts and the frame rate of the last report, at the top left over the scene.
+void DrawCounts(gl::TextFont *font, const gl::FrameReport &report)
+{
+    const gl::TextStyle style{.scale = 2.0f, .color = 0xFFFFE6B0, .shadowColor = 0xC0000000};
+    gl::PrintString(font, 24.0f, 20.0f, style, "%zu sparks\n%zu smoke puffs\n%.1f fps", sparks.particles.size(), smoke.particles.size(),
+                    static_cast<double>(report.framesPerSecond));
+}
+
 // --- The scene
 
 constexpr int FLOOR_LINES = 21;
@@ -306,13 +318,14 @@ int main()
     SetUpSprites(dot);
     glEnable(GL_DEPTH_TEST);
     glClearColor(0.02f, 0.02f, 0.04f, 1.0f);
+    gl::TextFont *font = gl::CreateTextFont();
+    gl::FrameStatistics *statistics = gl::CreateFrameStatistics({.reportSeconds = 2.0f, .name = "gl_particles"});
 
     bool running = true;
     Uint64 start = SDL_GetTicks();
     Uint64 last = start;
-    Uint64 secondStart = start;
-    int framesThisSecond = 0;
     while (running) {
+        gl::BeginFrame(statistics);
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_GAMEPAD_ADDED)
@@ -336,16 +349,16 @@ int main()
         SetUpCamera(time);
         DrawFloor();
         DrawParticles();
-        SDL_GL_SwapWindow(window);
-
-        framesThisSecond++;
-        if (now - secondStart >= 1000) {
-            std::printf("gl_particles: %d frames a second, %zu sparks, %zu smoke puffs, GL error 0x%04X\n", framesThisSecond, sparks.particles.size(),
-                        smoke.particles.size(), glGetError());
-            secondStart = now;
-            framesThisSecond = 0;
+        DrawCounts(font, gl::GetLastFrameReport(statistics));
+        if (gl::EndFrame(statistics)) {
+            GLenum error = glGetError();
+            if (error != GL_NO_ERROR)
+                std::printf("gl_particles: GL error 0x%04X\n", error);
         }
+        SDL_GL_SwapWindow(window);
     }
+    gl::DestroyFrameStatistics(statistics);
+    gl::DestroyTextFont(font);
     glDeleteTextures(1, &dot);
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);

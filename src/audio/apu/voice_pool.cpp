@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// Voice pools (voice_pool.hpp): 2D voices made once, each sound played on a stopped one (or on the one started longest
+// ago, stopped for it), its buffer mapped again only when the voice played another sound last.
+
+#include <xodk/audio/voice_pool.hpp>
+
+#include "audio/apu/driver.h"
+
+#include <memory>
+#include <new>
+#include <xodk/audio/effects.hpp>
+
+namespace xodk::audio::apu {
+
+static_assert(MAX_POOL_VOICES == MAX_VOICES - MAX_3D_VOICES);
+
+// A voice of a pool, the sound it played last (its buffer and samples) and when it started (the pool's play count then).
+struct PoolVoice {
+    Voice voice;
+    const Buffer *buffer = nullptr;
+    const void *samples = nullptr;
+    uint32_t bytes = 0;
+    uint64_t startedAt = 0;
+};
+
+struct VoicePool {
+    std::unique_ptr<PoolVoice[]> voices;
+    uint32_t count = 0;
+    WhenPoolFull whenFull = WhenPoolFull::FAIL;
+    // The sounds played so far: each voice's startedAt says which it played last.
+    uint64_t plays = 0;
+};
+
+namespace {
+
+VoicePool *Fail(Result reason, Result *result)
+{
+    if (result != nullptr)
+        *result = reason;
+    return nullptr;
+}
+
+bool SameFormat(const Format &first, const Format &second)
+{
+    return first.sampleRate == second.sampleRate && first.channels == second.channels && first.bytesPerSample == second.bytesPerSample
+           && first.codec == second.codec && first.type == second.type;
+}
+
+bool ValidSound(const Sound &sound, const PlayParameters &parameters)
+{
+    if (sound.format.type != VoiceType::STATIC_2D || sound.buffer.data == nullptr || sound.buffer.bytes == 0)
+        return false;
+    if (!(parameters.pitch > 0.0f) || !(parameters.gain >= 0.0f && parameters.gain <= 2.0f))
+        return false;
+    return parameters.reverbSend >= 0.0f && parameters.reverbSend <= 2.0f && parameters.pan >= -1.0f && parameters.pan <= 1.0f;
+}
+
+// The voice to play on: a stopped one, else (STOP_OLDEST) the one started longest ago; -1 when there is none.
+int32_t ChooseVoice(const VoicePool &pool)
+{
+    int32_t oldest = -1;
+    for (uint32_t number = 0; number < pool.count; number++) {
+        const PoolVoice &entry = pool.voices[number];
+        if (GetVoiceState(entry.voice) == VoiceState::STOPPED)
+            return static_cast<int32_t>(number);
+        if (oldest < 0 || entry.startedAt < pool.voices[oldest].startedAt)
+            oldest = static_cast<int32_t>(number);
+    }
+    return pool.whenFull == WhenPoolFull::STOP_OLDEST ? oldest : -1;
+}
+
+// Gives a stopped voice the sound: its format, and its buffer mapped again unless the voice played it last.
+Result LoadSound(PoolVoice &entry, const Sound &sound)
+{
+    Voice &voice = entry.voice;
+    if (!SameFormat(voice.format, sound.format)) {
+        Result formatted = SetFormat(voice, sound.format);
+        if (formatted != Result::SUCCESS)
+            return formatted;
+    }
+    bool loaded = entry.buffer == &sound.buffer && entry.samples == sound.buffer.data && entry.bytes == sound.buffer.bytes
+                  && voice.queuedBuffers[0] == &sound.buffer && !voice.streaming;
+    if (loaded)
+        return SetPlaybackOffset(voice, 0);
+    entry.buffer = nullptr;
+    Result submitted = SubmitBuffer(voice, sound.buffer);
+    if (submitted != Result::SUCCESS)
+        return submitted;
+    entry.buffer = &sound.buffer;
+    entry.samples = sound.buffer.data;
+    entry.bytes = sound.buffer.bytes;
+    return Result::SUCCESS;
+}
+
+// The voice's gains, pitch, send and looping as parameters say.
+Result ApplyParameters(Voice &voice, const PlayParameters &parameters)
+{
+    float left = parameters.pan > 0.0f ? 1.0f - parameters.pan : 1.0f;
+    float right = parameters.pan < 0.0f ? 1.0f + parameters.pan : 1.0f;
+    Result result = SetLooping(voice, parameters.looping);
+    if (result == Result::SUCCESS)
+        result = SetMasterGain(voice, parameters.gain);
+    if (result == Result::SUCCESS)
+        result = SetChannelGains(voice, left, right, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (result == Result::SUCCESS)
+        result = SetPitch(voice, parameters.pitch);
+    if (result != Result::SUCCESS)
+        return result;
+    // Only a change of the send rewrites the voice's routing.
+    if (voice.reverbSendGain != parameters.reverbSend || (parameters.reverbSend > 0.0f && voice.sendSubmix != 0))
+        return SetVoiceSend(voice, Send::REVERB, parameters.reverbSend);
+    return Result::SUCCESS;
+}
+
+}  // namespace
+
+VoicePool *CreateVoicePool(uint32_t voiceCount, WhenPoolFull whenFull, Result *result)
+{
+    if (voiceCount == 0 || voiceCount > MAX_POOL_VOICES)
+        return Fail(Result::INVALID_PARAMETER, result);
+    auto *pool = new (std::nothrow) VoicePool;
+    if (pool == nullptr)
+        return Fail(Result::OUT_OF_MEMORY, result);
+    pool->voices.reset(new (std::nothrow) PoolVoice[voiceCount]);
+    if (pool->voices == nullptr) {
+        delete pool;
+        return Fail(Result::OUT_OF_MEMORY, result);
+    }
+    pool->whenFull = whenFull;
+    const Format format{48000, 1, 2, Codec::PCM, VoiceType::STATIC_2D};
+    for (uint32_t number = 0; number < voiceCount; number++) {
+        Result created = CreateVoice(pool->voices[number].voice, format);
+        if (created != Result::SUCCESS) {
+            DestroyVoicePool(pool);
+            return Fail(created, result);
+        }
+        pool->count++;
+    }
+    if (result != nullptr)
+        *result = Result::SUCCESS;
+    return pool;
+}
+
+void DestroyVoicePool(VoicePool *pool)
+{
+    if (pool == nullptr)
+        return;
+    for (uint32_t number = 0; number < pool->count; number++)
+        DestroyVoice(pool->voices[number].voice);
+    delete pool;
+}
+
+Result PlaySound(VoicePool *pool, const Sound &sound, const PlayParameters &parameters, uint32_t *voiceNumber)
+{
+    if (voiceNumber != nullptr)
+        *voiceNumber = NO_POOL_VOICE;
+    if (pool == nullptr || !ValidSound(sound, parameters))
+        return Result::INVALID_PARAMETER;
+    int32_t chosen = ChooseVoice(*pool);
+    if (chosen < 0)
+        return Result::OUT_OF_VOICES;
+    PoolVoice &entry = pool->voices[chosen];
+    if (GetVoiceState(entry.voice) != VoiceState::STOPPED) {
+        Result stopped = StopVoiceAndWait(entry.voice);
+        if (stopped != Result::SUCCESS)
+            return stopped;
+    }
+    Result result = LoadSound(entry, sound);
+    if (result == Result::SUCCESS)
+        result = ApplyParameters(entry.voice, parameters);
+    if (result == Result::SUCCESS)
+        result = StartVoice(entry.voice);
+    if (result != Result::SUCCESS)
+        return result;
+    entry.startedAt = ++pool->plays;
+    if (voiceNumber != nullptr)
+        *voiceNumber = static_cast<uint32_t>(chosen);
+    return Result::SUCCESS;
+}
+
+Voice *GetPoolVoice(VoicePool *pool, uint32_t voiceNumber)
+{
+    if (pool == nullptr || voiceNumber >= pool->count)
+        return nullptr;
+    return &pool->voices[voiceNumber].voice;
+}
+
+uint32_t GetPoolVoiceCount(const VoicePool *pool)
+{
+    return pool != nullptr ? pool->count : 0;
+}
+
+uint32_t CountBusyPoolVoices(const VoicePool *pool)
+{
+    if (pool == nullptr)
+        return 0;
+    uint32_t busy = 0;
+    for (uint32_t number = 0; number < pool->count; number++) {
+        if (GetVoiceState(pool->voices[number].voice) != VoiceState::STOPPED)
+            busy++;
+    }
+    return busy;
+}
+
+void StopPoolVoices(VoicePool *pool)
+{
+    if (pool == nullptr)
+        return;
+    for (uint32_t number = 0; number < pool->count; number++)
+        (void)StopVoice(pool->voices[number].voice);
+}
+
+}  // namespace xodk::audio::apu

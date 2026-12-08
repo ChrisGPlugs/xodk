@@ -15,6 +15,7 @@ AUDIO_SOURCES := \
     src/audio/apu/effects.cpp \
     src/audio/apu/effect_design.cpp \
     src/audio/apu/effect_presets.cpp \
+    src/audio/apu/voice_pool.cpp \
     src/audio/c_api.cpp
 
 AUDIO_ARCHIVE := $(LIBRARIES)/libxodk_audio.a
@@ -49,4 +50,6 @@ XODK_PUBLIC_HEADERS += \
     src/audio/apu/apu.h:xodk/audio/apu.h \
     src/audio/apu/apu.hpp:xodk/audio/apu.hpp \
     src/audio/apu/effects.h:xodk/audio/effects.h \
-    src/audio/apu/effects.hpp:xodk/audio/effects.hpp
+    src/audio/apu/effects.hpp:xodk/audio/effects.hpp \
+    src/audio/apu/voice_pool.h:xodk/audio/voice_pool.h \
+    src/audio/apu/voice_pool.hpp:xodk/audio/voice_pool.hpp

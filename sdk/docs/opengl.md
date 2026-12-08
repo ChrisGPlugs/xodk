@@ -180,6 +180,71 @@ words besides its indices; unchanged state costs nothing, so sorting draws by st
 - Without GL: `gpu::ReadReportTime(slot)` is a report's raw time stamp, `gpu::GetGpuTime()` the timer
   (`xodk_gpu_read_report_time`, `xodk_gpu_get_gpu_time`).
 
+## Frame statistics
+
+`xodk/graphics/gl/frame_statistics.hpp` (C: `xodk/graphics/gl/frame_statistics.h`) logs a title's frames every few seconds:
+
+```cpp
+gl::FrameStatistics *statistics = gl::CreateFrameStatistics({.reportSeconds = 5.0f, .file = log, .name = "mytitle"});
+for (;;) {
+    gl::BeginFrame(statistics);
+    gl::BeginPass(statistics, "floor");
+    // ... the floor ...
+    gl::BeginPass(statistics, "glow");  // ends "floor"
+    // ... the glow ...
+    gl::EndPass(statistics);
+    // ... the rest of the frame ...
+    gl::EndFrame(statistics);
+    SDL_GL_SwapWindow(window);
+}
+```
+
+```
+mytitle: 60.0 fps, frame 16.67 ms (longest 17.20), cpu 5.12 ms (longest 7.80), gpu 9.40 ms (longest 11.02; floor 3.50,
+glow 1.20, untimed 4.70), 212 draws, push buffer waits 0.0 (0.00 ms), free memory 38.4 MB, GPU heap 9.1 of 11.0 MB
+```
+
+- One line per report (wrapped here), to the debug output and to the `FILE *` given (a log on E: for runs without gdb).
+- **frame:** from one `BeginFrame` to the next; **cpu:** from `BeginFrame` to `EndFrame` (call it before the swap).
+- **gpu:** `GL_TIMESTAMP` queries at `BeginFrame` and `EndFrame`, read two or three frames later, never waited for (a
+  frame whose stamps are still on their way four frames on goes unmeasured); `gpu -` in xemu. The title's own timer
+  queries may run at the same time.
+- **Passes:** `BeginPass(statistics, "name")` to `EndPass`, the next `BeginPass` or `EndFrame` is one pass, timed by two
+  more time stamps (a few push buffer words). Each pass's average is over the frames it ran in; **untimed** is the
+  frame's GPU time outside every pass (clears, state changes, the HUD). Up to `MAX_FRAME_PASSES` (8) a frame and 8 names
+  in all; more are untimed. A name that comes twice in a frame adds up. Names are string literals.
+- **draws:** a frame's draws (`gl::GetDrawCount`); **push buffer waits:** the CPU waiting for room (section above).
+- **free memory:** the console's; **GPU heap:** used of reserved (`gpu::GetMemoryStatistics`).
+- `GetLastFrameReport` gives the numbers (`passes[]`, `averageUntimedGpuMilliseconds`), for drawing them on screen.
+  `FormatFrameReport` writes the line.
+- `debug::output::Print` has no floating point (the kernel's formatter): format floats with `snprintf` first, as these
+  reports do.
+
+## Text on screen
+
+`xodk/graphics/gl/text.hpp` (C: `xodk/graphics/gl/text.h`) draws a frame rate, a score or a menu without a font library.
+It is for debug HUDs, menus in tools and overlays; a title with a look of its own draws its own font (FreeType, SDL_ttf
+or a texture of its glyphs).
+
+```cpp
+gl::TextFont *font = gl::CreateTextFont();  // once, with the context current
+gl::PrintString(font, 32, 24, {.scale = 3.0f}, "Score %d", score);
+gl::DrawString(font, 32, 400, "PRESS START", {.color = 0xFFFFD040, .shadowColor = 0xC0000000});
+gl::DrawString(font, 32, 440, "PAUSED", {.color = 0xFFFFFFFF, .outlineColor = 0xFF000000});
+```
+
+- A built-in 8 x 8 pixel font, printable ASCII, in a 128 x 64 alpha texture (8 KB).
+- `shadowColor`: a copy one font pixel right and down; `outlineColor`: four copies one font pixel left, right, up and
+  down, readable over any background. Both go in the same draw as the text.
+- Positions in pixels from the top left of the window (or the bound framebuffer object), whatever the viewport. `scale`
+  is screen pixels a font pixel; whole numbers stay sharp. Colours are 0xAARRGGBB.
+- `\n` starts a line 10 font pixels lower, `\t` moves to the next column of four. `MeasureString` gives the size, for
+  centring.
+- One draw a call (shadow and outline included), blended over the frame without depth, lighting or fog. Every GL state the title
+  set is as it was after it; the title's next draw sends its state again (a few hundred push buffer words), so draw a HUD
+  in a few calls with `\n` between lines, not a call a word.
+- Draws at once even while a display list is compiled, and is not recorded in it.
+
 ## Texture memory
 
 - Textures, buffer objects and the staging ring live in the GPU heap (`gpu::GetMemoryStatistics`).

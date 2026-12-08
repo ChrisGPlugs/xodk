@@ -554,6 +554,8 @@ struct Context {
     int swapInterval = 1;
     // Whether draws may cull hidden pixels early (SetDepthCullingEnabled).
     bool depthCulling = true;
+    // The draws sent to the GPU since the context was made (GetDrawCount).
+    uint64_t drawCount = 0;
     // The vertical blank count when the last frame was queued, for the swap interval.
     uint32_t lastSwapVerticalBlank = 0;
     // The vertex programs.

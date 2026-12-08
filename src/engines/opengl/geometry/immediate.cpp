@@ -91,6 +91,7 @@ void Draw(Context &context, GLenum mode, const float (*vertices)[IMMEDIATE_VERTE
     uint32_t floats = CarriedFloats(carried);
     ClaimGpu(context);
     gpu::PushBuffer push = gpu::Reserve(DirtyStateWords(context) + DrawPlanWords(plan, DrawWords(count, floats)));
+    context.drawCount++;
     WriteDirtyState(context, push);
     MarkTexturesUsed(context);
     MarkAttachmentsUsed(context);

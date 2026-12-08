@@ -456,6 +456,12 @@ bool SetDepthCullingEnabled(bool enabled)
     return true;
 }
 
+uint64_t GetDrawCount()
+{
+    Context *context = currentContext;
+    return context != nullptr ? context->drawCount : 0;
+}
+
 int GetSwapInterval()
 {
     Context *context = currentContext;

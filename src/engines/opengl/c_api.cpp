@@ -6,9 +6,14 @@
 
 #include "engines/opengl/texture/textures.h"
 
+#include <cstdarg>
 #include <cstddef>
 #include <xodk/graphics/gl.h>
 #include <xodk/graphics/gl.hpp>
+#include <xodk/graphics/gl/frame_statistics.h>
+#include <xodk/graphics/gl/frame_statistics.hpp>
+#include <xodk/graphics/gl/text.h>
+#include <xodk/graphics/gl/text.hpp>
 
 using namespace xodk::graphics;
 
@@ -18,6 +23,19 @@ static_assert(offsetof(xodk_gl_context_attributes, framebuffer_count) == offseto
 static_assert(offsetof(xodk_gl_context_attributes, samples) == offsetof(gl::ContextAttributes, samples));
 static_assert(offsetof(xodk_gl_context_attributes, staging_bytes) == offsetof(gl::ContextAttributes, stagingBytes));
 static_assert(XODK_GL_CONTEXT_OUT_OF_MEMORY == static_cast<int>(gl::ContextResult::OUT_OF_MEMORY));
+static_assert(sizeof(xodk_gl_text_style) == sizeof(gl::TextStyle) && offsetof(xodk_gl_text_style, shadow_color) == offsetof(gl::TextStyle, shadowColor));
+static_assert(offsetof(xodk_gl_text_style, outline_color) == offsetof(gl::TextStyle, outlineColor));
+static_assert(sizeof(xodk_gl_text_size) == sizeof(gl::TextSize));
+static_assert(XODK_GL_TEXT_GLYPH_PIXELS == gl::TEXT_GLYPH_PIXELS && XODK_GL_TEXT_LINE_PIXELS == gl::TEXT_LINE_PIXELS);
+static_assert(sizeof(xodk_gl_frame_statistics_settings) == sizeof(gl::FrameStatisticsSettings));
+static_assert(offsetof(xodk_gl_frame_statistics_settings, file) == offsetof(gl::FrameStatisticsSettings, file));
+static_assert(offsetof(xodk_gl_frame_statistics_settings, measure_gpu) == offsetof(gl::FrameStatisticsSettings, measureGpu));
+static_assert(sizeof(xodk_gl_frame_report) == sizeof(gl::FrameReport));
+static_assert(offsetof(xodk_gl_frame_report, gpu_frames) == offsetof(gl::FrameReport, gpuFrames));
+static_assert(offsetof(xodk_gl_frame_report, gpu_heap_reserved_bytes) == offsetof(gl::FrameReport, gpuHeapReservedBytes));
+static_assert(offsetof(xodk_gl_frame_report, passes) == offsetof(gl::FrameReport, passes));
+static_assert(sizeof(xodk_gl_pass_report) == sizeof(gl::PassReport) && XODK_GL_MAX_FRAME_PASSES == gl::MAX_FRAME_PASSES &&
+              XODK_GL_MAX_PASS_CALLS == gl::MAX_PASS_CALLS);
 
 namespace {
 
@@ -103,7 +121,115 @@ extern "C" bool xodk_gl_upload_compressed_image(const xodk_compressed_image *ima
                                                                 image->bytes});
 }
 
+extern "C" uint64_t xodk_gl_get_draw_count(void)
+{
+    return gl::GetDrawCount();
+}
+
 extern "C" xodk_gl_procedure xodk_gl_get_proc_address(const char *name)
 {
     return gl::GetProcAddress(name);
+}
+
+// --- Text
+
+namespace {
+
+gl::TextStyle StyleOf(const xodk_gl_text_style *style)
+{
+    return style != nullptr ? *reinterpret_cast<const gl::TextStyle *>(style) : gl::TextStyle{};
+}
+
+}  // namespace
+
+extern "C" xodk_gl_text_style xodk_gl_default_text_style(void)
+{
+    const gl::TextStyle style;
+    return xodk_gl_text_style{style.scale, style.color, style.shadowColor, style.outlineColor};
+}
+
+extern "C" xodk_gl_text_font *xodk_gl_create_text_font(void)
+{
+    return reinterpret_cast<xodk_gl_text_font *>(gl::CreateTextFont());
+}
+
+extern "C" void xodk_gl_destroy_text_font(xodk_gl_text_font *font)
+{
+    gl::DestroyTextFont(reinterpret_cast<gl::TextFont *>(font));
+}
+
+extern "C" void xodk_gl_draw_string(xodk_gl_text_font *font, float x, float y, const char *text, const xodk_gl_text_style *style)
+{
+    gl::DrawString(reinterpret_cast<gl::TextFont *>(font), x, y, text, StyleOf(style));
+}
+
+extern "C" void xodk_gl_print_string(xodk_gl_text_font *font, float x, float y, const xodk_gl_text_style *style, const char *format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    gl::PrintStringArguments(reinterpret_cast<gl::TextFont *>(font), x, y, StyleOf(style), format, arguments);
+    va_end(arguments);
+}
+
+extern "C" void xodk_gl_print_string_arguments(xodk_gl_text_font *font, float x, float y, const xodk_gl_text_style *style, const char *format,
+                                               va_list arguments)
+{
+    gl::PrintStringArguments(reinterpret_cast<gl::TextFont *>(font), x, y, StyleOf(style), format, arguments);
+}
+
+extern "C" xodk_gl_text_size xodk_gl_measure_string(const char *text, float scale)
+{
+    gl::TextSize size = gl::MeasureString(text, scale);
+    return xodk_gl_text_size{size.width, size.height};
+}
+
+// --- Frame statistics
+
+extern "C" xodk_gl_frame_statistics_settings xodk_gl_default_frame_statistics_settings(void)
+{
+    const gl::FrameStatisticsSettings settings;
+    return xodk_gl_frame_statistics_settings{settings.reportSeconds, settings.printToDebugOutput, settings.file, settings.name, settings.measureGpu};
+}
+
+extern "C" xodk_gl_frame_statistics *xodk_gl_create_frame_statistics(const xodk_gl_frame_statistics_settings *settings)
+{
+    const gl::FrameStatisticsSettings defaults;
+    const gl::FrameStatisticsSettings &chosen = settings != nullptr ? *reinterpret_cast<const gl::FrameStatisticsSettings *>(settings) : defaults;
+    return reinterpret_cast<xodk_gl_frame_statistics *>(gl::CreateFrameStatistics(chosen));
+}
+
+extern "C" void xodk_gl_destroy_frame_statistics(xodk_gl_frame_statistics *statistics)
+{
+    gl::DestroyFrameStatistics(reinterpret_cast<gl::FrameStatistics *>(statistics));
+}
+
+extern "C" void xodk_gl_begin_frame(xodk_gl_frame_statistics *statistics)
+{
+    gl::BeginFrame(reinterpret_cast<gl::FrameStatistics *>(statistics));
+}
+
+extern "C" void xodk_gl_begin_pass(xodk_gl_frame_statistics *statistics, const char *name)
+{
+    gl::BeginPass(reinterpret_cast<gl::FrameStatistics *>(statistics), name);
+}
+
+extern "C" void xodk_gl_end_pass(xodk_gl_frame_statistics *statistics)
+{
+    gl::EndPass(reinterpret_cast<gl::FrameStatistics *>(statistics));
+}
+
+extern "C" bool xodk_gl_end_frame(xodk_gl_frame_statistics *statistics)
+{
+    return gl::EndFrame(reinterpret_cast<gl::FrameStatistics *>(statistics));
+}
+
+extern "C" xodk_gl_frame_report xodk_gl_get_last_frame_report(const xodk_gl_frame_statistics *statistics)
+{
+    gl::FrameReport report = gl::GetLastFrameReport(reinterpret_cast<const gl::FrameStatistics *>(statistics));
+    return *reinterpret_cast<const xodk_gl_frame_report *>(&report);
+}
+
+extern "C" size_t xodk_gl_format_frame_report(const xodk_gl_frame_report *report, const char *name, char *text, size_t size)
+{
+    return gl::FormatFrameReport(*reinterpret_cast<const gl::FrameReport *>(report), name, text, size);
 }

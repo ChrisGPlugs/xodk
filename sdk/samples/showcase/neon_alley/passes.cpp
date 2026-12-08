@@ -55,7 +55,8 @@ bool CreateReflection(Passes &passes)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, REFLECTION_WIDTH, REFLECTION_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    // BGRA, the GPU's own order: given as RGBA, the first draw into it would convert it on the CPU.
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, REFLECTION_WIDTH, REFLECTION_HEIGHT, 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
     glGenRenderbuffersEXT(1, &passes.reflectionDepth);
     glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, passes.reflectionDepth);
     glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, GL_DEPTH24_STENCIL8_EXT, REFLECTION_WIDTH, REFLECTION_HEIGHT);

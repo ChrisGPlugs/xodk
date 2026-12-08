@@ -329,6 +329,34 @@ VoiceState GetVoiceState(const Voice &voice)
     return voice.state;
 }
 
+Result StopVoiceAndWait(Voice &voice, uint32_t timeoutMicroseconds)
+{
+    // How often the voice's state is read while it stops.
+    constexpr uint32_t POLL_MICROSECONDS = 50;
+    Result stopped = StopVoice(voice);
+    if (stopped != Result::SUCCESS)
+        return stopped;
+    for (uint32_t waited = 0; GetVoiceState(voice) != VoiceState::STOPPED; waited += POLL_MICROSECONDS) {
+        if (waited >= timeoutMicroseconds)
+            return Result::TIMED_OUT;
+        KeStallExecutionProcessor(POLL_MICROSECONDS);
+    }
+    return Result::SUCCESS;
+}
+
+Result RestartVoice(Voice &voice)
+{
+    if (voice.streaming)
+        return Result::UNSUPPORTED;
+    Result stopped = StopVoiceAndWait(voice);
+    if (stopped != Result::SUCCESS)
+        return stopped;
+    Result rewound = SetPlaybackOffset(voice, 0);
+    if (rewound != Result::SUCCESS)
+        return rewound;
+    return StartVoice(voice);
+}
+
 // --- Configuration
 
 Result SetFormat(Voice &voice, const Format &format)

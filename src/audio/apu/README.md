@@ -13,6 +13,8 @@ on Ryzee119's nxdk-audio, rewritten in C++23 for XODK.
 - **Effects** on the GP DSP (`effects.hpp`): an I3DL2 reverb with the guideline's presets; chorus, compressor, distortion,
   echo, flanger, gargle and parametric equalizer in chains on four submixes, after the reverb and on the master mix; voice
   sends; the speaker mode from the console's settings (stereo, mono, matrix surround); the DSP's load.
+- **Sound effects** (`voice_pool.hpp`): a pool of 2D voices that plays each sound on a free one (or the oldest), at a
+  gain, pitch, pan and reverb send; `StopVoiceAndWait` and `RestartVoice` for a title's own voices.
 - **Sharing:** several clients (SDL's audio and a title's own voices); `Acquire` and `Release` count them, as `Initialize`
   and `Shutdown` do.
 - **Shutdown:** when the title exits or launches another (a shutdown notification), the voice processor, the GP DSP and both
@@ -86,6 +88,7 @@ description of the stock GP effects' behaviour.
 | `engine.cpp` | start-up and shut-down (voice processor memory, the GP DSP and its program, the AC97 output), the interrupt |
 | `voices.cpp` | voice allocation, formats, volumes, pitch, envelopes, filters, start and stop |
 | `buffers.cpp` | static and stream buffers, the buffer entries the hardware reads |
+| `voice_pool.cpp` | voice pools: sound effects on whichever voice is free |
 | `hrtf.cpp`, `hrtf_*.inc` | 3D voices: the HRTF filters and their selection by azimuth and elevation |
 | `effects.cpp`, `effect_design.cpp`, `effect_presets.cpp` | the effects API: the configuration and its commit, the effects' memory and chains; their fixed-point design; the presets and defaults |
 | `scratch.cpp` | the GP's scratch memory: its page table, the program's pages, the delay lines' allocations |

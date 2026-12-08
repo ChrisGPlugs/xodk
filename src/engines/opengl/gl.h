@@ -59,6 +59,8 @@ int xodk_gl_get_swap_interval(void);
 bool xodk_gl_set_depth_culling_enabled(bool enabled);
 // The compressed image as the bound GL_TEXTURE_2D (GL_TEXTURE_CUBE_MAP for a cube map), every level as its blocks.
 bool xodk_gl_upload_compressed_image(const xodk_compressed_image *image);
+// The draws the current context has sent to the GPU since it was made (0 without a context).
+uint64_t xodk_gl_get_draw_count(void);
 xodk_gl_procedure xodk_gl_get_proc_address(const char *name);
 
 // XODK's OpenGL extension for vertex programs assembled offline (tools/vertex_program_assembler): loads count words of

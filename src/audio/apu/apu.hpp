@@ -189,8 +189,23 @@ void DestroyVoice(Voice &voice);
 // Releases the voice: its amplitude envelope goes to its release phase.
 [[nodiscard]] Result ReleaseVoice(Voice &voice);
 
-// Stops the voice as soon as the hardware can; GetVoiceState says when it has.
+// Stops the voice as soon as the hardware can; GetVoiceState says when it has. The voice is STOPPING until then: the
+// voice processor takes the stop at its next frame (32 samples, 0.67 ms) and the APU's interrupt then marks the voice
+// STOPPED: 0.4 to 0.5 ms on average on a 1.6, 0.7 ms at most (xemu: up to 5 ms; tests/title_helpers). SubmitBuffer, SetFormat and the
+// envelopes' and filter's changes need a STOPPED voice.
 [[nodiscard]] Result StopVoice(Voice &voice);
+
+// How long StopVoiceAndWait waits by default, in microseconds: four times the longest stop measured.
+inline constexpr uint32_t STOP_WAIT_MICROSECONDS = 20000;
+
+// Stops the voice and waits until it is STOPPED, up to timeoutMicroseconds (the processor spins meanwhile): SUCCESS, or
+// TIMED_OUT when it was not. For the title's threads, not a stream callback (the interrupt that marks the voice stopped
+// cannot run under it).
+[[nodiscard]] Result StopVoiceAndWait(Voice &voice, uint32_t timeoutMicroseconds = STOP_WAIT_MICROSECONDS);
+
+// Plays a static voice's buffer again from its start, playing or not: stops it (StopVoiceAndWait), rewinds it to offset
+// 0 and starts it, looping as it was set to. UNSUPPORTED for a stream.
+[[nodiscard]] Result RestartVoice(Voice &voice);
 
 // Pauses the voice where it is; StartVoice resumes it.
 [[nodiscard]] Result PauseVoice(Voice &voice);

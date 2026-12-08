@@ -7,8 +7,11 @@
 
 #include <xodk/audio/apu.hpp>
 #include <xodk/audio/effects.hpp>
+#include <xodk/audio/voice_pool.hpp>
 #include <xodk/crypto/hash.hpp>
 #include <xodk/graphics/gl.hpp>
+#include <xodk/graphics/gl/frame_statistics.hpp>
+#include <xodk/graphics/gl/text.hpp>
 #include <xodk/graphics/gpu.hpp>
 #include <xodk/graphics/gpu/push_buffer.hpp>
 #include <xodk/graphics/image.hpp>

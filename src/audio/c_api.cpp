@@ -11,6 +11,8 @@
 #include <xodk/audio/apu.hpp>
 #include <xodk/audio/effects.h>
 #include <xodk/audio/effects.hpp>
+#include <xodk/audio/voice_pool.h>
+#include <xodk/audio/voice_pool.hpp>
 
 using namespace xodk::audio;
 
@@ -28,6 +30,13 @@ static_assert(XODK_AUDIO_STREAM_3D == static_cast<int>(apu::VoiceType::STREAM_3D
 static_assert(XODK_AUDIO_ADPCM == static_cast<int>(apu::Codec::ADPCM));
 static_assert(XODK_AUDIO_FILTER_THREE_D_REVERB == static_cast<int>(apu::FilterMode::THREE_D_REVERB));
 static_assert(XODK_AUDIO_HRTF_ENTRIES == apu::HRTF_ENTRIES && XODK_AUDIO_NO_HRTF == apu::NO_HRTF);
+static_assert(XODK_AUDIO_STOP_WAIT_MICROSECONDS == apu::STOP_WAIT_MICROSECONDS);
+static_assert(sizeof(xodk_audio_sound) == sizeof(apu::Sound) && offsetof(xodk_audio_sound, format) == offsetof(apu::Sound, format));
+static_assert(sizeof(xodk_audio_play_parameters) == sizeof(apu::PlayParameters));
+static_assert(offsetof(xodk_audio_play_parameters, reverb_send) == offsetof(apu::PlayParameters, reverbSend));
+static_assert(offsetof(xodk_audio_play_parameters, looping) == offsetof(apu::PlayParameters, looping));
+static_assert(XODK_AUDIO_POOL_FULL_STOP_OLDEST == static_cast<int>(apu::WhenPoolFull::STOP_OLDEST));
+static_assert(XODK_AUDIO_MAX_POOL_VOICES == apu::MAX_POOL_VOICES && XODK_AUDIO_NO_POOL_VOICE == apu::NO_POOL_VOICE);
 static_assert(sizeof(xodk_audio_i3dl2_reverb) == sizeof(apu::I3DL2Reverb));
 static_assert(offsetof(xodk_audio_i3dl2_reverb, hf_reference) == offsetof(apu::I3DL2Reverb, hfReference));
 static_assert(XODK_AUDIO_REVERB_PLATE == static_cast<int>(apu::ReverbPreset::PLATE) && XODK_AUDIO_REVERB_PRESET_COUNT == apu::REVERB_PRESET_COUNT);
@@ -119,6 +128,16 @@ extern "C" xodk_audio_result xodk_audio_release_voice(xodk_audio_voice *voice)
 extern "C" xodk_audio_result xodk_audio_stop_voice(xodk_audio_voice *voice)
 {
     return ResultOf(apu::StopVoice(VoiceOf(voice)));
+}
+
+extern "C" xodk_audio_result xodk_audio_stop_voice_and_wait(xodk_audio_voice *voice, uint32_t timeout_microseconds)
+{
+    return ResultOf(apu::StopVoiceAndWait(VoiceOf(voice), timeout_microseconds));
+}
+
+extern "C" xodk_audio_result xodk_audio_restart_voice(xodk_audio_voice *voice)
+{
+    return ResultOf(apu::RestartVoice(VoiceOf(voice)));
 }
 
 extern "C" xodk_audio_result xodk_audio_pause_voice(xodk_audio_voice *voice)
@@ -347,4 +366,55 @@ extern "C" xodk_audio_result xodk_audio_check_effect_transfers(xodk_audio_effect
 extern "C" xodk_audio_result xodk_audio_set_effect_load_test(uint32_t extra_cycles)
 {
     return ResultOf(apu::SetEffectLoadTest(extra_cycles));
+}
+
+// --- Voice pools
+
+extern "C" xodk_audio_play_parameters xodk_audio_default_play_parameters(void)
+{
+    const apu::PlayParameters parameters;
+    return xodk_audio_play_parameters{parameters.gain, parameters.pitch, parameters.pan, parameters.reverbSend, parameters.looping};
+}
+
+extern "C" xodk_audio_voice_pool *xodk_audio_create_voice_pool(uint32_t voice_count, xodk_audio_when_pool_full when_full, xodk_audio_result *result)
+{
+    apu::Result outcome = apu::Result::SUCCESS;
+    apu::VoicePool *pool = apu::CreateVoicePool(voice_count, static_cast<apu::WhenPoolFull>(when_full), &outcome);
+    if (result != nullptr)
+        *result = ResultOf(outcome);
+    return reinterpret_cast<xodk_audio_voice_pool *>(pool);
+}
+
+extern "C" void xodk_audio_destroy_voice_pool(xodk_audio_voice_pool *pool)
+{
+    apu::DestroyVoicePool(reinterpret_cast<apu::VoicePool *>(pool));
+}
+
+// The sound is passed on by reference: the voice keeps the address of its buffer.
+extern "C" xodk_audio_result xodk_audio_play_sound(xodk_audio_voice_pool *pool, const xodk_audio_sound *sound, const xodk_audio_play_parameters *parameters,
+                                                   uint32_t *voice_number)
+{
+    const apu::PlayParameters defaults;
+    return ResultOf(apu::PlaySound(reinterpret_cast<apu::VoicePool *>(pool), *reinterpret_cast<const apu::Sound *>(sound),
+                                   parameters != nullptr ? *reinterpret_cast<const apu::PlayParameters *>(parameters) : defaults, voice_number));
+}
+
+extern "C" xodk_audio_voice *xodk_audio_get_pool_voice(xodk_audio_voice_pool *pool, uint32_t voice_number)
+{
+    return reinterpret_cast<xodk_audio_voice *>(apu::GetPoolVoice(reinterpret_cast<apu::VoicePool *>(pool), voice_number));
+}
+
+extern "C" uint32_t xodk_audio_get_pool_voice_count(const xodk_audio_voice_pool *pool)
+{
+    return apu::GetPoolVoiceCount(reinterpret_cast<const apu::VoicePool *>(pool));
+}
+
+extern "C" uint32_t xodk_audio_count_busy_pool_voices(const xodk_audio_voice_pool *pool)
+{
+    return apu::CountBusyPoolVoices(reinterpret_cast<const apu::VoicePool *>(pool));
+}
+
+extern "C" void xodk_audio_stop_pool_voices(xodk_audio_voice_pool *pool)
+{
+    apu::StopPoolVoices(reinterpret_cast<apu::VoicePool *>(pool));
 }

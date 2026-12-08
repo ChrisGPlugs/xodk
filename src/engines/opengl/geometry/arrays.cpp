@@ -464,6 +464,7 @@ void DrawInPasses(Context &context, gpu::Primitive primitive, const VertexSetup 
                   Body body)
 {
     DrawWriter writer = BeginDraw(context, setup, unused, DrawPlanWords(plan, bodyWords + 4));
+    context.drawCount++;
     for (uint32_t pass = 0; pass < plan.count; pass++) {
         gpu::PushBuffer &push = writer.Room(DRAW_PASS_WORDS + 2);
         WriteDrawPass(context, plan, pass, push);

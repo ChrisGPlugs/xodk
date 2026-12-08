@@ -1,9 +1,50 @@
-# Audio effects
+# Audio
 
 `xodk/audio/effects.hpp` (C: `xodk/audio/effects.h`) runs effects on the APU's GP DSP, in XODK's own DSP program: they cost
-the CPU nothing. Voices themselves (static and streamed buffers, envelopes, 3D HRTF) are in `xodk/audio/apu.hpp`.
+the CPU nothing. Voices themselves (static and streamed buffers, envelopes, 3D HRTF) are in `xodk/audio/apu.hpp`; sound
+effects on a pool of them in `xodk/audio/voice_pool.hpp` (below).
 
-## What it has
+## Sound effects
+
+A voice pool plays each sound on whichever of its voices is free, so a title keeps no voice list of its own:
+
+```cpp
+namespace apu = xodk::audio::apu;
+
+apu::VoicePool *effects = apu::CreateVoicePool(16, apu::WhenPoolFull::STOP_OLDEST);
+static const apu::Sound jump{{samples, bytes}, {22050, 1, 2, apu::Codec::PCM, apu::VoiceType::STATIC_2D}};
+(void)apu::PlaySound(effects, jump, {.gain = 0.8f, .pitch = 1.1f, .pan = -0.5f});
+```
+
+- `PlayParameters`: gain, pitch, pan (-1 left to 1 right), reverb send, looping. Each sound may have its own 2D format.
+- A full pool fails (`WhenPoolFull::FAIL`, `OUT_OF_VOICES`) or stops the voice started longest ago and plays on it
+  (`STOP_OLDEST`).
+- `PlaySound` gives the voice's number; `GetPoolVoice` gives the voice, for fading it (`SetMasterGain`) or stopping a looped
+  sound (`StopVoice`).
+- A voice that played the same `Sound` last replays it from the start without mapping its buffer again. Keep `Sound`s
+  alive while they play (static, or with the assets).
+- A pool is for one thread (the main loop). C: `xodk/audio/voice_pool.h`.
+
+Stopping takes a moment: `StopVoice` leaves the voice `STOPPING` until the voice processor takes the stop at its next
+frame (0.67 ms) and the APU's interrupt marks it `STOPPED`: 0.4 to 0.5 ms on average on a 1.6, 0.7 ms at most (xemu: 5 ms at most). `SubmitBuffer`,
+`SetFormat` and the envelope and filter changes need a stopped voice. `StopVoiceAndWait(voice)` stops and waits (20 ms at
+most by default, else `TIMED_OUT`); `RestartVoice(voice)` plays a static voice again from its start. A release
+(`ReleaseVoice`) stays `STOPPING` for its envelope's release time.
+
+## Gain staging
+
+- **Assets at one peak:** normalise every sound to the same peak (about -1 dBFS) when it is made, so that a gain means the
+  same for each.
+- **The mix per voice:** set each sound's place in the mix with its voice's gain (`PlayParameters::gain`, `SetMasterGain`):
+  music about 0.5, effects 0.6 to 1.0, quiet ambience 0.2 to 0.3.
+- **The whole with the output gain:** `SetOutputGain` (below) scales everything together. The voice processor sums voices
+  at half level; many loud voices at once clip at full scale, so lower the output gain (a few dB) rather than every voice.
+- **Ducking:** lower the music voice's gain (by about 6 dB, 0.5x) while an important effect or speech plays, and raise it
+  over a quarter of a second after; `SetMasterGain` changes a playing voice at once.
+
+## Effects
+
+### What it has
 
 - **I3DL2 reverb** for the whole title.
   - The I3DL2 guideline's listener parameters: room and its high frequencies, decay time and its high-frequency ratio,
@@ -28,7 +69,7 @@ the CPU nothing. Voices themselves (static and streamed buffers, envelopes, 3D H
 - **DSP load:** `GetEffectStatistics` gives frames processed and skipped, and the current chains' estimated cycles against
   the frame's budget of about 88 800.
 
-## Costs
+### Costs
 
 DSP cycles per frame of 32 samples, measured on a console:
 

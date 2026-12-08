@@ -109,6 +109,12 @@ void xodk_audio_destroy_voice(xodk_audio_voice *voice);
 xodk_audio_result xodk_audio_start_voice(xodk_audio_voice *voice);
 xodk_audio_result xodk_audio_release_voice(xodk_audio_voice *voice);
 xodk_audio_result xodk_audio_stop_voice(xodk_audio_voice *voice);
+// Stops the voice and waits up to timeout_microseconds (XODK_AUDIO_STOP_WAIT_MICROSECONDS: the C++ default) until it is
+// stopped: XODK_AUDIO_SUCCESS or XODK_AUDIO_TIMED_OUT.
+#define XODK_AUDIO_STOP_WAIT_MICROSECONDS 20000
+xodk_audio_result xodk_audio_stop_voice_and_wait(xodk_audio_voice *voice, uint32_t timeout_microseconds);
+// Plays a static voice's buffer again from its start: stops it, waits, rewinds it and starts it.
+xodk_audio_result xodk_audio_restart_voice(xodk_audio_voice *voice);
 xodk_audio_result xodk_audio_pause_voice(xodk_audio_voice *voice);
 xodk_audio_voice_state xodk_audio_get_voice_state(const xodk_audio_voice *voice);
 xodk_audio_result xodk_audio_set_format(xodk_audio_voice *voice, const xodk_audio_format *format);

@@ -113,6 +113,11 @@ void SwapBuffers();
 //     }
 [[nodiscard]] bool UploadCompressedImage(const image::CompressedImage &image);
 
+// The draws the current context has sent to the GPU since it was made (0 without a context): each glDrawArrays,
+// glDrawElements, display list draw and batch of immediate-mode vertices (glBegin to glEnd, up to 1024 vertices) counts
+// once, a large client-array draw split into parts once a part. For frame statistics: draws a frame is what costs the CPU.
+[[nodiscard]] uint64_t GetDrawCount();
+
 // The address of a GL or GL ES entry point (glClear, glBindBufferARB, ...) by name, or null when XODK has no such
 // function; what SDL_GL_GetProcAddress returns.
 using Procedure = void (*)();
