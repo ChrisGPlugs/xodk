@@ -50,7 +50,8 @@ void DrawHeading(float x, float y, float width, const std::string &heading)
     float ruleY = y + HEADING_HEIGHT / 2;
     FillAcross(Rect{x, ruleY, width / 2, 1}, FadeColour(theme.accent, 0), FadeColour(theme.accent, 0.6f));
     FillAcross(Rect{x + width / 2, ruleY, width / 2, 1}, FadeColour(theme.accent, 0.6f), FadeColour(theme.accent, 0));
-    std::string text = " " + heading + " ";
+    // Shortened to the width (FitText), so a narrow panel's heading stays inside it.
+    std::string text = " " + FitText(heading, std::max(0.0f, width - 8 - MeasureText("  "))).lines.front() + " ";
     float textWidth = MeasureText(text);
     float textHeight = GetTextHeight();
     FillRounded(Rect{x + (width - textWidth) / 2 - 4, ruleY - textHeight / 2 - 2, textWidth + 8, textHeight + 4}, 3, theme.headingPlate,
@@ -62,16 +63,25 @@ void DrawSectionHeading(float x, float y, float width, const std::string &headin
 {
     const Theme &theme = GetTheme();
     y += SECTION_TEXT_OFFSET;
-    DrawText(x, y, heading, theme.accentLight);
-    if (!note.empty())
-        DrawText(x + MeasureText(heading + " "), y, note, theme.warning);
-    float textWidth = MeasureText(note.empty() ? heading : heading + " " + note);
+    // The right-hand text keeps its room; the heading, then the note, are shortened into what is left.
     float rightWidth = right.empty() ? 0 : MeasureText(right) + 8;
+    float room = std::max(0.0f, width - rightWidth);
+    std::string shownHeading = ShortenToWidth(heading, room);
+    float headingWidth = MeasureText(shownHeading);
+    DrawText(x, y, shownHeading, theme.accentLight);
+    std::string shownNote;
+    if (!note.empty()) {
+        float noteRoom = room - headingWidth - MeasureText(" ");
+        shownNote = noteRoom > MeasureText("..") ? ShortenToWidth(note, noteRoom) : std::string{};
+        DrawText(x + headingWidth + MeasureText(" "), y, shownNote, theme.warning);
+    }
+    float textWidth = shownNote.empty() ? headingWidth : headingWidth + MeasureText(" " + shownNote);
     if (!right.empty())
         DrawText(x + width - MeasureText(right), y, right, theme.dimText);
     float ruleY = y + GetTextHeight() / 2;
-    FillAcross(Rect{x + textWidth + 8, ruleY, width - textWidth - 8 - rightWidth, 1}, FadeColour(theme.accent, 0.5f),
-               FadeColour(theme.accent, right.empty() ? 0.0f : 0.5f));
+    float ruleWidth = width - textWidth - 8 - rightWidth;
+    if (ruleWidth > 0)
+        FillAcross(Rect{x + textWidth + 8, ruleY, ruleWidth, 1}, FadeColour(theme.accent, 0.5f), FadeColour(theme.accent, right.empty() ? 0.0f : 0.5f));
 }
 
 void DrawDivider(float x, float y, float width)
@@ -105,6 +115,11 @@ Rect GetTabsPanelArea(const Rect &area)
     return Rect{area.x, area.y + TAB_HEIGHT, area.w, area.h - TAB_HEIGHT};
 }
 
+float GetTabSlide(const TabsState &state)
+{
+    return GetTransitionValue(state.slide);
+}
+
 Panel DrawTabs(const Rect &area, const std::vector<std::string> &labels, int selected, TabsState &state)
 {
     const Theme &theme = GetTheme();
@@ -112,6 +127,11 @@ Panel DrawTabs(const Rect &area, const std::vector<std::string> &labels, int sel
     float right = area.x + area.w - theme.panelRadius;
     int count = static_cast<int>(labels.size());
     selected = count > 0 ? std::clamp(selected, 0, count - 1) : -1;
+    // A new tab's contents slide in from the side of the tab before it (GetTabSlide).
+    constexpr float SLIDE_DISTANCE = 30;
+    if (state.shown >= 0 && selected != state.shown)
+        state.slide = Transition{selected > state.shown ? SLIDE_DISTANCE : -SLIDE_DISTANCE, 0, GetTime(), 0.3f, Ease::OUT};
+    state.shown = selected;
     float gaps = TAB_GAP * static_cast<float>(std::max(count - 1, 0));
     float labelsWidth = 0;
     for (const std::string &label : labels)

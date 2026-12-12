@@ -349,39 +349,73 @@ and the root commands `doctor` prints (`/dev/uinput` for xemu's pad). Ask for th
 
 **Menus and tool screens: XODK UI first.** Every menu and tool screen (a title's start menu, options, a pause screen,
 save slots, button hints, a tool, a launcher, a 2D title made of menus), on its own or over an OpenGL scene, is built
-from XODK UI's widgets
-([`docs/ui.md`](docs/ui.md)), not drawn by hand: tabs, panels, box and round buttons, button hints, lists, trees, menus,
-radio buttons and choices, progress bars, lamps, dialogs, text boxes with the on-screen keyboard, and toasts already work
-with every controller, at 480p and 720p, for a few dozen triangles each. Writing a menu, a scrolling list or a keyboard
-again costs time and comes out worse.
-- **Start from the closest sample** and change it: `ui_menu` (a start screen), `ui_settings` (options in tabs), `ui_saves`
-  (a save manager), `ui_file_browser` (a tree and launching), `ui_text_editor` (editing lines on the keyboard),
-  `ui_network` (addresses, URLs and logins), `ui_fonts` (a TrueType font), `ui_gallery` (every widget).
-- **Make it the title's own with the theme, never by redrawing widgets.** Start from `ui::PlainTheme()`, change its
-  fields and pass it to `ui::Open(theme)` (or `ui::SetTheme`): the accent's five shades, the text colours, panel glass
-  and button plates, corner radii, glow strength, `capitals`, the tabs' label colours, the background (`NONE`,
-  `GRADIENT`, `GRID` or `PICTURE` with the title's own art), `scanlines` and `darkSides`, and the font: the built-in
-  Modern DOS 8x8 and 8x16, or the title's TrueType font (`canvas::LoadFontFile`). `ui_menu` (an orange accent),
-  `ui_fonts` (Orbitron in every widget) and XODK Dash (`DashTheme` in `tools/xodk_dash/screen.cpp`: green glass, a grid,
-  scanlines) are three looks from one set of widgets. Work the look out with the person, like a 3D title's.
-- **The frame:** take the gamepad events (`gamepad::NextButtonEvent`), `ui::BeginFrame()`, draw back to front,
-  `ui::EndFrame()` (it waits for the vertical blank). The widgets are immediate: the title keeps its state (which tab,
-  which row) and the small state structures (`ui::TabsState`, `ui::ListState`, `ui::MenuState`, `ui::TextBoxState`,
-  `ui::KeyboardState`) alive between frames, never as locals of the frame.
-- **Lay out in logical units** from `ui::GetScreenArea()` (854 x 480, squeezed into 640 x 480 at 480p), never in pixels,
-  and screenshot every screen at 480p and 720p. Content that slides or scrolls stays inside its panel with
-  `ui::ClipScope`.
-- **Short tools need no loop:** `ui::Ask`, `ui::Notify` and `ui::Wait` run their dialog's frames; `ui::Screen` adds a
-  heading and printed lines (`Print`, `Choose`, `WaitForButton`).
-- **Text entry:** a `ui::TextBoxState` typed with `ui::OpenKeyboard` (layouts `TEXT`, `EMAIL`, `URL`, `NUMBER`, `IPV4`)
-  and `ui::PressKeyboard`.
-- **Leaving:** `ui::PlayLaunch("STARTING " + name)`, then `title::LaunchTitle`; the controllers are stopped for the
-  next title by themselves. A menu that starts tools and wants them back uses `title::LaunchTitleAndReturn`.
-- **Over a 3D scene:** a title drawn with OpenGL or SDL's renderer opens the widgets with `ui::OpenOverlay(theme)` after
-  its window, and each frame draws its scene, then `ui::BeginFrame()`, the widgets, `ui::EndFrame()`, then its own swap
-  (SDL's renderer: `SDL_FlushRenderer` before `ui::BeginFrame()`).
-  It keeps its SDL input; `ui::Ask`, `Notify`, `Wait` and `Screen` run their own frames, so it draws a `ui::Dialog`
-  itself. `gl_transitions` is the sample ([`docs/ui.md`](docs/ui.md), "Over an OpenGL or SDL frame").
+from XODK UI's widgets ([`docs/ui.md`](docs/ui.md)), not drawn by hand: tabs, panels, box and round buttons, button
+hints, lists, trees, menus, forms, switches, sliders, selectors, radio buttons and choices, progress bars, lamps,
+dialogs, text boxes with the on-screen keyboard, scroll views and toasts already work with every controller, at 480p
+and 720p, in any theme. Writing a menu, a scrolling list or a keyboard again costs time and comes out worse.
+
+**Building solid UIs with `xodk::ui`: best practices** (each was learned on a console or in a screenshot):
+1. **Pick the mode.** A screen of its own (a tool, a launcher, a start screen): `ui::Open(theme)`, input from the
+   gamepad events (`gamepad::NextButtonEvent`). Menus, options, a pause screen or a HUD over a 3D scene:
+   `ui::OpenOverlay(theme)` after the window; the title keeps SDL's input, draws its whole scene first, then
+   `ui::BeginFrame()`, the widgets, `ui::EndFrame()`, then its own swap (SDL's renderer: `SDL_FlushRenderer` before
+   `BeginFrame`). Over a multisampled window it works the same. `ui::Ask`, `Notify`, `Wait` and `Screen` run frames of
+   their own, so over a scene draw a `ui::Dialog` with `ui::DrawDialog` and answer it with `ui::PressDialog`.
+   `gl_transitions` and `neon_alley`'s options are the samples.
+2. **Start from the closest sample** and change it: `ui_menu` (a start screen), `ui_settings` (options in tabs, as
+   forms), `ui_saves` (a save manager), `ui_file_browser` (a tree and launching), `ui_text_editor` (editing lines on the
+   keyboard), `ui_network` (addresses, URLs and logins), `ui_fonts` (a TrueType font), `ui_gallery` (every widget),
+   `ui_stress` (what breaks layouts).
+3. **The look comes from the theme, never from redrawing widgets.** Start from `ui::PlainTheme()`, change its fields
+   and pass it to `ui::Open(theme)` (or `ui::SetTheme`): the accent's five shades, the text colours, panel glass and
+   button plates, corner radii, glow strength, `capitals`, the tabs' label colours, the background (`NONE`, `GRADIENT`,
+   `GRID` or `PICTURE` with the title's own art), `scanlines` and `darkSides`, and the font (the built-in Modern DOS
+   8x8 and 8x16, or the title's TrueType font with `canvas::LoadFontFile`). `ui_menu` (an orange accent), `ui_fonts`
+   (Orbitron in every widget), XODK Dash (`DashTheme` in `tools/xodk_dash/screen.cpp`) and `neon_alley`'s options
+   (`MakeNeonTheme`) are four looks from one set of widgets. Work the look out with the person, like a 3D title's. When
+   a widget cannot do what the screen needs, say so and ask for it in XODK; a hand-drawn copy drifts from the theme.
+4. **Immediate drawing, state kept by the title.** Each frame: the input, `ui::BeginFrame()`, back to front,
+   `ui::EndFrame()`. The small state structures (`TabsState`, `ListState`, `MenuState`, `FormState`, `ScrollState`,
+   `TextBoxState`, `KeyboardState`, `Transition`) live between frames, never as locals of the frame. One part of the
+   screen has the focus at a time (a form, its buttons, a list); the title says which and passes the others no
+   selection.
+5. **Lay out from areas, in logical units.** `ui::GetScreenArea()` is 854 x 480 at 720p and 640 x 480 at 480p: lay
+   out from it and from the panels' insides, never from pixels or fixed positions. Rows with `ui::Stack`, columns with
+   `ui::SplitColumns` (`{1, 2}` for a label and its control), a control centred on its row with `ui::CentreIn` and
+   `ui::GetTextHeight`, `GetSwitchHeight`, `GetSelectorHeight`, `MeasureSwitch`, `MeasureSelector`. Content that slides
+   or scrolls stays in its panel (`ui::ClipScope`) and is drawn at its own coordinates (`ui::OffsetScope`,
+   `ui::BeginScroll`).
+6. **Fit every piece of text one way.** `ui::FitText` tries the scale, then wraps, then shortens with "..", as the
+   widgets fit their own labels; never cut strings by hand (text is UTF-8: a byte cut breaks a letter). Keep words on
+   screen short and plain, in the theme's capitals; names from the drives or the player go in a `ui::AsWrittenScope`.
+7. **Use the widget made for the job.** Settings: describe them once as `ui::Field`s pointing at the title's values,
+   `ui::DrawForm` and `ui::PressForm` draw and answer them, and `PAST_END` hands the focus to the buttons below. Long
+   lists: `ui::BeginList` (it scrolls, slides its bar, shortens). A grid or controls side by side: `ui::PressFocus`
+   with the controls' rectangles, `ui::DrawFocusRing` for one with no highlight of its own. A page taller than its
+   panel: `ui::BeginScroll` with `ui::ScrollToShow` for the focused part. Tabs: `ui::PressTabs`, contents sliding in
+   with `ui::GetTabSlide`. Values: `DrawSwitch` (on and off), `DrawSelector` (named choices, an amber colour for a
+   warning), `DrawSlider` (a range, its value beside it). A line of mixed styles: `ui::TextRun`s with `DrawRuns`.
+8. **Always say what the buttons do.** A hints row at the bottom names every button the screen takes, with the
+   widgets' own hints where they have them (`ui::GetTabsHint`, `GetKeyboardHints`, `GetDialogHints`) and
+   `ui::ArrowGlyph` for D-pad directions. Questions are dialogs (`QUESTION`, `WARNING` for what cannot be undone),
+   results are toasts or `NOTICE`s, slow work is a `WAIT` with progress, and leaving plays `ui::PlayLaunch`.
+9. **Other languages.** Text is UTF-8: loaded fonts draw Central European, Greek and Cyrillic letters (the built-in
+   fonts Latin-1 only). The widgets' own words (YES, NO, OK, the keyboard's keys and hints) go through
+   `ui::SetTranslator`, from an INI file's section with `ui::MakeIniTranslator`; `ui::Translate` takes the title's
+   own words through it too.
+10. **Motion that helps, briefly.** `ui::Transition` (0.15 to 0.3 s) for a panel coming in or a value changing; the
+    tabs' slide and the dialogs' entry are built in. A screen that does not animate pays nothing.
+11. **Measure, and keep it cheap.** `ui::GetFrameStatistics()` gives the last frame's draws, vertices and CPU time and
+    `ui::DrawDebugOverlay()` shows it while working (PERFORMANCE.md section 8 has the costs of whole screens on a
+    console: a menu about 1.3 ms of CPU and 0.9 ms of GPU, 1 400 glyphs of text 1.6 ms of CPU, a near full-screen
+    panel 1.5 ms of GPU fill). Over a 3D scene keep in-game widgets small (hints, a short menu), open full-screen
+    panels when the scene can afford them, and build no new vectors of fields or strings every frame in a title's hot
+    path when they do not change.
+12. **Test it like a player.** Screenshot every screen at 480p and 720p (`bin/xodk screenshot`), drive it with
+    `bin/xodk pad` (space presses about a second apart in xemu, where presses get lost), and check long names, 0 and
+    999, narrow panels and many tabs as `ui_stress` does; `ui::DrawDebugBounds(rects)` outlines the layout's
+    rectangles. A controller plugged in while a title runs is set up during its frames (about 0.8 s, PERFORMANCE.md
+    section 3); pads plugged in before the start cost nothing.
 
 **Set up the context for speed** (SDL GL attributes before the window; [`docs/opengl.md`](docs/opengl.md), "Context attributes"):
 - `SDL_GL_RED_SIZE`/`GREEN`/`BLUE` 5/6/5 for 16-bit colour; depth 16 with no stencil for Z16, or 24 with 8 of stencil for Z24S8
@@ -554,6 +588,7 @@ Each sample in [`samples/`](samples/README.md) is a complete title with a README
 | loading on a thread, saves, files | `system/threads`, `system/saves`, `system/files` |
 | controllers, text input | `input/gamepad`, `input/text_input` |
 | every widget on one screen (no SDL or OpenGL) | `ui/ui_gallery` |
+| widgets under long labels, extreme values and narrow panels, with the debug overlay | `ui/ui_stress` |
 | a start menu, an options screen, a save manager | `ui/ui_menu`, `ui/ui_settings`, `ui/ui_saves` |
 | a file browser that launches titles, a text editor | `ui/ui_file_browser`, `ui/ui_text_editor` |
 | typing addresses, URLs, numbers and logins; a TrueType font in every widget | `ui/ui_network`, `ui/ui_fonts` |

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 namespace xodk::ui {
 
@@ -38,6 +39,52 @@ Direction GetDirection(Button button)
     return Direction::NONE;
 }
 
+// --- Directional focus
+
+int FindFocus(std::span<const Rect> targets, int focused, Direction direction)
+{
+    if (focused < 0 || focused >= static_cast<int>(targets.size()) || direction == Direction::NONE)
+        return focused;
+    const Rect &from = targets[static_cast<size_t>(focused)];
+    float fromX = from.x + from.w / 2;
+    float fromY = from.y + from.h / 2;
+    int best = focused;
+    float bestScore = 0;
+    for (size_t index = 0; index < targets.size(); index++) {
+        if (static_cast<int>(index) == focused)
+            continue;
+        const Rect &target = targets[index];
+        float dx = target.x + target.w / 2 - fromX;
+        float dy = target.y + target.h / 2 - fromY;
+        // How far it lies along the direction, and how far off to the side.
+        bool across = direction == Direction::LEFT || direction == Direction::RIGHT;
+        float along = direction == Direction::RIGHT ? dx : direction == Direction::LEFT ? -dx : direction == Direction::DOWN ? dy : -dy;
+        float aside = across ? std::fabs(dy) : std::fabs(dx);
+        if (along <= 0.5f)
+            continue;
+        float score = along + 2 * aside;
+        if (best == focused || score < bestScore) {
+            best = static_cast<int>(index);
+            bestScore = score;
+        }
+    }
+    return best;
+}
+
+int PressFocus(std::span<const Rect> targets, int focused, Button button)
+{
+    return FindFocus(targets, focused, GetDirection(button));
+}
+
+void DrawFocusRing(const Rect &rect, float radius)
+{
+    const Theme &theme = GetTheme();
+    float pulse = 0.6f + 0.4f * std::sin(GetTime() * 4);
+    Rect ring{rect.x - 3, rect.y - 3, rect.w + 6, rect.h + 6};
+    DrawGlow(ring, radius + 3, FadeColour(theme.accent, 0.3f * pulse), 6);
+    StrokeRounded(ring, radius + 3, 2, FadeColour(theme.accentPale, pulse));
+}
+
 int PressTabs(int selected, int count, Button button)
 {
     if (count <= 0)
@@ -51,7 +98,7 @@ int PressTabs(int selected, int count, Button button)
 
 Hint GetTabsHint()
 {
-    return Hint{PillGlyph("LT RT"), "TABS"};
+    return Hint{PillGlyph("LT RT"), Translate("TABS")};
 }
 
 MenuResult PressMenu(MenuState &menu, int count, Button button, bool repeat)

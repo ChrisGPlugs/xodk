@@ -38,8 +38,10 @@
 #include <span>
 #include <string>
 #include <vector>
+#include <string_view>
 #include <xodk/graphics/canvas.hpp>
 #include <xodk/input/gamepad.hpp>
+#include <xodk/runtime/files/ini.hpp>
 
 namespace xodk::ui {
 
@@ -140,6 +142,23 @@ void Close();
 // theme's background (none in an overlay). Call it once a frame, before the first widget.
 void BeginFrame();
 
+// What the last frame cost (EndFrame takes it): the canvas's draws and vertices, and the CPU time from BeginFrame to
+// EndFrame, before the wait for the vertical blank. Log it once a second while working on a screen; PERFORMANCE.md
+// section 8 has the costs of whole screens on a console.
+struct FrameStatistics {
+    int draws;
+    int vertices;
+    float milliseconds;
+};
+[[nodiscard]] FrameStatistics GetFrameStatistics();
+
+// The last frame's statistics in a small box at the screen's top right, in the 8 x 8 font, while working on a screen.
+void DrawDebugOverlay();
+
+// An outline in the warning colour around each of rects (the title's layout: rows, columns, focus targets), to see
+// where things are laid out while working on a screen.
+void DrawDebugBounds(std::span<const Rect> rects);
+
 // Ends a frame: draws the theme's overlay (scanlines, dark sides) over everything and shows the frame at the next
 // vertical blank (canvas::Present). In an overlay (OpenOverlay) it ends the widgets' drawing at once; the title's swap
 // shows the frame.
@@ -215,6 +234,25 @@ private:
     SavedClip saved;
 };
 
+// Moves everything drawn while it lives by x, y units (on top of any OffsetScope around it), and puts the offset back
+// when it ends: content that slides in or scrolls is drawn at its own coordinates. A clip set inside it (ClipScope, a
+// list) moves with it; one set before it stays.
+//
+//     {
+//         ui::OffsetScope slideIn(-(1 - slide) * 300, 0);
+//         ui::DrawPanel(card);
+//     }
+class OffsetScope {
+public:
+    OffsetScope(float x, float y);
+    ~OffsetScope();
+    OffsetScope(const OffsetScope &) = delete;
+    OffsetScope &operator=(const OffsetScope &) = delete;
+
+private:
+    graphics::canvas::Point before;
+};
+
 // --- Text
 
 // How wide and tall text is at scale in font (the theme's when not given): 8 units a character, 8 or 16 tall.
@@ -267,8 +305,91 @@ void DrawSlantedText(float x, float y, const std::string &text, Colour colour);
 // Text broken into lines at most width units wide at scale, as WrapText breaks it.
 [[nodiscard]] std::vector<std::string> WrapToWidth(const std::string &text, float width, float scale = 1);
 
-// text with a to z made capitals.
+// text with its small letters made capitals (ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic).
 [[nodiscard]] std::string UpperCase(std::string text);
+
+// A piece of text in a style of its own, for a line that mixes styles (a name in the accent inside dim text, a warning
+// word in amber). It takes the theme's capitals as DrawText does.
+struct TextRun {
+    std::string text;
+    Colour colour;
+    float scale = 1;
+    std::optional<Font> font;  // the theme's font when empty
+};
+
+// How wide runs draw one after another on one line.
+[[nodiscard]] float MeasureRuns(std::span<const TextRun> runs);
+
+// How tall a line of runs is: its tallest run's.
+[[nodiscard]] float MeasureRunsHeight(std::span<const TextRun> runs);
+
+// Draws runs one after another from x, y on one line, their bottoms on the line's bottom; returns the width drawn.
+float DrawRuns(float x, float y, std::span<const TextRun> runs);
+
+// Runs broken into lines at most width wide, at spaces where they can be (a word wider than the line gets one of its
+// own); each line is runs again, split where the line breaks them.
+[[nodiscard]] std::vector<std::vector<TextRun>> WrapRuns(std::span<const TextRun> runs, float width);
+
+// --- Words
+
+// The words the widgets draw by themselves (a dialog's YES, NO and OK, the keyboard's keys and hints, the tabs' and a
+// screen's hints) are English unless the title gives a translator: called with each English word, it returns the word
+// to draw, or the English one for words it does not know. A dialog's own confirm, cancel and ok labels and the title's
+// own words (Translate) go through it too. Empty: English.
+using Translator = std::function<std::string(std::string_view english)>;
+void SetTranslator(Translator translator);
+
+// english through the translator (english itself without one).
+[[nodiscard]] std::string Translate(std::string_view english);
+
+// A translator from a section of an INI document, one "ENGLISH = word" line a word (UTF-8; keys compared without regard
+// to case), copied out of the document:
+//
+//     xodk::runtime::files::ini::Document words;
+//     if (xodk::runtime::files::ini::Document::LoadFile("D:\\words.ini", &words) == xodk::runtime::files::ini::Result::SUCCESS)
+//         ui::SetTranslator(ui::MakeIniTranslator(words, "de"));
+[[nodiscard]] Translator MakeIniTranslator(const runtime::files::ini::Document &document, std::string_view section);
+
+// --- Transitions
+
+// How a transition moves from its start to its end: steadily, easing in and out, or fast first and slowing down.
+enum class Ease : uint8_t {
+    LINEAR,
+    SMOOTH,
+    OUT,
+};
+
+// A value moving to a target over a time (a panel sliding in, a fade), for screens that animate a change; it costs
+// nothing while it is not asked for. Kept by the title between frames.
+struct Transition {
+    float from = 0;
+    float to = 0;
+    float start = -1;  // GetTime when it started; below 0: at to
+    float seconds = 0.25f;
+    Ease ease = Ease::SMOOTH;
+};
+
+// Starts transition moving from where it is now to to, over seconds.
+void StartTransition(Transition &transition, float to, float seconds = 0.25f, Ease ease = Ease::SMOOTH);
+
+// Where transition is now (GetTime), and whether it has reached its target.
+[[nodiscard]] float GetTransitionValue(const Transition &transition);
+[[nodiscard]] bool IsTransitionDone(const Transition &transition);
+
+// Text fitted to a width, the one way the widgets fit their labels: on one line at the largest scale from largest down
+// to smallest (in whole steps) at which it fits; else at smallest, wrapped into at most maxLines lines, the last
+// shortened with "..".
+struct FittedText {
+    float scale = 1;
+    std::vector<std::string> lines;
+};
+[[nodiscard]] FittedText FitText(const std::string &text, float width, float largest = 1, float smallest = 1, int maxLines = 1);
+
+// Draws fitted text's lines from x, y (centred on centreX when given), a line every GetTextHeight(scale) + lineGap;
+// returns the height drawn. MeasureFittedHeight gives it first.
+float DrawFittedText(float x, float y, const FittedText &text, Colour colour, float lineGap = 2);
+float DrawFittedTextCentred(float centreX, float y, const FittedText &text, Colour colour, float lineGap = 2);
+[[nodiscard]] float MeasureFittedHeight(const FittedText &text, float lineGap = 2);
 
 // How far text extra units too wide for its room is scrolled, since seconds after it was selected: it waits, scrolls to
 // its end, waits and scrolls back (a marquee for a long selected name).
@@ -330,6 +451,43 @@ float DrawHints(float x, float y, const std::vector<Hint> &hints);
 // How wide DrawHints draws hints.
 [[nodiscard]] float MeasureHints(const std::vector<Hint> &hints);
 
+// --- Layout
+
+// Rows down a rectangle, for a screen laid out from its area instead of coordinates: each Row is the next height units at
+// the area's width, with gap below it. A row too tall for what is left is still given (past the area's bottom): check
+// Rest() when the rows may not fit.
+//
+//     ui::Stack rows(panel.rect, 4);
+//     ui::Rect title = rows.Row(ui::GetTextHeight(2));
+//     rows.Space(8);
+//     for (const Setting &setting : settings)
+//         DrawSettingRow(rows.Row(36), setting);
+class Stack {
+public:
+    explicit Stack(const Rect &area, float gap = 0);
+    [[nodiscard]] Rect Row(float height);
+    void Space(float height);
+    // What is left below the rows given so far.
+    [[nodiscard]] Rect Rest() const;
+
+private:
+    Rect area;
+    float top;
+    float gap;
+};
+
+// The area split into count columns of the same width, gap apart.
+[[nodiscard]] std::vector<Rect> SplitColumns(const Rect &area, int count, float gap = 0);
+
+// The area split into columns as wide as their weights' shares of it ({1, 2}: a third and two thirds), gap apart.
+[[nodiscard]] std::vector<Rect> SplitColumns(const Rect &area, std::span<const float> weights, float gap = 0);
+
+// The top that centres something height tall in row (a switch, a selector or a line of text beside a label).
+[[nodiscard]] float CentreIn(const Rect &row, float height);
+
+// The rectangle with by units taken off each side.
+[[nodiscard]] Rect Inset(const Rect &rect, float by);
+
 // --- Panels
 
 // A panel being filled: its rectangle, and the room inside it with a cursor that the panel's headings, sections and
@@ -372,7 +530,13 @@ inline constexpr float DIVIDER_HEIGHT = 8;
 // What a row of tabs keeps between frames.
 struct TabsState {
     float scroll = -1;  // the first tab shown when the tabs need more than their room
+    int shown = -1;     // the tab selected when last drawn
+    Transition slide;   // the new tab's contents sliding in (GetTabSlide), from the side of the tab before
 };
+
+// How far a tab's contents are moved while they slide in after the tab changed: draw them inside
+// ui::OffsetScope(ui::GetTabSlide(tabs), 0) (and a ui::ClipScope of the panel); 0 once they are in place.
+[[nodiscard]] float GetTabSlide(const TabsState &state);
 
 // The height of the tabs' row.
 inline constexpr float TAB_HEIGHT = 22;
@@ -446,6 +610,43 @@ void EndList(const ListView &list);
 
 // A scrollbar in track for content contentHeight tall, visible of it shown, scrolled by scroll.
 void DrawScrollbar(const Rect &track, float contentHeight, float visible, float scroll);
+
+// A scroll view: any content (a page of text, a form, a grid) taller than its area, scrolled with the D-pad or the stick.
+// What it keeps between frames: how far it is scrolled, and where it is going (it slides there).
+struct ScrollState {
+    float scroll = 0;
+    float target = 0;
+};
+
+// The view while it is drawn: draw the content at content (the area's top left, its width less the scrollbar's while
+// the content does not fit, contentHeight tall); BeginScroll has moved drawing (OffsetScope) and clipped it to the area.
+struct ScrollView {
+    Rect area;
+    Rect content;
+    graphics::canvas::Point offsetBefore;
+    bool hadClip;
+    graphics::canvas::ClipRect outerClip;
+    float scroll;
+};
+
+//     ui::ScrollView view = ui::BeginScroll(panelArea, pageHeight, pageScroll);
+//     DrawPage(view.content);                  // at its own coordinates, from view.content.y down
+//     ui::EndScroll(view);
+//     ...and on a press: ui::PressScroll(pageScroll, event.button);
+ScrollView BeginScroll(const Rect &area, float contentHeight, ScrollState &state);
+
+// Puts the offset and the clip back, and draws the scrollbar at the area's right while the content does not fit.
+void EndScroll(const ScrollView &view);
+
+// Moves where the view is going by units (down when positive); BeginScroll keeps it inside the content.
+void ScrollBy(ScrollState &state, float units);
+
+// Moves where the view is going just far enough that the content from top, height tall, is in view (visible: the
+// area's height): a selected control in a long form.
+void ScrollToShow(ScrollState &state, float top, float height, float visible);
+
+// Scrolls by step for up and down (the D-pad and the left stick) and by a page for LT and RT; false for other buttons.
+[[nodiscard]] bool PressScroll(ScrollState &state, input::gamepad::Button button, float step = 32, float page = 240);
 
 // The icon at the start of a tree row.
 enum class TreeIcon : uint8_t {
@@ -581,6 +782,19 @@ enum class Direction : uint8_t {
 
 [[nodiscard]] Direction GetDirection(input::gamepad::Button button);
 
+// Directional focus for a screen of controls that are not in one list (a grid, a form with buttons side by side): the
+// title keeps each focusable control's rectangle (as last drawn) and the focused one's index.
+
+// The target nearest focused in direction, by where they lie on screen (along the direction first, across it at twice
+// the cost); focused when none lies that way.
+[[nodiscard]] int FindFocus(std::span<const Rect> targets, int focused, Direction direction);
+
+// The focus after button: the D-pad and the left stick move it (FindFocus); other buttons leave it.
+[[nodiscard]] int PressFocus(std::span<const Rect> targets, int focused, input::gamepad::Button button);
+
+// A ring around the focused control, pulsing in the accent (as a highlighted switch's).
+void DrawFocusRing(const Rect &rect, float radius = 6);
+
 // A menu of large buttons, one above the other (a start screen, an exit screen).
 struct MenuState {
     int selected = 0;
@@ -633,6 +847,7 @@ struct Dialog {
     DialogKind kind = DialogKind::QUESTION;
     std::string title;     // large
     std::string detail;    // small and dim, wrapped
+    std::vector<TextRun> detailRuns;  // drawn instead of detail when given: words in styles of their own, wrapped
     std::string alert;     // small, in the dialog's colour, wrapped
     std::string body;      // WAIT: large and dim under the title
     std::string confirm = "YES";
@@ -650,6 +865,8 @@ struct Dialog {
     bool cancellable = false;  // WAIT: B cancels it (Wait returns false), with a hint for it
     std::optional<Point> legend;  // Ask, Notify, Wait: the dialog's hints drawn here too, as a screen's legend shows them
     std::vector<input::gamepad::Button> closeButtons;  // NOTICE: more buttons that close it as A does (START, say)
+    float appear = 1;        // how far it has come in (0 to 1): the veil darkens and the box rises into place; Ask,
+                             // Notify and Wait bring it in by themselves
 };
 
 // A dialog box centred in area, which is dimmed under it.
@@ -679,7 +896,8 @@ bool Wait(Dialog dialog, const std::function<bool(Dialog &)> &step, const DrawBe
 
 // --- Text boxes
 
-// What a text box holds: its text (UTF-8), the caret (a byte offset into it), and the most bytes it takes (0: no limit).
+// What a text box holds: its text (UTF-8), the caret (a byte offset into it, always at a character's start), and the most
+// characters it takes (0: no limit).
 struct TextBoxState {
     std::string text;
     size_t caret = 0;
@@ -689,6 +907,58 @@ struct TextBoxState {
 // A text box: its text (stars for a password), the caret blinking while focused, placeholder in dim text while empty.
 // The text scrolls to keep the caret in view.
 void DrawTextBox(const Rect &box, const TextBoxState &state, bool focused, const std::string &placeholder = {}, bool password = false);
+
+// --- Forms
+
+// A form: a screen of settings described once as fields, drawn and answered by the widgets, with the values kept by the
+// title (each field points at its own). One row a field: its label in the left third, its control in the rest.
+enum class FieldKind : uint8_t {
+    SWITCH,  // on and off: left off, right on, A turns it over
+    CHOICE,  // one of choices between arrows: left and right step, A takes the next (round)
+    SLIDER,  // minimum to maximum on a slider, its value beside it: left and right step
+    TEXT,    // text in a box: A asks the title to type into it (ACTIVATED)
+    BUTTON,  // a box button with the label: A presses it (ACTIVATED)
+};
+
+struct Field {
+    FieldKind kind = FieldKind::SWITCH;
+    std::string label;
+    bool *on = nullptr;                  // SWITCH: the title's value
+    int *value = nullptr;                // CHOICE: the index of the one chosen; SLIDER: from minimum to maximum
+    std::vector<std::string> choices;    // CHOICE
+    int minimum = 0;                     // SLIDER
+    int maximum = 10;
+    int shownStep = 1;                   // SLIDER: the value shown is value times this, then suffix (8: "80%")
+    std::string suffix;
+    const TextBoxState *text = nullptr;  // TEXT: what the box shows
+    bool usable = true;                  // false: greyed, and the selection passes it by
+};
+
+// What a form keeps between frames: the selected field and its list's scroll.
+struct FormState {
+    int selected = 0;
+    ListState list;
+};
+
+enum class FormResult : uint8_t {
+    NONE,        // the press did nothing in the form
+    CHANGED,     // a switch, choice or slider changed the title's value
+    ACTIVATED,   // A on a TEXT or BUTTON field
+    PAST_START,  // up on the first field: the title moves on to what is above the form
+    PAST_END,    // down on the last field: to what is below it (buttons, say)
+};
+
+struct FormPress {
+    FormResult result = FormResult::NONE;
+    int field = -1;  // the field the press was on
+};
+
+// Draws fields as rows in area, scrolling when they do not fit; the selected one under the selection bar unless
+// selection is false (the focus is elsewhere on the screen).
+void DrawForm(const Rect &area, std::span<const Field> fields, FormState &state, float rowHeight = 36, bool selection = true);
+
+// What button does in the form: up and down move between the usable fields, left, right and A change the selected one.
+[[nodiscard]] FormPress PressForm(std::span<const Field> fields, FormState &state, input::gamepad::Button button);
 
 // --- The on-screen keyboard
 

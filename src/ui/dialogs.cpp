@@ -32,6 +32,7 @@ struct DialogLayout {
     float titleScale;
     std::vector<std::string> titleLines;
     std::vector<std::string> detailLines;
+    std::vector<std::vector<TextRun>> detailRunLines;  // the detail's runs, wrapped, when it has runs
     std::vector<std::string> alertLines;
     float bodyScale;
     std::vector<std::string> bodyLines;
@@ -53,23 +54,25 @@ DialogLayout LayOut(const Rect &area, const Dialog &dialog)
     layout.width = std::min(area.w - 40, DIALOG_WIDTH);
     float inner = layout.width - 2 * DIALOG_MARGIN;
     float signRoom = dialog.kind == DialogKind::WARNING ? SIGN_WIDTH + 10 : 0;
-    // Large, smaller when a long title needs it, down to scale 1; past that over several lines, never cut.
-    float titleWidth = MeasureText(dialog.title);
-    float largest = TitleScale();
-    layout.titleScale = titleWidth > 0 ? std::clamp((inner - signRoom) / titleWidth, 1.0f, largest) : largest;
-    layout.titleLines = WrapToWidth(dialog.title, inner - signRoom, layout.titleScale);
-    layout.detailLines = WrapToWidth(dialog.detail, inner);
+    // Large, smaller when a long title needs it, down to scale 1; past that over several lines, never cut (FitText).
+    constexpr int NEVER_CUT = 1000;
+    FittedText title = FitText(dialog.title, inner - signRoom, TitleScale(), 1, NEVER_CUT);
+    layout.titleScale = title.scale;
+    layout.titleLines = dialog.title.empty() ? std::vector<std::string>{} : title.lines;
+    layout.detailLines = dialog.detailRuns.empty() ? WrapToWidth(dialog.detail, inner) : std::vector<std::string>{};
+    layout.detailRunLines = WrapRuns(dialog.detailRuns, inner);
     layout.alertLines = WrapToWidth(dialog.alert, inner);
     // A wait's body as large as the title, smaller to fit, over more lines past scale 1.
-    float bodyWidth = MeasureText(dialog.body);
-    layout.bodyScale = bodyWidth > 0 ? std::clamp(inner / bodyWidth, 1.0f, layout.titleScale) : layout.titleScale;
-    layout.bodyLines = dialog.kind == DialogKind::WAIT ? WrapToWidth(dialog.body, inner, layout.bodyScale) : std::vector<std::string>{};
+    FittedText body = FitText(dialog.body, inner, layout.titleScale, 1, NEVER_CUT);
+    layout.bodyScale = body.scale;
+    layout.bodyLines = dialog.kind == DialogKind::WAIT && !dialog.body.empty() ? body.lines : std::vector<std::string>{};
     float lineHeight = GetTextHeight() + 3;
     float height = TOP_SPACE + static_cast<float>(layout.titleLines.size()) * (GetTextHeight(layout.titleScale) + 4);
-    if (!layout.detailLines.empty())
-        height += PART_GAP + static_cast<float>(layout.detailLines.size()) * lineHeight;
+    size_t detailCount = layout.detailLines.size() + layout.detailRunLines.size();
+    if (detailCount != 0)
+        height += PART_GAP + static_cast<float>(detailCount) * lineHeight;
     if (!layout.alertLines.empty())
-        height += (layout.detailLines.empty() ? PART_GAP : 0) + static_cast<float>(layout.alertLines.size()) * lineHeight;
+        height += (detailCount == 0 ? PART_GAP : 0) + static_cast<float>(layout.alertLines.size()) * lineHeight;
     if (dialog.kind == DialogKind::WAIT) {
         if (!layout.bodyLines.empty())
             height += PART_GAP + static_cast<float>(layout.bodyLines.size()) * (GetTextHeight(layout.bodyScale) + 4);
@@ -86,7 +89,7 @@ DialogLayout LayOut(const Rect &area, const Dialog &dialog)
 // The hint of an answer, with the seconds left beside it when the dialog's time runs to that answer.
 Hint MakeHint(const Dialog &dialog, Button button, const std::string &label, DialogAnswer answer)
 {
-    std::string text = label;
+    std::string text = Translate(label);
     if (dialog.showCountdown && dialog.secondsLeft >= 0 && dialog.timeoutAnswer == answer)
         text += " " + std::to_string(static_cast<int>(std::ceil(dialog.secondsLeft)));
     return Hint{GamepadGlyph(button), text};
@@ -129,6 +132,7 @@ DialogAnswer RunDialog(Dialog dialog, const DrawBehind &behind, std::optional<Re
         BeginFrame();
         if (start < 0)
             start = GetTime();
+        dialog.appear = SmoothStep((GetTime() - start) / 0.15f);
         if (dialog.timeout > 0) {
             // The time runs always, or only while no controller is plugged in.
             if (dialog.timeoutWithController || input::gamepad::CountControllers() == 0)
@@ -155,8 +159,11 @@ void DrawDialog(const Rect &area, const Dialog &dialog)
     const Theme &theme = GetTheme();
     DialogLayout layout = LayOut(area, dialog);
     Rect box{area.x + (area.w - layout.width) / 2, area.y + std::max(0.0f, (area.h - layout.height) / 2), layout.width, layout.height};
-    // A veil dark enough that a lit button or a glow behind does not read through, at the box's edges either.
-    FillRounded(area, theme.panelRadius, MakeColour(0x000000, 0.82f), MakeColour(0x000000, 0.82f));
+    // A veil dark enough that a lit button or a glow behind does not read through, at the box's edges either; while the
+    // dialog comes in, the veil darkens and the box rises into place.
+    float appear = std::clamp(dialog.appear, 0.0f, 1.0f);
+    FillRounded(area, theme.panelRadius, MakeColour(0x000000, 0.82f * appear), MakeColour(0x000000, 0.82f * appear));
+    OffsetScope rise(0, (1 - appear) * 16);
     // A question asks in the warning colour, a destructive one in the error colour; a notice or a wait is the accent.
     bool destructive = dialog.kind == DialogKind::WARNING;
     bool asks = dialog.kind == DialogKind::QUESTION;
@@ -180,13 +187,18 @@ void DrawDialog(const Rect &area, const Dialog &dialog)
         y += titleHeight + 4;
     }
     float lineHeight = GetTextHeight() + 3;
-    if (!layout.detailLines.empty())
+    bool hasDetail = !layout.detailLines.empty() || !layout.detailRunLines.empty();
+    if (hasDetail)
         y += PART_GAP;
     for (const std::string &line : layout.detailLines) {
         DrawText(box.x + (box.w - MeasureText(line)) / 2, y, line, theme.dimText);
         y += lineHeight;
     }
-    if (!layout.alertLines.empty() && layout.detailLines.empty())
+    for (const std::vector<TextRun> &line : layout.detailRunLines) {
+        DrawRuns(box.x + (box.w - MeasureRuns(line)) / 2, y, line);
+        y += lineHeight;
+    }
+    if (!layout.alertLines.empty() && !hasDetail)
         y += PART_GAP;
     for (const std::string &line : layout.alertLines) {
         DrawText(box.x + (box.w - MeasureText(line)) / 2, y, line, edge);

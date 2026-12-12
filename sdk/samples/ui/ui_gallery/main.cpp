@@ -3,11 +3,13 @@
 
 // ui_gallery: every one of XODK's widgets (<xodk/ui/ui.hpp>) on one screen, in the plain theme: a status panel with
 // lamps, sections, a divider and meters beside three tabs: WIDGETS (round buttons with letters and shapes, pills, arrow
-// pills, switches, a selector, radio buttons, choices, box buttons, progress bars), TREE (a tree view that opens and
-// closes), DIALOGS (the four dialog kinds) and TEXT (a text box typed on the on-screen keyboard, a toast). Drawn on the
-// canvas, read with gamepad button events; no SDL and no OpenGL.
+// pills, switches, a selector, radio buttons, choices, box buttons, progress bars and a slider, in a scroll view, the
+// focus moved between them by where they lie), TREE (a tree view that opens and closes), DIALOGS (the four dialog
+// kinds) and TEXT (a text box typed on the on-screen keyboard, a toast). Drawn on the canvas, read with gamepad button
+// events; no SDL and no OpenGL.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -46,12 +48,31 @@ const std::vector<Entry> ENTRIES = {
     {1, "Puzzle", true, ""},             {2, "default.xbe", false, "640 KB"}, {1, "Tools", true, ""},         {2, "default.xbe", false, "96 KB"},
 };
 
+// WIDGETS: the controls that take the focus, in the order of their rectangles; the D-pad moves it to the nearest one
+// that way (ui::PressFocus).
+enum class WidgetFocus : uint8_t {
+    SELECTOR,
+    RADIO_ON,
+    RADIO_OFF,
+    CHOICES,
+    APPLY,
+    RESET,
+    SLIDER,
+};
+constexpr size_t WIDGET_FOCUS_COUNT = 7;
+constexpr int SELECTOR_VALUES = 8;
+
 // What the gallery shows: the tab, each tab's selection, which folders are open, the dialog shown.
 struct Gallery {
     Tab tab = Tab::WIDGETS;
-    int widgetRow = 0;            // WIDGETS: the highlighted control (0, 1: radio buttons; 2: choices; 3, 4: box buttons)
+    WidgetFocus focus = WidgetFocus::RADIO_ON;          // WIDGETS: the focused control
+    std::array<ui::Rect, WIDGET_FOCUS_COUNT> targets{}; // WIDGETS: where each focusable control was last drawn
     bool radioOn = true;
     int choice = 0;
+    int selector = 2;              // WIDGETS: the selector's value, 1 to SELECTOR_VALUES
+    int slider = 6;                // WIDGETS: the slider's value, in tenths
+    ui::ScrollState widgetsScroll; // WIDGETS: the tab's contents scroll to keep the highlighted control in view
+    float widgetsHeight = 0;       // WIDGETS: how tall its contents were last drawn
     std::vector<bool> open = std::vector<bool>(ENTRIES.size(), true);
     int treeSelected = 0;          // the selected row of the visible tree
     int dialog = 0;                // DIALOGS: the dialog kind shown
@@ -104,13 +125,19 @@ void Press(Gallery &gallery, Button button)
     bool up = button == Button::DPAD_UP || button == Button::LEFT_STICK_UP;
     bool down = button == Button::DPAD_DOWN || button == Button::LEFT_STICK_DOWN;
     if (gallery.tab == Tab::WIDGETS) {
-        if (up)
-            gallery.widgetRow = std::max(0, gallery.widgetRow - 1);
-        else if (down)
-            gallery.widgetRow = std::min(4, gallery.widgetRow + 1);
-        else if (button == Button::A && gallery.widgetRow <= 1)
-            gallery.radioOn = gallery.widgetRow == 0;
-        else if (button == Button::A && gallery.widgetRow == 2)
+        // Left and right change the slider and the selector while they have the focus; else the D-pad moves it.
+        ui::Direction direction = ui::GetDirection(button);
+        bool sideways = direction == ui::Direction::LEFT || direction == ui::Direction::RIGHT;
+        int step = direction == ui::Direction::LEFT ? -1 : 1;
+        if (sideways && gallery.focus == WidgetFocus::SLIDER)
+            gallery.slider = std::clamp(gallery.slider + step, 0, 10);
+        else if (sideways && gallery.focus == WidgetFocus::SELECTOR)
+            gallery.selector = std::clamp(gallery.selector + step, 1, SELECTOR_VALUES);
+        else if (direction != ui::Direction::NONE)
+            gallery.focus = static_cast<WidgetFocus>(ui::PressFocus(gallery.targets, static_cast<int>(gallery.focus), button));
+        else if (button == Button::A && (gallery.focus == WidgetFocus::RADIO_ON || gallery.focus == WidgetFocus::RADIO_OFF))
+            gallery.radioOn = gallery.focus == WidgetFocus::RADIO_ON;
+        else if (button == Button::A && gallery.focus == WidgetFocus::CHOICES)
             gallery.choice = (gallery.choice + 1) % 3;
     } else if (gallery.tab == Tab::TREE) {
         std::vector<int> visible = VisibleEntries(gallery);
@@ -150,9 +177,21 @@ void DrawStatusPanel()
     }
 }
 
-void DrawWidgetsTab(const Gallery &gallery, ui::Panel panel)
+// The tab's contents in a scroll view: drawn at their own coordinates from the view's top, scrolled to keep the
+// highlighted control's section in view.
+void DrawWidgetsTab(Gallery &gallery, ui::Panel panel)
 {
     const ui::Theme &theme = ui::GetTheme();
+    ui::Rect area{panel.x, panel.y, panel.width, panel.bottom - panel.y};
+    ui::ScrollView view = ui::BeginScroll(area, gallery.widgetsHeight, gallery.widgetsScroll);
+    panel.x = view.content.x;
+    panel.width = view.content.w;
+    auto focused = [&gallery](WidgetFocus control) {
+        return gallery.focus == control;
+    };
+    auto target = [&gallery](WidgetFocus control) -> ui::Rect & {
+        return gallery.targets[static_cast<size_t>(control)];
+    };
     ui::DrawPanelSection(panel, "ROUND BUTTONS");
     float x = panel.x;
     for (Button button : {Button::A, Button::B, Button::X, Button::Y, Button::BLACK, Button::WHITE})
@@ -171,22 +210,46 @@ void DrawWidgetsTab(const Gallery &gallery, ui::Panel panel)
     x += ui::DrawButtonGlyph(x, panel.y, ui::ArrowGlyph(ui::ButtonShape::UP_DOWN)) + 24;
     x += ui::DrawSwitch(x, panel.y + 4, true) + 10;
     x += ui::DrawSwitch(x, panel.y + 4, false) + 24;
-    ui::DrawSelector(x, panel.y + 1, "2 OF 8", true, true);
+    // The selector has no highlight of its own: the focus ring shows it has the focus.
+    std::string value = std::to_string(gallery.selector) + " OF " + std::to_string(SELECTOR_VALUES);
+    target(WidgetFocus::SELECTOR) = ui::Rect{x, panel.y + 1, ui::MeasureSelector(value), ui::GetSelectorHeight()};
+    if (focused(WidgetFocus::SELECTOR))
+        ui::DrawFocusRing(target(WidgetFocus::SELECTOR), ui::GetSelectorHeight() / 2);
+    ui::DrawSelector(x, panel.y + 1, value, gallery.selector > 1, gallery.selector < SELECTOR_VALUES);
     panel.y += 30;
     ui::DrawPanelSection(panel, "RADIO BUTTONS AND CHOICES");
-    x = ui::DrawRadio(panel.x + 4, panel.y + 4, "ON", gallery.radioOn, gallery.widgetRow == 0);
-    ui::DrawRadio(x, panel.y + 4, "OFF", !gallery.radioOn, gallery.widgetRow == 1, true, false);
-    ui::DrawChoices(panel.x + 200, panel.y - 4, {"LOW", "MEDIUM", "HIGH"}, gallery.choice, gallery.widgetRow == 2 ? gallery.choice : -1);
+    float radioX = panel.x + 4;
+    x = ui::DrawRadio(radioX, panel.y + 4, "ON", gallery.radioOn, focused(WidgetFocus::RADIO_ON));
+    target(WidgetFocus::RADIO_ON) = ui::Rect{radioX, panel.y, x - radioX, 20};
+    float offX = ui::DrawRadio(x, panel.y + 4, "OFF", !gallery.radioOn, focused(WidgetFocus::RADIO_OFF), true, false);
+    target(WidgetFocus::RADIO_OFF) = ui::Rect{x, panel.y, offX - x, 20};
+    int highlightedChoice = focused(WidgetFocus::CHOICES) ? gallery.choice : -1;
+    float choicesEnd = ui::DrawChoices(panel.x + 200, panel.y - 4, {"LOW", "MEDIUM", "HIGH"}, gallery.choice, highlightedChoice);
+    target(WidgetFocus::CHOICES) = ui::Rect{panel.x + 200, panel.y - 4, choicesEnd - panel.x - 200, 24};
     panel.y += 34;
     ui::DrawPanelSection(panel, "BOX BUTTONS");
     float half = (panel.width - 10) / 2;
-    ui::DrawBoxButton(ui::Rect{panel.x, panel.y, half, 28}, "APPLY", gallery.widgetRow == 3);
-    ui::DrawBoxButton(ui::Rect{panel.x + half + 10, panel.y, half, 28}, "RESET", gallery.widgetRow == 4);
+    target(WidgetFocus::APPLY) = ui::Rect{panel.x, panel.y, half, 28};
+    target(WidgetFocus::RESET) = ui::Rect{panel.x + half + 10, panel.y, half, 28};
+    ui::DrawBoxButton(target(WidgetFocus::APPLY), "APPLY", focused(WidgetFocus::APPLY));
+    ui::DrawBoxButton(target(WidgetFocus::RESET), "RESET", focused(WidgetFocus::RESET));
     panel.y += 40;
     ui::DrawPanelSection(panel, "PROGRESS");
     float progress = std::fmod(ui::GetTime() * 0.15f, 1.0f);
     ui::DrawProgressBar(ui::Rect{panel.x, panel.y, panel.width, 10}, progress);
     ui::DrawText(panel.x, panel.y + 16, "COPYING SAVE " + std::to_string(static_cast<int>(progress * 100)) + "%", theme.dimText);
+    panel.y += 34;
+    ui::DrawPanelSection(panel, "SLIDERS");
+    target(WidgetFocus::SLIDER) = ui::Rect{panel.x, panel.y, panel.width - 60, 12};
+    ui::DrawSlider(target(WidgetFocus::SLIDER), static_cast<float>(gallery.slider) / 10, focused(WidgetFocus::SLIDER));
+    ui::DrawText(panel.x + panel.width - 40, panel.y + 2, std::to_string(gallery.slider * 10) + "%", theme.text);
+    panel.y += 24;
+    ui::EndScroll(view);
+    gallery.widgetsHeight = panel.y - view.content.y;
+    // The focused control and its section heading in view.
+    constexpr float SECTION_ROOM = 18;
+    const ui::Rect &shown = target(gallery.focus);
+    ui::ScrollToShow(gallery.widgetsScroll, shown.y - view.content.y - SECTION_ROOM, SECTION_ROOM + shown.h, area.h);
 }
 
 void DrawTreeTab(Gallery &gallery, ui::Panel panel)
@@ -257,14 +320,19 @@ void Draw(Gallery &gallery)
     DrawStatusPanel();
     ui::Panel panel = ui::DrawTabs(ui::Rect{276, 96, WIDTH - 296, 340}, {"WIDGETS", "TREE", "DIALOGS", "TEXT"}, static_cast<int>(gallery.tab),
                                    gallery.tabs);
-    if (gallery.tab == Tab::WIDGETS)
-        DrawWidgetsTab(gallery, panel);
-    else if (gallery.tab == Tab::TREE)
-        DrawTreeTab(gallery, panel);
-    else if (gallery.tab == Tab::DIALOGS)
-        DrawDialogsTab(gallery, panel);
-    else
-        DrawTextTab(gallery, panel);
+    {
+        // A new tab's contents slide in from the side of the tab before, inside the panel.
+        ui::ClipScope clip(panel.rect);
+        ui::OffsetScope slide(ui::GetTabSlide(gallery.tabs), 0);
+        if (gallery.tab == Tab::WIDGETS)
+            DrawWidgetsTab(gallery, panel);
+        else if (gallery.tab == Tab::TREE)
+            DrawTreeTab(gallery, panel);
+        else if (gallery.tab == Tab::DIALOGS)
+            DrawDialogsTab(gallery, panel);
+        else
+            DrawTextTab(gallery, panel);
+    }
     std::vector<ui::Hint> hints{{ui::PillGlyph("LT RT"), "TABS"}, {ui::PillGlyph("UP DOWN"), "MOVE"}, {ui::GamepadGlyph(Button::A), "SELECT"},
                                 {ui::GamepadGlyph(Button::BACK), "QUIT"}};
     if (gallery.typing) {

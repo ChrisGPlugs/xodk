@@ -6,6 +6,7 @@
 // github.com/kooscode/oxos), relicensed under MIT by its author for XODK.
 
 #include <xodk/ui/ui.hpp>
+#include "ui/utf8.h"
 
 #include <algorithm>
 #include <array>
@@ -333,10 +334,12 @@ SavedClip BeginClip(const Rect &rect)
 {
     SavedClip saved{};
     saved.hadClip = canvas::GetClip(&saved.before);
-    int left = static_cast<int>(std::floor(rect.x));
-    int top = static_cast<int>(std::floor(rect.y));
-    int right = static_cast<int>(std::ceil(rect.x + rect.w));
-    int bottom = static_cast<int>(std::ceil(rect.y + rect.h));
+    // rect is where it is drawn: moved by the offset (OffsetScope), as what is drawn in it is.
+    canvas::Point offset = canvas::GetOffset();
+    int left = static_cast<int>(std::floor(rect.x + offset.x));
+    int top = static_cast<int>(std::floor(rect.y + offset.y));
+    int right = static_cast<int>(std::ceil(rect.x + offset.x + rect.w));
+    int bottom = static_cast<int>(std::ceil(rect.y + offset.y + rect.h));
     if (saved.hadClip) {
         left = std::max(left, saved.before.x);
         top = std::max(top, saved.before.y);
@@ -354,6 +357,18 @@ void EndClip(const SavedClip &saved)
 }
 
 ClipScope::ClipScope(const Rect &rect) : saved(BeginClip(rect)) {}
+
+// --- Offsets
+
+OffsetScope::OffsetScope(float x, float y) : before(canvas::GetOffset())
+{
+    canvas::SetOffset(before.x + x, before.y + y);
+}
+
+OffsetScope::~OffsetScope()
+{
+    canvas::SetOffset(before.x, before.y);
+}
 
 ClipScope::~ClipScope()
 {
@@ -449,9 +464,9 @@ void DrawSlantedText(float x, float y, const std::string &text, Colour colour)
 
 std::string ShortenText(const std::string &text, size_t characters)
 {
-    if (text.size() <= characters)
+    if (CountCharacters(text) <= characters)
         return text;
-    return characters < 3 ? text.substr(0, characters) : text.substr(0, characters - 2) + "..";
+    return characters < 3 ? text.substr(0, BytesOfCharacters(text, characters)) : text.substr(0, BytesOfCharacters(text, characters - 2)) + "..";
 }
 
 std::vector<std::string> WrapText(const std::string &text, size_t characters)
@@ -471,9 +486,10 @@ std::vector<std::string> WrapText(const std::string &text, size_t characters)
         return lines;
     }
     std::string rest = text;
-    while (rest.size() > characters) {
-        size_t cut = rest.find_last_of(" \\", characters - 1);
-        cut = cut == std::string::npos || cut == 0 ? characters : cut + 1;
+    while (CountCharacters(rest) > characters) {
+        size_t fits = BytesOfCharacters(rest, characters);
+        size_t cut = rest.find_last_of(" \\", fits - 1);
+        cut = cut == std::string::npos || cut == 0 ? fits : cut + 1;
         std::string line = rest.substr(0, cut);
         while (!line.empty() && line.back() == ' ')
             line.pop_back();
@@ -491,7 +507,7 @@ std::string ShortenToWidth(const std::string &text, float width, float scale)
         return text;
     std::string shortened = text;
     while (!shortened.empty() && MeasureText(shortened + "..", scale) > width + 0.01f)
-        shortened.pop_back();
+        shortened.resize(PreviousCharacter(shortened, shortened.size()));
     return shortened + "..";
 }
 
@@ -513,9 +529,9 @@ std::vector<std::string> WrapToWidth(const std::string &text, float width, float
     // keeps text that fits exactly whole.
     std::string rest = text;
     while (!rest.empty() && MeasureText(rest, scale) > width + 0.01f) {
-        size_t fits = 1;
-        while (fits < rest.size() && MeasureText(rest.substr(0, fits + 1), scale) <= width + 0.01f)
-            fits++;
+        size_t fits = NextCharacter(rest, 0);
+        while (fits < rest.size() && MeasureText(rest.substr(0, NextCharacter(rest, fits)), scale) <= width + 0.01f)
+            fits = NextCharacter(rest, fits);
         size_t cut = rest.find_last_of(" \\", fits - 1);
         cut = cut == std::string::npos || cut == 0 ? fits : cut + 1;
         std::string line = rest.substr(0, cut);
@@ -529,13 +545,207 @@ std::vector<std::string> WrapToWidth(const std::string &text, float width, float
     return lines;
 }
 
+namespace {
+
+// The capital of a small letter in Latin-1, Latin Extended-A, Greek and Cyrillic; any other character as it is.
+uint32_t CapitalOf(uint32_t character)
+{
+    if ((character >= 'a' && character <= 'z') || (character >= 0xE0 && character <= 0xFE && character != 0xF7))
+        return character - 0x20;
+    if (character == 0xFF)
+        return 0x178;
+    // Latin Extended-A pairs a capital (first) with its small letter, except where the pairs start on an odd one.
+    bool oddPairs = (character >= 0x139 && character <= 0x148) || (character >= 0x179 && character <= 0x17E);
+    if (character >= 0x100 && character <= 0x17F && character != 0x131 && character != 0x138 && character != 0x149 && character != 0x17F)
+        return (character % 2 == (oddPairs ? 0u : 1u)) ? character - 1 : character;
+    if ((character >= 0x3B1 && character <= 0x3C9 && character != 0x3C2) || (character >= 0x430 && character <= 0x44F))
+        return character - 0x20;
+    // Greek's final sigma, and its small letters with an accent.
+    switch (character) {
+    case 0x3C2:
+        return 0x3A3;
+    case 0x3AC:
+        return 0x386;
+    case 0x3AD:
+    case 0x3AE:
+    case 0x3AF:
+        return character - 0x25;
+    case 0x3CC:
+        return 0x38C;
+    case 0x3CD:
+    case 0x3CE:
+        return character - 0x3F;
+    default:
+        break;
+    }
+    if (character >= 0x450 && character <= 0x45F)
+        return character - 0x50;
+    return character;
+}
+
+// Reads the character at index (moving index past it) and writes it to out; malformed bytes are copied as they are.
+uint32_t ReadCharacter(const std::string &text, size_t &index)
+{
+    auto byte = [&text](size_t at) {
+        return static_cast<uint32_t>(static_cast<unsigned char>(text[at]));
+    };
+    uint32_t first = byte(index);
+    size_t length = first >= 0xF0 ? 4 : first >= 0xE0 ? 3 : first >= 0xC0 ? 2 : 1;
+    if (length == 1 || index + length > text.size()) {
+        index++;
+        return first;
+    }
+    uint32_t character = first & (0x7F >> length);
+    for (size_t at = 1; at < length; at++)
+        character = (character << 6) | (byte(index + at) & 0x3F);
+    index += length;
+    return character;
+}
+
+void WriteCharacter(std::string &out, uint32_t character)
+{
+    if (character < 0x80) {
+        out += static_cast<char>(character);
+    } else if (character < 0x800) {
+        out += static_cast<char>(0xC0 | (character >> 6));
+        out += static_cast<char>(0x80 | (character & 0x3F));
+    } else if (character < 0x10000) {
+        out += static_cast<char>(0xE0 | (character >> 12));
+        out += static_cast<char>(0x80 | ((character >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (character & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (character >> 18));
+        out += static_cast<char>(0x80 | ((character >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((character >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (character & 0x3F));
+    }
+}
+
+}  // namespace
+
 std::string UpperCase(std::string text)
 {
+    // ASCII text (the usual case) in place; other text character by character.
+    bool ascii = true;
     for (char &character : text) {
         if (character >= 'a' && character <= 'z')
             character = static_cast<char>(character - 'a' + 'A');
+        else if (static_cast<unsigned char>(character) >= 0x80)
+            ascii = false;
     }
-    return text;
+    if (ascii)
+        return text;
+    std::string capitals;
+    capitals.reserve(text.size());
+    for (size_t index = 0; index < text.size();)
+        WriteCharacter(capitals, CapitalOf(ReadCharacter(text, index)));
+    return capitals;
+}
+
+// --- Text runs
+
+namespace {
+
+Font RunFont(const TextRun &run)
+{
+    return run.font.value_or(theme.font);
+}
+
+std::string RunText(const std::string &text)
+{
+    return InCapitals() ? UpperCase(text) : text;
+}
+
+float RunHeight(const TextRun &run)
+{
+    return canvas::GetFontHeight(RunFont(run)) * run.scale;
+}
+
+float RunWidth(const TextRun &run, const std::string &text)
+{
+    return MeasureText(RunText(text), run.scale, RunFont(run));
+}
+
+bool SameStyle(const TextRun &first, const TextRun &second)
+{
+    return first.scale == second.scale && first.font == second.font && first.colour.r == second.colour.r && first.colour.g == second.colour.g
+           && first.colour.b == second.colour.b && first.colour.a == second.colour.a;
+}
+
+}  // namespace
+
+float MeasureRuns(std::span<const TextRun> runs)
+{
+    float width = 0;
+    for (const TextRun &run : runs)
+        width += RunWidth(run, run.text);
+    return width;
+}
+
+float MeasureRunsHeight(std::span<const TextRun> runs)
+{
+    float height = 0;
+    for (const TextRun &run : runs)
+        height = std::max(height, RunHeight(run));
+    return height;
+}
+
+float DrawRuns(float x, float y, std::span<const TextRun> runs)
+{
+    float bottom = y + MeasureRunsHeight(runs);
+    float pen = x;
+    for (const TextRun &run : runs) {
+        std::string text = RunText(run.text);
+        DrawTextInFont(pen, bottom - RunHeight(run), text, run.colour, run.scale, RunFont(run));
+        pen += MeasureText(text, run.scale, RunFont(run));
+    }
+    return pen - x;
+}
+
+std::vector<std::vector<TextRun>> WrapRuns(std::span<const TextRun> runs, float width)
+{
+    std::vector<std::vector<TextRun>> lines(1);
+    float lineWidth = 0;
+    // Drops the spaces that end a line.
+    auto trimLine = [](std::vector<TextRun> &line) {
+        while (!line.empty()) {
+            std::string &text = line.back().text;
+            while (!text.empty() && text.back() == ' ')
+                text.pop_back();
+            if (!text.empty())
+                return;
+            line.pop_back();
+        }
+    };
+    for (const TextRun &run : runs) {
+        // Each word with the spaces after it, placed on the line it fits on.
+        size_t start = 0;
+        while (start < run.text.size()) {
+            size_t wordEnd = run.text.find(' ', start);
+            wordEnd = wordEnd == std::string::npos ? run.text.size() : wordEnd;
+            size_t end = run.text.find_first_not_of(' ', wordEnd);
+            end = end == std::string::npos ? run.text.size() : end;
+            std::string word = run.text.substr(start, wordEnd - start);
+            std::string piece = run.text.substr(start, end - start);
+            float wordWidth = RunWidth(run, word);
+            if (lineWidth > 0 && lineWidth + wordWidth > width + 0.01f) {
+                trimLine(lines.back());
+                lines.emplace_back();
+                lineWidth = 0;
+            }
+            std::vector<TextRun> &line = lines.back();
+            if (!line.empty() && SameStyle(line.back(), run))
+                line.back().text += piece;
+            else
+                line.push_back(TextRun{piece, run.colour, run.scale, run.font});
+            lineWidth += RunWidth(run, piece);
+            start = end;
+        }
+    }
+    trimLine(lines.back());
+    if (lines.size() == 1 && lines.front().empty())
+        lines.clear();
+    return lines;
 }
 
 float FindMarqueeOffset(float extra, float since)

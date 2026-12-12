@@ -128,6 +128,8 @@ struct State {
     float renderScale = 1.0f;
     // The clip rectangle as set, and in pixels.
     bool clipEnabled = false;
+    // How far drawing is moved, in units (SetOffset).
+    Point offset{};
     ClipRect clip{};
     ClipRect pixelClip{};
     bool scissorEmpty = false;
@@ -171,6 +173,11 @@ const LoadedFont *FindLoadedFont(Font font)
 // A loaded font's glyph for character; '?' for one it has none for.
 const LoadedGlyph &LoadedGlyphOf(const LoadedFont &font, uint32_t character)
 {
+    if (character > LAST_LOADED_CHARACTER) {
+        auto found = std::lower_bound(font.extraCharacters.begin(), font.extraCharacters.end(), character);
+        if (found != font.extraCharacters.end() && *found == character)
+            return font.extraGlyphs[static_cast<size_t>(found - font.extraCharacters.begin())];
+    }
     if (character < FIRST_LOADED_CHARACTER || character > LAST_LOADED_CHARACTER)
         character = '?';
     return font.glyphs[character - FIRST_LOADED_CHARACTER];
@@ -828,6 +835,9 @@ void QueueAndDraw(const Texture *texture, const float *positions, int positionSt
         return;
     const Colour *lastColour = colours;
     uint32_t packed = PackColor(*colours);
+    // The offset in pixels (it is in units at render scale 1, whatever the scale now), added after the positions are scaled.
+    float moveX = state.offset.x * state.logicalScaleX;
+    float moveY = state.offset.y * state.logicalScaleY;
     for (int index = 0; index < count; index++) {
         int vertex = indexed ? indexes[index] : index;
         auto *position = reinterpret_cast<const float *>(reinterpret_cast<const char *>(positions) + vertex * positionStride);
@@ -840,15 +850,15 @@ void QueueAndDraw(const Texture *texture, const float *positions, int positionSt
         }
         if (texture == nullptr) {
             auto *out = reinterpret_cast<ColorVertex *>(records) + index;
-            out->position[0] = position[0] * scaleX;
-            out->position[1] = position[1] * scaleY;
+            out->position[0] = position[0] * scaleX + moveX;
+            out->position[1] = position[1] * scaleY + moveY;
             out->color = packed;
             continue;
         }
         auto *coordinates = reinterpret_cast<const float *>(reinterpret_cast<const char *>(textureCoordinates) + vertex * coordinateStride);
         auto *out = reinterpret_cast<TexturedVertex *>(records) + index;
-        out->position[0] = position[0] * scaleX;
-        out->position[1] = position[1] * scaleY;
+        out->position[0] = position[0] * scaleX + moveX;
+        out->position[1] = position[1] * scaleY + moveY;
         out->color = packed;
         out->textureCoordinates[0] = coordinates[0] * static_cast<float>(texture->width);
         out->textureCoordinates[1] = coordinates[1] * static_cast<float>(texture->height);
@@ -1135,6 +1145,16 @@ void SetScale(float scale)
         return;
     BeginDraw();
     PushCurrentScissor();
+}
+
+void SetOffset(float x, float y)
+{
+    state.offset = Point{x, y};
+}
+
+Point GetOffset()
+{
+    return state.offset;
 }
 
 void SetClip(const ClipRect *clip)

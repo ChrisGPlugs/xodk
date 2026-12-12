@@ -19,6 +19,10 @@
 using namespace xodk;
 
 static_assert(sizeof(xodk_ui_theme) == sizeof(ui::Theme));
+static_assert(sizeof(xodk_ui_scroll_state) == sizeof(ui::ScrollState));
+static_assert(sizeof(xodk_ui_scroll_view) == sizeof(ui::ScrollView));
+static_assert(offsetof(xodk_ui_scroll_view, outer_clip) == offsetof(ui::ScrollView, outerClip));
+static_assert(offsetof(xodk_ui_scroll_view, scroll) == offsetof(ui::ScrollView, scroll));
 static_assert(offsetof(xodk_ui_theme, heading_plate) == offsetof(ui::Theme, headingPlate));
 static_assert(offsetof(xodk_ui_theme, glow) == offsetof(ui::Theme, glow));
 static_assert(offsetof(xodk_ui_theme, font) == offsetof(ui::Theme, font));
@@ -28,6 +32,11 @@ static_assert(XODK_UI_BACKGROUND_PICTURE == static_cast<int>(ui::Background::PIC
 static_assert(XODK_UI_ANSWER_CANCEL == static_cast<int>(ui::DialogAnswer::CANCEL));
 static_assert(sizeof(xodk_ui_panel) == sizeof(ui::Panel) && offsetof(xodk_ui_panel, bottom) == offsetof(ui::Panel, bottom));
 static_assert(sizeof(xodk_ui_tabs_state) == sizeof(ui::TabsState));
+static_assert(sizeof(xodk_ui_form_state) == sizeof(ui::FormState) && offsetof(xodk_ui_form_state, list) == offsetof(ui::FormState, list));
+static_assert(XODK_UI_FORM_PAST_END == static_cast<int>(ui::FormResult::PAST_END));
+static_assert(XODK_UI_FIELD_BUTTON == static_cast<int>(ui::FieldKind::BUTTON));
+static_assert(sizeof(xodk_ui_transition) == sizeof(ui::Transition) && offsetof(xodk_ui_transition, ease) == offsetof(ui::Transition, ease));
+static_assert(offsetof(xodk_ui_tabs_state, slide) == offsetof(ui::TabsState, slide));
 static_assert(sizeof(xodk_ui_list_state) == sizeof(ui::ListState) && offsetof(xodk_ui_list_state, selected_since) == offsetof(ui::ListState, selectedSince));
 static_assert(sizeof(xodk_ui_list_view) == sizeof(ui::ListView) && offsetof(xodk_ui_list_view, content_height) == offsetof(ui::ListView, contentHeight));
 static_assert(sizeof(xodk_ui_clip) == sizeof(ui::SavedClip) && offsetof(xodk_ui_clip, before) == offsetof(ui::SavedClip, before));
@@ -187,6 +196,49 @@ extern "C" void xodk_ui_begin_frame(void)
 extern "C" void xodk_ui_end_frame(void)
 {
     ui::EndFrame();
+}
+
+extern "C" void xodk_ui_set_translator(const char *(*translate)(const char *english, void *data), void *data)
+{
+    if (translate == nullptr) {
+        ui::SetTranslator({});
+        return;
+    }
+    ui::SetTranslator([translate, data](std::string_view english) {
+        std::string key(english);
+        const char *word = translate(key.c_str(), data);
+        return word != nullptr ? std::string(word) : key;
+    });
+}
+
+extern "C" const char *xodk_ui_translate(const char *english, char *buffer, size_t capacity)
+{
+    if (buffer == nullptr || capacity == 0)
+        return buffer;
+    std::string word = ui::Translate(ToString(english));
+    size_t length = std::min(word.size(), capacity - 1);
+    std::memcpy(buffer, word.data(), length);
+    buffer[length] = '\0';
+    return buffer;
+}
+
+extern "C" xodk_ui_frame_statistics xodk_ui_get_frame_statistics(void)
+{
+    ui::FrameStatistics statistics = ui::GetFrameStatistics();
+    return xodk_ui_frame_statistics{statistics.draws, statistics.vertices, statistics.milliseconds};
+}
+
+extern "C" void xodk_ui_draw_debug_overlay(void)
+{
+    ui::DrawDebugOverlay();
+}
+
+extern "C" void xodk_ui_draw_debug_bounds(const xodk_ui_rect *rects, int count)
+{
+    std::vector<ui::Rect> converted;
+    for (int index = 0; rects != nullptr && index < count; index++)
+        converted.push_back(ToRect(rects[index]));
+    ui::DrawDebugBounds(converted);
 }
 
 extern "C" float xodk_ui_get_time(void)
@@ -385,6 +437,55 @@ extern "C" float xodk_ui_measure_hints(const xodk_ui_hint *hints, int count)
 
 // --- Panels
 
+// --- Layout
+
+extern "C" xodk_ui_stack xodk_ui_make_stack(xodk_ui_rect area, float gap)
+{
+    return xodk_ui_stack{area, area.y, gap};
+}
+
+extern "C" xodk_ui_rect xodk_ui_stack_row(xodk_ui_stack *stack, float height)
+{
+    xodk_ui_rect row{stack->area.x, stack->top, stack->area.w, height};
+    stack->top += height + stack->gap;
+    return row;
+}
+
+extern "C" void xodk_ui_stack_space(xodk_ui_stack *stack, float height)
+{
+    stack->top += height;
+}
+
+extern "C" xodk_ui_rect xodk_ui_stack_rest(const xodk_ui_stack *stack)
+{
+    float bottom = stack->area.y + stack->area.h;
+    return xodk_ui_rect{stack->area.x, stack->top, stack->area.w, bottom > stack->top ? bottom - stack->top : 0.0f};
+}
+
+extern "C" void xodk_ui_split_columns(xodk_ui_rect area, const float *weights, int count, float gap, xodk_ui_rect *columns)
+{
+    std::vector<ui::Rect> split = weights != nullptr ? ui::SplitColumns(ToRect(area), std::span<const float>(weights, static_cast<size_t>(count)), gap)
+                                                     : ui::SplitColumns(ToRect(area), count, gap);
+    for (size_t index = 0; index < split.size(); index++)
+        columns[index] = FromRect(split[index]);
+}
+
+extern "C" float xodk_ui_centre_in(xodk_ui_rect row, float height)
+{
+    return ui::CentreIn(ToRect(row), height);
+}
+
+extern "C" xodk_ui_rect xodk_ui_inset(xodk_ui_rect rect, float by)
+{
+    return FromRect(ui::Inset(ToRect(rect), by));
+}
+
+extern "C" float xodk_ui_draw_fitted_text(float x, float y, float width, const char *text, xodk_ui_colour colour, float largest, float smallest,
+                                          int max_lines)
+{
+    return ui::DrawFittedText(x, y, ui::FitText(ToString(text), width, largest, smallest, max_lines), ToColour(colour));
+}
+
 extern "C" xodk_ui_panel xodk_ui_draw_panel(xodk_ui_rect rect, float padding)
 {
     return FromPanel(ui::DrawPanel(ToRect(rect), padding));
@@ -463,6 +564,66 @@ extern "C" void xodk_ui_end_list(const xodk_ui_list_view *list)
 extern "C" void xodk_ui_draw_scrollbar(xodk_ui_rect track, float content_height, float visible, float scroll)
 {
     ui::DrawScrollbar(ToRect(track), content_height, visible, scroll);
+}
+
+extern "C" xodk_ui_scroll_view xodk_ui_begin_scroll(xodk_ui_rect area, float content_height, xodk_ui_scroll_state *state)
+{
+    ui::ScrollView view = ui::BeginScroll(ToRect(area), content_height, *reinterpret_cast<ui::ScrollState *>(state));
+    xodk_ui_scroll_view result;
+    std::memcpy(&result, &view, sizeof(result));
+    return result;
+}
+
+extern "C" void xodk_ui_end_scroll(const xodk_ui_scroll_view *view)
+{
+    ui::EndScroll(*reinterpret_cast<const ui::ScrollView *>(view));
+}
+
+extern "C" void xodk_ui_scroll_by(xodk_ui_scroll_state *state, float units)
+{
+    ui::ScrollBy(*reinterpret_cast<ui::ScrollState *>(state), units);
+}
+
+extern "C" void xodk_ui_scroll_to_show(xodk_ui_scroll_state *state, float top, float height, float visible)
+{
+    ui::ScrollToShow(*reinterpret_cast<ui::ScrollState *>(state), top, height, visible);
+}
+
+extern "C" bool xodk_ui_press_scroll(xodk_ui_scroll_state *state, xodk_gamepad_button button, float step, float page)
+{
+    return ui::PressScroll(*reinterpret_cast<ui::ScrollState *>(state), static_cast<xodk::input::gamepad::Button>(button), step, page);
+}
+
+extern "C" xodk_canvas_point xodk_ui_begin_offset(float x, float y)
+{
+    graphics::canvas::Point before = graphics::canvas::GetOffset();
+    graphics::canvas::SetOffset(before.x + x, before.y + y);
+    return xodk_canvas_point{before.x, before.y};
+}
+
+extern "C" void xodk_ui_end_offset(xodk_canvas_point before)
+{
+    graphics::canvas::SetOffset(before.x, before.y);
+}
+
+extern "C" void xodk_ui_start_transition(xodk_ui_transition *transition, float to, float seconds, xodk_ui_ease ease)
+{
+    ui::StartTransition(*reinterpret_cast<ui::Transition *>(transition), to, seconds, static_cast<ui::Ease>(ease));
+}
+
+extern "C" float xodk_ui_get_transition_value(const xodk_ui_transition *transition)
+{
+    return ui::GetTransitionValue(*reinterpret_cast<const ui::Transition *>(transition));
+}
+
+extern "C" bool xodk_ui_is_transition_done(const xodk_ui_transition *transition)
+{
+    return ui::IsTransitionDone(*reinterpret_cast<const ui::Transition *>(transition));
+}
+
+extern "C" float xodk_ui_get_tab_slide(const xodk_ui_tabs_state *state)
+{
+    return ui::GetTabSlide(*reinterpret_cast<const ui::TabsState *>(state));
 }
 
 extern "C" void xodk_ui_draw_tree(xodk_ui_rect area, const xodk_ui_tree_node *nodes, int count, int selected, xodk_ui_list_state *state)
@@ -592,9 +753,23 @@ extern "C" void xodk_ui_draw_warning_sign(float x, float y, float width, xodk_ui
 
 namespace {
 
+std::vector<ui::TextRun> ToRuns(const xodk_ui_text_run *runs, int count)
+{
+    std::vector<ui::TextRun> converted;
+    for (int index = 0; runs != nullptr && index < count; index++) {
+        const xodk_ui_text_run &run = runs[index];
+        std::optional<ui::Font> font;
+        if (run.has_font)
+            font = static_cast<ui::Font>(run.font);
+        converted.push_back(ui::TextRun{ToString(run.text), ToColour(run.colour), run.scale > 0 ? run.scale : 1.0f, font});
+    }
+    return converted;
+}
+
 ui::Dialog ToDialog(const xodk_ui_dialog &dialog)
 {
     ui::Dialog converted;
+    converted.detailRuns = ToRuns(dialog.detail_runs, dialog.detail_run_count);
     converted.kind = static_cast<ui::DialogKind>(dialog.kind);
     converted.title = ToString(dialog.title);
     converted.detail = ToString(dialog.detail);
@@ -632,6 +807,16 @@ ui::DrawBehind ToDrawBehind(xodk_ui_draw_behind behind, void *context)
 }
 
 }  // namespace
+
+extern "C" float xodk_ui_measure_runs(const xodk_ui_text_run *runs, int count)
+{
+    return ui::MeasureRuns(ToRuns(runs, count));
+}
+
+extern "C" float xodk_ui_draw_runs(float x, float y, const xodk_ui_text_run *runs, int count)
+{
+    return ui::DrawRuns(x, y, ToRuns(runs, count));
+}
 
 extern "C" void xodk_ui_draw_dialog(xodk_ui_rect area, const xodk_ui_dialog *dialog)
 {
@@ -728,6 +913,56 @@ extern "C" xodk_ui_rect xodk_ui_place_keyboard(const xodk_ui_keyboard_state *key
     return FromRect(ui::PlaceKeyboard(*reinterpret_cast<const ui::KeyboardState *>(keyboard), ToRect(within), y, hints));
 }
 
+namespace {
+
+// The C fields as C++ ones, pointing at the same values; the text boxes are copied into boxes, which must outlive them.
+std::vector<ui::Field> ToFields(const xodk_ui_field *fields, int count, std::vector<ui::TextBoxState> &boxes)
+{
+    std::vector<ui::Field> converted;
+    boxes.clear();
+    boxes.reserve(static_cast<size_t>(std::max(count, 0)));
+    for (int index = 0; fields != nullptr && index < count; index++) {
+        const xodk_ui_field &field = fields[index];
+        ui::Field made;
+        made.kind = static_cast<ui::FieldKind>(field.kind);
+        made.label = ToString(field.label);
+        made.on = field.on;
+        made.value = field.value;
+        for (int choice = 0; field.choices != nullptr && choice < field.choice_count; choice++)
+            made.choices.push_back(ToString(field.choices[choice]));
+        made.minimum = field.minimum;
+        made.maximum = field.maximum;
+        made.shownStep = field.shown_step != 0 ? field.shown_step : 1;
+        made.suffix = ToString(field.suffix);
+        if (field.text != nullptr) {
+            boxes.push_back(ToTextBox(*field.text));
+            made.text = &boxes.back();
+        }
+        made.usable = !field.unusable;
+        converted.push_back(made);
+    }
+    return converted;
+}
+
+}  // namespace
+
+extern "C" void xodk_ui_draw_form(xodk_ui_rect area, const xodk_ui_field *fields, int count, xodk_ui_form_state *state, float row_height, bool selection)
+{
+    std::vector<ui::TextBoxState> boxes;
+    std::vector<ui::Field> converted = ToFields(fields, count, boxes);
+    ui::DrawForm(ToRect(area), converted, *reinterpret_cast<ui::FormState *>(state), row_height > 0 ? row_height : 36, selection);
+}
+
+extern "C" xodk_ui_form_result xodk_ui_press_form(const xodk_ui_field *fields, int count, xodk_ui_form_state *state, xodk_gamepad_button button, int *field)
+{
+    std::vector<ui::TextBoxState> boxes;
+    std::vector<ui::Field> converted = ToFields(fields, count, boxes);
+    ui::FormPress press = ui::PressForm(converted, *reinterpret_cast<ui::FormState *>(state), static_cast<input::gamepad::Button>(button));
+    if (field != nullptr)
+        *field = press.field;
+    return static_cast<xodk_ui_form_result>(press.result);
+}
+
 extern "C" void xodk_ui_draw_keyboard(xodk_ui_rect area, const xodk_ui_keyboard_state *keyboard, bool hints)
 {
     ui::DrawKeyboard(ToRect(area), *reinterpret_cast<const ui::KeyboardState *>(keyboard), hints);
@@ -796,6 +1031,33 @@ extern "C" void xodk_ui_draw_centred_text(float centre_x, float y, const char *t
 extern "C" xodk_ui_direction xodk_ui_get_direction(xodk_gamepad_button button)
 {
     return static_cast<xodk_ui_direction>(ui::GetDirection(static_cast<input::gamepad::Button>(button)));
+}
+
+namespace {
+
+std::vector<ui::Rect> ToRects(const xodk_ui_rect *rects, int count)
+{
+    std::vector<ui::Rect> converted;
+    for (int index = 0; rects != nullptr && index < count; index++)
+        converted.push_back(ToRect(rects[index]));
+    return converted;
+}
+
+}  // namespace
+
+extern "C" int xodk_ui_find_focus(const xodk_ui_rect *targets, int count, int focused, xodk_ui_direction direction)
+{
+    return ui::FindFocus(ToRects(targets, count), focused, static_cast<ui::Direction>(direction));
+}
+
+extern "C" int xodk_ui_press_focus(const xodk_ui_rect *targets, int count, int focused, xodk_gamepad_button button)
+{
+    return ui::PressFocus(ToRects(targets, count), focused, static_cast<input::gamepad::Button>(button));
+}
+
+extern "C" void xodk_ui_draw_focus_ring(xodk_ui_rect rect, float radius)
+{
+    ui::DrawFocusRing(ToRect(rect), radius);
 }
 
 extern "C" xodk_ui_menu_result xodk_ui_press_menu(xodk_ui_menu_state *menu, int count, xodk_gamepad_button button, bool repeat)

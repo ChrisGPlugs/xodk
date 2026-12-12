@@ -106,7 +106,7 @@ Every area follows one pattern:
 | math | `xodk/math/math.hpp` | vectors, matrices, quaternions in the GPU's layout; perspective, look-at, viewport |
 | audio | `xodk/audio/`: `apu`, `effects`, `voice_pool` | hardware voices (static, streamed, envelopes, 3D HRTF); sound effects on a pool of voices; DSP effects ([audio](docs/audio.md)) |
 | input | `xodk/input/`: `usb`, `xid`, `gamepad` | the USB host, controllers and other Xbox input devices, button presses and releases as events |
-| ui | `xodk/ui/ui.hpp` | widgets for menus, tools and dashboards on the canvas: panels, tabs, buttons and hints, lists, trees, lamps, radio buttons, choices, progress bars, dialogs, text boxes with an on-screen keyboard, toasts, in a theme ([ui](docs/ui.md)) |
+| ui | `xodk/ui/ui.hpp` | widgets for menus, tools and dashboards on the canvas, or over an OpenGL or SDL frame: panels, tabs, buttons and hints, lists, trees, forms, switches, sliders, selectors, lamps, radio buttons, choices, progress bars, dialogs, text boxes with an on-screen keyboard, scroll views, toasts, in a theme; layout from areas, text fitted and in UTF-8, focus by direction, transitions, the words in the title's language ([ui](docs/ui.md)) |
 | crypto | `xodk/crypto/hash.hpp` | SHA-256 of bytes, files and streams, digests as hex |
 | files | `xodk/runtime/files/`: `safe_save`, `ini`, `json`, `zip` | files saved so a power cut never leaves half of one; INI settings files edited without disturbing hand edits; JSON documents; zip archives ([files](docs/files.md)) |
 | network | `xodk/network/`: `network`, `sockets`, `tls`, `settings`, `nic`; `<sys/socket.h>`, `<netdb.h>`, `<winsock2.h>`, ... | DHCP or the console's settings, TCP/UDP, DNS, POSIX and Winsock sockets, TLS 1.2/1.3, HTTPS, downloads ([networking](docs/networking.md)) |
@@ -132,7 +132,7 @@ and exceptions when the Makefile sets `XODK_EXCEPTIONS := yes` ([porting](docs/p
 
 | Page | Covers |
 |---|---|
-| [`docs/ui.md`](docs/ui.md) | XODK's widgets for menus, tools and dashboards: the canvas, gamepad events, the theme, every widget with its code, text boxes and the on-screen keyboard |
+| [`docs/ui.md`](docs/ui.md) | XODK's widgets for menus, tools and dashboards: the canvas, gamepad events, over an OpenGL or SDL frame, the theme, layout, every widget with its code, forms, scroll views, focus, transitions, text boxes and the on-screen keyboard, other languages, measuring a screen |
 | [`docs/sdl3.md`](docs/sdl3.md) | SDL3 on the console: modes, hints, message boxes, the on-screen keyboard, toasts, the renderer's GPU properties, SDL_image, SDL_mixer, SDL_net |
 | [`docs/opengl.md`](docs/opengl.md) | OpenGL 1.5 and ES 1.1: what is there, context attributes, memory per mode, 16-bit colour, draw costs, measuring GPU time, frame statistics, text on screen, S3TC |
 | [`docs/effects.md`](docs/effects.md) | the effects cookbook: each look, the NV2A feature that makes it, the sample to copy, its cost; quality tiers at 720p |

@@ -149,7 +149,8 @@ int Screen::Choose(const std::string &title, const std::vector<std::string> &ite
         float top = std::max(SAFE_MARGIN + HEADING_ROW, (screen.h - menuHeight) / 2);
         DrawCentredText(screen.w / 2, top - 30, title, theme.accentPale, 2);
         DrawMenu(Rect{SAFE_MARGIN, top, screen.w - 2 * SAFE_MARGIN, menuHeight}, items, menu, buttonHeight);
-        std::vector<Hint> hints{{GamepadGlyph(input::gamepad::Button::A), "SELECT"}, {GamepadGlyph(input::gamepad::Button::B), "BACK"}};
+        std::vector<Hint> hints{{GamepadGlyph(input::gamepad::Button::A), Translate("SELECT")},
+                                {GamepadGlyph(input::gamepad::Button::B), Translate("BACK")}};
         DrawHints(SAFE_MARGIN, screen.h - SAFE_MARGIN, hints);
         EndFrame();
     }

@@ -125,6 +125,11 @@ void SetClip(const ClipRect *clip);
 // The clip rectangle; false when there is none.
 [[nodiscard]] bool GetClip(ClipRect *clip);
 
+// Moves what is drawn after it by x, y units (at render scale 1, whatever SetScale says), while the clip rectangle stays
+// where it is: content that slides or scrolls inside a clipped area is drawn at its own coordinates. 0, 0 at the start.
+void SetOffset(float x, float y);
+[[nodiscard]] Point GetOffset();
+
 // Triangles: indexCount indexes into vertices (three a triangle). texture may be nullptr.
 void DrawGeometry(const Texture *texture, const Vertex *vertices, int vertexCount, const int *indexes, int indexCount, Blend blend);
 
@@ -147,8 +152,10 @@ void DrawTexture(const Texture *texture, const Rect &destination, Colour colour,
 [[nodiscard]] float MeasureText(const char *text, Font font);
 
 // Loads a TrueType or OpenType font (bytes of it at data, copied as needed) with glyphs height canvas units tall, drawn
-// at the screen's own resolution so they stay sharp: load it after Open and SetLogicalSize. Characters 32 to 255 (ASCII
-// and Latin-1) have their glyphs, any other draws as '?'. Nothing when the data is not a font FreeType reads or there
+// at the screen's own resolution so they stay sharp: load it after Open and SetLogicalSize. Text is UTF-8: ASCII and
+// Latin-1, Latin Extended-A (Central European letters), Greek, Cyrillic, dashes, curly quotes, the ellipsis and the
+// euro sign have glyphs where the font has them; any other character draws as '?'. The built-in fonts have ASCII and
+// Latin-1 only. Nothing when the data is not a font FreeType reads or there
 // is no GPU memory for its glyphs. A title that loads no font links no FreeType.
 [[nodiscard]] std::optional<Font> LoadFont(const void *data, size_t bytes, float height);
 

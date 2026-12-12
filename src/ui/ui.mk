@@ -4,6 +4,9 @@
 
 UI_SOURCES := \
     src/ui/drawing.cpp \
+    src/ui/layout.cpp \
+    src/ui/forms.cpp \
+    src/ui/words.cpp \
     src/ui/frames.cpp \
     src/ui/buttons.cpp \
     src/ui/panels.cpp \

@@ -20,6 +20,12 @@ or SDL frame" below) for its menus, options, pause screen and HUD. Either way it
 its own: they are made a title's own by the theme ("The theme" below), and the samples give a start screen, an options
 screen, a save manager, a file browser and more to start from.
 
+**Building a screen that holds up:** pick `ui::Open` or `ui::OpenOverlay`, start from the closest sample, make the
+look with the theme only, lay out from areas (`ui::Stack`, `ui::SplitColumns`, `ui::CentreIn`), fit every label with
+`ui::FitText`, use the widget made for the job (forms for settings, lists, focus for grids, scroll views for long
+pages), name every button in a hints row, and screenshot each screen at 480p and 720p with `samples/ui/ui_stress`'s
+hard cases in mind. The SDK's agent guide (`CLAUDE.md`, "Building solid UIs with `xodk::ui`") has the whole list.
+
 ## A tool in ten lines
 
 ```cpp
@@ -194,13 +200,41 @@ if (font) {
 
 - Load each size you draw at (12 for text, 24 for headings, 40 for a title) and draw large text in its own size with
   `ui::DrawTextInFont`: a font drawn at render scale 2 is a scaled picture, softer than a font loaded at twice the size.
-- Characters 32 to 255 (ASCII and Western European letters) have glyphs; others draw as "?".
+- Text is UTF-8. A loaded font has glyphs for ASCII and Latin-1, Latin Extended-A (Polish, Czech, Hungarian and the
+  other Central European letters), the Romanian comma letters, Greek, Cyrillic, dashes, curly quotes, the ellipsis and
+  the euro sign, where the font itself has them; any other character draws as "?". The built-in fonts have ASCII and
+  Latin-1 only. Shortening, wrapping, capitals (Latin, Greek, Cyrillic) and text boxes work a whole character at a time.
 - The first font loaded links FreeType into the title: about 510 KB of XBE. A title on the built-in fonts pays nothing.
 - A font's glyphs take GPU memory (an atlas 512 texels wide, as tall as the size needs) until `canvas::UnloadFont` or
   `ui::Close`.
 - Check the font's licence: the sample `samples/ui/ui_fonts` ships Orbitron under the SIL Open Font License.
 
 ## Widgets
+
+### Laying a screen out
+
+Lay a screen out from its area, not from coordinates, so it fits 854 and 640 units alike:
+
+| Call | What it gives |
+|---|---|
+| `ui::Stack rows(area, gap)`, `rows.Row(height)`, `rows.Space(height)`, `rows.Rest()` | rows down the area, each at its full width with `gap` below; what is left below them |
+| `ui::SplitColumns(area, count, gap)`, `ui::SplitColumns(area, weights, gap)` | columns across the area, equal or as wide as their weights' shares (`{1, 2}`: a label's third and a control's two thirds) |
+| `ui::CentreIn(row, height)` | the top that centres something `height` tall in the row: `ui::GetTextHeight()`, `ui::GetSwitchHeight()`, `ui::GetSelectorHeight()` |
+| `ui::Inset(rect, by)` | the rectangle with `by` off each side |
+| `ui::FitText(text, width, largest, smallest, maxLines)`, `ui::DrawFittedText`, `ui::DrawFittedTextCentred`, `ui::MeasureFittedHeight` | text fitted to a width the way every widget fits its labels: on one line at the largest whole scale that fits, else wrapped at `smallest` into `maxLines`, the last line shortened with ".." |
+
+```cpp
+ui::Stack rows(ui::Inset(panel.rect, 16), 0);
+for (const Setting &setting : settings) {
+    ui::Rect row = rows.Row(36);
+    const float weights[] = {1, 2};
+    ui::Rect control = ui::SplitColumns(row, weights)[1];
+    ui::DrawText(row.x + 28, ui::CentreIn(row, ui::GetTextHeight()), setting.label, theme.text);
+    ui::DrawSwitch(control.x, ui::CentreIn(row, ui::GetSwitchHeight()), setting.on);
+}
+```
+
+`samples/ui/ui_settings` lays its rows out this way.
 
 ### Panels, headings, sections, dividers
 
@@ -233,6 +267,25 @@ ui::Panel panel = ui::DrawTabs(area, labels, tab, tabs);
 }
 ```
 
+Content that slides in is drawn at its own coordinates inside a `ui::OffsetScope(x, y)`: everything drawn in its scope
+moves by x, y (`canvas::SetOffset` underneath), and a clip set inside it moves along. XODK Dash slides its console card
+and its title tree in this way.
+
+### Scroll views
+
+A page taller than its area (a form, a page of text, a grid) goes in a scroll view, drawn at its own coordinates:
+
+```cpp
+ui::ScrollView view = ui::BeginScroll(area, pageHeight, pageScroll);   // clips to area, moves drawing up by the scroll
+DrawPage(view.content);                  // from view.content.y down; content.w leaves room for the scrollbar
+ui::EndScroll(view);                     // the offset and clip back, the scrollbar
+```
+
+`ui::ScrollState` (kept between frames) slides towards its target. `ui::PressScroll(state, button)` scrolls a step for
+up and down and a page for LT and RT; `ui::ScrollBy` moves it by units; `ui::ScrollToShow(state, top, height, visible)`
+brings a part of the page into view (the highlighted control of a long form). Lists, trees and text boxes work inside a
+scroll view. The WIDGETS tab of `samples/ui/ui_gallery` scrolls this way.
+
 ### Tabs
 
 `ui::DrawTabs(area, labels, selected, state)` draws folder tabs along the top of `area` and the panel under them, joined
@@ -245,6 +298,24 @@ The triggers switch tabs; the tabs give the press its meaning and name their own
 tab = ui::PressTabs(tab, count, event.button);   // LT left, RT right, wrapping
 hints.push_back(ui::GetTabsHint());               // LT RT TABS
 ```
+
+A new tab's contents slide in from the side of the tab before it when drawn inside the slide the tabs keep:
+
+```cpp
+ui::Panel panel = ui::DrawTabs(area, labels, tab, tabs);
+ui::ClipScope clip(panel.rect);
+ui::OffsetScope slide(ui::GetTabSlide(tabs), 0);
+DrawTabContents(panel);
+```
+
+### Transitions
+
+A `ui::Transition` moves a value to a target over a time, for anything a screen animates (a panel coming in, a fade):
+`ui::StartTransition(transition, to, seconds, ease)` starts it from where it is, `ui::GetTransitionValue` says where it
+is this frame, `ui::IsTransitionDone` whether it has arrived. `Ease::SMOOTH` eases in and out, `Ease::OUT` starts fast
+and slows down, `Ease::LINEAR` moves steadily. A screen that does not animate pays nothing. The tabs' slide is one;
+a dialog's `appear` (0 to 1) darkens its veil and raises its box into place, and `ui::Ask`, `ui::Notify` and `ui::Wait`
+bring their dialogs in that way over 0.15 s.
 
 ### Buttons and hints
 
@@ -323,6 +394,13 @@ waits for them.
 `ui::GetDirection(button)` turns the D-pad and the left stick alike into `UP`, `DOWN`, `LEFT` or `RIGHT`, so a screen
 reads one direction from either. With `ui::Open`, a held direction repeats (`gamepad::SetRepeat`).
 
+**Controls laid out in two dimensions** (a grid, a form with buttons side by side) move the focus by where they lie: the
+title keeps each focusable control's rectangle as it was last drawn and the focused one's index, and
+`ui::PressFocus(targets, focused, button)` moves it to the nearest control in the direction pressed
+(`ui::FindFocus(targets, focused, direction)` for a direction of its own). A control with no highlight of its own (a
+selector) shows the focus with `ui::DrawFocusRing(rect)`. Lists and menus keep their own selection. The WIDGETS tab of
+`samples/ui/ui_gallery` moves its focus this way.
+
 ### Trees
 
 `ui::DrawTree(area, nodes, selected, listState)` draws `ui::TreeNode`s as rows 20 units tall (`ui::TREE_ROW_HEIGHT`),
@@ -333,6 +411,33 @@ matter most larger; `highlighted` draws a folder's icon in the accent.
 
 The tree draws what it is given: the title keeps which folders are open, lists the visible nodes each frame (a closed
 folder's children left out), and opens or closes a folder on A or right and left.
+
+### Forms
+
+A screen of settings is described once as fields, each pointing at the title's own value, and the widgets draw and
+answer it: one row a field, its label in the left third and its control in the rest, in a list that scrolls.
+
+```cpp
+std::vector<ui::Field> fields{
+    ui::Field{.kind = ui::FieldKind::CHOICE, .label = "RESOLUTION", .value = &settings.resolution, .choices = {"480P", "720P"}},
+    ui::Field{.kind = ui::FieldKind::SWITCH, .label = "WIDESCREEN", .on = &settings.widescreen},
+    ui::Field{.kind = ui::FieldKind::SLIDER, .label = "MUSIC", .value = &settings.music, .maximum = 10, .shownStep = 10, .suffix = "%"},
+};
+ui::DrawForm(area, fields, form);                          // form: a ui::FormState kept between frames
+ui::FormPress press = ui::PressForm(fields, form, event.button);
+```
+
+| Kind | Control | Buttons |
+|---|---|---|
+| `SWITCH` | a switch on `on` | left off, right on, A turns it over |
+| `CHOICE` | a selector over `choices`, `value` the index | left and right step, A takes the next |
+| `SLIDER` | a slider from `minimum` to `maximum`, the value times `shownStep` and `suffix` beside it | left and right step |
+| `TEXT` | a text box showing `text` | A: `ACTIVATED`, the title opens the keyboard |
+| `BUTTON` | a box button with the label | A: `ACTIVATED` |
+
+`PressForm` answers `CHANGED` when a value changed, and `PAST_START` or `PAST_END` when up or down would leave the form,
+so the title moves the focus to what is above or below it (APPLY and RESET, say). A field with `usable` false is greyed
+and passed by. `samples/ui/ui_settings` is four forms under tabs.
 
 ### Controls
 
@@ -365,7 +470,8 @@ show in every kind; what differs:
 | `WARNING` | a destructive question: red, a warning sign before the title, `alert` in red; `canConfirm = false` leaves only B |
 
 A title shown is never cut: a long one is drawn smaller, down to scale 1, then over more lines, and the box grows to
-what it holds. "\n" in the detail starts a new line.
+what it holds. "\n" in the detail starts a new line. `detailRuns` (text runs, below) takes the detail's place where words need styles of their own (a save's
+name in the accent).
 
 **Answering:** in a title's own loop, `ui::PressDialog(dialog, button)` gives the answer a press makes (`CONFIRM`,
 `CANCEL` or `NONE`), so every dialog takes the same buttons. Or let the dialog own the frames until it is answered:
@@ -453,6 +559,14 @@ For a title's own pieces in the same style: `FillDown`, `FillAcross`, `FillCorne
 `ShortenText`, `WrapText`, `UpperCase`; `MakeColour`, `FadeColour`, `MixColours`, `SmoothStep`, `Approach`. Textures
 (a logo) are the canvas's: `canvas::CreateTexture` from 0xAARRGGBB pixels, `canvas::DrawTexture`.
 
+A line that mixes styles is a list of `ui::TextRun`s (text, colour, scale, font): `ui::DrawRuns(x, y, runs)` draws them
+one after another with their bottoms on one line, `ui::MeasureRuns` and `ui::MeasureRunsHeight` size them, and
+`ui::WrapRuns(runs, width)` breaks them into lines at spaces, splitting a run where a line ends:
+
+```cpp
+ui::DrawRuns(x, y, {{"SLOT 1", theme.accentPale}, {", 49 BYTES", theme.dimText}});
+```
+
 ## Leaving for another title
 
 `ui::PlayLaunch("STARTING " + name)` plays XODK Dash's launch animation (a flash, the line, a fade to black) and
@@ -469,6 +583,31 @@ boot animation), `ResetConsole` (a reset through the system management controlle
 a call of the title's. The canvas stays open, so the last frame stays on screen for the next title's transition
 (`video::TakePreviousTitleFrame`). `ui::Close()` stops both, for a title that goes on without the widgets.
 
+## Words in other languages
+
+The words the widgets draw by themselves are English: a dialog's YES, NO and OK, the keyboard's SHIFT, SPACE, DEL and
+ENTER and its hints (TYPE, DELETE, SPACE, DOT, SHIFT, ENTER, CANCEL), the tabs' TABS, and a screen's SELECT and BACK. A
+title in another language gives a translator, called with each English word; a word it does not know stays English.
+The words of an INI file's section make one:
+
+```cpp
+namespace ini = xodk::runtime::files::ini;
+ini::Document words;                                   // [de] YES = JA, NO = NEIN, SHIFT = UMSCHALT, ...
+if (ini::Document::LoadFile("D:\\words.ini", &words) == ini::Result::SUCCESS)
+    ui::SetTranslator(ui::MakeIniTranslator(words, "de"));
+```
+
+A dialog's own `confirm`, `cancel` and `ok` labels go through the translator too, and `ui::Translate(english)` puts a
+title's own words through it. Text is UTF-8 ("Fonts" above says which letters the fonts have).
+
+## Working on a screen
+
+`ui::GetFrameStatistics()` gives the last frame's canvas draws, vertices and CPU time (from `BeginFrame` to `EndFrame`,
+before the wait for the vertical blank): log it once a second while a screen is built. `ui::DrawDebugOverlay()` shows
+it in the screen's top right corner, and `ui::DrawDebugBounds(rects)` outlines the rectangles a layout gave out (rows,
+columns, focus targets). `samples/ui/ui_stress` puts the widgets through what breaks layouts (long labels, 0 and 999,
+narrow panels, 30 tabs) at both screen widths, so a fitting bug shows in a screenshot.
+
 ## Samples
 
 | Sample | Shows |
@@ -481,6 +620,7 @@ a call of the title's. The canvas stays open, so the last frame stays on screen 
 | `samples/ui/ui_file_browser` | the drives as a tree, title names from XBEs, launching a title |
 | `samples/ui/ui_network` | network and server settings typed on the IPv4, URL, number and e-mail keyboards, a simulated connect |
 | `samples/ui/ui_fonts` | a TrueType font loaded and used by every widget |
+| `samples/ui/ui_stress` | long labels, 0 and 999, narrow panels, 30 tabs and 200 rows, with the debug overlay and outlines, at 854 and 640 units |
 
 ## Costs
 

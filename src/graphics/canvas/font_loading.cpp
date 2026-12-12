@@ -69,10 +69,10 @@ std::optional<Font> LoadFont(const void *data, size_t bytes, float height)
     int penX = GLYPH_SPACE;
     int penY = GLYPH_SPACE;
     int rowHeight = 0;
-    for (uint32_t character = FIRST_LOADED_CHARACTER; character <= LAST_LOADED_CHARACTER; character++) {
-        LoadedGlyph &glyph = font.glyphs[character - FIRST_LOADED_CHARACTER];
+    // Renders character's glyph into the atlas; false when the font has none.
+    auto place = [&](uint32_t character, LoadedGlyph &glyph) {
         if (FT_Load_Char(face, character, FT_LOAD_RENDER) != 0)
-            continue;
+            return false;
         const FT_Bitmap &bitmap = face->glyph->bitmap;
         int width = static_cast<int>(bitmap.width);
         int rows = static_cast<int>(bitmap.rows);
@@ -93,6 +93,19 @@ std::optional<Font> LoadFont(const void *data, size_t bytes, float height)
                             static_cast<float>(face->glyph->bitmap_left), static_cast<float>(face->glyph->bitmap_top), FromFixed(face->glyph->advance.x)};
         penX += width + GLYPH_SPACE;
         rowHeight = std::max(rowHeight, rows);
+        return true;
+    };
+    for (uint32_t character = FIRST_LOADED_CHARACTER; character <= LAST_LOADED_CHARACTER; character++)
+        static_cast<void>(place(character, font.glyphs[character - FIRST_LOADED_CHARACTER]));
+    // Past Latin-1, only the characters the font has (a font without Greek takes no room for it).
+    for (const CharacterRange &range : EXTRA_CHARACTER_RANGES) {
+        for (uint32_t character = range.first; character <= range.last; character++) {
+            LoadedGlyph glyph{};
+            if (FT_Get_Char_Index(face, character) == 0 || !place(character, glyph))
+                continue;
+            font.extraCharacters.push_back(character);
+            font.extraGlyphs.push_back(glyph);
+        }
     }
     FT_Done_Face(face);
     if (atlasHeight == 0)

@@ -5,6 +5,7 @@
 // on-screen keyboard's (src/input/screen_keyboard), so a title gets the same keyboard with SDL or without it.
 
 #include <xodk/ui/ui.hpp>
+#include "ui/utf8.h"
 
 #include <algorithm>
 #include <cmath>
@@ -38,8 +39,10 @@ const layouts::Layout &LayoutOf(const KeyboardState &keyboard)
 // What a key shows: its label, else what it types (with shift, when the keyboard is shifted).
 std::string LabelOf(const layouts::Key &key, bool shifted)
 {
-    std::string_view label = !key.label.empty() ? key.label : shifted ? key.shiftedText : key.text;
-    return std::string(label);
+    // A key's own label (SHIFT, SPACE, DEL, ENTER) is a word, through the translator; what a key types is not.
+    if (!key.label.empty())
+        return Translate(key.label);
+    return std::string(shifted ? key.shiftedText : key.text);
 }
 
 // hints in rows of at most width each (a hint wider than width on a row of its own).
@@ -61,10 +64,11 @@ std::vector<std::vector<Hint>> WrapHints(const std::vector<Hint> &hints, float w
 void Type(TextBoxState &box, std::string_view text)
 {
     box.caret = std::min(box.caret, box.text.size());
-    if (box.maximumLength != 0 && box.text.size() + text.size() > box.maximumLength)
+    std::string typed(text);
+    if (box.maximumLength != 0 && CountCharacters(box.text) + CountCharacters(typed) > box.maximumLength)
         return;
-    box.text.insert(box.caret, text);
-    box.caret += text.size();
+    box.text.insert(box.caret, typed);
+    box.caret += typed.size();
 }
 
 void Backspace(TextBoxState &box)
@@ -72,8 +76,9 @@ void Backspace(TextBoxState &box)
     box.caret = std::min(box.caret, box.text.size());
     if (box.caret == 0)
         return;
-    box.text.erase(box.caret - 1, 1);
-    box.caret--;
+    size_t previous = PreviousCharacter(box.text, box.caret);
+    box.text.erase(previous, box.caret - previous);
+    box.caret = previous;
 }
 
 }  // namespace
@@ -96,7 +101,9 @@ void DrawTextBox(const Rect &box, const TextBoxState &state, bool focused, const
     float textY = box.y + (box.h - textHeight) / 2;
     float textX = box.x + 8;
     float room = box.w - 16;
-    std::string shown = password ? std::string(state.text.size(), '*') : state.text;
+    // A password shows a star a character; the caret counts characters there.
+    size_t textCaret = std::min(state.caret, state.text.size());
+    std::string shown = password ? std::string(CountCharacters(state.text), '*') : state.text;
     if (shown.empty() && !placeholder.empty()) {
         DrawText(textX, textY, ShortenToWidth(placeholder, room), FadeColour(theme.dimText, 0.7f));
     }
@@ -104,13 +111,13 @@ void DrawTextBox(const Rect &box, const TextBoxState &state, bool focused, const
     auto width = [&theme](const std::string &text) {
         return graphics::canvas::MeasureText(text.c_str(), theme.font);
     };
-    size_t caret = std::min(state.caret, shown.size());
+    size_t caret = password ? CountCharacters(state.text.substr(0, textCaret)) : textCaret;
     size_t first = 0;
     while (first < caret && width(shown.substr(first, caret - first)) > room - 4)
-        first++;
+        first = NextCharacter(shown, first);
     size_t last = caret;
-    while (last < shown.size() && width(shown.substr(first, last + 1 - first)) <= room)
-        last++;
+    while (last < shown.size() && width(shown.substr(first, NextCharacter(shown, last) - first)) <= room)
+        last = NextCharacter(shown, last);
     DrawTextInFont(textX, textY, shown.substr(first, last - first), theme.text, 1, theme.font);
     if (focused && std::fmod(GetTime(), 1.0f) < 0.6f)
         FillDown(Rect{textX + width(shown.substr(first, caret - first)), textY - 2, 2, textHeight + 4}, theme.accentPale, theme.accent);
@@ -185,12 +192,10 @@ KeyboardResult PressKeyboard(KeyboardState &keyboard, TextBoxState &box, Button 
     case Button::BACK:
         return KeyboardResult::CANCEL;
     case Button::LEFT_TRIGGER:
-        box.caret = std::min(box.caret, box.text.size());
-        if (box.caret > 0)
-            box.caret--;
+        box.caret = PreviousCharacter(box.text, std::min(box.caret, box.text.size()));
         break;
     case Button::RIGHT_TRIGGER:
-        box.caret = std::min(box.caret + 1, box.text.size());
+        box.caret = NextCharacter(box.text, std::min(box.caret, box.text.size()));
         break;
     default:
         break;
@@ -201,13 +206,13 @@ KeyboardResult PressKeyboard(KeyboardState &keyboard, TextBoxState &box, Button 
 std::vector<Hint> GetKeyboardHints(const KeyboardState &keyboard)
 {
     const layouts::Layout &keys = LayoutOf(keyboard);
-    std::vector<Hint> hints{{GamepadGlyph(Button::A), "TYPE"}, {GamepadGlyph(Button::B), "DELETE"}};
+    std::vector<Hint> hints{{GamepadGlyph(Button::A), Translate("TYPE")}, {GamepadGlyph(Button::B), Translate("DELETE")}};
     if (!keys.spaceText.empty())
-        hints.push_back({GamepadGlyph(Button::X), keys.spaceText == " " ? "SPACE" : "DOT"});
+        hints.push_back({GamepadGlyph(Button::X), Translate(keys.spaceText == " " ? "SPACE" : "DOT")});
     if (keys.shifts)
-        hints.push_back({GamepadGlyph(Button::Y), "SHIFT"});
-    hints.push_back({GamepadGlyph(Button::START), "ENTER"});
-    hints.push_back({GamepadGlyph(Button::BACK), "CANCEL"});
+        hints.push_back({GamepadGlyph(Button::Y), Translate("SHIFT")});
+    hints.push_back({GamepadGlyph(Button::START), Translate("ENTER")});
+    hints.push_back({GamepadGlyph(Button::BACK), Translate("CANCEL")});
     return hints;
 }
 

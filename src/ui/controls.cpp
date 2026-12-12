@@ -151,16 +151,14 @@ float DrawChoices(float x, float y, const std::vector<std::string> &labels, int 
 void DrawBoxButton(const Rect &button, const std::string &label, bool lit, const BoxButtonOptions &options)
 {
     const Theme &theme = GetTheme();
-    // The label as large as asked, smaller where the button is too narrow for it, shortened past scale 1.
+    // The label as large as asked, smaller where the button is too narrow for it, shortened past scale 1 (FitText).
     // A menu button (shine) leaves room for its chevron on both sides, so a label is the same size lit or not.
     bool chevron = options.shine || options.chevron;
     float room = button.w - 16 - (chevron ? 36 : 0);
     float wanted = options.textScale > 0 ? options.textScale : 2.0f;
-    float labelWidth = MeasureText(label);
-    float scale = labelWidth > 0 ? std::clamp(room / labelWidth, 1.0f, wanted) : wanted;
-    if (options.textScale <= 0 && scale < wanted)
-        scale = 1;
-    std::string shown = MeasureText(label, scale) <= room + 0.01f ? label : ShortenToWidth(label, room, scale);
+    FittedText fitted = FitText(label, room, wanted, 1);
+    float scale = fitted.scale;
+    const std::string &shown = fitted.lines.front();
     float labelX = button.x + (button.w - MeasureText(shown, scale)) / 2;
     float labelY = button.y + (button.h - GetTextHeight(scale)) / 2;
     float radius = theme.buttonRadius + 2;

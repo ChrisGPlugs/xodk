@@ -82,6 +82,20 @@ void xodk_ui_close(void);
 xodk_ui_rect xodk_ui_get_screen_area(void);
 void xodk_ui_begin_frame(void);
 void xodk_ui_end_frame(void);
+// The widgets' own words through a translator (ui.hpp, SetTranslator): translate returns the word for english (or null
+// for the English one); data is passed back to it. Null: English.
+void xodk_ui_set_translator(const char *(*translate)(const char *english, void *data), void *data);
+// english through the translator, into buffer (capacity bytes, cut to fit); returns buffer.
+const char *xodk_ui_translate(const char *english, char *buffer, size_t capacity);
+// The last frame's cost (ui.hpp, GetFrameStatistics), and drawing it and a layout's rectangles while working on a screen.
+typedef struct xodk_ui_frame_statistics {
+    int draws;
+    int vertices;
+    float milliseconds;
+} xodk_ui_frame_statistics;
+xodk_ui_frame_statistics xodk_ui_get_frame_statistics(void);
+void xodk_ui_draw_debug_overlay(void);
+void xodk_ui_draw_debug_bounds(const xodk_ui_rect *rects, int count);
 float xodk_ui_get_time(void);
 float xodk_ui_get_frame_seconds(void);
 float xodk_ui_smooth_step(float t);
@@ -108,6 +122,18 @@ float xodk_ui_measure_text(const char *text, float scale);
 float xodk_ui_get_text_height(float scale);
 void xodk_ui_draw_text(float x, float y, const char *text, xodk_ui_colour colour, float scale);
 void xodk_ui_draw_text_in_font(float x, float y, const char *text, xodk_ui_colour colour, float scale, xodk_canvas_font font);
+
+// A piece of text in a style of its own (ui.hpp, TextRun); has_font false: the theme's font.
+typedef struct xodk_ui_text_run {
+    const char *text;
+    xodk_ui_colour colour;
+    float scale;
+    bool has_font;
+    xodk_canvas_font font;
+} xodk_ui_text_run;
+
+float xodk_ui_measure_runs(const xodk_ui_text_run *runs, int count);
+float xodk_ui_draw_runs(float x, float y, const xodk_ui_text_run *runs, int count);
 void xodk_ui_draw_shadowed_text(float x, float y, const char *text, xodk_ui_colour colour, float scale);
 void xodk_ui_draw_glowing_text(float x, float y, const char *text, xodk_ui_colour colour, xodk_ui_colour halo, float scale);
 void xodk_ui_draw_slanted_text(float x, float y, const char *text, xodk_ui_colour colour);
@@ -156,6 +182,25 @@ float xodk_ui_draw_hint(float x, float y, const xodk_ui_hint *hint);
 float xodk_ui_draw_hints(float x, float y, const xodk_ui_hint *hints, int count);
 float xodk_ui_measure_hints(const xodk_ui_hint *hints, int count);
 
+// --- Layout (ui.hpp: Stack, SplitColumns, CentreIn, Inset, FitText)
+
+typedef struct xodk_ui_stack {
+    xodk_ui_rect area;
+    float top;
+    float gap;
+} xodk_ui_stack;
+
+xodk_ui_stack xodk_ui_make_stack(xodk_ui_rect area, float gap);
+xodk_ui_rect xodk_ui_stack_row(xodk_ui_stack *stack, float height);
+void xodk_ui_stack_space(xodk_ui_stack *stack, float height);
+xodk_ui_rect xodk_ui_stack_rest(const xodk_ui_stack *stack);
+// columns: count rectangles; weights: count weights, or null for equal columns.
+void xodk_ui_split_columns(xodk_ui_rect area, const float *weights, int count, float gap, xodk_ui_rect *columns);
+float xodk_ui_centre_in(xodk_ui_rect row, float height);
+xodk_ui_rect xodk_ui_inset(xodk_ui_rect rect, float by);
+// Fits text (FitText) and draws it from x, y; returns the height drawn.
+float xodk_ui_draw_fitted_text(float x, float y, float width, const char *text, xodk_ui_colour colour, float largest, float smallest, int max_lines);
+
 // --- Panels
 
 typedef struct xodk_ui_panel {
@@ -181,9 +226,33 @@ void xodk_ui_draw_divider(float x, float y, float width);
 
 // --- Tabs
 
+// A value moving to a target over a time (ui.hpp, Transition); start at {0, 0, -1, 0.25f, XODK_UI_EASE_SMOOTH}.
+typedef enum xodk_ui_ease {
+    XODK_UI_EASE_LINEAR = 0,
+    XODK_UI_EASE_SMOOTH = 1,
+    XODK_UI_EASE_OUT = 2,
+} xodk_ui_ease;
+
+typedef struct xodk_ui_transition {
+    float from;
+    float to;
+    float start;
+    float seconds;
+    uint8_t ease;  // an xodk_ui_ease
+} xodk_ui_transition;
+
+void xodk_ui_start_transition(xodk_ui_transition *transition, float to, float seconds, xodk_ui_ease ease);
+float xodk_ui_get_transition_value(const xodk_ui_transition *transition);
+bool xodk_ui_is_transition_done(const xodk_ui_transition *transition);
+
 typedef struct xodk_ui_tabs_state {
     float scroll;       // start at -1
+    int shown;          // start at -1
+    xodk_ui_transition slide;
 } xodk_ui_tabs_state;
+
+// How far a tab's contents are moved while they slide in (ui.hpp, GetTabSlide).
+float xodk_ui_get_tab_slide(const xodk_ui_tabs_state *state);
 
 #define XODK_UI_TAB_HEIGHT 22.0f
 
@@ -256,6 +325,30 @@ xodk_ui_rect xodk_ui_list_row(const xodk_ui_list_view *list, int index);
 bool xodk_ui_is_row_visible(const xodk_ui_list_view *list, int index);
 void xodk_ui_end_list(const xodk_ui_list_view *list);
 void xodk_ui_draw_scrollbar(xodk_ui_rect track, float content_height, float visible, float scroll);
+
+// A scroll view (ui.hpp, BeginScroll): draw the content at view.content between begin and end.
+typedef struct xodk_ui_scroll_state {
+    float scroll;  // start at 0
+    float target;  // start at 0
+} xodk_ui_scroll_state;
+
+typedef struct xodk_ui_scroll_view {
+    xodk_ui_rect area;
+    xodk_ui_rect content;
+    xodk_canvas_point offset_before;
+    bool had_clip;
+    xodk_canvas_clip_rect outer_clip;
+    float scroll;
+} xodk_ui_scroll_view;
+
+xodk_ui_scroll_view xodk_ui_begin_scroll(xodk_ui_rect area, float content_height, xodk_ui_scroll_state *state);
+void xodk_ui_end_scroll(const xodk_ui_scroll_view *view);
+void xodk_ui_scroll_by(xodk_ui_scroll_state *state, float units);
+void xodk_ui_scroll_to_show(xodk_ui_scroll_state *state, float top, float height, float visible);
+bool xodk_ui_press_scroll(xodk_ui_scroll_state *state, xodk_gamepad_button button, float step, float page);
+// Moves what is drawn after it by x, y on top of the offset now; returns the offset before, for xodk_ui_end_offset.
+xodk_canvas_point xodk_ui_begin_offset(float x, float y);
+void xodk_ui_end_offset(xodk_canvas_point before);
 void xodk_ui_draw_tree(xodk_ui_rect area, const xodk_ui_tree_node *nodes, int count, int selected, xodk_ui_list_state *state);
 void xodk_ui_draw_tree_arrow(float centre_x, float centre_y, bool open, xodk_ui_colour colour);
 void xodk_ui_draw_folder_icon(float x, float y, xodk_ui_colour colour);
@@ -326,6 +419,10 @@ typedef struct xodk_ui_menu_state {
 } xodk_ui_menu_state;
 
 xodk_ui_direction xodk_ui_get_direction(xodk_gamepad_button button);
+// Directional focus (ui.hpp, FindFocus): targets are count rectangles, focused an index into them.
+int xodk_ui_find_focus(const xodk_ui_rect *targets, int count, int focused, xodk_ui_direction direction);
+int xodk_ui_press_focus(const xodk_ui_rect *targets, int count, int focused, xodk_gamepad_button button);
+void xodk_ui_draw_focus_ring(xodk_ui_rect rect, float radius);
 xodk_ui_menu_result xodk_ui_press_menu(xodk_ui_menu_state *menu, int count, xodk_gamepad_button button, bool repeat);
 void xodk_ui_draw_menu(xodk_ui_rect area, const char *const *items, int count, const xodk_ui_menu_state *menu, float button_height);
 
@@ -363,6 +460,8 @@ typedef struct xodk_ui_dialog {
     float legend_y;
     const xodk_gamepad_button *close_buttons;  // NOTICE: more buttons that close it as A does; null for none
     int close_button_count;
+    const xodk_ui_text_run *detail_runs;  // drawn instead of detail when given; null for none
+    int detail_run_count;
 } xodk_ui_dialog;
 
 typedef enum xodk_ui_dialog_answer {
@@ -424,6 +523,48 @@ void xodk_ui_draw_text_box(xodk_ui_rect box, const xodk_ui_text_box *state, bool
 void xodk_ui_open_keyboard(xodk_ui_keyboard_state *keyboard, xodk_ui_keyboard_layout layout, bool capitals);
 xodk_ui_keyboard_result xodk_ui_press_keyboard(xodk_ui_keyboard_state *keyboard, xodk_ui_text_box *box, xodk_gamepad_button button);
 xodk_ui_rect xodk_ui_place_keyboard(const xodk_ui_keyboard_state *keyboard, xodk_ui_rect within, float y, bool hints);
+
+// --- Forms (ui.hpp: Field, DrawForm, PressForm)
+
+typedef enum xodk_ui_field_kind {
+    XODK_UI_FIELD_SWITCH = 0,
+    XODK_UI_FIELD_CHOICE = 1,
+    XODK_UI_FIELD_SLIDER = 2,
+    XODK_UI_FIELD_TEXT = 3,
+    XODK_UI_FIELD_BUTTON = 4,
+} xodk_ui_field_kind;
+
+typedef struct xodk_ui_field {
+    xodk_ui_field_kind kind;
+    const char *label;
+    bool *on;                     // SWITCH
+    int *value;                   // CHOICE, SLIDER
+    const char *const *choices;   // CHOICE: choice_count labels
+    int choice_count;
+    int minimum;                  // SLIDER
+    int maximum;
+    int shown_step;               // SLIDER: 0 means 1
+    const char *suffix;           // SLIDER: null for none
+    const xodk_ui_text_box *text; // TEXT
+    bool unusable;                // greyed and passed by
+} xodk_ui_field;
+
+typedef struct xodk_ui_form_state {
+    int selected;  // start at 0
+    xodk_ui_list_state list;
+} xodk_ui_form_state;
+
+typedef enum xodk_ui_form_result {
+    XODK_UI_FORM_NONE = 0,
+    XODK_UI_FORM_CHANGED = 1,
+    XODK_UI_FORM_ACTIVATED = 2,
+    XODK_UI_FORM_PAST_START = 3,
+    XODK_UI_FORM_PAST_END = 4,
+} xodk_ui_form_result;
+
+void xodk_ui_draw_form(xodk_ui_rect area, const xodk_ui_field *fields, int count, xodk_ui_form_state *state, float row_height, bool selection);
+// field: the field the press was on (null to ignore).
+xodk_ui_form_result xodk_ui_press_form(const xodk_ui_field *fields, int count, xodk_ui_form_state *state, xodk_gamepad_button button, int *field);
 void xodk_ui_draw_keyboard(xodk_ui_rect area, const xodk_ui_keyboard_state *keyboard, bool hints);
 // The toast's text is the title's and must stay while it shows.
 typedef struct xodk_ui_toast {

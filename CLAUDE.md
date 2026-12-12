@@ -101,6 +101,35 @@ conversion in CONTROL0 applying to every texture of the draw, a texture stage ru
 **Speed and memory findings go into [`sdk/PERFORMANCE.md`](sdk/PERFORMANCE.md)** (it ships in the SDK): every measured gain or cost
 on a console (what changed, the numbers, which title), so title developers and later agents start from what is known.
 
+## The canvas, XODK UI and the GPU's other clients
+XODK UI (`src/ui`) draws on the canvas (`src/graphics/canvas`); XODK Dash and many samples are built on both, so a change
+there is checked with `tests/xodk_dash/run_in_xemu.py` (every suite), `samples/ui/ui_stress` and `ui_gallery` at both
+screen widths, and its cost on a console.
+- **The canvas batches: keep it so.** A draw waits (`pendingDraw`) and the next one in the same state, whose vertices
+  follow in the arena, extends it; anything that pushes state (blend, shading, texture, pixel-art table or matrices,
+  vertex arrays, scissor) calls `FlushPendingDraw` first, and a string's glyphs go in one pass (`AddGlyph`,
+  `DrawGlyphs`). One draw a glyph cost 5.6 ms of CPU for 1 400 glyphs on a 1.6; batched, 1.6 ms. Shapes are built
+  from sine tables into fixed arrays and reused scratch buffers: no `std::sin` per point and no allocation per shape
+  in a frame. Measure with `canvas::GetFrameStatistics`/`ui::GetFrameStatistics` and a GL timer query around
+  `ui::BeginFrame`..`ui::EndFrame` over an OpenGL window (PERFORMANCE.md section 8 has the table); a timer query's
+  GPU time includes the GPU waiting for the CPU's commands, so compare it with the CPU time.
+- **The GPU has several clients** (the canvas, OpenGL, SDL's renderer, the video player): each `gpu::Acquire`s it,
+  claims the 3D state (`gpu::ClaimState`, sending all of its own again when another client had it) and never leaves a
+  push buffer block open between frames, because another client may push in between (a video played between canvas
+  frames halted xemu until the canvas closed its block in `Present`). A client that draws into buffers of its own and
+  copies them into the back buffer at its swap (OpenGL's multisampled buffers) names that copy with
+  `gpu::SetFrameResolveStep`, so an overlay (`canvas::OpenOverlay`) runs it before drawing over the frame.
+- **The canvas offset** (`canvas::SetOffset`, `ui::OffsetScope`, scroll views) is in logical units at render scale 1,
+  and `ui::BeginClip` adds it, so a clip set inside an offset moves with its content.
+- **Text is UTF-8 everywhere in the UI:** cut, wrap, count and edit with `src/ui/utf8.h`, never by byte; loaded fonts
+  take the ranges in `EXTRA_CHARACTER_RANGES` (`loaded_fonts.h`).
+- **Every word a widget draws by itself goes through `ui::Translate`**, keyed by its English text.
+- **USB:** a hub walk (`usb::PollHubs`) runs on the calling thread and blocks 350 to 500 ms for each device it sets up
+  (on a 1.6: the console's hub 485 ms, a pad 344 ms, the ports reporting 0.5 s after the host starts). Start-up waits
+  at least 0.7 s for them (`sdl_joystick.cpp`, `gamepad.cpp`); a pad found later stalls the frame that polls. Walking
+  the hubs on a thread of its own would end that, but the USB library and the XID driver's device list have no locks
+  yet.
+
 ## Testing
 - Each change comes with the tests that cover it: host tests in `tests/*_host`, and titles in `tests/` that run in xemu or on a console.
 - **xemu runs offscreen** in automated tests (`SDL_VIDEODRIVER=offscreen`), so no window pops up on the developer's desktop. Offscreen xemu
@@ -120,6 +149,21 @@ on a console (what changed, the numbers, which title), so title developers and l
 - **Console test titles** print `NAME: PASS check (detail)` or `NAME: FAIL ...` per check and `NAME: done, N passed, M failed` at the end
   to the debug output (serial and the debugger); a runner waits for the `done` line, with a timeout.
 - `make vscode_extension_test` runs the VS Code extension's tests (plain `npm test` lacks its build folder).
+- **Measuring on a console:** a throwaway probe title that drives itself (plays the thing under test on a timer,
+  relaunches itself, logs each frame's time in one line) answers faster and more surely than presses and screenshots.
+  Keep probes outside `build/sdk` (the top-level `make` mirrors `sdk/samples` into `build/sdk/xodk/samples` with
+  `--delete`) and include `build/sdk/xodk/xodk.mk` by its absolute path. A stall that shows only after a relaunch is a
+  start-up cost (the USB hub walks were one); log the slow calls (`SDL_PollEvent`, the swap) to find it.
+- **Driving titles:** `xodk pad` in xemu loses some presses and a held direction repeats after 400 ms: hold 0.25 to 0.3
+  s, space presses about a second, and check with a screenshot. OXOS's remote pad has not reached SDL gamepad titles on
+  a console (being looked into); a person with the controller, or a probe that drives itself, is the fallback.
+- **Screenshots of samples** (`screenshot.png`, 640 x 480) are taken from offscreen xemu with `xodk screenshot`, resized
+  from 720p; a screenshot pauses the title about a second, so motion is checked with frame times, not pictures.
+- **Porting or changing many samples at once:** give each helper agent a written brief (the files it owns, building one
+  sample without the top-level `make`, its own xemu folder and FTP passive ports, the report it returns: what replaced
+  what, every new on-screen word, numbers before and after, gaps in the API). Review every report and screenshot
+  before committing; the gaps they find (a missing size query, an overlay over multisampling) are SDK fixes, not
+  workarounds in the samples.
 
 ## Building, packaging and the title layout
 - The toolchain: LLVM 21 only (`make/toolchain.mk` checks it), from `/opt/llvm-21.1.8`, else `/usr/lib/llvm-21` (Ubuntu 26.04's

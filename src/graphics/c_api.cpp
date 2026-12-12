@@ -1153,6 +1153,18 @@ extern "C" xodk_canvas_frame_statistics xodk_canvas_get_frame_statistics(void)
     return xodk_canvas_frame_statistics{statistics.draws, statistics.vertices};
 }
 
+extern "C" void xodk_canvas_set_offset(float x, float y)
+{
+    canvas::SetOffset(x, y);
+}
+
+extern "C" void xodk_canvas_get_offset(float *x, float *y)
+{
+    canvas::Point offset = canvas::GetOffset();
+    *x = offset.x;
+    *y = offset.y;
+}
+
 extern "C" void xodk_canvas_present(void)
 {
     canvas::Present();

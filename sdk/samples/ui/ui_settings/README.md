@@ -4,8 +4,9 @@ ui_settings
 ![screenshot](screenshot.png)
 
 A title's options screen made with XODK's widgets (`<xodk/ui/ui.hpp>`, [`docs/ui.md`](../../../docs/ui.md)), drawn on
-the canvas and read with gamepad button events: no SDL and no OpenGL. Rows are chosen with the selection bar, under four
-tabs:
+the canvas and read with gamepad button events: no SDL and no OpenGL. Each tab is a form: its settings are described
+once as fields pointing at the values (`ui::Field`), drawn with `ui::DrawForm` and changed by `ui::PressForm`; rows are
+laid out with `ui::Stack` and `ui::SplitColumns`, and a new tab's rows slide in (`ui::GetTabSlide`):
 - **VIDEO:** RESOLUTION in a selector (`ui::DrawSelector`: 480P, 720P) and WIDESCREEN as a switch (`ui::DrawSwitch`).
 - **AUDIO:** MUSIC and EFFECTS volumes as sliders (`ui::DrawSlider`), in steps of 10%.
 - **CONTROLS:** VIBRATION and INVERT Y as switches.

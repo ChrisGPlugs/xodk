@@ -209,6 +209,59 @@ void EndList(const ListView &list)
     }
 }
 
+// --- Scroll views
+
+ScrollView BeginScroll(const Rect &area, float contentHeight, ScrollState &state)
+{
+    float most = std::max(0.0f, contentHeight - area.h);
+    state.target = std::clamp(state.target, 0.0f, most);
+    state.scroll = std::clamp(Approach(state.scroll, state.target), 0.0f, most);
+    float width = contentHeight > area.h ? area.w - SCROLLBAR_WIDTH - 6 : area.w;
+    ScrollView view{area, Rect{area.x, area.y, width, contentHeight}, canvas::GetOffset(), false, {}, state.scroll};
+    SavedClip saved = BeginClip(area);
+    view.hadClip = saved.hadClip;
+    view.outerClip = saved.before;
+    canvas::SetOffset(view.offsetBefore.x, view.offsetBefore.y - state.scroll);
+    return view;
+}
+
+void EndScroll(const ScrollView &view)
+{
+    canvas::SetOffset(view.offsetBefore.x, view.offsetBefore.y);
+    EndClip(SavedClip{view.hadClip, view.outerClip});
+    Rect track{view.area.x + view.area.w - SCROLLBAR_WIDTH, view.area.y, SCROLLBAR_WIDTH, view.area.h};
+    DrawScrollbar(track, view.content.h, view.area.h, view.scroll);
+}
+
+void ScrollBy(ScrollState &state, float units)
+{
+    state.target += units;
+}
+
+void ScrollToShow(ScrollState &state, float top, float height, float visible)
+{
+    if (top < state.target)
+        state.target = top;
+    else if (top + height > state.target + visible)
+        state.target = top + height - visible;
+}
+
+bool PressScroll(ScrollState &state, input::gamepad::Button button, float step, float page)
+{
+    using input::gamepad::Button;
+    if (button == Button::DPAD_UP || button == Button::LEFT_STICK_UP)
+        ScrollBy(state, -step);
+    else if (button == Button::DPAD_DOWN || button == Button::LEFT_STICK_DOWN)
+        ScrollBy(state, step);
+    else if (button == Button::LEFT_TRIGGER)
+        ScrollBy(state, -page);
+    else if (button == Button::RIGHT_TRIGGER)
+        ScrollBy(state, page);
+    else
+        return false;
+    return true;
+}
+
 void DrawScrollbar(const Rect &track, float contentHeight, float visible, float scroll)
 {
     const Theme &theme = GetTheme();

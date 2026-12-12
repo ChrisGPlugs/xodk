@@ -312,8 +312,9 @@ void DrawTransfer(float x, float *y, float width, const char *label, const Trans
 void DrawCard(const View &view, const console_status::ConsoleStatus &console, float slide)
 {
     float width = CardWidth();
-    float x = CARD_X - (1 - slide) * (width + 40);
-    ui::Panel panel = ui::DrawPanel(Rect{x, CARD_Y, width, CARD_H});
+    // The card slides in from the left at the start.
+    ui::OffsetScope slideIn(-(1 - slide) * (width + 40), 0);
+    ui::Panel panel = ui::DrawPanel(Rect{CARD_X, CARD_Y, width, CARD_H});
     ui::DrawPanelHeading(panel, "CONSOLE");
 
     // The FTP server, which runs while the network does. Green: working; amber: waiting; red: an error, with its reason
@@ -496,8 +497,8 @@ void DrawBuilds(const View &view, const Rect &panel, float slide)
     std::vector<ui::TreeNode> tree;
     for (const TitleNode &node : nodes)
         tree.push_back(MakeTreeNode(view, node));
-    Rect area{panel.x + 14 + (1 - slide) * 30, panel.y + 8, panel.w - 19, panel.h - 16};
-    ui::DrawTree(area, tree, static_cast<int>(FindSelectedNode(view, nodes)), state.titles);
+    ui::OffsetScope slideIn((1 - slide) * 30, 0);
+    ui::DrawTree(Rect{panel.x + 14, panel.y + 8, panel.w - 19, panel.h - 16}, tree, static_cast<int>(FindSelectedNode(view, nodes)), state.titles);
 }
 
 // The question before a build is deleted, or why it cannot be.

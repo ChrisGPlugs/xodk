@@ -241,7 +241,7 @@ Each is a complete title with its own README, in [`sdk/samples/`](sdk/samples/).
 <tr>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/ui/ui_network/"><img src="sdk/samples/ui/ui_network/screenshot.png" alt="ui_network" width="300" height="225"></a><br><b><a href="sdk/samples/ui/ui_network/">ui_network</a></b><br><sub>network settings typed on the on-screen keyboard</sub></td>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/ui/ui_fonts/"><img src="sdk/samples/ui/ui_fonts/screenshot.png" alt="ui_fonts" width="300" height="225"></a><br><b><a href="sdk/samples/ui/ui_fonts/">ui_fonts</a></b><br><sub>a TrueType font loaded into every widget</sub></td>
-<td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/ui/ui_stress/"><img src="sdk/samples/ui/ui_stress/screenshot.png" alt="ui_stress" width="300" height="225"></a><br><b><a href="sdk/samples/ui/ui_stress/">ui_stress</a></b><br><sub>long labels, extreme values, narrow panels, many tabs</sub></td>
 </tr>
 </table>
 

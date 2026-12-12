@@ -113,7 +113,7 @@ them with `make samples` at the top of XODK's source tree. The XBE lands in `bui
 <tr>
 <td align="left" valign="top" width="33%"><a href="ui/ui_network/"><img src="ui/ui_network/screenshot.png" alt="ui_network" width="300" height="225"></a><br><b><a href="ui/ui_network/">ui_network</a></b><br><sub>network settings typed on the on-screen keyboard</sub></td>
 <td align="left" valign="top" width="33%"><a href="ui/ui_fonts/"><img src="ui/ui_fonts/screenshot.png" alt="ui_fonts" width="300" height="225"></a><br><b><a href="ui/ui_fonts/">ui_fonts</a></b><br><sub>a TrueType font loaded into every widget</sub></td>
-<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="ui/ui_stress/"><img src="ui/ui_stress/screenshot.png" alt="ui_stress" width="300" height="225"></a><br><b><a href="ui/ui_stress/">ui_stress</a></b><br><sub>long labels, extreme values, narrow panels, many tabs</sub></td>
 </tr>
 </table>
 

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <random>
 #include <vector>
 #include <xodk/debug/output.hpp>
@@ -35,6 +36,10 @@ struct FrameTime {
 };
 
 FrameTime frameTime;
+
+// When the frame began (BeginFrame), and the last finished frame's statistics (GetFrameStatistics).
+Clock::time_point frameBegan;
+FrameStatistics lastFrame{};
 bool opened = false;
 
 // --- The grid and the sparks
@@ -184,6 +189,7 @@ Rect GetScreenArea()
 void BeginFrame()
 {
     Clock::time_point now = Clock::now();
+    frameBegan = now;
     if (!frameTime.started) {
         frameTime.started = true;
         frameTime.start = now;
@@ -199,7 +205,41 @@ void BeginFrame()
 void EndFrame()
 {
     DrawOverlay();
+    // The frame's work, before Present waits for the vertical blank.
+    float milliseconds = std::chrono::duration<float, std::milli>(Clock::now() - frameBegan).count();
     canvas::Present();
+    canvas::FrameStatistics drawn = canvas::GetFrameStatistics();
+    lastFrame = FrameStatistics{drawn.draws, drawn.vertices, milliseconds};
+}
+
+FrameStatistics GetFrameStatistics()
+{
+    return lastFrame;
+}
+
+void DrawDebugOverlay()
+{
+    const Theme &theme = GetTheme();
+    char line[64];
+    std::snprintf(line, sizeof(line), "UI %d DRAWS %d VERTICES %.2f MS", lastFrame.draws, lastFrame.vertices, lastFrame.milliseconds);
+    float width = graphics::canvas::MeasureText(line, Font::MODERN_DOS_8X8) + 8;
+    Rect screen = GetScreenArea();
+    float x = screen.x + screen.w - width - 8;
+    float y = screen.y + 6;
+    Rect box{x, y, width, 12};
+    canvas::FillRects(&box, 1, MakeColour(0x000000, 0.7f), Blend::BLEND);
+    canvas::DrawText(x + 4, y + 2, FadeColour(theme.accentPale, 1), line, Font::MODERN_DOS_8X8);
+}
+
+void DrawDebugBounds(std::span<const Rect> rects)
+{
+    const Theme &theme = GetTheme();
+    Colour colour = FadeColour(theme.warning, 0.8f);
+    for (const Rect &rect : rects) {
+        const Rect edges[4] = {{rect.x, rect.y, rect.w, 1}, {rect.x, rect.y + rect.h - 1, rect.w, 1}, {rect.x, rect.y, 1, rect.h},
+                               {rect.x + rect.w - 1, rect.y, 1, rect.h}};
+        canvas::FillRects(edges, 4, colour, Blend::BLEND);
+    }
 }
 
 float GetTime()

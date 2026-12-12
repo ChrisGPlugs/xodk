@@ -80,6 +80,9 @@ void xodk_canvas_set_scale(float scale);
 // clip: null for none.
 void xodk_canvas_set_clip(const xodk_canvas_clip_rect *clip);
 bool xodk_canvas_get_clip(xodk_canvas_clip_rect *clip);
+// Moves what is drawn after it (canvas.hpp, SetOffset); the clip stays.
+void xodk_canvas_set_offset(float x, float y);
+void xodk_canvas_get_offset(float *x, float *y);
 // texture may be null.
 void xodk_canvas_draw_geometry(const xodk_canvas_texture *texture, const xodk_canvas_vertex *vertices, int vertex_count, const int *indexes,
                                int index_count, xodk_canvas_blend blend);

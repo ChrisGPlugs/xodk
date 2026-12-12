@@ -263,7 +263,9 @@ std::optional<ui::Dialog> FindDialog(const Manager &manager)
         const SaveEntry &entry = manager.entries[static_cast<size_t>(manager.selected)];
         dialog.kind = ui::DialogKind::WARNING;
         dialog.title = "DELETE SAVE?";
-        dialog.detail = ui::ShortenText(entry.name, 40) + ", " + FormatSize(entry.bytes);
+        // The save's name stands out in the accent, its size dim after it (text runs).
+        const ui::Theme &theme = ui::GetTheme();
+        dialog.detailRuns = {{ui::ShortenText(entry.name, 40), theme.accentPale}, {", " + FormatSize(entry.bytes), theme.dimText}};
         dialog.alert = "THIS CANNOT BE UNDONE.";
     } else if (manager.mode == Mode::WAITING) {
         dialog.kind = ui::DialogKind::WAIT;
