@@ -131,7 +131,8 @@ enum class DiscState : uint32_t {
 
 // How many times the drive's tray changed (opened, closed, a disc found or taken out) since the console started, from
 // the system controller: no disc is read. A new count means CheckDisc's answer may have changed, so a screen that
-// shows what is in the drive checks the disc again only then.
+// shows what is in the drive checks the disc again only then. Each call can be a system controller transaction, so
+// ask every second or two (XODK Dash asks every 2 s on a thread of its own), never every frame.
 [[nodiscard]] uint32_t GetTrayChangeCount();
 
 // --- XBE files
