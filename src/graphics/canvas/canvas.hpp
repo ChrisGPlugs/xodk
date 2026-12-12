@@ -18,6 +18,9 @@
 //     }
 //     canvas::Close();                         // before launching another title
 //
+// Over an OpenGL or SDL frame: canvas::OpenOverlay() once the window is up; each frame the scene, then the canvas's
+// drawing, canvas::Present(), then the title's swap.
+//
 // Coordinates are the canvas's, times the render scale (SetScale), as SDL's are; the canvas is stretched over the
 // screen as SDL_LOGICAL_PRESENTATION_STRETCH stretches it.
 
@@ -90,7 +93,16 @@ struct Texture;
 // mode can be set or the GPU does not start (the reason is on the debug output).
 [[nodiscard]] bool Open();
 
-// Waits for the GPU, frees the canvas's memory and stops the GPU, so another title finds it stopped.
+// Opens the canvas over OpenGL or SDL's renderer, which started the GPU and keep the video mode, the screen and the
+// frames: the canvas draws into the same back buffer, after the title's own drawing, and Present only ends its part of
+// the frame (the title's swap shows it). For menus and HUDs over a 3D scene. False when nothing started the GPU yet.
+[[nodiscard]] bool OpenOverlay();
+
+// True while the canvas is open as an overlay (OpenOverlay).
+[[nodiscard]] bool IsOverlay();
+
+// Waits for the GPU, frees the canvas's memory and stops the GPU, so another title finds it stopped (an overlay leaves
+// the GPU to the one that started it).
 void Close();
 
 [[nodiscard]] int GetOutputWidth();
@@ -150,7 +162,9 @@ void UnloadFont(Font font);
 // other one a '?'. The render scale (SetScale) makes it larger; a loaded font is sharpest at scale 1.
 void DrawText(float x, float y, Colour colour, const char *text, Font font = Font::MODERN_DOS_8X8);
 
-// Shows what was drawn at the next vertical blank, and starts the next frame.
+// Shows what was drawn at the next vertical blank, and starts the next frame. In an overlay (OpenOverlay) it only ends
+// the canvas's drawing for the frame, without waiting: call it before the title's swap (SDL_GL_SwapWindow,
+// SDL_RenderPresent).
 void Present();
 
 }  // namespace xodk::graphics::canvas

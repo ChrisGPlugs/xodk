@@ -7,7 +7,7 @@ Every one of XODK's widgets (`<xodk/ui/ui.hpp>`, [`docs/ui.md`](../../../docs/ui
 drawn on the canvas and read with gamepad button events: no SDL and no OpenGL.
 - **Left:** a panel with a heading, four status lamps (on, waiting, failed, off), a divider, a section and two meters.
 - **WIDGETS tab:** round buttons with letters (the controller's A, B, X, Y, BLACK, WHITE) and with shapes, a larger one,
-  pills, radio buttons, choices, box buttons and a progress bar.
+  pills, arrow pills, switches, a selector, radio buttons, choices, box buttons and a progress bar.
 - **TREE tab:** a tree of folders and files that open and close, with notes and sizes.
 - **DIALOGS tab:** the four dialog kinds: a question, a notice, a wait and a destructive question.
 - **TEXT tab:** a text box typed on the on-screen keyboard (the same layouts as SDL's), and a toast when enter keeps

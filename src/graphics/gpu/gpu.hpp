@@ -96,6 +96,9 @@ void ShutdownWithoutWaiting();
 [[nodiscard]] InitializeResult Acquire();
 void Release();
 
+// True while a client holds the GPU (Acquire, until its Release).
+[[nodiscard]] bool IsAcquired();
+
 // --- Sharing the 3D engine's state
 
 // A client that keeps a copy of the 3D engine's state (a renderer, OpenGL) owns one StateOwner, named for diagnostics.
@@ -109,6 +112,16 @@ struct StateOwner {
 
 // Says the engine's state was changed outside every client (a title's own methods): the next ClaimState returns true.
 void InvalidateState();
+
+// A client that draws its frame elsewhere first and copies it into the back buffer at its swap (OpenGL's multisampled
+// buffers) names the step that copies it. Another client drawing over that frame (the canvas as an overlay) runs it
+// first with ResolveFrame, so the copy does not cover its drawing; the first client's swap then skips its own copy.
+// Null clears it.
+using FrameResolveStep = void (*)(void *data);
+void SetFrameResolveStep(FrameResolveStep step, void *data);
+
+// Runs the step SetFrameResolveStep named, if any.
+void ResolveFrame();
 
 // --- The push buffer
 

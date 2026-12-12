@@ -37,6 +37,11 @@ clears the caller, so a title never finds an old one.
 xodk::title::ReturnToCaller();
 ```
 
+A title started in place of another (a menu the console shows before a title starts) starts that title afterwards as it
+was meant to be started: `title::CopyLaunchPage()` at its start keeps the launch data page it was handed (its launch
+type, the title ID that wrote it, the path and the data, `LAUNCH_PAGE_BYTES`), and `title::RelaunchWithPage(page)` puts
+it back unchanged and quick-reboots into it.
+
 ## The last frame, from one title to the next
 
 When an XODK title that draws with the GPU (OpenGL, SDL's renderer, `xodk::graphics::gpu`) starts another title or

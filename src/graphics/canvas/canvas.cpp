@@ -118,6 +118,8 @@ namespace {
 
 struct State {
     bool open = false;
+    bool overlay = false;        // drawn over OpenGL or SDL's renderer (OpenOverlay)
+    bool frameResolved = false;  // an overlay's frame: the other client's frame put into the back buffer (gpu::ResolveFrame)
     int outputWidth = 0;
     int outputHeight = 0;
     float logicalScaleX = 1.0f;
@@ -520,6 +522,12 @@ void BeginDraw()
 {
     if (pushOpen)
         return;
+    // An overlay draws after the client's frame is in the back buffer (OpenGL's multisampled buffers are copied there
+    // first), once a frame.
+    if (state.overlay && !state.frameResolved) {
+        state.frameResolved = true;
+        gpu::ResolveFrame();
+    }
     if (gpu::ClaimState(STATE_OWNER))
         SendAllState();
     BeginMethods();
@@ -897,6 +905,20 @@ void DrawTextureRegion(const Texture *texture, const Rect &source, const Rect &d
                  state.renderScale * state.logicalScaleY, blend);
 }
 
+// The canvas's state once the GPU runs: the output's size, all state sent, the built-in fonts.
+void Start(bool overlay)
+{
+    state = State{};
+    state.open = true;
+    state.overlay = overlay;
+    state.outputWidth = static_cast<int>(gpu::GetFramebufferWidth());
+    state.outputHeight = static_cast<int>(gpu::GetFramebufferHeight());
+    static_cast<void>(gpu::ClaimState(STATE_OWNER));
+    SendAllState();
+    state.fontAtlases[static_cast<int>(Font::MODERN_DOS_8X8)] = MakeFontAtlas(MODERN_DOS_8X8, MODERN_DOS_8X8_GLYPHS, MODERN_DOS_8X8_HEIGHT);
+    state.fontAtlases[static_cast<int>(Font::MODERN_DOS_8X16)] = MakeFontAtlas(MODERN_DOS_8X16, MODERN_DOS_8X16_GLYPHS, MODERN_DOS_8X16_HEIGHT);
+}
+
 }  // namespace
 
 // --- Opening and closing
@@ -933,15 +955,30 @@ bool Open()
     }
     video::SetOutputEnabled(true);
     gpu::ShowFrontBuffer();
-    state = State{};
-    state.open = true;
-    state.outputWidth = static_cast<int>(gpu::GetFramebufferWidth());
-    state.outputHeight = static_cast<int>(gpu::GetFramebufferHeight());
-    static_cast<void>(gpu::ClaimState(STATE_OWNER));
-    SendAllState();
-    state.fontAtlases[static_cast<int>(Font::MODERN_DOS_8X8)] = MakeFontAtlas(MODERN_DOS_8X8, MODERN_DOS_8X8_GLYPHS, MODERN_DOS_8X8_HEIGHT);
-    state.fontAtlases[static_cast<int>(Font::MODERN_DOS_8X16)] = MakeFontAtlas(MODERN_DOS_8X16, MODERN_DOS_8X16_GLYPHS, MODERN_DOS_8X16_HEIGHT);
+    Start(false);
     return true;
+}
+
+bool OpenOverlay()
+{
+    if (state.open)
+        return true;
+    if (!gpu::IsAcquired()) {
+        debug::output::Print("canvas: an overlay needs OpenGL or SDL's renderer started first\n");
+        return false;
+    }
+    gpu::InitializeResult started = gpu::Acquire();
+    if (started != gpu::InitializeResult::SUCCESS) {
+        debug::output::Print("canvas: the GPU did not start: %s\n", gpu::DescribeInitializeResult(started));
+        return false;
+    }
+    Start(true);
+    return true;
+}
+
+bool IsOverlay()
+{
+    return state.open && state.overlay;
 }
 
 void Close()
@@ -1224,6 +1261,12 @@ void Present()
         return;
     ClosePush();
     FenceFrame();
+    if (state.overlay) {
+        // The title's swap moves the back buffer: every client sends its state again, the canvas its target too.
+        state.frameResolved = false;
+        gpu::InvalidateState();
+        return;
+    }
     auto sameBuffer = [](const uint32_t *first, const uint32_t *second) {
         return (reinterpret_cast<uintptr_t>(first) & 0x03FFFFFF) == (reinterpret_cast<uintptr_t>(second) & 0x03FFFFFF);
     };

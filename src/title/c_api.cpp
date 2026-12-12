@@ -16,6 +16,7 @@
 using namespace xodk;
 
 static_assert(XODK_TITLE_LAUNCH_DATA_BYTES == title::LAUNCH_DATA_BYTES);
+static_assert(XODK_TITLE_LAUNCH_PAGE_BYTES == title::LAUNCH_PAGE_BYTES);
 static_assert(XODK_TITLE_LAUNCH_KIND_BY_TITLE == static_cast<uint32_t>(title::LaunchKind::BY_TITLE));
 static_assert(XODK_TITLE_LAUNCH_KIND_BY_DASHBOARD == static_cast<uint32_t>(title::LaunchKind::BY_DASHBOARD));
 static_assert(XODK_TITLE_LAUNCH_KIND_UNKNOWN == static_cast<uint32_t>(title::LaunchKind::UNKNOWN));
@@ -179,4 +180,18 @@ extern "C" void xodk_title_return_to_caller(void)
 extern "C" uint32_t xodk_title_get_tray_change_count(void)
 {
     return title::GetTrayChangeCount();
+}
+
+extern "C" bool xodk_title_copy_launch_page(uint8_t *page)
+{
+    std::vector<uint8_t> copy = title::CopyLaunchPage();
+    if (copy.empty())
+        return false;
+    std::memcpy(page, copy.data(), copy.size());
+    return true;
+}
+
+extern "C" bool xodk_title_relaunch_with_page(const uint8_t *page)
+{
+    return title::RelaunchWithPage(std::span<const uint8_t>(page, title::LAUNCH_PAGE_BYTES));
 }

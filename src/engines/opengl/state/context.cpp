@@ -202,6 +202,17 @@ bool SetUpContext(Context &context, int samples, bool depthStencil, uint32_t dep
     return true;
 }
 
+// Puts the frame's multisampled buffers into the back buffer once, before another client draws over the frame
+// (gpu::ResolveFrame): the swap then skips its own copy. Draws after it in the same frame are not shown.
+void ResolveFrameForOverlay(void *data)
+{
+    auto *context = static_cast<Context *>(data);
+    if (context != currentContext || context->frameResolved)
+        return;
+    ResolveMultisampleBuffers(*context);
+    context->frameResolved = true;
+}
+
 Context *Fail(ContextResult reason, ContextResult *result)
 {
     if (result != nullptr)
@@ -425,6 +436,7 @@ Context *CreateContext(const ContextAttributes &attributes, ContextResult *resul
         return Fail(ContextResult::OUT_OF_MEMORY, result);
     }
     theContext = context;
+    gpu::SetFrameResolveStep(ResolveFrameForOverlay, context);
     if (result != nullptr)
         *result = ContextResult::SUCCESS;
     return context;
@@ -436,6 +448,7 @@ void DestroyContext(Context *context)
         return;
     if (currentContext == context)
         currentContext = nullptr;
+    gpu::SetFrameResolveStep(nullptr, nullptr);
     // The GPU may still read the staging memory and the objects.
     if (!gpu::WaitForFence(FenceUses(*context), DESTROY_TIMEOUT_MILLISECONDS))
         debug::output::Print("OpenGL: the GPU did not finish within %u ms of destroying the context\n", DESTROY_TIMEOUT_MILLISECONDS);
@@ -483,8 +496,10 @@ void SwapBuffers()
     uint32_t showUntil = context->lastSwapVerticalBlank + static_cast<uint32_t>(context->swapInterval);
     while (context->swapInterval > 0 && static_cast<int32_t>(gpu::GetVerticalBlankCount() - showUntil) < 0)
         gpu::WaitForVerticalBlank();
-    // The multisampled buffers go into the back buffer first.
-    ResolveMultisampleBuffers(*context);
+    // The multisampled buffers go into the back buffer first, unless an overlay had them put there before it drew.
+    if (!context->frameResolved)
+        ResolveMultisampleBuffers(*context);
+    context->frameResolved = false;
     // One fence a frame tells the objects drawn with when the GPU is done with them.
     static_cast<void>(FenceUses(*context));
     auto deadline = std::chrono::steady_clock::now() + SWAP_TIMEOUT;

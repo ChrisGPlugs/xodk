@@ -699,6 +699,11 @@ InitializeResult Acquire()
     return result;
 }
 
+bool IsAcquired()
+{
+    return driver.ownerCount > 0;
+}
+
 void Release()
 {
     if (driver.ownerCount == 0)
@@ -719,6 +724,18 @@ bool ClaimState(const StateOwner &owner)
 void InvalidateState()
 {
     driver.stateOwner = nullptr;
+}
+
+void SetFrameResolveStep(FrameResolveStep step, void *data)
+{
+    driver.frameResolveStep = step;
+    driver.frameResolveData = data;
+}
+
+void ResolveFrame()
+{
+    if (driver.frameResolveStep != nullptr)
+        driver.frameResolveStep(driver.frameResolveData);
 }
 
 InitializeResult Initialize()

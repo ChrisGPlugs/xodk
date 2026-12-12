@@ -20,6 +20,15 @@ namespace {
 // The theme every widget draws with (SetTheme).
 Theme theme = PlainTheme();
 
+// How many AsWrittenScopes live: while any does, text is drawn as written whatever the theme's capitals.
+int asWrittenScopes = 0;
+
+// Whether text is put in capitals now: the theme says so and no AsWrittenScope lives.
+bool InCapitals()
+{
+    return theme.capitals && asWrittenScopes == 0;
+}
+
 // --- Shapes' helpers
 
 void DrawTriangles(const std::vector<canvas::Vertex> &vertices, const std::vector<int> &indexes, Blend blend)
@@ -284,7 +293,7 @@ float MeasureText(const std::string &text, float scale)
 float MeasureText(const std::string &text, float scale, Font font)
 {
     // In capitals when the theme draws them so (capitals are wider in most fonts).
-    return canvas::MeasureText(theme.capitals ? UpperCase(text).c_str() : text.c_str(), font) * scale;
+    return canvas::MeasureText(InCapitals() ? UpperCase(text).c_str() : text.c_str(), font) * scale;
 }
 
 float GetTextHeight(float scale)
@@ -315,7 +324,17 @@ void DrawTextInFont(float x, float y, const std::string &text, Colour colour, fl
 
 void DrawText(float x, float y, const std::string &text, Colour colour, float scale)
 {
-    DrawTextInFont(x, y, theme.capitals ? UpperCase(text) : text, colour, scale, theme.font);
+    DrawTextInFont(x, y, InCapitals() ? UpperCase(text) : text, colour, scale, theme.font);
+}
+
+AsWrittenScope::AsWrittenScope()
+{
+    asWrittenScopes++;
+}
+
+AsWrittenScope::~AsWrittenScope()
+{
+    asWrittenScopes--;
 }
 
 void DrawTextAsWritten(float x, float y, const std::string &text, Colour colour, float scale)

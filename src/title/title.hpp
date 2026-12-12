@@ -13,7 +13,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace xodk::title {
 
@@ -36,6 +38,10 @@ enum class DashboardPage : uint32_t {
 
 // The size of the data one title can hand the next (LaunchTitle).
 inline constexpr size_t LAUNCH_DATA_BYTES = 3072;
+
+// The whole launch data page the kernel hands from one title to the next: its header (the launch type, the title ID
+// of the title that wrote it, the path launched, flags) and the LAUNCH_DATA_BYTES of data at its end.
+inline constexpr size_t LAUNCH_PAGE_BYTES = 4096;
 
 // The longest title name the image's certificate holds, in UTF-16 code units.
 inline constexpr size_t TITLE_NAME_CHARACTERS = 40;
@@ -73,6 +79,16 @@ struct Section {
 // The same, with a way back: the running title's own path goes with the launch (in the launch data page's spare
 // room, not in data), so the title started can come back to it with ReturnToCaller. For a menu that starts tools.
 [[nodiscard]] bool LaunchTitleAndReturn(const char *path, const void *data);
+
+// A copy of the launch data page the kernel handed this title, LAUNCH_PAGE_BYTES long; empty when it was handed none.
+// For a title started in place of another (a menu shown before a title) that then starts it as it was meant to be
+// started, with RelaunchWithPage.
+[[nodiscard]] std::vector<uint8_t> CopyLaunchPage();
+
+// Puts page (LAUNCH_PAGE_BYTES, as CopyLaunchPage gave it) back as the launch data page unchanged, its launch type,
+// title ID, path and data included, runs the exit steps and quick-reboots, so the kernel starts what page names.
+// Returns false, with the title still running, when page is not LAUNCH_PAGE_BYTES long or there is no memory for it.
+[[nodiscard]] bool RelaunchWithPage(std::span<const uint8_t> page);
 
 // The kernel path of the title that started this one with LaunchTitleAndReturn; empty when it was started any other
 // way (by the kernel at power-on, by a dashboard, by LaunchTitle).

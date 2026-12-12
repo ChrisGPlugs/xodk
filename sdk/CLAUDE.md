@@ -343,12 +343,13 @@ and the root commands `doctor` prints (`/dev/uinput` for xemu's pad). Ask for th
 - 3D title: **OpenGL 1.5 through SDL** (`SDL_GL_CreateContext`) with the NV2A's extensions ([`docs/opengl.md`](docs/opengl.md)).
 - Menus, tools, dashboards and 2D titles made of menus: XODK's widgets (`xodk::ui`: panels, tabs, buttons, lists, trees,
   dialogs, in a theme) on the canvas (`xodk::graphics::canvas`), with gamepad button events (`xodk::input::gamepad`); no
-  SDL or OpenGL ([`docs/ui.md`](docs/ui.md), `samples/ui/ui_gallery`). The canvas owns the GPU while it is open: a 3D
-  title draws its menus with OpenGL instead.
+  SDL or OpenGL ([`docs/ui.md`](docs/ui.md), `samples/ui/ui_gallery`). A 3D title opens the same widgets over its
+  OpenGL frame (`ui::OpenOverlay`) for its menus and HUD.
 - Ports of OpenGL ES 1.1 code: `GLES/gl.h`. Expert work straight on the push buffer: `xodk::graphics::gpu`.
 
-**Menus and tool screens: XODK UI first.** Any screen that is not drawn with OpenGL or SDL's renderer (a title's start
-menu, options, save slots, a tool, a launcher, a 2D title made of menus) is built from XODK UI's widgets
+**Menus and tool screens: XODK UI first.** Every menu and tool screen (a title's start menu, options, a pause screen,
+save slots, button hints, a tool, a launcher, a 2D title made of menus), on its own or over an OpenGL scene, is built
+from XODK UI's widgets
 ([`docs/ui.md`](docs/ui.md)), not drawn by hand: tabs, panels, box and round buttons, button hints, lists, trees, menus,
 radio buttons and choices, progress bars, lamps, dialogs, text boxes with the on-screen keyboard, and toasts already work
 with every controller, at 480p and 720p, for a few dozen triangles each. Writing a menu, a scrolling list or a keyboard
@@ -376,8 +377,11 @@ again costs time and comes out worse.
   and `ui::PressKeyboard`.
 - **Leaving:** `ui::PlayLaunch("STARTING " + name)`, then `title::LaunchTitle`; the controllers are stopped for the
   next title by themselves. A menu that starts tools and wants them back uses `title::LaunchTitleAndReturn`.
-- **The one limit:** the canvas owns the GPU while it is open, so a title whose play is drawn with OpenGL or SDL's
-  renderer draws its in-game menus and HUD with those (`gl::PrintString` for text).
+- **Over a 3D scene:** a title drawn with OpenGL or SDL's renderer opens the widgets with `ui::OpenOverlay(theme)` after
+  its window, and each frame draws its scene, then `ui::BeginFrame()`, the widgets, `ui::EndFrame()`, then its own swap
+  (SDL's renderer: `SDL_FlushRenderer` before `ui::BeginFrame()`).
+  It keeps its SDL input; `ui::Ask`, `Notify`, `Wait` and `Screen` run their own frames, so it draws a `ui::Dialog`
+  itself. `gl_transitions` is the sample ([`docs/ui.md`](docs/ui.md), "Over an OpenGL or SDL frame").
 
 **Set up the context for speed** (SDL GL attributes before the window; [`docs/opengl.md`](docs/opengl.md), "Context attributes"):
 - `SDL_GL_RED_SIZE`/`GREEN`/`BLUE` 5/6/5 for 16-bit colour; depth 16 with no stencil for Z16, or 24 with 8 of stencil for Z24S8
@@ -462,9 +466,9 @@ pictures (`docs/effects.md`), not left flat.
 
 **Text on screen** (scores, menus, a debug HUD): `<xodk/graphics/gl/text.hpp>`, `gl::CreateTextFont` once, then
 `gl::PrintString(font, x, y, style, "%d", score)`: one draw a string, the title's GL state kept (`.scale = 3` reads well at
-720p). It is for debug HUDs,
-menus in tools and overlays (`.outlineColor` adds an outline in the same draw); a title with a look of its own draws its
-own font.
+720p). It is for debug HUDs and text in the scene (`.outlineColor` adds an outline in the same draw); menus, options and
+button hints over the scene are XODK UI's widgets (`ui::OpenOverlay`), and a title with a look of its own draws its own
+font.
 
 **Draws** (PERFORMANCE.md sections 5 to 7): XODK's OpenGL sends only changed state, so sort by texture and combiner setup;
 buffer objects or display lists for anything that does not change every frame; 16-bit indices with

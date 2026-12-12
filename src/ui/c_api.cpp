@@ -10,7 +10,9 @@
 #include <cstdio>
 #include <cstring>
 #include <optional>
+#include <memory>
 #include <span>
+#include <vector>
 #include <xodk/ui/ui.h>
 #include <xodk/ui/ui.hpp>
 
@@ -32,6 +34,8 @@ static_assert(sizeof(xodk_ui_clip) == sizeof(ui::SavedClip) && offsetof(xodk_ui_
 static_assert(sizeof(xodk_ui_menu_state) == sizeof(ui::MenuState));
 static_assert(XODK_UI_DIRECTION_RIGHT == static_cast<int>(ui::Direction::RIGHT) && XODK_UI_MENU_CANCELLED == static_cast<int>(ui::MenuResult::CANCELLED));
 static_assert(XODK_UI_SHAPE_CROSS == static_cast<int>(ui::ButtonShape::CROSS));
+static_assert(XODK_UI_SHAPE_LEFT == static_cast<int>(ui::ButtonShape::LEFT));
+static_assert(XODK_UI_SHAPE_UP_DOWN == static_cast<int>(ui::ButtonShape::UP_DOWN));
 static_assert(XODK_UI_TREE_ICON_FILE == static_cast<int>(ui::TreeIcon::FILE));
 static_assert(XODK_UI_LAMP_FAILED == static_cast<int>(ui::Lamp::FAILED));
 static_assert(sizeof(xodk_ui_keyboard_state) == sizeof(ui::KeyboardState) && offsetof(xodk_ui_keyboard_state, shifted) == offsetof(ui::KeyboardState, shifted));
@@ -158,6 +162,11 @@ extern "C" xodk_ui_theme xodk_ui_get_theme(void)
 extern "C" bool xodk_ui_open(const xodk_ui_theme *theme)
 {
     return ui::Open(theme != nullptr ? *reinterpret_cast<const ui::Theme *>(theme) : ui::PlainTheme());
+}
+
+extern "C" bool xodk_ui_open_overlay(const xodk_ui_theme *theme)
+{
+    return ui::OpenOverlay(theme != nullptr ? *reinterpret_cast<const ui::Theme *>(theme) : ui::PlainTheme());
 }
 
 extern "C" void xodk_ui_close(void)
@@ -300,6 +309,24 @@ extern "C" void xodk_ui_draw_text_as_written(float x, float y, const char *text,
     ui::DrawTextAsWritten(x, y, ToString(text), ToColour(colour), scale);
 }
 
+namespace {
+
+// The scopes xodk_ui_begin_as_written opened, the latest last; xodk_ui_end_as_written closes it.
+std::vector<std::unique_ptr<ui::AsWrittenScope>> asWrittenScopes;
+
+}  // namespace
+
+extern "C" void xodk_ui_begin_as_written(void)
+{
+    asWrittenScopes.push_back(std::make_unique<ui::AsWrittenScope>());
+}
+
+extern "C" void xodk_ui_end_as_written(void)
+{
+    if (!asWrittenScopes.empty())
+        asWrittenScopes.pop_back();
+}
+
 extern "C" float xodk_ui_find_marquee_offset(float extra, float since)
 {
     return ui::FindMarqueeOffset(extra, since);
@@ -320,6 +347,11 @@ extern "C" xodk_ui_button_glyph xodk_ui_round_glyph(const char *letter, xodk_ui_
 extern "C" xodk_ui_button_glyph xodk_ui_shape_glyph(xodk_ui_button_shape shape, xodk_ui_colour colour)
 {
     return FromGlyph(ui::ShapeGlyph(static_cast<ui::ButtonShape>(shape), ToColour(colour)), nullptr);
+}
+
+extern "C" xodk_ui_button_glyph xodk_ui_arrow_glyph(xodk_ui_button_shape arrows)
+{
+    return FromGlyph(ui::ArrowGlyph(static_cast<ui::ButtonShape>(arrows)), nullptr);
 }
 
 extern "C" xodk_ui_button_glyph xodk_ui_gamepad_glyph(xodk_gamepad_button button)
@@ -400,6 +432,11 @@ extern "C" xodk_ui_panel xodk_ui_draw_tabs(xodk_ui_rect area, const char *const 
 extern "C" void xodk_ui_draw_selection_bar(xodk_ui_rect row)
 {
     ui::DrawSelectionBar(ToRect(row));
+}
+
+extern "C" void xodk_ui_draw_sliding_selection_bar(xodk_ui_rect row, xodk_ui_list_state *state)
+{
+    ui::DrawSelectionBar(ToRect(row), *reinterpret_cast<ui::ListState *>(state));
 }
 
 extern "C" xodk_ui_list_view xodk_ui_begin_list(xodk_ui_rect area, int row_count, float row_height, int selected, xodk_ui_list_state *state, bool selection_bar)
@@ -499,8 +536,46 @@ extern "C" void xodk_ui_draw_box_button(xodk_ui_rect button, const char *label, 
 {
     ui::BoxButtonOptions converted;
     if (options != nullptr)
-        converted = ui::BoxButtonOptions{options->text_scale, options->shine};
+        converted = ui::BoxButtonOptions{options->text_scale, options->shine, options->chevron};
     ui::DrawBoxButton(ToRect(button), ToString(label), lit, converted);
+}
+
+extern "C" float xodk_ui_draw_switch(float x, float y, bool on, bool highlighted, bool usable)
+{
+    return ui::DrawSwitch(x, y, on, highlighted, usable);
+}
+
+extern "C" void xodk_ui_draw_slider(xodk_ui_rect track, float fraction, bool highlighted, bool usable)
+{
+    ui::DrawSlider(ToRect(track), fraction, highlighted, usable);
+}
+
+extern "C" float xodk_ui_draw_selector(float x, float y, const char *text, bool previous, bool next, const xodk_ui_colour *colour)
+{
+    std::optional<ui::Colour> selectorColour;
+    if (colour != nullptr)
+        selectorColour = ToColour(*colour);
+    return ui::DrawSelector(x, y, ToString(text), previous, next, selectorColour);
+}
+
+extern "C" float xodk_ui_measure_selector(const char *text)
+{
+    return ui::MeasureSelector(ToString(text));
+}
+
+extern "C" float xodk_ui_get_selector_height(void)
+{
+    return ui::GetSelectorHeight();
+}
+
+extern "C" float xodk_ui_measure_switch(void)
+{
+    return ui::MeasureSwitch();
+}
+
+extern "C" float xodk_ui_get_switch_height(void)
+{
+    return ui::GetSwitchHeight();
 }
 
 extern "C" void xodk_ui_draw_progress_bar(xodk_ui_rect bar, float fraction, bool warning)
@@ -542,6 +617,8 @@ ui::Dialog ToDialog(const xodk_ui_dialog &dialog)
     converted.cancellable = dialog.cancellable;
     if (dialog.has_legend)
         converted.legend = ui::Point{dialog.legend_x, dialog.legend_y};
+    for (int index = 0; dialog.close_buttons != nullptr && index < dialog.close_button_count; index++)
+        converted.closeButtons.push_back(static_cast<input::gamepad::Button>(dialog.close_buttons[index]));
     return converted;
 }
 
@@ -564,6 +641,11 @@ extern "C" void xodk_ui_draw_dialog(xodk_ui_rect area, const xodk_ui_dialog *dia
 extern "C" xodk_ui_dialog_answer xodk_ui_press_dialog(const xodk_ui_dialog *dialog, xodk_gamepad_button button)
 {
     return static_cast<xodk_ui_dialog_answer>(ui::PressDialog(ToDialog(*dialog), static_cast<input::gamepad::Button>(button)));
+}
+
+extern "C" void xodk_ui_draw_dialog_hints(float x, float y, const xodk_ui_dialog *dialog)
+{
+    ui::DrawHints(x, y, ui::GetDialogHints(ToDialog(*dialog)));
 }
 
 namespace {
@@ -730,6 +812,11 @@ extern "C" void xodk_ui_draw_menu(xodk_ui_rect area, const char *const *items, i
 extern "C" void xodk_ui_play_launch(const char *text, xodk_ui_draw_behind behind, void *context, float seconds)
 {
     ui::PlayLaunch(ToString(text), ToDrawBehind(behind, context), seconds > 0 ? seconds : 0.7f);
+}
+
+extern "C" void xodk_ui_play_launch_with_detail(const char *text, const char *detail, xodk_ui_draw_behind behind, void *context, float seconds)
+{
+    ui::PlayLaunch(ToString(text), ToString(detail), ToDrawBehind(behind, context), seconds > 0 ? seconds : 0.7f);
 }
 
 // --- Screens for tools

@@ -92,8 +92,9 @@ Hint MakeHint(const Dialog &dialog, Button button, const std::string &label, Dia
     return Hint{GamepadGlyph(button), text};
 }
 
-// The hints a dialog shows for its answers.
-std::vector<Hint> DialogHints(const Dialog &dialog)
+}  // namespace
+
+std::vector<Hint> GetDialogHints(const Dialog &dialog)
 {
     std::vector<Hint> hints;
     if (dialog.kind == DialogKind::WAIT) {
@@ -108,6 +109,8 @@ std::vector<Hint> DialogHints(const Dialog &dialog)
     }
     return hints;
 }
+
+namespace {
 
 // Shows dialog in frames of its own until answer says it is over; returns the answer taken. answer gets each frame's
 // button presses and whether the dialog's time ran out.
@@ -140,7 +143,7 @@ DialogAnswer RunDialog(Dialog dialog, const DrawBehind &behind, std::optional<Re
             return taken;
         DrawDialog(area ? *area : GetScreenArea(), dialog);
         if (dialog.legend)
-            DrawHints(dialog.legend->x, dialog.legend->y, DialogHints(dialog));
+            DrawHints(dialog.legend->x, dialog.legend->y, GetDialogHints(dialog));
         EndFrame();
     }
 }
@@ -152,10 +155,12 @@ void DrawDialog(const Rect &area, const Dialog &dialog)
     const Theme &theme = GetTheme();
     DialogLayout layout = LayOut(area, dialog);
     Rect box{area.x + (area.w - layout.width) / 2, area.y + std::max(0.0f, (area.h - layout.height) / 2), layout.width, layout.height};
-    // A veil dark enough that a lit button or a glow behind does not read through at the box's edges.
-    FillRounded(area, theme.panelRadius, MakeColour(0x000000, 0.72f), MakeColour(0x000000, 0.72f));
+    // A veil dark enough that a lit button or a glow behind does not read through, at the box's edges either.
+    FillRounded(area, theme.panelRadius, MakeColour(0x000000, 0.82f), MakeColour(0x000000, 0.82f));
+    // A question asks in the warning colour, a destructive one in the error colour; a notice or a wait is the accent.
     bool destructive = dialog.kind == DialogKind::WARNING;
-    Colour edge = destructive ? theme.error : theme.warning;
+    bool asks = dialog.kind == DialogKind::QUESTION;
+    Colour edge = destructive ? theme.error : asks ? theme.warning : theme.accent;
     float pulse = 0.7f + 0.3f * std::sin(GetTime() * 3.2f);
     DrawGlow(box, theme.panelRadius, FadeColour(edge, 0.22f * pulse), 14);
     FillRounded(box, theme.panelRadius, MixColours(MakeColour(0x000000, 0.97f), FadeColour(edge, 0.97f), 0.10f),
@@ -215,7 +220,7 @@ void DrawDialog(const Rect &area, const Dialog &dialog)
         }
         return;
     }
-    std::vector<Hint> hints = DialogHints(dialog);
+    std::vector<Hint> hints = GetDialogHints(dialog);
     DrawHints(box.x + (box.w - MeasureHints(hints)) / 2, box.y + box.h - HINTS_ROW, hints);
 }
 
@@ -224,7 +229,7 @@ DialogAnswer PressDialog(const Dialog &dialog, Button button)
     if (dialog.kind == DialogKind::WAIT)
         return dialog.cancellable && button == Button::B ? DialogAnswer::CANCEL : DialogAnswer::NONE;
     if (dialog.kind == DialogKind::NOTICE) {
-        if (button == Button::A)
+        if (button == Button::A || std::ranges::find(dialog.closeButtons, button) != dialog.closeButtons.end())
             return DialogAnswer::CONFIRM;
         return button == Button::B && dialog.closeWithB ? DialogAnswer::CANCEL : DialogAnswer::NONE;
     }

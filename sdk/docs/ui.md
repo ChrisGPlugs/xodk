@@ -14,10 +14,11 @@ All three are in `<xodk.hpp>`; the C API is `<xodk/graphics/canvas.h>`, `<xodk/i
 (all in `<xodk.h>`). The sample [`samples/ui/ui_gallery`](../samples/ui/ui_gallery/) shows every widget;
 `tools/xodk_dash/screen.cpp` is a whole dashboard built with them.
 
-**Which to use:** the canvas owns the GPU while it is open, so a title draws with the canvas, SDL's renderer or OpenGL,
-not two at once. A 3D title draws its menus with OpenGL; a tool, a dashboard, a launcher or a 2D title made of menus
-uses the widgets rather than drawing its own: they are made a title's own by the theme ("The theme" below), and the
-samples give a start screen, an options screen, a save manager, a file browser and more to start from.
+**Which to use:** a tool, a dashboard, a launcher or a 2D title made of menus opens the widgets on their own
+(`ui::Open`). A title drawn with OpenGL or SDL's renderer opens them over its frame (`ui::OpenOverlay`, "Over an OpenGL
+or SDL frame" below) for its menus, options, pause screen and HUD. Either way it uses the widgets rather than drawing
+its own: they are made a title's own by the theme ("The theme" below), and the samples give a start screen, an options
+screen, a save manager, a file browser and more to start from.
 
 ## A tool in ten lines
 
@@ -96,6 +97,36 @@ The order every frame: take the events, `ui::BeginFrame()`, draw back to front, 
 vertical blank, so the loop runs at the TV's rate (60 Hz) without a timer. `ui::GetScreenArea()` is the whole screen in
 logical units (854 or 640 wide, 480 tall): lay out from it, never from the output's size.
 
+## Over an OpenGL or SDL frame
+
+A title drawn with OpenGL or SDL's renderer opens the widgets over its own frames, once its window is up:
+
+```cpp
+ui::OpenOverlay(theme);                      // after SDL_GL_CreateContext or SDL_CreateRenderer
+for (;;) {
+    // the title's input (SDL's gamepads) and its scene, as before
+    SDL_FlushRenderer(renderer);             // SDL's renderer only: its queued draws go first
+    ui::BeginFrame();                        // no background over the scene
+    ui::DrawHints(24, 448, {{ui::GamepadGlyph(Button::A), "PLAY"}});
+    ui::EndFrame();                          // ends the widgets' drawing, without waiting
+    SDL_GL_SwapWindow(window);               // or SDL_RenderPresent: the title's swap shows both
+}
+```
+
+- SDL's renderer keeps its draws until `SDL_RenderPresent`, so a title drawing with it calls `SDL_FlushRenderer` before
+  `ui::BeginFrame`; without it the scene (its clear first) is drawn over the widgets. OpenGL needs nothing.
+- Over a multisampled OpenGL window, the first widget drawn in a frame has OpenGL put its samples into the back buffer
+  (its swap does not do it again), so draw the widgets after the whole scene.
+- The widgets draw into the same back buffer after the scene, with their own GPU state: the title's OpenGL or SDL
+  state is sent again by itself at its next draw. A widget drawn inside a framebuffer object pass is not in it: the
+  widgets always go on the screen (`gl_transitions` keeps its list on screen while the scenes change under it).
+- The title keeps its input: the gamepad events (`input::gamepad`) are not started, so it reads SDL's gamepads and
+  passes what changed to the widgets' state (`ListState`, `MenuState`), as it would for its own drawing.
+- `ui::Ask`, `ui::Notify`, `ui::Wait` and `ui::Screen` run frames of their own, so they are not for an overlay: draw a
+  `ui::Dialog` with `ui::DrawDialog` in the title's frame instead.
+- The same logical size as `ui::Open`: 854 x 480 over a 720p window, 640 x 480 over a 480-line one.
+- `samples/graphics_opengl/gl_transitions` draws its list, its length and its buttons this way.
+
 ## How the widgets work
 
 - **Immediate:** each frame the title draws what it shows from its own state (which tab, which row, what is on). The
@@ -108,8 +139,9 @@ logical units (854 or 640 wide, 480 tall): lay out from it, never from the outpu
   at 480p; a 4:3-only title uses 640 x 480. Text is 8 units a character; keep text at whole scales (1, 2, 3) where it
   must be sharp, 1.5 is fine for titles.
 - **Capitals:** with the theme's `capitals` on, every widget draws its text in capitals; text that must stay as written
-  (units such as "MB/s", typed text, descriptions) goes through `ui::DrawTextAsWritten`. With it off, text is drawn as
-  given.
+  (units such as "MB/s", typed text, descriptions) goes through `ui::DrawTextAsWritten`, and every widget drawn while a
+  `ui::AsWrittenScope` lives (a badge or a list row with a name from a file) draws its text as written. With it off,
+  text is drawn as given.
 - **Time:** `ui::BeginFrame()` takes the time the widgets pulse and slide with; `ui::GetTime()` and
   `ui::GetFrameSeconds()` give it to the title's own animations.
 
@@ -223,7 +255,8 @@ A `ui::ButtonGlyph` is a button as a legend shows it:
 | `ui::GamepadGlyph(gamepad::Button::A)` | the controller's button: A, B, X, Y, BLACK and WHITE round in their colours, the rest grey pills with their names (START, BACK, LT, RT) |
 | `ui::PillGlyph("LT RT")` | a grey pill with any name |
 | `ui::RoundGlyph("1", colour)` | a round button in any colour with a letter or digit |
-| `ui::ShapeGlyph(ui::ButtonShape::TRIANGLE, colour)` | a round button with a shape: `TRIANGLE`, `CIRCLE`, `SQUARE`, `CROSS` |
+| `ui::ShapeGlyph(ui::ButtonShape::TRIANGLE, colour)` | a round button with a shape: `TRIANGLE`, `CIRCLE`, `SQUARE`, `CROSS`, or an arrow |
+| `ui::ArrowGlyph(ui::ButtonShape::LEFT_RIGHT)` | a grey pill with the D-pad's arrows: `LEFT`, `RIGHT`, `UP`, `DOWN`, `LEFT_RIGHT`, `UP_DOWN` (a "<> TRAINER" hint) |
 
 `ui::DrawButtonGlyph(x, y, glyph, size)` draws one (18 units tall unless `size` says otherwise) and returns its width. A
 hint is a glyph and what it does; `ui::DrawHints(x, y, hints)` draws a legend:
@@ -251,9 +284,14 @@ for (int index = 0; index < count; index++) {
 ui::EndList(list);                                                          // unclips, draws a scrollbar if needed
 ```
 
+Lay each row out from `ui::ListRow`'s rectangle, not from the area: while the rows do not all fit, it stops left of the
+scrollbar, so a size or a count at a row's right end stays clear of it.
+
 `ui::DrawSelectionBar(row)` draws the bar alone, for rows laid out by hand; `BeginList`'s last argument `false` leaves
 the bar out for every row. When only some rows light themselves (a START button at a list's end), pass `selected = -1`
-to `BeginList` while one of them is selected and light it yourself.
+to `BeginList` while one of them is selected and light it yourself. Rows fixed above a scrolling list (a START row
+and a switch row over a list of options) draw their bar with `ui::DrawSelectionBar(row, listState)`, passing the list's
+own state, so the bar slides between them and the list instead of jumping.
 
 Rows of their own heights (a heading row shorter, a two-line row taller): pass the heights instead,
 `ui::BeginList(area, rowHeights, selected, state)`, and keep the vector alive until `ui::EndList`. Rows the cursor skips
@@ -304,7 +342,10 @@ folder's children left out), and opens or closes a folder on A or right and left
 | `ui::DrawStatus(x, y, width, name, lamp, lines)` | a lamp, a name and coloured lines under it; returns the y after it |
 | `ui::DrawRadio(x, y, label, on, highlighted, usable, accentWhenOn)` | a radio button and its label; returns the x after it |
 | `ui::DrawChoices(x, y, labels, chosen, highlighted)` | pills in a row, the chosen one lit, the highlighted one ringed |
-| `ui::DrawBoxButton(rect, label, lit, options)` | a button in a box, lit and pulsing while highlighted; `options.shine` for a large menu button with a sweeping shine |
+| `ui::DrawBoxButton(rect, label, lit, options)` | a button in a box, lit and pulsing while highlighted; `options.shine` for a large menu button with a sweeping shine, `options.chevron` for a chevron before the label lit or not (a play button) |
+| `ui::DrawSwitch(x, y, on, highlighted, usable)` | an on and off switch: a pill with its knob at the right in the accent when on; returns its width; `ui::MeasureSwitch()` and `ui::GetSwitchHeight()` give its size first |
+| `ui::DrawSlider(track, fraction, highlighted, usable)` | a slider: a groove filled in the accent up to fraction (0 to 1) and a knob there, ringed when highlighted |
+| `ui::DrawSelector(x, y, text, previous, next, colour)` | a value between arrows ("< 2 OF 8 >"), each arrow lit while there is a value that way; in `colour` when given (a warning in amber), else the accent; returns its width; `ui::MeasureSelector(text)` and `ui::GetSelectorHeight()` give its size first |
 | `ui::DrawProgressBar(rect, fraction, warning)` | a progress bar or a meter, amber when `warning` |
 | `ui::DrawWarningSign(x, y, width, colour)` | a triangle with a "!" |
 | `ui::DrawBadge(x, y, text, colour)` | a tag on a small plate (DEFAULT, ACTIVE, NEW); returns its width; `ui::MeasureBadge(text)` gives it first, to place a badge by its right end |
@@ -319,8 +360,8 @@ show in every kind; what differs:
 | `dialog.kind` | Shows |
 |---|---|
 | `QUESTION` | `title`, `detail`, the hints A `confirm` ("YES") and B `cancel` ("NO"), amber |
-| `NOTICE` | `title`, `detail`, the hint A `ok` ("OK") |
-| `WAIT` | `title` and `body` in large dim text, no hints, until the title stops drawing it; `progress` (0 to 1) adds a progress bar, `sweep` a sweeping band for work of unknown length |
+| `NOTICE` | `title`, `detail`, the hint A `ok` ("OK"), in the accent |
+| `WAIT` | `title` and `body` in large dim text, no hints, until the title stops drawing it; `progress` (0 to 1) adds a progress bar, `sweep` a sweeping band for work of unknown length; in the accent |
 | `WARNING` | a destructive question: red, a warning sign before the title, `alert` in red; `canConfirm = false` leaves only B |
 
 A title shown is never cut: a long one is drawn smaller, down to scale 1, then over more lines, and the box grows to
@@ -340,7 +381,8 @@ over an area of the screen (a tab's panel) instead of the whole screen. Long wor
 `step` asks it whether it is done. `dialog.legend = ui::Point{x, y}` draws the dialog's answers there too, in the
 screen's legend row, while the dialog is up. With `dialog.cancellable` a WAIT shows a B hint (`dialog.cancel`, so set it to the
 word wanted) and `ui::Wait` returns false when B cancels it. A NOTICE closes on A or B; with `closeWithB = false` only
-on A.
+on A; `dialog.closeButtons = {gamepad::Button::START}` adds buttons that close it as A does. A title with its own dialog
+loop draws the dialog's answers in its legend with `ui::GetDialogHints(dialog)`.
 
 **A time limit:** `dialog.timeout = 10` makes Ask and Notify take `dialog.timeoutAnswer` (CANCEL unless set) after 10
 seconds. `showCountdown = true` shows the seconds left beside that answer's hint ("NO 9"); it is off unless asked for.
@@ -414,7 +456,12 @@ For a title's own pieces in the same style: `FillDown`, `FillAcross`, `FillCorne
 ## Leaving for another title
 
 `ui::PlayLaunch("STARTING " + name)` plays XODK Dash's launch animation (a flash, the line, a fade to black) and
-returns; then `xodk::title::LaunchTitle` starts the title from the black frame it left.
+returns; then `xodk::title::LaunchTitle` starts the title from the black frame it left. `ui::PlayLaunch(text, detail)`
+adds smaller lines under the text that stand with it to the end ("THE SETTINGS COULD NOT BE SAVED").
+
+A title started in place of another (a menu shown before a title starts) hands that title's launch on unchanged:
+`xodk::title::CopyLaunchPage()` at its start, `xodk::title::RelaunchWithPage(page)` when it is done
+([`system.md`](system.md)).
 
 `xodk::title::LaunchTitle`, `LaunchDisc`, `LaunchDashboard`, `Reboot`, `QuickReboot` (the dashboard again at once, no
 boot animation), `ResetConsole` (a reset through the system management controller) and `PowerOff` run the exit steps first

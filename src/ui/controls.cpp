@@ -16,6 +16,9 @@ namespace {
 
 constexpr float LAMP_RADIUS = 6;
 constexpr float RADIO_RADIUS = 6;
+// A switch's pill (DrawSwitch).
+constexpr float SWITCH_WIDTH = 26;
+constexpr float SWITCH_HEIGHT = 12;
 
 // A lit plate: the accent shaded down, a shine on its upper half and a pulsing glow around it.
 void DrawLitPlate(const Rect &rect, float radius, float glowSpread)
@@ -150,7 +153,8 @@ void DrawBoxButton(const Rect &button, const std::string &label, bool lit, const
     const Theme &theme = GetTheme();
     // The label as large as asked, smaller where the button is too narrow for it, shortened past scale 1.
     // A menu button (shine) leaves room for its chevron on both sides, so a label is the same size lit or not.
-    float room = button.w - 16 - (options.shine ? 36 : 0);
+    bool chevron = options.shine || options.chevron;
+    float room = button.w - 16 - (chevron ? 36 : 0);
     float wanted = options.textScale > 0 ? options.textScale : 2.0f;
     float labelWidth = MeasureText(label);
     float scale = labelWidth > 0 ? std::clamp(room / labelWidth, 1.0f, wanted) : wanted;
@@ -160,25 +164,35 @@ void DrawBoxButton(const Rect &button, const std::string &label, bool lit, const
     float labelX = button.x + (button.w - MeasureText(shown, scale)) / 2;
     float labelY = button.y + (button.h - GetTextHeight(scale)) / 2;
     float radius = theme.buttonRadius + 2;
+    float size = GetTextHeight(scale);
+    // The chevron before the label: always with chevron, while lit with shine.
+    auto drawChevron = [&](Colour colour) {
+        FillPolygon({{labelX - 30, labelY + 1}, {labelX - 12, labelY + size / 2}, {labelX - 30, labelY + size - 1}}, colour, colour);
+    };
     if (!lit) {
         FillRounded(button, radius, theme.plateTop, theme.plateBottom);
         StrokeRounded(button, radius, 2, FadeColour(theme.accent, 0.7f));
+        if (options.chevron) {
+            labelX += 14;
+            drawChevron(theme.accentLight);
+        }
         DrawGlowingText(labelX, labelY, shown, theme.accentLight, FadeColour(theme.accent, 0.15f), scale);
         return;
     }
     DrawLitPlate(button, radius, options.shine ? 16 : 12);
-    if (options.shine) {
-        // A shine sweeping across, and a chevron before the label.
+    if (chevron)
         labelX += 14;
+    if (options.shine) {
+        // A shine sweeping across.
         float sweep = std::fmod(GetTime() * 0.6f, 1.6f) * button.w;
         {
             ClipScope clip(button);
             FillAcross(Rect{button.x + sweep - 60, button.y, 60, button.h}, MakeColour(0xFFFFFF, 0), MakeColour(0xFFFFFF, 0.35f), Blend::ADD);
             FillAcross(Rect{button.x + sweep, button.y, 60, button.h}, MakeColour(0xFFFFFF, 0.35f), MakeColour(0xFFFFFF, 0), Blend::ADD);
         }
-        float size = GetTextHeight(scale);
-        FillPolygon({{labelX - 30, labelY + 1}, {labelX - 12, labelY + size / 2}, {labelX - 30, labelY + size - 1}}, theme.accentDeep, theme.accentDeep);
     }
+    if (chevron)
+        drawChevron(theme.accentDeep);
     DrawText(labelX, labelY, shown, theme.textOnAccent, scale);
 }
 
@@ -235,6 +249,96 @@ float DrawCheckBox(float x, float y, const std::string &label, bool checked, boo
     Colour colour = labelColour ? *labelColour : !usable ? FadeColour(theme.dimText, 0.5f) : checked ? theme.accentPale : theme.text;
     DrawText(x + size + 6, y, label, colour);
     return x + size + 6 + MeasureText(label) + 14;
+}
+
+float MeasureSwitch()
+{
+    return SWITCH_WIDTH;
+}
+
+float GetSwitchHeight()
+{
+    return SWITCH_HEIGHT;
+}
+
+float DrawSwitch(float x, float y, bool on, bool highlighted, bool usable)
+{
+    const Theme &theme = GetTheme();
+    constexpr float WIDTH = SWITCH_WIDTH;
+    constexpr float HEIGHT = SWITCH_HEIGHT;
+    Rect track{x, y, WIDTH, HEIGHT};
+    if (highlighted) {
+        float pulse = 0.6f + 0.4f * std::sin(GetTime() * 4);
+        Rect ring{track.x - 3, track.y - 3, track.w + 6, track.h + 6};
+        DrawGlow(ring, ring.h / 2, FadeColour(theme.accent, 0.3f * pulse), 6);
+        StrokeRounded(ring, ring.h / 2, 2, FadeColour(theme.accentPale, pulse));
+    }
+    float fade = usable ? 1.0f : 0.4f;
+    if (on) {
+        FillRounded(track, HEIGHT / 2, FadeColour(theme.accentLight, fade), FadeColour(theme.accentDark, fade));
+    } else {
+        FillRounded(track, HEIGHT / 2, theme.plateTop, theme.plateBottom);
+        StrokeRounded(track, HEIGHT / 2, 1, FadeColour(theme.metal, fade));
+    }
+    // The knob, at the right when on.
+    float knobRadius = HEIGHT / 2 - 2;
+    float knobX = on ? x + WIDTH - HEIGHT / 2 : x + HEIGHT / 2;
+    FillCircle(knobX, y + HEIGHT / 2, knobRadius, FadeColour(on ? theme.textOnAccent : theme.metal, fade));
+    return WIDTH;
+}
+
+void DrawSlider(const Rect &track, float fraction, bool highlighted, bool usable)
+{
+    const Theme &theme = GetTheme();
+    float fade = usable ? 1.0f : 0.4f;
+    float knobRadius = track.h / 2;
+    // The groove runs between the knob's centres at either end, a third of the track's height.
+    float grooveHeight = std::max(track.h / 3, 2.0f);
+    Rect groove{track.x + knobRadius, track.y + (track.h - grooveHeight) / 2, track.w - 2 * knobRadius, grooveHeight};
+    FillRounded(groove, grooveHeight / 2, theme.plateTop, theme.plateBottom);
+    StrokeRounded(groove, grooveHeight / 2, 1, FadeColour(theme.metal, 0.6f * fade));
+    float knobX = groove.x + groove.w * std::clamp(fraction, 0.0f, 1.0f);
+    if (knobX - groove.x >= grooveHeight) {
+        Rect filled{groove.x, groove.y, knobX - groove.x, groove.h};
+        FillRounded(filled, grooveHeight / 2, FadeColour(theme.accentLight, fade), FadeColour(theme.accentDark, fade));
+    }
+    float knobY = track.y + track.h / 2;
+    if (highlighted) {
+        float pulse = 0.6f + 0.4f * std::sin(GetTime() * 4);
+        Rect ring{knobX - knobRadius - 3, knobY - knobRadius - 3, 2 * knobRadius + 6, 2 * knobRadius + 6};
+        DrawGlow(ring, ring.h / 2, FadeColour(theme.accent, 0.3f * pulse), 6);
+        StrokeRounded(ring, ring.h / 2, 2, FadeColour(theme.accentPale, pulse));
+    }
+    FillCircle(knobX, knobY, knobRadius, FadeColour(theme.metal, fade));
+    FillCircle(knobX, knobY, knobRadius - 2, FadeColour(usable ? theme.accentPale : theme.dimText, fade));
+}
+
+float MeasureSelector(const std::string &text)
+{
+    // An arrow and a gap on each side of the badge.
+    return MeasureBadge(text) + 2 * 12;
+}
+
+float GetSelectorHeight()
+{
+    return GetTextHeight() + 6;
+}
+
+float DrawSelector(float x, float y, const std::string &text, bool previous, bool next, std::optional<Colour> colour)
+{
+    const Theme &theme = GetTheme();
+    float height = GetSelectorHeight();
+    Colour badgeColour = colour ? *colour : theme.accent;
+    Colour lit = colour ? MixColours(*colour, MakeColour(0xFFFFFF), 0.35f) : theme.accentLight;
+    float badge = DrawBadge(x + 12, y, text, badgeColour);
+    float middle = y + height / 2;
+    float half = height * 0.3f;
+    Colour left = previous ? lit : FadeColour(theme.metal, 0.5f);
+    Colour right = next ? lit : FadeColour(theme.metal, 0.5f);
+    FillPolygon({{x + 2, middle}, {x + 8, middle - half}, {x + 8, middle + half}}, left, left);
+    float end = x + 12 + badge + 4;
+    FillPolygon({{end + 6, middle}, {end, middle + half}, {end, middle - half}}, right, right);
+    return MeasureSelector(text);
 }
 
 void DrawCentredText(float centreX, float y, const std::string &text, Colour colour, float scale)

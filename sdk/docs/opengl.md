@@ -229,8 +229,9 @@ glow 1.20, untimed 4.70), 212 draws, push buffer waits 0.0 (0.00 ms), free memor
 ## Text on screen
 
 `xodk/graphics/gl/text.hpp` (C: `xodk/graphics/gl/text.h`) draws a frame rate, a score or a menu without a font library.
-It is for debug HUDs, menus in tools and overlays; a title with a look of its own draws its own font (FreeType, SDL_ttf
-or a texture of its glyphs).
+It is for debug HUDs and text in the scene; menus, options and button hints over the scene are XODK UI's widgets
+([`ui.md`](ui.md), "Over an OpenGL or SDL frame"), and a title with a look of its own draws its own font (FreeType,
+SDL_ttf or a texture of its glyphs).
 
 ```cpp
 gl::TextFont *font = gl::CreateTextFont();  // once, with the context current

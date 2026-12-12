@@ -50,6 +50,7 @@ typedef enum xodk_title_disc_state {
 } xodk_title_disc_state;
 
 #define XODK_TITLE_LAUNCH_DATA_BYTES 3072
+#define XODK_TITLE_LAUNCH_PAGE_BYTES 4096
 #define XODK_TITLE_NAME_CHARACTERS 40
 
 // One section of the running title's image (xodk::title::Section).
@@ -73,6 +74,11 @@ xodk_title_disc_image_result xodk_title_unmount_disc_image(void);
 const char *xodk_title_describe_disc_state(xodk_title_disc_state state);
 xodk_title_disc_state xodk_title_check_disc(void);
 uint32_t xodk_title_get_tray_change_count(void);
+// CopyLaunchPage: copies the launch data page this title was handed into page (XODK_TITLE_LAUNCH_PAGE_BYTES); false when
+// it was handed none.
+bool xodk_title_copy_launch_page(uint8_t *page);
+// RelaunchWithPage: page (XODK_TITLE_LAUNCH_PAGE_BYTES) handed on unchanged; returns only on failure.
+bool xodk_title_relaunch_with_page(const uint8_t *page);
 __attribute__((noreturn)) void xodk_title_launch_disc(void);
 // The XBE's title name as UTF-8 in name (size bytes, NUL-terminated); false when it names none.
 bool xodk_title_read_title_name(const char *xbe_path, char *name, size_t size);

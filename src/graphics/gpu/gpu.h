@@ -115,8 +115,12 @@ void xodk_gpu_shutdown(void);
 void xodk_gpu_shutdown_without_waiting(void);
 xodk_gpu_initialize_result xodk_gpu_acquire(void);
 void xodk_gpu_release(void);
+bool xodk_gpu_is_acquired(void);
 bool xodk_gpu_claim_state(const xodk_gpu_state_owner *owner);
 void xodk_gpu_invalidate_state(void);
+// step: null clears it (gpu.hpp, SetFrameResolveStep).
+void xodk_gpu_set_frame_resolve_step(void (*step)(void *data), void *data);
+void xodk_gpu_resolve_frame(void);
 
 // A block of at most words words (xodk_gpu_begin_push: 16384).
 xodk_gpu_push xodk_gpu_reserve(size_t words);

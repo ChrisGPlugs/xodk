@@ -76,6 +76,8 @@ xodk_ui_theme xodk_ui_get_theme(void);
 
 // theme: null for the plain theme.
 bool xodk_ui_open(const xodk_ui_theme *theme);
+// Over an OpenGL or SDL frame (ui.hpp, OpenOverlay); theme: null for the plain theme.
+bool xodk_ui_open_overlay(const xodk_ui_theme *theme);
 void xodk_ui_close(void);
 xodk_ui_rect xodk_ui_get_screen_area(void);
 void xodk_ui_begin_frame(void);
@@ -110,6 +112,9 @@ void xodk_ui_draw_shadowed_text(float x, float y, const char *text, xodk_ui_colo
 void xodk_ui_draw_glowing_text(float x, float y, const char *text, xodk_ui_colour colour, xodk_ui_colour halo, float scale);
 void xodk_ui_draw_slanted_text(float x, float y, const char *text, xodk_ui_colour colour);
 void xodk_ui_draw_text_as_written(float x, float y, const char *text, xodk_ui_colour colour, float scale);
+// AsWrittenScope: between begin and end every widget draws its text as written, whatever the theme's capitals.
+void xodk_ui_begin_as_written(void);
+void xodk_ui_end_as_written(void);
 float xodk_ui_find_marquee_offset(float extra, float since);
 
 // --- Buttons and hints
@@ -120,6 +125,12 @@ typedef enum xodk_ui_button_shape {
     XODK_UI_SHAPE_CIRCLE = 2,
     XODK_UI_SHAPE_SQUARE = 3,
     XODK_UI_SHAPE_CROSS = 4,
+    XODK_UI_SHAPE_LEFT = 5,
+    XODK_UI_SHAPE_RIGHT = 6,
+    XODK_UI_SHAPE_UP = 7,
+    XODK_UI_SHAPE_DOWN = 8,
+    XODK_UI_SHAPE_LEFT_RIGHT = 9,
+    XODK_UI_SHAPE_UP_DOWN = 10,
 } xodk_ui_button_shape;
 
 // label: the pill's name or the round button's letter (null for none).
@@ -138,6 +149,7 @@ typedef struct xodk_ui_hint {
 xodk_ui_button_glyph xodk_ui_pill_glyph(const char *label);
 xodk_ui_button_glyph xodk_ui_round_glyph(const char *letter, xodk_ui_colour colour);
 xodk_ui_button_glyph xodk_ui_shape_glyph(xodk_ui_button_shape shape, xodk_ui_colour colour);
+xodk_ui_button_glyph xodk_ui_arrow_glyph(xodk_ui_button_shape arrows);
 xodk_ui_button_glyph xodk_ui_gamepad_glyph(xodk_gamepad_button button);
 float xodk_ui_draw_button_glyph(float x, float y, const xodk_ui_button_glyph *glyph, float size);
 float xodk_ui_draw_hint(float x, float y, const xodk_ui_hint *hint);
@@ -233,6 +245,8 @@ typedef struct xodk_ui_tree_node {
 #define XODK_UI_TREE_ROW_HEIGHT 20.0f
 
 void xodk_ui_draw_selection_bar(xodk_ui_rect row);
+// The bar sliding to row from where state's bar was (a fixed row above a list that shares the list's state).
+void xodk_ui_draw_sliding_selection_bar(xodk_ui_rect row, xodk_ui_list_state *state);
 xodk_ui_list_view xodk_ui_begin_list(xodk_ui_rect area, int row_count, float row_height, int selected, xodk_ui_list_state *state, bool selection_bar);
 // row_heights: count heights, kept by the title until xodk_ui_end_list.
 xodk_ui_list_view xodk_ui_begin_list_with_heights(xodk_ui_rect area, const float *row_heights, int count, int selected, xodk_ui_list_state *state,
@@ -264,6 +278,7 @@ typedef struct xodk_ui_status_line {
 typedef struct xodk_ui_box_button_options {
     float text_scale;  // 0: 2 when the label fits, else 1
     bool shine;
+    bool chevron;      // the chevron before the label lit or not
 } xodk_ui_box_button_options;
 
 void xodk_ui_draw_lamp(float x, float y, xodk_ui_lamp lamp);
@@ -279,6 +294,14 @@ float xodk_ui_draw_badge(float x, float y, const char *text, xodk_ui_colour colo
 // label_colour: null for the usual colour.
 float xodk_ui_draw_check_box(float x, float y, const char *label, bool checked, bool highlighted, bool usable, const xodk_ui_colour *label_colour);
 float xodk_ui_measure_badge(const char *text);
+float xodk_ui_draw_switch(float x, float y, bool on, bool highlighted, bool usable);
+void xodk_ui_draw_slider(xodk_ui_rect track, float fraction, bool highlighted, bool usable);
+// colour: null for the accent.
+float xodk_ui_draw_selector(float x, float y, const char *text, bool previous, bool next, const xodk_ui_colour *colour);
+float xodk_ui_measure_selector(const char *text);
+float xodk_ui_get_selector_height(void);
+float xodk_ui_measure_switch(void);
+float xodk_ui_get_switch_height(void);
 void xodk_ui_draw_centred_text(float centre_x, float y, const char *text, xodk_ui_colour colour, float scale);
 
 // --- Menus and navigation
@@ -338,6 +361,8 @@ typedef struct xodk_ui_dialog {
     bool has_legend;         // xodk_ui_ask, _notify, _wait: the hints drawn at legend_x, legend_y too
     float legend_x;
     float legend_y;
+    const xodk_gamepad_button *close_buttons;  // NOTICE: more buttons that close it as A does; null for none
+    int close_button_count;
 } xodk_ui_dialog;
 
 typedef enum xodk_ui_dialog_answer {
@@ -354,7 +379,11 @@ typedef bool (*xodk_ui_wait_step)(xodk_ui_dialog *dialog, void *context);
 void xodk_ui_draw_dialog(xodk_ui_rect area, const xodk_ui_dialog *dialog);
 // The launch animation (behind: null for the background), then returns: call xodk_title_launch_title after it.
 void xodk_ui_play_launch(const char *text, xodk_ui_draw_behind behind, void *context, float seconds);
+// detail: smaller lines under text, standing with it; null for none.
+void xodk_ui_play_launch_with_detail(const char *text, const char *detail, xodk_ui_draw_behind behind, void *context, float seconds);
 xodk_ui_dialog_answer xodk_ui_press_dialog(const xodk_ui_dialog *dialog, xodk_gamepad_button button);
+// Draws the hints dialog shows for its answers from x, y (a title's own legend, in its own dialog loop).
+void xodk_ui_draw_dialog_hints(float x, float y, const xodk_ui_dialog *dialog);
 // area: null for the whole screen. xodk_ui_wait returns false when B cancelled it.
 bool xodk_ui_ask(const xodk_ui_dialog *dialog, xodk_ui_draw_behind behind, void *context, const xodk_ui_rect *area);
 void xodk_ui_notify(const xodk_ui_dialog *dialog, xodk_ui_draw_behind behind, void *context, const xodk_ui_rect *area);

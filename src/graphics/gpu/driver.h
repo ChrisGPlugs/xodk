@@ -132,6 +132,9 @@ struct DriverState {
     // Who started the GPU (Acquire counts them), and the client whose state the 3D engine holds (ClaimState).
     int ownerCount = 0;
     const StateOwner *stateOwner = nullptr;
+    // The step that copies a client's frame into the back buffer before another draws over it (SetFrameResolveStep).
+    FrameResolveStep frameResolveStep = nullptr;
+    void *frameResolveData = nullptr;
 
     // Instance memory: the FIFO's hash table and channel records (byte offsets from GPU_REGISTERS), the graphics
     // context table and contexts, and the next free block.

@@ -2,10 +2,10 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // ui_gallery: every one of XODK's widgets (<xodk/ui/ui.hpp>) on one screen, in the plain theme: a status panel with
-// lamps, sections, a divider and meters beside three tabs: WIDGETS (round buttons with letters and shapes, pills, radio
-// buttons, choices, box buttons, progress bars), TREE (a tree view that opens and closes), DIALOGS (the four dialog
-// kinds) and TEXT (a text box typed on the on-screen keyboard, a toast). Drawn on the canvas, read with gamepad button
-// events; no SDL and no OpenGL.
+// lamps, sections, a divider and meters beside three tabs: WIDGETS (round buttons with letters and shapes, pills, arrow
+// pills, switches, a selector, radio buttons, choices, box buttons, progress bars), TREE (a tree view that opens and
+// closes), DIALOGS (the four dialog kinds) and TEXT (a text box typed on the on-screen keyboard, a toast). Drawn on the
+// canvas, read with gamepad button events; no SDL and no OpenGL.
 
 #include <algorithm>
 #include <cmath>
@@ -163,10 +163,15 @@ void DrawWidgetsTab(const Gallery &gallery, ui::Panel panel)
     x += ui::DrawButtonGlyph(x, panel.y, ui::ShapeGlyph(ui::ButtonShape::CROSS, ui::MakeColour(0x5B8DEF))) + 8;
     ui::DrawButtonGlyph(x, panel.y, ui::ShapeGlyph(ui::ButtonShape::SQUARE, ui::MakeColour(0xD77FC6)));
     panel.y += 30;
-    ui::DrawPanelSection(panel, "PILLS");
+    ui::DrawPanelSection(panel, "PILLS, SWITCHES AND SELECTORS");
     x = panel.x;
     for (const char *name : {"LT", "RT", "START", "BACK"})
         x += ui::DrawButtonGlyph(x, panel.y, ui::PillGlyph(name)) + 8;
+    x += ui::DrawButtonGlyph(x, panel.y, ui::ArrowGlyph(ui::ButtonShape::LEFT_RIGHT)) + 8;
+    x += ui::DrawButtonGlyph(x, panel.y, ui::ArrowGlyph(ui::ButtonShape::UP_DOWN)) + 24;
+    x += ui::DrawSwitch(x, panel.y + 4, true) + 10;
+    x += ui::DrawSwitch(x, panel.y + 4, false) + 24;
+    ui::DrawSelector(x, panel.y + 1, "2 OF 8", true, true);
     panel.y += 30;
     ui::DrawPanelSection(panel, "RADIO BUTTONS AND CHOICES");
     x = ui::DrawRadio(panel.x + 4, panel.y + 4, "ON", gallery.radioOn, gallery.widgetRow == 0);

@@ -27,8 +27,8 @@
 //         canvas::Present();
 //     }
 //
-// Coordinates are the canvas's logical units. Every text is drawn as given: write labels in capitals where the look
-// wants capitals (UpperCase does it).
+// Coordinates are the canvas's logical units. Text is drawn as given, or in capitals where the theme's capitals says
+// so; DrawTextAsWritten and an AsWrittenScope keep text as written under such a theme.
 
 #pragma once
 
@@ -122,6 +122,14 @@ void SetTheme(const Theme &theme);
 // by itself (xodk::title::AddExitStep); the last frame stays on screen for the next title.
 [[nodiscard]] bool Open(const Theme &theme = PlainTheme());
 
+// Opens the widgets over an OpenGL or SDL frame (canvas::OpenOverlay), for a 3D title's menus and HUD: after the
+// window, with the same logical size and theme as Open. The title keeps its screen, its frames and its input (SDL's
+// gamepads; the gamepad events are not started), and draws the widgets after its scene: BeginFrame (no background),
+// the widgets, EndFrame (no wait), then its own swap. SDL's renderer holds its draws until it presents, so a title
+// drawing with it calls SDL_FlushRenderer before BeginFrame. Ask, Notify, Wait and Screen run their own frames, so they are
+// not for an overlay. False when the canvas cannot open (the debug output says why).
+[[nodiscard]] bool OpenOverlay(const Theme &theme = PlainTheme());
+
 // Stops the gamepad events and closes the canvas (for a title that goes on without the widgets).
 void Close();
 
@@ -129,11 +137,12 @@ void Close();
 [[nodiscard]] Rect GetScreenArea();
 
 // Starts a frame: takes the time the widgets animate with (a pulsing selection, a sliding tab light) and draws the
-// theme's background. Call it once a frame, before the first widget.
+// theme's background (none in an overlay). Call it once a frame, before the first widget.
 void BeginFrame();
 
 // Ends a frame: draws the theme's overlay (scanlines, dark sides) over everything and shows the frame at the next
-// vertical blank (canvas::Present).
+// vertical blank (canvas::Present). In an overlay (OpenOverlay) it ends the widgets' drawing at once; the title's swap
+// shows the frame.
 void EndFrame();
 
 // Seconds since the first BeginFrame, and the seconds the last frame took (at most 0.1).
@@ -228,6 +237,21 @@ void DrawGlowingText(float x, float y, const std::string &text, Colour colour, C
 // Text drawn exactly as written, never in the theme's capitals (units, typed text, descriptions).
 void DrawTextAsWritten(float x, float y, const std::string &text, Colour colour, float scale = 1);
 
+// While one lives, every widget draws and measures its text as written, whatever the theme's capitals: names from
+// files in a list, a badge or a dialog under a theme of capital labels.
+//
+//     {
+//         ui::AsWrittenScope asWritten;
+//         ui::DrawBadge(x, y, gameName, theme.accent);
+//     }
+class AsWrittenScope {
+public:
+    AsWrittenScope();
+    ~AsWrittenScope();
+    AsWrittenScope(const AsWrittenScope &) = delete;
+    AsWrittenScope &operator=(const AsWrittenScope &) = delete;
+};
+
 // Text slanted as italics, at scale 1.
 void DrawSlantedText(float x, float y, const std::string &text, Colour colour);
 
@@ -259,6 +283,12 @@ enum class ButtonShape : uint8_t {
     CIRCLE,
     SQUARE,
     CROSS,
+    LEFT,        // the D-pad's directions as arrows
+    RIGHT,
+    UP,
+    DOWN,
+    LEFT_RIGHT,  // a pair of arrows (left and right move a value)
+    UP_DOWN,
 };
 
 // A button as a legend shows it: a grey pill with its name (LT, START, BACK), or a round button in a colour with a
@@ -273,6 +303,10 @@ struct ButtonGlyph {
 [[nodiscard]] ButtonGlyph PillGlyph(const std::string &label);
 [[nodiscard]] ButtonGlyph RoundGlyph(const std::string &letter, Colour colour);
 [[nodiscard]] ButtonGlyph ShapeGlyph(ButtonShape shape, Colour colour);
+
+// A grey pill with the D-pad's arrows on it (LEFT, RIGHT, UP, DOWN, LEFT_RIGHT, UP_DOWN), for a hint such as
+// "<> TRAINER".
+[[nodiscard]] ButtonGlyph ArrowGlyph(ButtonShape arrows);
 
 // The glyph of a controller's button: A, B, X, Y, BLACK and WHITE round in their colours on the controller, the rest
 // pills with their names (START, BACK, LT, RT).
@@ -384,6 +418,11 @@ struct ListView {
 // The selection bar across row: a band fading to the right, a bright edge and a bobbing chevron left of it.
 void DrawSelectionBar(const Rect &row);
 
+// The same, sliding to row from where state's bar last was: for rows outside a list (a fixed row above its scrolling
+// rows) that share the list's state, so the bar slides between them and the list (pass the list -1 for selected
+// meanwhile).
+void DrawSelectionBar(const Rect &row, ListState &state);
+
 // Lays out rowCount rows of rowHeight in area, scrolled to keep selected (-1: none) in view, draws the selection bar
 // (unless selectionBar is false: a row that draws its own highlight, as a lit button), and clips drawing to area (inside
 // any clip set before) until EndList puts the clip before back.
@@ -397,7 +436,8 @@ ListView BeginList(const Rect &area, std::span<const float> rowHeights, int sele
 // heading, a greyed row); at the ends it stays, or wraps round when wrap is true. -1 when no row can be selected.
 [[nodiscard]] int StepSelection(const std::vector<bool> &selectable, int selected, int step, bool wrap = false);
 
-// Row index's rectangle (it may lie outside the area: skip rows IsRowVisible says are not).
+// Row index's rectangle (it may lie outside the area: skip rows IsRowVisible says are not). While the rows do not all
+// fit, it stops left of the scrollbar, as the selection bar does: draw a row across its width, not the area's.
 [[nodiscard]] Rect ListRow(const ListView &list, int index);
 [[nodiscard]] bool IsRowVisible(const ListView &list, int index);
 
@@ -474,8 +514,9 @@ float DrawChoices(float x, float y, const std::vector<std::string> &labels, int 
 
 // How a box button looks.
 struct BoxButtonOptions {
-    float textScale = 0;  // 0: 2 when the label fits, else 1
-    bool shine = false;   // when lit: a sweeping shine and a chevron before the label (a large menu button)
+    float textScale = 0;   // 0: 2 when the label fits, else 1
+    bool shine = false;    // when lit: a sweeping shine and a chevron before the label (a large menu button)
+    bool chevron = false;  // the chevron before the label lit or not (a play button), not only with shine
 };
 
 // A button in a box: lit and pulsing while highlighted, else an edge in the accent. The label always fits: drawn
@@ -495,6 +536,27 @@ float DrawBadge(float x, float y, const std::string &text, Colour colour);
 // usable; the label in labelColour when given (a warning in amber). Returns the x after it.
 float DrawCheckBox(float x, float y, const std::string &label, bool checked, bool highlighted, bool usable = true,
                    std::optional<Colour> labelColour = std::nullopt);
+
+// An on and off switch at x, y (its top): a pill with a knob, at the right in the accent when on, at the left in grey
+// when off; ringed when highlighted, greyed when not usable. Returns its width.
+float DrawSwitch(float x, float y, bool on, bool highlighted = false, bool usable = true);
+
+// How wide and tall DrawSwitch draws (to centre it on a row or place it by its right end).
+[[nodiscard]] float MeasureSwitch();
+[[nodiscard]] float GetSwitchHeight();
+
+// A slider across track (its rectangle; about 12 units tall reads well): a groove filled in the accent up to fraction
+// (0 to 1) and a knob there; the knob ringed when highlighted, all greyed when not usable.
+void DrawSlider(const Rect &track, float fraction, bool highlighted = false, bool usable = true);
+
+// A value between arrows, as "< 2 OF 8 >": text on a badge at x, y (its top), each arrow lit while there is a value that
+// way (previous, next) and dim at the end. The badge in colour when given (a warning in amber), its lit arrows a lighter
+// shade of it; in the accent otherwise. Returns its width.
+float DrawSelector(float x, float y, const std::string &text, bool previous, bool next, std::optional<Colour> colour = std::nullopt);
+
+// How wide DrawSelector draws text (to place it by its right end), and how tall it draws (to centre it on a row).
+[[nodiscard]] float MeasureSelector(const std::string &text);
+[[nodiscard]] float GetSelectorHeight();
 
 // Text centred on centreX, its top at y (a list's "NO FILES", a title).
 void DrawCentredText(float centreX, float y, const std::string &text, Colour colour, float scale = 1);
@@ -544,12 +606,16 @@ void DrawMenu(const Rect &area, const std::vector<std::string> &items, const Men
 // it starts from (empty: the background). Call xodk::title::LaunchTitle after it.
 void PlayLaunch(const std::string &text, const DrawBehind &behind = {}, float seconds = 0.7f);
 
+// The same with detail under the text, smaller and dim, standing with it to the end ("THE SETTINGS COULD NOT BE SAVED";
+// "\n" starts a new line).
+void PlayLaunch(const std::string &text, const std::string &detail, const DrawBehind &behind = {}, float seconds = 0.7f);
+
 // --- Dialogs
 
 enum class DialogKind : uint8_t {
     QUESTION,  // the confirm and cancel hints (A and B), in the warning colour
-    NOTICE,    // the ok hint (A) only
-    WAIT,      // no hints: body in large dim text until the title ends it
+    NOTICE,    // the ok hint (A) only, in the accent
+    WAIT,      // no hints: body in large dim text until the title ends it, in the accent
     WARNING,   // a destructive question: the error colour and a warning sign
 };
 
@@ -583,14 +649,19 @@ struct Dialog {
     bool closeWithB = true;  // NOTICE: B closes it as A does; false: only A
     bool cancellable = false;  // WAIT: B cancels it (Wait returns false), with a hint for it
     std::optional<Point> legend;  // Ask, Notify, Wait: the dialog's hints drawn here too, as a screen's legend shows them
+    std::vector<input::gamepad::Button> closeButtons;  // NOTICE: more buttons that close it as A does (START, say)
 };
 
 // A dialog box centred in area, which is dimmed under it.
 void DrawDialog(const Rect &area, const Dialog &dialog);
 
 // The answer a button press gives dialog: A confirms (a QUESTION or WARNING only while canConfirm), B cancels; on a
-// NOTICE A closes it, and B too while closeWithB; a WAIT takes B only while cancellable.
+// NOTICE A and its closeButtons close it, and B too while closeWithB; a WAIT takes B only while cancellable.
 [[nodiscard]] DialogAnswer PressDialog(const Dialog &dialog, input::gamepad::Button button);
+
+// The hints dialog shows for its answers, for a title with its own dialog loop that draws them in its legend (as Ask,
+// Notify and Wait do at dialog.legend).
+[[nodiscard]] std::vector<Hint> GetDialogHints(const Dialog &dialog);
 
 
 // Shows dialog until it is answered (or its time runs out) and returns whether it was confirmed. It stands over area

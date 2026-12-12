@@ -104,6 +104,16 @@ float RowHeight(const ListView &list, int index)
     return list.rowHeights != nullptr && index >= 0 && index < list.rowCount ? list.rowHeights[index] : list.rowHeight;
 }
 
+}  // namespace
+
+void DrawSelectionBar(const Rect &row, ListState &state)
+{
+    state.barY = Approach(state.barY, row.y);
+    DrawSelectionBar(Rect{row.x, state.barY, row.w, row.h});
+}
+
+namespace {
+
 // Scrolls list to keep selected in view, clips to its area and draws the selection bar (with selectionBar).
 ListView StartList(ListView list, int selected, ListState &state, bool selectionBar)
 {

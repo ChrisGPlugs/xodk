@@ -26,9 +26,65 @@ constexpr uint32_t BUTTON_Y = 0xF5C518;
 constexpr uint32_t BUTTON_BLACK = 0x2A2A2A;
 constexpr uint32_t BUTTON_WHITE = 0xE8E8E8;
 
+// Whether shape is one of the D-pad's arrows (or a pair of them).
+bool IsArrow(ButtonShape shape)
+{
+    return shape >= ButtonShape::LEFT;
+}
+
+// A solid arrow pointing in direction (LEFT, RIGHT, UP or DOWN), centred at x, y, size across.
+void DrawArrow(ButtonShape direction, float x, float y, float size, Colour colour)
+{
+    float half = size / 2;
+    float depth = size * 0.45f;
+    std::vector<Point> points;
+    switch (direction) {
+    case ButtonShape::LEFT:
+        points = {{x - depth, y}, {x + depth, y - half}, {x + depth, y + half}};
+        break;
+    case ButtonShape::RIGHT:
+        points = {{x + depth, y}, {x - depth, y + half}, {x - depth, y - half}};
+        break;
+    case ButtonShape::UP:
+        points = {{x, y - depth}, {x + half, y + depth}, {x - half, y + depth}};
+        break;
+    default:
+        points = {{x, y + depth}, {x - half, y - depth}, {x + half, y - depth}};
+        break;
+    }
+    FillPolygon(points, colour, colour);
+}
+
+// The arrows of shape centred at x, y, each size across: one, or a pair side by side.
+void DrawArrows(ButtonShape shape, float x, float y, float size, Colour colour)
+{
+    float offset = size * 0.75f;
+    if (shape == ButtonShape::LEFT_RIGHT) {
+        DrawArrow(ButtonShape::LEFT, x - offset, y, size, colour);
+        DrawArrow(ButtonShape::RIGHT, x + offset, y, size, colour);
+    } else if (shape == ButtonShape::UP_DOWN) {
+        DrawArrow(ButtonShape::UP, x - offset, y, size, colour);
+        DrawArrow(ButtonShape::DOWN, x + offset, y, size, colour);
+    } else {
+        DrawArrow(shape, x, y, size, colour);
+    }
+}
+
+// How wide a pill glyph is: its name and a margin, or its arrows.
+float MeasurePill(const ButtonGlyph &glyph)
+{
+    if (IsArrow(glyph.shape))
+        return glyph.shape == ButtonShape::LEFT_RIGHT || glyph.shape == ButtonShape::UP_DOWN ? 26 : 16;
+    return MeasureText(glyph.label) + 8;
+}
+
 // The shape on a round button centred at x, y, size across, in colour.
 void DrawShape(ButtonShape shape, float x, float y, float size, Colour colour)
 {
+    if (IsArrow(shape)) {
+        DrawArrows(shape, x, y, shape == ButtonShape::LEFT_RIGHT || shape == ButtonShape::UP_DOWN ? size * 0.6f : size, colour);
+        return;
+    }
     float half = size / 2;
     float line = std::max(1.5f, size / 6);
     switch (shape) {
@@ -53,7 +109,7 @@ void DrawShape(ButtonShape shape, float x, float y, float size, Colour colour)
         FillPolygon({{x + arm - width, y - arm}, {x + arm, y - arm + width}, {x - arm + width, y + arm}, {x - arm, y + arm - width}}, colour, colour);
         break;
     }
-    case ButtonShape::LETTER:
+    default:
         break;
     }
 }
@@ -73,6 +129,11 @@ ButtonGlyph RoundGlyph(const std::string &letter, Colour colour)
 ButtonGlyph ShapeGlyph(ButtonShape shape, Colour colour)
 {
     return ButtonGlyph{true, "", shape, colour};
+}
+
+ButtonGlyph ArrowGlyph(ButtonShape arrows)
+{
+    return ButtonGlyph{false, "", arrows, Colour{1, 1, 1, 1}};
 }
 
 ButtonGlyph GamepadGlyph(Button button)
@@ -99,11 +160,14 @@ ButtonGlyph GamepadGlyph(Button button)
 float DrawButtonGlyph(float x, float y, const ButtonGlyph &glyph, float size)
 {
     if (!glyph.round) {
-        // A grey pill as tall as the round buttons' faces, the name in dark text.
+        // A grey pill as tall as the round buttons' faces, the name (or the arrows) in dark.
         float height = size - 3;
-        float width = MeasureText(glyph.label) + 8;
+        float width = MeasurePill(glyph);
         FillRounded(Rect{x, y + 2, width, height}, height / 2, MakeColour(0xD8D8D8), MakeColour(0x8A8A8A));
-        DrawText(x + 4, y + 2 + (height - GetTextHeight()) / 2, glyph.label, MakeColour(0x101010));
+        if (IsArrow(glyph.shape))
+            DrawArrows(glyph.shape, x + width / 2, y + 2 + height / 2, height * 0.5f, MakeColour(0x101010));
+        else
+            DrawText(x + 4, y + 2 + (height - GetTextHeight()) / 2, glyph.label, MakeColour(0x101010));
         return width;
     }
     float radius = size / 2;
@@ -144,7 +208,7 @@ float MeasureHints(const std::vector<Hint> &hints)
 {
     float width = 0;
     for (const Hint &hint : hints) {
-        float glyph = hint.glyph.round ? 18 : MeasureText(hint.glyph.label) + 8;
+        float glyph = hint.glyph.round ? 18 : MeasurePill(hint.glyph);
         width += glyph + GLYPH_GAP + MeasureText(hint.label) + HINT_GAP;
     }
     return hints.empty() ? 0 : width - HINT_GAP;

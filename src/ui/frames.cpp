@@ -149,11 +149,27 @@ bool Open(const Theme &theme)
     return true;
 }
 
+bool OpenOverlay(const Theme &theme)
+{
+    if (opened)
+        return true;
+    if (!canvas::OpenOverlay()) {
+        debug::output::Print("ui: the overlay did not open\n");
+        return false;
+    }
+    float width = canvas::GetOutputWidth() > static_cast<int>(NARROW_SCREEN_WIDTH) ? WIDE_SCREEN_WIDTH : NARROW_SCREEN_WIDTH;
+    canvas::SetLogicalSize(static_cast<int>(width), static_cast<int>(SCREEN_HEIGHT));
+    SetTheme(theme);
+    opened = true;
+    return true;
+}
+
 void Close()
 {
     if (!opened)
         return;
-    input::gamepad::Stop();
+    if (!canvas::IsOverlay())
+        input::gamepad::Stop();
     canvas::Close();
     opened = false;
 }
@@ -176,7 +192,8 @@ void BeginFrame()
     float seconds = static_cast<float>(milliseconds) / 1000.0f;
     frameTime.frameSeconds = std::clamp(seconds - frameTime.now, 0.0f, 0.1f);
     frameTime.now = seconds;
-    DrawBackground();
+    if (!canvas::IsOverlay())
+        DrawBackground();
 }
 
 void EndFrame()

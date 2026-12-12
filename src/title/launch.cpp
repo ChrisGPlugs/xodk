@@ -212,6 +212,29 @@ std::string GetCallerPath()
     return std::string(path, length);
 }
 
+std::vector<uint8_t> CopyLaunchPage()
+{
+    // Only the page the kernel handed this title, never one made for it.
+    if (LaunchDataPage == nullptr)
+        return {};
+    const auto *bytes = reinterpret_cast<const uint8_t *>(LaunchDataPage);
+    return std::vector<uint8_t>(bytes, bytes + LAUNCH_PAGE_BYTES);
+}
+
+bool RelaunchWithPage(std::span<const uint8_t> page)
+{
+    if (page.size() != LAUNCH_PAGE_BYTES)
+        return false;
+    PLAUNCH_DATA_PAGE launchPage = GetLaunchPage();
+    if (launchPage == nullptr)
+        return false;
+    MmPersistContiguousMemory(launchPage, LAUNCH_PAGE_BYTES, TRUE);
+    std::memmove(launchPage, page.data(), LAUNCH_PAGE_BYTES);
+    RunExitSteps();
+    HalReturnToFirmware(HalQuickRebootRoutine);
+    return false;
+}
+
 void ReturnToCaller()
 {
     std::string caller = GetCallerPath();

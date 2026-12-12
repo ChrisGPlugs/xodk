@@ -67,6 +67,9 @@ typedef enum xodk_canvas_font {
 typedef struct xodk_canvas_texture xodk_canvas_texture;
 
 bool xodk_canvas_open(void);
+// Over OpenGL or SDL's renderer, which keep the screen; xodk_canvas_present then only ends the canvas's drawing.
+bool xodk_canvas_open_overlay(void);
+bool xodk_canvas_is_overlay(void);
 void xodk_canvas_close(void);
 int xodk_canvas_get_output_width(void);
 int xodk_canvas_get_output_height(void);

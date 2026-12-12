@@ -278,6 +278,21 @@ extern "C" void xodk_gpu_release(void)
     gpu::Release();
 }
 
+extern "C" bool xodk_gpu_is_acquired(void)
+{
+    return gpu::IsAcquired();
+}
+
+extern "C" void xodk_gpu_set_frame_resolve_step(void (*step)(void *data), void *data)
+{
+    gpu::SetFrameResolveStep(step, data);
+}
+
+extern "C" void xodk_gpu_resolve_frame(void)
+{
+    gpu::ResolveFrame();
+}
+
 extern "C" bool xodk_gpu_claim_state(const xodk_gpu_state_owner *owner)
 {
     return gpu::ClaimState(*reinterpret_cast<const gpu::StateOwner *>(owner));
@@ -1005,6 +1020,16 @@ canvas::Colour CanvasColour(xodk_canvas_colour colour)
 extern "C" bool xodk_canvas_open(void)
 {
     return canvas::Open();
+}
+
+extern "C" bool xodk_canvas_open_overlay(void)
+{
+    return canvas::OpenOverlay();
+}
+
+extern "C" bool xodk_canvas_is_overlay(void)
+{
+    return canvas::IsOverlay();
 }
 
 extern "C" void xodk_canvas_close(void)

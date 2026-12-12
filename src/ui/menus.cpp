@@ -106,6 +106,11 @@ void DrawMenu(const Rect &area, const std::vector<std::string> &items, const Men
 
 void PlayLaunch(const std::string &text, const DrawBehind &behind, float seconds)
 {
+    PlayLaunch(text, std::string(), behind, seconds);
+}
+
+void PlayLaunch(const std::string &text, const std::string &detail, const DrawBehind &behind, float seconds)
+{
     const Theme &theme = GetTheme();
     float start = -1;
     for (;;) {
@@ -121,7 +126,14 @@ void PlayLaunch(const std::string &text, const DrawBehind &behind, float seconds
         float dark = SmoothStep(since / seconds);
         FillDown(screen, MakeColour(0, dark), MakeColour(0, dark));
         float scale = MeasureText(text, 2) > screen.w - 40 ? 1.0f : 2.0f;
-        DrawShadowedText((screen.w - MeasureText(text, scale)) / 2, screen.h / 2 - 8, text, FadeColour(theme.accentLight, SmoothStep(since / 0.2f)), scale);
+        float shown = SmoothStep(since / 0.2f);
+        DrawShadowedText((screen.w - MeasureText(text, scale)) / 2, screen.h / 2 - 8, text, FadeColour(theme.accentLight, shown), scale);
+        // The detail under it, wrapped, as long as the text stands.
+        float y = screen.h / 2 - 8 + GetTextHeight(scale) + 10;
+        for (const std::string &line : WrapToWidth(detail, screen.w - 40)) {
+            DrawShadowedText((screen.w - MeasureText(line)) / 2, y, line, FadeColour(theme.dimText, shown));
+            y += GetTextHeight() + 4;
+        }
         EndFrame();
         if (since >= seconds)
             return;

@@ -7,7 +7,9 @@
 // next scene), Y held pauses it, A plays it across a relaunch: the title starts itself again with the effect, its
 // length and the scene in its launch data, its last frame stays on screen through the reboot, and the new run takes it
 // (video::TakePreviousTitleFrame) and plays the effect from it into the next scene. Started from XODK Dash, the dash's
-// last frame turns to dust and the sample forms out of dust. BACK on a pad (or Escape) ends the title.
+// last frame turns to dust and the sample forms out of dust. BACK on a pad (or Escape) ends the title. The list, the
+// transition time slider and the buttons are XODK UI's widgets drawn over the OpenGL frame (ui::OpenOverlay), so they
+// stay put while the scenes change under them.
 
 #include <GL/gl.h>
 #include <SDL3/SDL.h>
@@ -23,6 +25,8 @@ namespace {
 
 namespace gl = xodk::graphics::gl;
 namespace video = xodk::graphics::video;
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
 
 // 720p, or 640 x 480 where the console's video settings do not allow 720p.
 constexpr int HD_WIDTH = 1280;
@@ -37,6 +41,12 @@ constexpr int DEFAULT_TENTHS = 16;
 // The longest step a frame takes the transition: a pause (a debugger's stop, a screenshot) does not skip it.
 constexpr float LONGEST_STEP_SECONDS = 0.1f;
 constexpr int SCENE_COUNT = 4;
+// The widgets' layout in logical units (ui::GetScreenArea): the effects panel at the left, the buttons along the bottom.
+constexpr float PANEL_LEFT = 24;
+constexpr float PANEL_TOP = 24;
+constexpr float PANEL_WIDTH = 300;
+constexpr float ROW_HEIGHT = 18;
+constexpr float HINTS_FROM_BOTTOM = 32;
 
 // What a relaunch hands the next run: the effect to play from the last frame, its length in tenths of a second, and
 // the scene it was on.
@@ -117,31 +127,36 @@ void DrawScene(gl::TextFont *font, int scene, float seconds)
     gl::PrintString(font, (screenWidth - size.width) * 0.5f, (screenHeight - size.height) * 0.5f, style, "%s", look.name);
 }
 
-// The list of effects at the left, the chosen one marked, the length slider, and the buttons at the bottom.
-void DrawMenu(gl::TextFont *font, int chosen, int tenths)
+// The list of effects at the left in a panel, the chosen one under the selection bar, the transition time on a slider
+// under it, and the buttons along the bottom.
+void DrawMenu(int chosen, int tenths, ui::ListState &list)
 {
-    // Positions in the 640 x 480 layout, scaled by the unit.
-    float left = 24.0f * unit;
-    float sliderLeft = 200.0f * unit;
-    float sliderRight = 600.0f * unit;
-    float sliderTop = 398.0f * unit;
-    float sliderBottom = 410.0f * unit;
-    float filled = sliderLeft + (sliderRight - sliderLeft) * static_cast<float>(tenths - SHORTEST_TENTHS) / (LONGEST_TENTHS - SHORTEST_TENTHS);
-    glColor3f(0.1f, 0.1f, 0.1f);
-    glRectf(sliderLeft - 2.0f * unit, sliderTop - 2.0f * unit, sliderRight + 2.0f * unit, sliderBottom + 2.0f * unit);
-    glColor3f(1.0f, 0.88f, 0.25f);
-    glRectf(sliderLeft, sliderTop, filled, sliderBottom);
-    gl::TextStyle style{.scale = 2.0f * unit, .shadowColor = 0xC0000000};
-    gl::PrintString(font, left, 396.0f * unit, style, "Time %d.%d s", tenths / 10, tenths % 10);
-
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    float listHeight = ROW_HEIGHT * gl::TRANSITION_EFFECT_COUNT;
+    ui::Panel panel = ui::DrawPanel(ui::Rect{PANEL_LEFT, PANEL_TOP, PANEL_WIDTH, listHeight + 58});
+    ui::ListView view = ui::BeginList(ui::Rect{panel.x, panel.y, panel.width, listHeight}, gl::TRANSITION_EFFECT_COUNT, ROW_HEIGHT, chosen, list);
     for (int effect = 0; effect < gl::TRANSITION_EFFECT_COUNT; effect++) {
-        bool marked = effect == chosen;
-        gl::TextStyle line = style;
-        line.color = marked ? 0xFFFFE040u : 0xFFFFFFFFu;
-        gl::PrintString(font, left, (40.0f + 20.0f * static_cast<float>(effect)) * unit, line, "%s %s", marked ? ">" : " ",
-                        gl::DescribeTransitionEffect(static_cast<gl::TransitionEffect>(effect)));
+        if (!ui::IsRowVisible(view, effect))
+            continue;
+        ui::Rect row = ui::ListRow(view, effect);
+        ui::DrawText(row.x + 16, row.y + 5, gl::DescribeTransitionEffect(static_cast<gl::TransitionEffect>(effect)),
+                     effect == chosen ? theme.accentPale : theme.text);
     }
-    gl::DrawString(font, left, 440.0f * unit, "A: relaunch  X: play  Y: pause  left/right: time", style);
+    ui::EndList(view);
+    panel.y += listHeight + 8;
+    ui::DrawPanelSection(panel, "TRANSITION TIME");
+    char length[16];
+    std::snprintf(length, sizeof(length), "%d.%d S", tenths / 10, tenths % 10);
+    float lengthWidth = ui::MeasureText("0.0 S");
+    float fraction = static_cast<float>(tenths - SHORTEST_TENTHS) / (LONGEST_TENTHS - SHORTEST_TENTHS);
+    ui::DrawSlider(ui::Rect{panel.x, panel.y + 1, panel.width - lengthWidth - 12, 12}, fraction);
+    ui::DrawText(panel.x + panel.width - lengthWidth, panel.y + 3, length, theme.text);
+    ui::DrawHints(PANEL_LEFT, screen.h - HINTS_FROM_BOTTOM,
+                  {{ui::GamepadGlyph(Button::A), "RELAUNCH"},
+                   {ui::GamepadGlyph(Button::X), "PLAY"},
+                   {ui::GamepadGlyph(Button::Y), "PAUSE"},
+                   {ui::ArrowGlyph(ui::ButtonShape::LEFT_RIGHT), "TRANSITION TIME"}});
 }
 
 // Starts this title again with the effect and the scene in its launch data. The GL context stays up: the GPU's
@@ -214,6 +229,10 @@ int main()
     screenHeight = static_cast<float>(height);
     unit = screenHeight / SD_HEIGHT;
     gl::TextFont *font = gl::CreateTextFont();
+    // The widgets over the OpenGL frame: the window keeps the screen, its swap shows them.
+    if (!ui::OpenOverlay())
+        std::printf("gl_transitions: the widgets did not open\n");
+    ui::ListState list;
 
     int scene = 0;
     int chosen = static_cast<int>(gl::TransitionEffect::DUST_TO_DUST);
@@ -290,7 +309,6 @@ int main()
             // The old scene drawn once more, into the old screen; the next scene follows under the effect.
             gl::BeginOldScreen(transition);
             DrawScene(font, scene, seconds);
-            DrawMenu(font, chosen, tenths);
             gl::EndScreen(transition);
             transitioning = true;
             playing = static_cast<gl::TransitionEffect>(chosen);
@@ -302,7 +320,6 @@ int main()
         if (transitioning)
             gl::BeginNewScreen(transition);
         DrawScene(font, scene, seconds);
-        DrawMenu(font, chosen, tenths);
         if (transitioning) {
             gl::EndScreen(transition);
             // Y held pauses the transition, to look at one of its frames.
@@ -311,6 +328,9 @@ int main()
             gl::DrawTransition(transition, playing, std::min(progress, 1.0f));
             transitioning = progress < 1.0f;
         }
+        ui::BeginFrame();
+        DrawMenu(chosen, tenths, list);
+        ui::EndFrame();
         SDL_GL_SwapWindow(window);
 
         // Once a second: frames drawn and the longest frame, to the debug output.
@@ -325,6 +345,7 @@ int main()
             longestFrame = 0;
         }
     }
+    ui::Close();
     gl::DestroyTransition(transition);
     gl::DestroyTextFont(font);
     SDL_GL_DestroyContext(context);
