@@ -210,12 +210,15 @@ void Withdraw(uint32_t uniqueId)
 
 // --- Starting and finding devices
 
-// Start-up walks the hubs until they have been quiet this long, so the devices plugged in are there when SDL_Init
-// returns, and never longer than the cap. A walk that sets up a device blocks while it does (about 400 ms for each hub
-// or pad in xemu, where a pad behind two hubs is ready after 1.3 s); with nothing plugged in, start-up takes the quiet
-// time. A device that comes later is a joystick added event.
+// Start-up walks the hubs until they have been quiet this long, but not before the ports have had time to report what
+// is plugged in, so the devices are there when SDL_Init returns; never longer than the cap. On a console the ports
+// report a device about 0.5 s after the host starts, and a walk that sets up a device blocks while it does (the
+// console's hub 485 ms, a pad 344 ms: a pad is ready after 1.4 s). A device found after start-up is set up by a walk in
+// SDL's event polling, which then stalls the title's frames for as long, so start-up must not end before the ports
+// report. With nothing plugged in, start-up takes the shortest wait. A device that comes later is a joystick added event.
 constexpr Uint64 STARTUP_QUIET_MS = 200;
-constexpr Uint64 STARTUP_LIMIT_MS = 1500;
+constexpr Uint64 STARTUP_SHORTEST_MS = 700;
+constexpr Uint64 STARTUP_LIMIT_MS = 2000;
 
 void WaitForEnumeration()
 {
@@ -225,7 +228,8 @@ void WaitForEnumeration()
         if (usb::PollHubs())
             lastChange = SDL_GetTicks();
         Uint64 now = SDL_GetTicks();
-        if (now - lastChange >= STARTUP_QUIET_MS || now - start >= STARTUP_LIMIT_MS)
+        bool settled = now - lastChange >= STARTUP_QUIET_MS && now - start >= STARTUP_SHORTEST_MS;
+        if (settled || now - start >= STARTUP_LIMIT_MS)
             return;
         SDL_Delay(1);
     }

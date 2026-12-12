@@ -79,8 +79,12 @@ reflections, multisampling) wait on it more than on anything else.
   of a second and makes seconds of textures behind it. A small XBE also starts sooner (section 8, "Size and start-up").
   - **Order:** `SDL_Init(SDL_INIT_VIDEO)`, the window and context (about 20 ms at 720p on a 1.6), the splash, then
     `SDL_InitSubSystem(SDL_INIT_GAMEPAD)` and audio. The gamepad start-up waits for USB to settle so the pads plugged in
-    are there when it returns: 0.2 s with nothing plugged in, up to 1.5 s with pads behind hubs. Called first, that is
-    black screen.
+    are there when it returns: 0.7 s with nothing plugged in, about 1.6 s with a pad (on a 1.6 the ports report it 0.5 s
+    after USB starts, setting up the console's hub takes 485 ms and the pad 344 ms). Called first, that is black screen.
+  - **A pad found after start-up stalls the frames** while it is set up (the hub's 485 ms, the pad's 344 ms, in the
+    frame that polls SDL's events or the gamepad events): a pad plugged in mid-play costs those frames. Start-up waits
+    for the pads already plugged in, so a title's first frames, and a transition played from the previous title, do not
+    pay it.
   - **One swap is enough:** the frame swapped stays on screen while the CPU works without swapping again (a 1.6 kept a
     single swapped frame up through 8 s of busy CPU).
 - **Swap interval 1:** a frame that misses the blank waits for the next. A 21 ms frame alternates 30 and 60 fps, which feels

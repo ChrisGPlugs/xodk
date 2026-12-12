@@ -25,10 +25,12 @@ using Clock = std::chrono::steady_clock;
 constexpr uint8_t BUTTON_THRESHOLD = 0x20;
 constexpr uint8_t TRIGGER_THRESHOLD = 0x7F;
 constexpr int16_t STICK_THRESHOLD = 16384;
-// Start-up walks the hubs until they have been quiet this long, and never longer than the cap (as SDL's joystick
-// driver does).
+// Start-up walks the hubs until they have been quiet this long, but not before the ports have had time to report what
+// is plugged in (about 0.5 s on a console; a pad is set up by 1.4 s), and never longer than the cap, as SDL's joystick
+// driver does: a pad found later is set up by a walk in ReadPads, which stalls the title's frames for 0.3 to 0.5 s.
 constexpr auto STARTUP_QUIET = std::chrono::milliseconds(200);
-constexpr auto STARTUP_LIMIT = std::chrono::milliseconds(1500);
+constexpr auto STARTUP_SHORTEST = std::chrono::milliseconds(700);
+constexpr auto STARTUP_LIMIT = std::chrono::milliseconds(2000);
 
 static_assert(BUTTON_COUNT == static_cast<int>(Button::LEFT_STICK_RIGHT) + 1 && BUTTON_COUNT <= 32);
 
@@ -190,7 +192,8 @@ void Start(bool waitForPads)
         if (usb::PollHubs())
             lastChange = Clock::now();
         Clock::time_point now = Clock::now();
-        if (now - lastChange >= STARTUP_QUIET || now - start >= STARTUP_LIMIT)
+        bool settled = now - lastChange >= STARTUP_QUIET && now - start >= STARTUP_SHORTEST;
+        if (settled || now - start >= STARTUP_LIMIT)
             break;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }

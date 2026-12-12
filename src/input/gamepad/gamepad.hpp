@@ -66,7 +66,7 @@ enum class ButtonKind : uint8_t {
 
 [[nodiscard]] ButtonKind GetButtonKind(Button button);
 
-// Starts the USB host and the XID driver. With waitForPads it waits (at least 0.2 s, at most 1.5 s) until the pads
+// Starts the USB host and the XID driver. With waitForPads it waits (at least 0.7 s, at most 2 s) until the pads
 // plugged in are there, so the first presses are not missed; without, it returns at once and the pads arrive as they
 // are found. Calling it again does nothing.
 void Start(bool waitForPads = true);
