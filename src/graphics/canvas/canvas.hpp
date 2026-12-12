@@ -162,6 +162,14 @@ void UnloadFont(Font font);
 // other one a '?'. The render scale (SetScale) makes it larger; a loaded font is sharpest at scale 1.
 void DrawText(float x, float y, Colour colour, const char *text, Font font = Font::MODERN_DOS_8X8);
 
+// What the canvas sent the GPU in its last frame (up to the last Present): its draws and the vertices in them, for a
+// title's per-second statistics.
+struct FrameStatistics {
+    int draws;
+    int vertices;
+};
+[[nodiscard]] FrameStatistics GetFrameStatistics();
+
 // Shows what was drawn at the next vertical blank, and starts the next frame. In an overlay (OpenOverlay) it only ends
 // the canvas's drawing for the frame, without waiting: call it before the title's swap (SDL_GL_SwapWindow,
 // SDL_RenderPresent).

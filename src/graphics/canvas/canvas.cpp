@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <utility>
 #include <vector>
 #include <xodk/debug/output.hpp>
 #include <xodk/graphics/gpu.hpp>
@@ -137,6 +138,8 @@ struct State {
     uint32_t vertexBase = 0;
     std::array<const Texture *, 2> activeTextures{};
     const PixelArtTable *activePixelArtTable = nullptr;
+    // The pixel sizes whose table and texture matrices stages 0 and 1 hold (BindPixelArt), or none.
+    std::optional<std::pair<int, int>> pixelArtMatrices;
     std::array<PixelArtTable, PIXEL_ART_TABLES> pixelArtTables{};
     uint32_t pixelArtUses = 0;
     // The vertex arena: the block being filled, blocks filled this frame, and spare blocks for later frames.
@@ -147,6 +150,9 @@ struct State {
     // The textures drawn with this frame, which take its fence.
     std::vector<GpuBlock *> frameBlocks;
     Texture *fontAtlases[FONT_COUNT] = {};  // by Font
+    // The draws and vertices sent this frame, and those of the last finished frame (GetFrameStatistics).
+    FrameStatistics thisFrame{};
+    FrameStatistics lastFrame{};
 };
 
 State state;
@@ -174,6 +180,18 @@ const LoadedGlyph &LoadedGlyphOf(const LoadedFont &font, uint32_t character)
 gpu::PushBuffer push(nullptr);
 uint32_t *blockStart = nullptr;
 bool pushOpen = false;
+
+// The draw not yet written: consecutive draws in the same state whose vertices follow each other in the arena become one
+// draw (a string's glyphs, a panel's shapes), and it is written before anything else goes into the block.
+struct PendingDraw {
+    bool waiting = false;
+    gpu::Primitive primitive = gpu::Primitive::TRIANGLES;
+    int start = 0;
+    int count = 0;
+};
+PendingDraw pendingDraw;
+
+void FlushPendingDraw();
 
 // --- GPU memory
 
@@ -291,6 +309,7 @@ void BeginMethods()
 
 void EndMethods()
 {
+    FlushPendingDraw();
     gpu::EndPush(push);
 }
 
@@ -317,6 +336,7 @@ void ClosePush()
 // The scissor rectangle; the window clip's maximum is inclusive.
 void PushScissor(int x, int y, int width, int height)
 {
+    FlushPendingDraw();
     push.Method(NV097_SET_WINDOW_CLIP_TYPE, 0)
         .Method(NV097_SET_WINDOW_CLIP_HORIZONTAL, (static_cast<uint32_t>(x + width - 1) << 16) | static_cast<uint32_t>(x))
         .Method(NV097_SET_WINDOW_CLIP_VERTICAL, (static_cast<uint32_t>(y + height - 1) << 16) | static_cast<uint32_t>(y));
@@ -357,8 +377,14 @@ void SetBlend(Blend blend)
 {
     if (state.blend == blend)
         return;
+    FlushPendingDraw();
     state.blend = blend;
+    // A blended pixel with no alpha changes nothing: the alpha test drops it before it is read and written, which halves
+    // the fill of text (a glyph's cell is mostly empty).
     push.SetBlendEnabled(blend != Blend::NONE)
+        .SetAlphaTestEnabled(blend != Blend::NONE)
+        .SetAlphaFunction(gpu::CompareFunction::GREATER)
+        .SetAlphaReference(0)
         .SetColorMask(gpu::COLOR_MASK_RED | gpu::COLOR_MASK_GREEN | gpu::COLOR_MASK_BLUE | gpu::COLOR_MASK_ALPHA);
     if (blend == Blend::BLEND) {
         push.SetBlendSourceFactor(gpu::BlendFactor::SOURCE_ALPHA)
@@ -392,10 +418,12 @@ void SetShading(Shading shading)
 {
     if (state.shading == shading)
         return;
+    FlushPendingDraw();
     if (state.shading != Shading::COLOR && state.shading != Shading::TEXTURED) {
         push.SetTextureControl0(1, false, 0, 0).SetTextureMatrixEnabled(0, false).SetTextureMatrixEnabled(1, false);
         state.activeTextures.fill(nullptr);
         state.activePixelArtTable = nullptr;
+        state.pixelArtMatrices.reset();
     }
     if (shading == Shading::PIXEL_ART)
         state.activeTextures[0] = nullptr;
@@ -503,6 +531,7 @@ void SendAllState()
     SetInitialState();
     state.activeTextures.fill(nullptr);
     state.activePixelArtTable = nullptr;
+    state.pixelArtMatrices.reset();
     state.vertexLayout = VertexLayout::UNKNOWN;
     state.vertexBase = 0;
     state.blend.reset();
@@ -544,6 +573,7 @@ int BindVertices(VertexLayout layout, uint32_t address, int count, uint32_t stri
     bool textured = layout == VertexLayout::TEXTURED || layout == VertexLayout::TEXTURED_TWO_STAGES;
     bool twoStages = layout == VertexLayout::TEXTURED_TWO_STAGES;
     if (state.vertexLayout != layout) {
+        FlushPendingDraw();
         push.SetVertexArrayFormat(VertexAttribute::POSITION, VertexFormat::FLOAT, 2, stride)
             .SetVertexArrayFormat(VertexAttribute::DIFFUSE, VertexFormat::UNSIGNED_BYTE_OGL, 4, stride)
             .SetVertexArrayFormat(VertexAttribute::TEXTURE0, VertexFormat::FLOAT, textured ? 2 : 0, textured ? stride : 0)
@@ -554,6 +584,7 @@ int BindVertices(VertexLayout layout, uint32_t address, int count, uint32_t stri
     uint32_t base = state.vertexBase;
     bool reachable = base != 0 && address >= base && (address - base) % stride == 0 && (address - base) / stride + static_cast<uint32_t>(count) <= 65535u;
     if (!reachable) {
+        FlushPendingDraw();
         base = address;
         push.SetVertexArrayOffset(VertexAttribute::POSITION, base).SetVertexArrayOffset(VertexAttribute::DIFFUSE, base + offsetof(ColorVertex, color));
         if (textured)
@@ -562,9 +593,6 @@ int BindVertices(VertexLayout layout, uint32_t address, int count, uint32_t stri
             push.SetVertexArrayOffset(VertexAttribute::TEXTURE1, base + offsetof(TexturedVertex, textureCoordinates));
         state.vertexBase = base;
     }
-    // Both vertex caches are dropped before every draw: entries left from before a base move were reused for new
-    // geometry on hardware.
-    push.Method(INVALIDATE_VERTEX_CACHE_FILE, 0).Method(INVALIDATE_VERTEX_FILE, 0);
     return static_cast<int>((address - base) / stride);
 }
 
@@ -572,6 +600,8 @@ int BindVertices(VertexLayout layout, uint32_t address, int count, uint32_t stri
 void DrawVertexArrays(gpu::Primitive primitive, int start, int count)
 {
     const int batchVertices = primitive == gpu::Primitive::TRIANGLES ? 255 : 256;
+    state.thisFrame.draws++;
+    state.thisFrame.vertices += count;
     push.Begin(primitive);
     while (count > 0) {
         if (push.Cursor() - blockStart > BLOCK_KICK_WORDS) {
@@ -590,11 +620,35 @@ void DrawVertexArrays(gpu::Primitive primitive, int start, int count)
     push.End();
 }
 
+void FlushPendingDraw()
+{
+    if (!pendingDraw.waiting)
+        return;
+    pendingDraw.waiting = false;
+    // Both vertex caches are dropped before every draw: entries left from before a base move were reused for new
+    // geometry on hardware. A draw's vertices all have indexes of their own, so a merged draw needs it only once.
+    push.Method(INVALIDATE_VERTEX_CACHE_FILE, 0).Method(INVALIDATE_VERTEX_FILE, 0);
+    DrawVertexArrays(pendingDraw.primitive, pendingDraw.start, pendingDraw.count);
+}
+
+// Draws count vertices from start: added to the waiting draw when they follow its vertices in the same state (nothing
+// was written since), else after it.
+void QueueDraw(gpu::Primitive primitive, int start, int count)
+{
+    if (pendingDraw.waiting && pendingDraw.primitive == primitive && pendingDraw.start + pendingDraw.count == start) {
+        pendingDraw.count += count;
+        return;
+    }
+    FlushPendingDraw();
+    pendingDraw = PendingDraw{true, primitive, start, count};
+}
+
 // Binds texture to stage with filter, clamped at its edges.
 void BindTexture(uint32_t stage, const Texture *texture, gpu::TextureFilter filter)
 {
     if (state.activeTextures[stage] == texture)
         return;
+    FlushPendingDraw();
     push.SetTextureOffset(stage, texture->texels.physicalAddress)
         .SetTextureFormat(stage, 2, false, gpu::BorderSource::COLOR, 2, gpu::TextureFormat::A8R8G8B8, 1, 0, 0, 0)
         .SetTextureControl0(stage, true, 0, 0)
@@ -711,6 +765,7 @@ bool BindPixelArt(const Texture *texture, const TexturedVertex *corners)
     SetShading(Shading::PIXEL_ART);
     UseInFrame(&table->texels);
     if (state.activePixelArtTable != table) {
+        FlushPendingDraw();
         constexpr uint32_t LOG2_SIZE = 6;
         static_assert(1 << LOG2_SIZE == PIXEL_ART_TABLE_SIZE);
         push.SetTextureOffset(0, table->texels.physicalAddress)
@@ -720,7 +775,13 @@ bool BindPixelArt(const Texture *texture, const TexturedVertex *corners)
             .SetTextureAddress(0, gpu::TextureAddress::WRAP, false, gpu::TextureAddress::WRAP, false, gpu::TextureAddress::WRAP, false, false);
         state.activePixelArtTable = table;
     }
-    // Linear textures take texel coordinates: one table period per texel, and the correction in texels.
+    // Linear textures take texel coordinates: one table period per texel, and the correction in texels. Sent again only
+    // for another pixel size, so the glyphs of a string stay one draw.
+    BindTexture(1, texture, gpu::TextureFilter::LINEAR);
+    if (state.pixelArtMatrices == std::pair{keyX, keyY})
+        return true;
+    FlushPendingDraw();
+    state.pixelArtMatrices = std::pair{keyX, keyY};
     const float tableMatrix[16] = {1.0f, 0.0f, 0.0f, -0.5f * PixelArtBox(keyX), 0.0f, 1.0f, 0.0f, -0.5f * PixelArtBox(keyY),
                                    0.0f, 0.0f, 1.0f, 0.0f,                       0.0f, 0.0f, 0.0f, 1.0f};
     const float textureMatrix[16] = {1.0f, 0.0f, 0.0f, -PIXEL_ART_CORRECTION_BIAS, 0.0f, 1.0f, 0.0f, -PIXEL_ART_CORRECTION_BIAS,
@@ -731,7 +792,6 @@ bool BindPixelArt(const Texture *texture, const TexturedVertex *corners)
         .SetTextureMatrixEnabled(1, true)
         .SetTextureMatrix(1, textureMatrix)
         .SetBumpMatrix(1, bump);
-    BindTexture(1, texture, gpu::TextureFilter::LINEAR);
     return true;
 }
 
@@ -814,7 +874,7 @@ void QueueAndDraw(const Texture *texture, const float *positions, int positionSt
     for (int done = 0; done < count; done += DRAW_PART_VERTICES) {
         int part = std::min(count - done, DRAW_PART_VERTICES);
         int start = BindVertices(layout, address + static_cast<uint32_t>(done) * stride, part, stride);
-        DrawVertexArrays(primitive, start, part);
+        QueueDraw(primitive, start, part);
     }
     KickIfLong();
 }
@@ -903,6 +963,44 @@ void DrawTextureRegion(const Texture *texture, const Rect &source, const Rect &d
     static constexpr int INDEXES[6] = {0, 1, 2, 0, 2, 3};
     QueueAndDraw(texture, positions, 2 * sizeof(float), &colour, 0, coordinates, 2 * sizeof(float), 4, INDEXES, 6, state.renderScale * state.logicalScaleX,
                  state.renderScale * state.logicalScaleY, blend);
+}
+
+// A string's glyphs as one draw: their quads gathered (AddGlyph), then written and drawn together (DrawGlyphs), so a
+// string costs one pass over its characters instead of one draw's work for each.
+struct GlyphBatch {
+    std::vector<float> positions;
+    std::vector<float> coordinates;
+    std::vector<int> indexes;
+};
+GlyphBatch glyphBatch;
+
+void AddGlyph(const Texture *texture, const Rect &source, const Rect &destination)
+{
+    auto width = static_cast<float>(texture->width);
+    auto height = static_cast<float>(texture->height);
+    float left = source.x / width;
+    float top = source.y / height;
+    float right = (source.x + source.w) / width;
+    float bottom = (source.y + source.h) / height;
+    float x2 = destination.x + destination.w;
+    float y2 = destination.y + destination.h;
+    int first = static_cast<int>(glyphBatch.positions.size() / 2);
+    glyphBatch.positions.insert(glyphBatch.positions.end(), {destination.x, destination.y, x2, destination.y, x2, y2, destination.x, y2});
+    glyphBatch.coordinates.insert(glyphBatch.coordinates.end(), {left, top, right, top, right, bottom, left, bottom});
+    glyphBatch.indexes.insert(glyphBatch.indexes.end(), {first, first + 1, first + 2, first, first + 2, first + 3});
+}
+
+void DrawGlyphs(const Texture *texture, Colour colour)
+{
+    int vertices = static_cast<int>(glyphBatch.positions.size() / 2);
+    if (vertices > 0) {
+        QueueAndDraw(texture, glyphBatch.positions.data(), 2 * sizeof(float), &colour, 0, glyphBatch.coordinates.data(), 2 * sizeof(float), vertices,
+                     glyphBatch.indexes.data(), static_cast<int>(glyphBatch.indexes.size()), state.renderScale * state.logicalScaleX,
+                     state.renderScale * state.logicalScaleY, Blend::BLEND);
+    }
+    glyphBatch.positions.clear();
+    glyphBatch.coordinates.clear();
+    glyphBatch.indexes.clear();
 }
 
 // The canvas's state once the GPU runs: the output's size, all state sent, the built-in fonts.
@@ -1220,12 +1318,12 @@ void DrawText(float x, float y, Colour colour, const char *text, Font font)
             const LoadedGlyph &glyph = LoadedGlyphOf(*loaded, character);
             float unit = loaded->pixelsPerUnit;
             if (glyph.width > 0 && glyph.height > 0) {
-                DrawTextureRegion(loaded->atlas, Rect{glyph.x, glyph.y, glyph.width, glyph.height},
-                                  Rect{pen + glyph.left / unit, baseline - glyph.top / unit, glyph.width / unit, glyph.height / unit}, modulation,
-                                  Blend::BLEND);
+                AddGlyph(loaded->atlas, Rect{glyph.x, glyph.y, glyph.width, glyph.height},
+                         Rect{pen + glyph.left / unit, baseline - glyph.top / unit, glyph.width / unit, glyph.height / unit});
             }
             pen += glyph.advance / unit;
         }
+        DrawGlyphs(loaded->atlas, modulation);
         return;
     }
     const Texture *atlas = state.fontAtlases[static_cast<int>(font) < FONT_COUNT ? static_cast<int>(font) : 0];
@@ -1247,13 +1345,19 @@ void DrawText(float x, float y, Colour colour, const char *text, Font font)
                 glyph -= 67;
             float sourceX = static_cast<float>((glyph % GLYPHS_PER_ROW) * (GLYPH_WIDTH + 2) + 1);
             float sourceY = static_cast<float>(glyph / GLYPHS_PER_ROW) * (height + 2) + 1;
-            DrawTextureRegion(atlas, Rect{sourceX, sourceY, GLYPH_WIDTH, height}, Rect{cursor, y, GLYPH_WIDTH, height}, modulation, Blend::BLEND);
+            AddGlyph(atlas, Rect{sourceX, sourceY, GLYPH_WIDTH, height}, Rect{cursor, y, GLYPH_WIDTH, height});
         }
         cursor += GLYPH_WIDTH;
     }
+    DrawGlyphs(atlas, modulation);
 }
 
 // --- Presenting
+
+FrameStatistics GetFrameStatistics()
+{
+    return state.lastFrame;
+}
 
 void Present()
 {
@@ -1261,6 +1365,8 @@ void Present()
         return;
     ClosePush();
     FenceFrame();
+    state.lastFrame = state.thisFrame;
+    state.thisFrame = FrameStatistics{};
     if (state.overlay) {
         // The title's swap moves the back buffer: every client sends its state again, the canvas its target too.
         state.frameResolved = false;

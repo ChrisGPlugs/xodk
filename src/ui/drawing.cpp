@@ -8,8 +8,11 @@
 #include <xodk/ui/ui.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
+#include <span>
+#include <vector>
 
 namespace xodk::ui {
 
@@ -31,43 +34,135 @@ bool InCapitals()
 
 // --- Shapes' helpers
 
+// A rounded rectangle's corners in STEPS + 1 points each, and a circle in CIRCLE_POINTS: their sines and cosines are
+// worked out once, and an outline is built into a fixed array, so a shape costs no trigonometry and no allocation.
+constexpr int STEPS = 5;
+constexpr int CORNER_POINTS = STEPS + 1;
+constexpr int CIRCLE_POINTS = 24;
+
+// The most points an outline has: four rounded corners.
+constexpr size_t OUTLINE_POINTS = 4 * CORNER_POINTS;
+static_assert(OUTLINE_POINTS >= CIRCLE_POINTS);
+
+struct Outline {
+    std::array<Point, OUTLINE_POINTS> points;
+    size_t count = 0;
+
+    [[nodiscard]] std::span<const Point> View() const
+    {
+        return {points.data(), count};
+    }
+};
+
+// Unit vectors: each corner's points clockwise from the top right corner's top, and the circle's from angle 0.
+struct UnitTables {
+    std::array<Point, 4 * CORNER_POINTS> corners;
+    std::array<Point, CIRCLE_POINTS> circle;
+};
+
+const UnitTables &GetUnitTables()
+{
+    static const UnitTables tables = [] {
+        UnitTables made{};
+        for (int corner = 0; corner < 4; corner++) {
+            for (int step = 0; step <= STEPS; step++) {
+                float angle = (static_cast<float>(corner) - 1 + static_cast<float>(step) / STEPS) * std::numbers::pi_v<float> / 2;
+                made.corners[static_cast<size_t>(corner * CORNER_POINTS + step)] = {std::cos(angle), std::sin(angle)};
+            }
+        }
+        for (int step = 0; step < CIRCLE_POINTS; step++) {
+            float angle = static_cast<float>(step) * 2 * std::numbers::pi_v<float> / CIRCLE_POINTS;
+            made.circle[static_cast<size_t>(step)] = {std::cos(angle), std::sin(angle)};
+        }
+        return made;
+    }();
+    return tables;
+}
+
+// Reused for every shape's vertices and indexes, so drawing a shape allocates nothing once they have grown.
+std::vector<canvas::Vertex> scratchVertices;
+std::vector<int> scratchIndexes;
+
+void DrawScratch(Blend blend)
+{
+    canvas::DrawGeometry(nullptr, scratchVertices.data(), static_cast<int>(scratchVertices.size()), scratchIndexes.data(),
+                         static_cast<int>(scratchIndexes.size()), blend);
+    scratchVertices.clear();
+    scratchIndexes.clear();
+}
+
 void DrawTriangles(const std::vector<canvas::Vertex> &vertices, const std::vector<int> &indexes, Blend blend)
 {
     canvas::DrawGeometry(nullptr, vertices.data(), static_cast<int>(vertices.size()), indexes.data(), static_cast<int>(indexes.size()), blend);
 }
 
 // The outline of a rectangle with corners of radius (only the top two when bottomSquare), clockwise from the top left.
-std::vector<Point> MakeRoundedOutline(const Rect &rect, float radius, bool bottomSquare = false)
+Outline MakeRoundedOutline(const Rect &rect, float radius, bool bottomSquare = false)
 {
-    constexpr int STEPS = 5;
     radius = std::max(0.0f, std::min({radius, rect.w / 2, rect.h / 2}));
     const Point centres[4] = {{rect.x + rect.w - radius, rect.y + radius},
                               {rect.x + rect.w - radius, rect.y + rect.h - radius},
                               {rect.x + radius, rect.y + rect.h - radius},
                               {rect.x + radius, rect.y + radius}};
     const Point squareCorners[4] = {{}, {rect.x + rect.w, rect.y + rect.h}, {rect.x, rect.y + rect.h}, {}};
-    std::vector<Point> points;
+    const UnitTables &unit = GetUnitTables();
+    Outline outline;
     for (int corner = 0; corner < 4; corner++) {
         if (bottomSquare && (corner == 1 || corner == 2)) {
-            points.push_back(squareCorners[corner]);
+            outline.points[outline.count++] = squareCorners[corner];
             continue;
         }
         for (int step = 0; step <= STEPS; step++) {
-            float angle = (static_cast<float>(corner) - 1 + static_cast<float>(step) / STEPS) * std::numbers::pi_v<float> / 2;
-            points.push_back({centres[corner].x + radius * std::cos(angle), centres[corner].y + radius * std::sin(angle)});
+            const Point &direction = unit.corners[static_cast<size_t>(corner * CORNER_POINTS + step)];
+            outline.points[outline.count++] = {centres[corner].x + radius * direction.x, centres[corner].y + radius * direction.y};
         }
     }
-    return points;
+    return outline;
 }
 
-std::vector<Point> MakeCircle(float centreX, float centreY, float radius)
+Outline MakeCircle(float centreX, float centreY, float radius)
 {
-    std::vector<Point> points;
-    for (int step = 0; step < 24; step++) {
-        float angle = static_cast<float>(step) * std::numbers::pi_v<float> / 12;
-        points.push_back({centreX + radius * std::cos(angle), centreY + radius * std::sin(angle)});
+    const UnitTables &unit = GetUnitTables();
+    Outline outline;
+    for (const Point &direction : unit.circle)
+        outline.points[outline.count++] = {centreX + radius * direction.x, centreY + radius * direction.y};
+    return outline;
+}
+
+// A fan over points, shaded from top to bottom.
+void FillPoints(std::span<const Point> points, Colour top, Colour bottom, Blend blend)
+{
+    if (points.size() < 3)
+        return;
+    float minimumY = points[0].y;
+    float maximumY = points[0].y;
+    for (const Point &point : points) {
+        minimumY = std::min(minimumY, point.y);
+        maximumY = std::max(maximumY, point.y);
     }
-    return points;
+    for (const Point &point : points) {
+        float t = maximumY > minimumY ? (point.y - minimumY) / (maximumY - minimumY) : 0;
+        scratchVertices.push_back({point, MixColours(top, bottom, t), {}});
+    }
+    for (int index = 1; index + 1 < static_cast<int>(points.size()); index++)
+        scratchIndexes.insert(scratchIndexes.end(), {0, index, index + 1});
+    DrawScratch(blend);
+}
+
+// The band between outer and inner (as many points each) added to the scratch geometry in colour.
+void AddBand(std::span<const Point> outer, std::span<const Point> inner, Colour colour)
+{
+    int first = static_cast<int>(scratchVertices.size());
+    int count = static_cast<int>(std::min(outer.size(), inner.size()));
+    for (int index = 0; index < count; index++) {
+        scratchVertices.push_back({outer[static_cast<size_t>(index)], colour, {}});
+        scratchVertices.push_back({inner[static_cast<size_t>(index)], colour, {}});
+    }
+    for (int index = 0; index < count; index++) {
+        int here = first + 2 * index;
+        int next = first + 2 * ((index + 1) % count);
+        scratchIndexes.insert(scratchIndexes.end(), {here, here + 1, next, next, here + 1, next + 1});
+    }
 }
 
 }  // namespace
@@ -174,56 +269,30 @@ void FillAcross(const Rect &rect, Colour left, Colour right, Blend blend)
 
 void FillPolygon(const std::vector<Point> &points, Colour top, Colour bottom, Blend blend)
 {
-    if (points.size() < 3)
-        return;
-    float minimumY = points[0].y;
-    float maximumY = points[0].y;
-    for (const Point &point : points) {
-        minimumY = std::min(minimumY, point.y);
-        maximumY = std::max(maximumY, point.y);
-    }
-    std::vector<canvas::Vertex> vertices;
-    std::vector<int> indexes;
-    for (const Point &point : points) {
-        float t = maximumY > minimumY ? (point.y - minimumY) / (maximumY - minimumY) : 0;
-        vertices.push_back({point, MixColours(top, bottom, t), {}});
-    }
-    for (int index = 1; index + 1 < static_cast<int>(points.size()); index++)
-        indexes.insert(indexes.end(), {0, index, index + 1});
-    DrawTriangles(vertices, indexes, blend);
+    FillPoints(points, top, bottom, blend);
 }
 
 void FillBand(const std::vector<Point> &outer, const std::vector<Point> &inner, Colour colour, Blend blend)
 {
-    std::vector<canvas::Vertex> vertices;
-    std::vector<int> indexes;
-    int count = static_cast<int>(outer.size());
-    for (int index = 0; index < count; index++) {
-        vertices.push_back({outer[static_cast<size_t>(index)], colour, {}});
-        vertices.push_back({inner[static_cast<size_t>(index)], colour, {}});
-    }
-    for (int index = 0; index < count; index++) {
-        int here = 2 * index;
-        int next = 2 * ((index + 1) % count);
-        indexes.insert(indexes.end(), {here, here + 1, next, next, here + 1, next + 1});
-    }
-    DrawTriangles(vertices, indexes, blend);
+    AddBand(outer, inner, colour);
+    DrawScratch(blend);
 }
 
 void FillRounded(const Rect &rect, float radius, Colour top, Colour bottom, Blend blend)
 {
-    FillPolygon(MakeRoundedOutline(rect, radius), top, bottom, blend);
+    FillPoints(MakeRoundedOutline(rect, radius).View(), top, bottom, blend);
 }
 
 void StrokeRounded(const Rect &rect, float radius, float width, Colour colour, Blend blend)
 {
     Rect inner{rect.x + width, rect.y + width, rect.w - 2 * width, rect.h - 2 * width};
-    FillBand(MakeRoundedOutline(rect, radius), MakeRoundedOutline(inner, std::max(0.0f, radius - width)), colour, blend);
+    AddBand(MakeRoundedOutline(rect, radius).View(), MakeRoundedOutline(inner, std::max(0.0f, radius - width)).View(), colour);
+    DrawScratch(blend);
 }
 
 void FillRoundedTop(const Rect &rect, float radius, Colour top, Colour bottom, Blend blend)
 {
-    FillPolygon(MakeRoundedOutline(rect, radius, true), top, bottom, blend);
+    FillPoints(MakeRoundedOutline(rect, radius, true).View(), top, bottom, blend);
 }
 
 void DrawGlow(const Rect &rect, float radius, Colour colour, float spread)
@@ -232,22 +301,30 @@ void DrawGlow(const Rect &rect, float radius, Colour colour, float spread)
     colour = FadeColour(colour, theme.glow);
     if (colour.a <= 0 || spread <= 0)
         return;
+    // Rings fading outwards, each between two outlines spread / RINGS apart; each outline is made once and shared by
+    // the rings on either side of it, and the rings are drawn together.
+    auto outlineAt = [&rect, radius, spread](int boundary) {
+        float out = spread * static_cast<float>(boundary) / RINGS;
+        return MakeRoundedOutline(Rect{rect.x - out, rect.y - out, rect.w + 2 * out, rect.h + 2 * out}, radius + out);
+    };
+    Outline inner = outlineAt(0);
     for (int ring = 0; ring < RINGS; ring++) {
-        float step = spread / RINGS;
-        float out = spread * static_cast<float>(ring) / RINGS + step;
-        Rect around{rect.x - out, rect.y - out, rect.w + 2 * out, rect.h + 2 * out};
-        StrokeRounded(around, radius + out, step, FadeColour(colour, 1.0f - static_cast<float>(ring) / RINGS), Blend::ADD);
+        Outline outer = outlineAt(ring + 1);
+        AddBand(outer.View(), inner.View(), FadeColour(colour, 1.0f - static_cast<float>(ring) / RINGS));
+        inner = outer;
     }
+    DrawScratch(Blend::ADD);
 }
 
 void FillCircle(float centreX, float centreY, float radius, Colour colour, Blend blend)
 {
-    FillPolygon(MakeCircle(centreX, centreY, radius), colour, colour, blend);
+    FillPoints(MakeCircle(centreX, centreY, radius).View(), colour, colour, blend);
 }
 
 void StrokeCircle(float centreX, float centreY, float radius, float width, Colour colour, Blend blend)
 {
-    FillBand(MakeCircle(centreX, centreY, radius + width / 2), MakeCircle(centreX, centreY, radius - width / 2), colour, blend);
+    AddBand(MakeCircle(centreX, centreY, radius + width / 2).View(), MakeCircle(centreX, centreY, radius - width / 2).View(), colour);
+    DrawScratch(blend);
 }
 
 // --- Clipping

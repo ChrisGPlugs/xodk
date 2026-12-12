@@ -218,6 +218,20 @@ source tree: 8.7 to 26 microseconds a draw on a 1.6.
 - **Worker threads need the main thread to sleep:** a lower-priority loader thread got no processor time at all while the
   main thread drew frame after frame. Sleep until shortly before the vertical blank (a few ms) while background work is
   queued, or give the worker the same priority.
+- **XODK UI's cost** (over a 720p OpenGL frame on a 1.6, `ui::OpenOverlay`; `canvas::GetFrameStatistics` counts the
+  draws). The widgets cost CPU first: shapes and text are built on the CPU every frame. The canvas joins consecutive
+  draws in one state into one draw, a string's glyphs into one pass, and the shapes come from tables, which halved the
+  cost:
+
+  | Screen | CPU | GPU | Draws |
+  |---|---|---|---|
+  | a menu: a panel, a 17-row list, a slider, hints (`gl_transitions`) | 2.5 → 1.3 ms | 1.9 → 0.9 ms | 330 → 24 |
+  | 20 lines of text in a panel (about 1 400 glyphs) | 5.6 → 1.6 ms | 5.0 → 2.5 ms | 1 222 → 4 |
+  | tabs with 20 buttons, switches, sliders, selectors, bars | 5.1 → 2.6 ms | 4.6 → 2.6 ms | 298 → 43 |
+  | a full-screen gradient, scanlines and dark sides | 0.7 ms | 2.4 ms | 2 |
+
+  A large panel costs about 1.5 ms of GPU fill (glass over 1 200 x 630 pixels); text about 1 µs of CPU a glyph. Keep
+  a 3D title's in-game widgets small (hints, a short menu), and open full-screen panels where the scene can afford it.
 - **Stack:** the main thread has 256 KB, every other thread 128 KB (`XODK_THREAD_STACK_SIZE`); ports with large stack
   buffers need more ([`docs/porting.md`](docs/porting.md)).
 

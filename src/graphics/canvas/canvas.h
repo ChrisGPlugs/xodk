@@ -97,6 +97,12 @@ bool xodk_canvas_load_font(const void *data, size_t bytes, float height, xodk_ca
 bool xodk_canvas_load_font_file(const char *path, float height, xodk_canvas_font *font);
 void xodk_canvas_unload_font(xodk_canvas_font font);
 void xodk_canvas_draw_text(float x, float y, xodk_canvas_colour colour, const char *text, xodk_canvas_font font);
+typedef struct xodk_canvas_frame_statistics {
+    int draws;
+    int vertices;
+} xodk_canvas_frame_statistics;
+
+xodk_canvas_frame_statistics xodk_canvas_get_frame_statistics(void);
 void xodk_canvas_present(void);
 
 #ifdef __cplusplus

@@ -1147,6 +1147,12 @@ extern "C" void xodk_canvas_draw_text(float x, float y, xodk_canvas_colour colou
     canvas::DrawText(x, y, CanvasColour(colour), text, static_cast<canvas::Font>(font));
 }
 
+extern "C" xodk_canvas_frame_statistics xodk_canvas_get_frame_statistics(void)
+{
+    canvas::FrameStatistics statistics = canvas::GetFrameStatistics();
+    return xodk_canvas_frame_statistics{statistics.draws, statistics.vertices};
+}
+
 extern "C" void xodk_canvas_present(void)
 {
     canvas::Present();
