@@ -8,9 +8,11 @@
 // the hard disk's free space (xodk::console::storage), the kernel's version, the CPU's use and the temperatures (xodk::console::system); the network
 // settings the dashboard saved (xodk::network::LoadNetworkSettings), and, after X starts the network, the addresses it
 // got; the title's own ID, name, image path and how it was started (xodk::title). Leaving the title: Y goes back to the
-// dashboard, B reboots the console (both ask first). BACK ends the title.
+// dashboard, B reboots the console (both ask first). BACK ends the title. The report, the buttons and the questions are
+// XODK UI's widgets drawn over SDL's frame (ui::OpenOverlay).
 
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -22,8 +24,20 @@ using namespace xodk;
 
 namespace {
 
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
+
 constexpr int WIDTH = 640;
 constexpr int HEIGHT = 480;
+// The layout in logical units (ui::GetScreenArea): the report in a panel across the screen, the buttons along the bottom.
+constexpr float PANEL_LEFT = 12;
+constexpr float PANEL_TOP = 44;
+constexpr float PANEL_HEIGHT = 380;
+constexpr float PANEL_PADDING = 10;
+constexpr float LINE_HEIGHT = 18;
+constexpr float HINTS_FROM_BOTTOM = 32;
+// Each report line starts with its name, padded to this many characters ("Memory     ").
+constexpr size_t NAME_CHARACTERS = 11;
 
 // --- Names for the console's values
 
@@ -180,41 +194,81 @@ std::vector<std::string> Report(const std::string &status)
 
 // --- The screen
 
-void Draw(SDL_Renderer *renderer, const std::vector<std::string> &lines)
+// What a press asks before it acts (A answers yes, B no).
+enum class Question : uint8_t {
+    NONE,
+    DASHBOARD,
+    REBOOT,
+};
+
+// The report in a panel (each line's name dim, its value bright, the status last in the accent), the buttons along the
+// bottom, and dialog over it all when there is one. The widgets go over SDL's frame (ui::OpenOverlay).
+void Draw(SDL_Renderer *renderer, const std::vector<std::string> &lines, const ui::Dialog *dialog)
 {
     SDL_SetRenderDrawColor(renderer, 14, 26, 30, 255);
     SDL_RenderClear(renderer);
-    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-    SDL_SetRenderScale(renderer, 2.0f, 2.0f);
-    SDL_RenderDebugText(renderer, 12, 10, "XODK console info");
-    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
-    SDL_SetRenderDrawColor(renderer, 200, 230, 220, 255);
-    for (size_t index = 0; index < lines.size(); index++)
-        SDL_RenderDebugText(renderer, 24, 60 + 18.0f * static_cast<float>(index), lines[index].c_str());
-    SDL_SetRenderDrawColor(renderer, 130, 160, 160, 255);
-    SDL_RenderDebugText(renderer, 24, 440, "X: start network   Y: dashboard   B: reboot   BACK: end");
+    // SDL's renderer keeps its draws until it presents: its clear goes first, then the widgets.
+    SDL_FlushRenderer(renderer);
+    ui::BeginFrame();
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    ui::DrawText(PANEL_LEFT, 14, "XODK console info", theme.accentPale, 2);
+    ui::Panel panel = ui::DrawPanel(ui::Rect{PANEL_LEFT, PANEL_TOP, screen.w - 2 * PANEL_LEFT, PANEL_HEIGHT}, PANEL_PADDING);
+    for (size_t index = 0; index < lines.size(); index++) {
+        std::string line = ui::ShortenToWidth(lines[index], panel.width);
+        float y = panel.y + LINE_HEIGHT * static_cast<float>(index);
+        if (index + 1 == lines.size()) {
+            ui::DrawTextAsWritten(panel.x, y, line, theme.accentLight);
+            continue;
+        }
+        size_t nameLength = std::min(line.size(), NAME_CHARACTERS);
+        ui::DrawTextAsWritten(panel.x, y, line.substr(0, nameLength), theme.dimText);
+        ui::DrawTextAsWritten(panel.x + ui::MeasureText(line.substr(0, nameLength)), y, line.substr(nameLength), theme.text);
+    }
+    if (dialog != nullptr) {
+        ui::DrawDialog(screen, *dialog);
+        ui::DrawHints(PANEL_LEFT, screen.h - HINTS_FROM_BOTTOM, ui::GetDialogHints(*dialog));
+    } else {
+        ui::DrawHints(PANEL_LEFT, screen.h - HINTS_FROM_BOTTOM,
+                      {{ui::GamepadGlyph(Button::X), "START NETWORK"},
+                       {ui::GamepadGlyph(Button::Y), "DASHBOARD"},
+                       {ui::GamepadGlyph(Button::B), "REBOOT"},
+                       {ui::GamepadGlyph(Button::BACK), "END"}});
+    }
+    ui::EndFrame();
     SDL_RenderPresent(renderer);
 }
 
-// Asks question with Yes and No; true for Yes.
-bool Confirm(const char *question)
+// The question with Yes and No.
+ui::Dialog MakeQuestion(Question question)
 {
-    const SDL_MessageBoxButtonData buttons[] = {
-        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "No"},
-        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Yes"},
-    };
-    SDL_MessageBoxData box{SDL_MESSAGEBOX_INFORMATION, nullptr, "Console Info", question, 2, buttons, nullptr};
-    int chosen = 0;
-    bool answered = SDL_ShowMessageBox(&box, &chosen);
-    return answered && chosen == 1;
+    ui::Dialog dialog;
+    dialog.title = question == Question::DASHBOARD ? "Go back to the dashboard?" : "Reboot the console?";
+    dialog.confirm = "Yes";
+    dialog.cancel = "No";
+    return dialog;
+}
+
+// The widgets' button for an SDL gamepad button the dialog answers to (A and B), else BACK, which it ignores.
+Button ToWidgetButton(Uint8 button)
+{
+    if (button == SDL_GAMEPAD_BUTTON_SOUTH)
+        return Button::A;
+    if (button == SDL_GAMEPAD_BUTTON_EAST)
+        return Button::B;
+    return Button::BACK;
 }
 
 // Starts the network with the dashboard's settings (DHCP waits up to 10 seconds); returns what happened.
-std::string StartNetwork(SDL_Renderer *renderer)
+std::string StartNetwork(SDL_Renderer *renderer, const std::vector<std::string> &report)
 {
     if (network::IsStarted())
         return "The network runs already";
-    Draw(renderer, {"Starting the network (DHCP waits up to 10 seconds)..."});
+    ui::Dialog wait;
+    wait.kind = ui::DialogKind::WAIT;
+    wait.title = "Starting the network (DHCP waits up to 10 seconds)...";
+    wait.sweep = true;
+    Draw(renderer, report, &wait);
     network::InitializeResult started = network::Initialize(nullptr);
     if (started == network::InitializeResult::SUCCESS)
         return "The network has started";
@@ -248,9 +302,13 @@ int main()
     if (!SDL_CreateWindowAndRenderer("Console Info", WIDTH, HEIGHT, 0, &window, &renderer))
         return Fail("Window or renderer");
     SDL_SetRenderVSync(renderer, 1);
+    // The widgets over SDL's frame: the renderer keeps the screen, its present shows them.
+    if (!ui::OpenOverlay())
+        SDL_Log("console_info: the widgets did not open");
 
     std::string status = "Ready";
     std::vector<std::string> report;
+    Question question = Question::NONE;
     Uint64 nextReport = 0;
     bool running = true;
     while (running) {
@@ -263,14 +321,24 @@ int main()
             if (event.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN)
                 continue;
             nextReport = 0;
-            if (event.gbutton.button == SDL_GAMEPAD_BUTTON_WEST)
-                status = StartNetwork(renderer);
-            else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH && Confirm("Go back to the dashboard?"))
-                title::LaunchDashboard(title::DashboardPage::MAIN);
-            else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST && Confirm("Reboot the console?"))
-                title::Reboot();
-            else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK)
+            Uint8 button = event.gbutton.button;
+            if (question != Question::NONE) {
+                ui::DialogAnswer answer = ui::PressDialog(MakeQuestion(question), ToWidgetButton(button));
+                if (answer == ui::DialogAnswer::CONFIRM && question == Question::DASHBOARD)
+                    title::LaunchDashboard(title::DashboardPage::MAIN);
+                else if (answer == ui::DialogAnswer::CONFIRM && question == Question::REBOOT)
+                    title::Reboot();
+                if (answer != ui::DialogAnswer::NONE)
+                    question = Question::NONE;
+            } else if (button == SDL_GAMEPAD_BUTTON_WEST) {
+                status = StartNetwork(renderer, report);
+            } else if (button == SDL_GAMEPAD_BUTTON_NORTH) {
+                question = Question::DASHBOARD;
+            } else if (button == SDL_GAMEPAD_BUTTON_EAST) {
+                question = Question::REBOOT;
+            } else if (button == SDL_GAMEPAD_BUTTON_BACK) {
                 running = false;
+            }
         }
         // The report is made again each second, so the clock, the free memory and the free space stay current (the
         // settings are read from the EEPROM and the hard disk each time).
@@ -278,8 +346,12 @@ int main()
             report = Report(status);
             nextReport = SDL_GetTicks() + 1000;
         }
-        Draw(renderer, report);
+        ui::Dialog dialog;
+        if (question != Question::NONE)
+            dialog = MakeQuestion(question);
+        Draw(renderer, report, question != Question::NONE ? &dialog : nullptr);
     }
+    ui::Close();
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();

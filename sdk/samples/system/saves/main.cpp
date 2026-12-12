@@ -4,14 +4,13 @@
 // Saves: a player profile kept in saves the dashboard knows (xodk::console::saves). Each save is a folder in
 // E:\UDATA\<title ID>\ with a SaveMeta.xbx that names it, so the dashboard's memory screen lists it under the title's
 // name and can delete it. The profile (a player name, a level and a score) is written into the save's folder as a
-// small text file with C stdio, and read back the same way.
+// small text file with C stdio, and read back the same way. The screen is XODK UI's widgets (ui::Open), read with
+// gamepad button events: no SDL.
 //
 // D-pad up and down choose a save, left and right change the score, WHITE and BLACK the level, START the player name.
 // X makes a new save of the profile, Y writes it over the chosen save, A loads the chosen save, B deletes it (after
 // asking). BACK ends the title.
 
-#include <SDL3/SDL.h>
-#include <SDL3/SDL_ttf.h>
 #include <algorithm>
 #include <cstdio>
 #include <xodk.hpp>
@@ -22,15 +21,24 @@ using namespace xodk::console;
 
 namespace {
 
-constexpr int WIDTH = 640;
-constexpr int HEIGHT = 480;
+namespace gamepad = xodk::input::gamepad;
+namespace ui = xodk::ui;
+using gamepad::Button;
+
 constexpr const char *PROFILE_FILE = "profile.txt";
 constexpr const char *PLAYER_NAMES[] = {"Ada", "Brook", "Cass", "Dex", "Echo"};
-
-// The font, built into the XBE (Roboto, OFL-1.1, THIRD_PARTY.md).
-constexpr unsigned char FONT[] = {
-#embed "assets/Roboto-Regular.ttf"
-};
+// The layout in logical units (ui::GetScreenArea, 854 or 640 wide, 480 tall): the profile panel at the left, the saves
+// at the right, the buttons along the bottom.
+constexpr float MARGIN = 24;
+constexpr float PANEL_TOP = 66;
+constexpr float PANEL_HEIGHT = 270;
+constexpr float PROFILE_WIDTH = 250;
+constexpr float PANEL_GAP = 12;
+constexpr float LINE_HEIGHT = 22;
+constexpr float ROW_HEIGHT = 22;
+// How long a status shows, and a failure at the start.
+constexpr float STATUS_SECONDS = 3;
+constexpr float START_FAILURE_SECONDS = 10;
 
 // --- The profile
 
@@ -84,19 +92,6 @@ std::string NewSaveName(const std::vector<saves::Save> &list)
     }
 }
 
-// Asks before deleting; true when the player chose Delete.
-bool ConfirmDelete(const std::string &name)
-{
-    const SDL_MessageBoxButtonData buttons[] = {
-        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Keep"},
-        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Delete"},
-    };
-    std::string question = "Delete \"" + name + "\"?";
-    SDL_MessageBoxData box{SDL_MESSAGEBOX_WARNING, nullptr, "Saves", question.c_str(), 2, buttons, nullptr};
-    int chosen = 0;
-    bool answered = SDL_ShowMessageBox(&box, &chosen);
-    return answered && chosen == 1;
-}
 
 // --- The screen
 
@@ -105,66 +100,105 @@ struct State {
     Profile profile;
     std::vector<saves::Save> list;
     int selected = 0;
-    std::string status;
+    ui::ListState listState;
+    ui::Toast status;
     std::string titleFolder;
+    bool running = true;
 };
 
 void Refresh(State &state)
 {
     saves::SaveResult listed = saves::ListSaves(&state.list);
     if (listed != saves::SaveResult::SUCCESS)
-        state.status = std::string("Listing failed: ") + saves::DescribeSaveResult(listed);
+        ui::ShowToast(state.status, std::string("Listing failed: ") + saves::DescribeSaveResult(listed), STATUS_SECONDS);
     state.selected = std::clamp(state.selected, 0, std::max(0, static_cast<int>(state.list.size()) - 1));
 }
 
-// One line of text, drawn through one reused TTF_Text.
-struct Writer {
-    SDL_Renderer *renderer;
-    TTF_Text *text;
-
-    void Draw(float x, float y, const std::string &line, SDL_Color colour) const
-    {
-        TTF_SetTextString(text, line.c_str(), 0);
-        TTF_SetTextColor(text, colour.r, colour.g, colour.b, colour.a);
-        TTF_DrawRendererText(text, x, y);
-    }
-};
-
-constexpr SDL_Color WHITE{255, 255, 255, 255};
-constexpr SDL_Color GREY{150, 160, 180, 255};
-constexpr SDL_Color YELLOW{255, 220, 90, 255};
-
-void Draw(const Writer &writer, const State &state)
+// The profile: the player, the level and the score (between the arrows left and right change it).
+void DrawProfile(const State &state, ui::Panel panel)
 {
-    SDL_SetRenderDrawColor(writer.renderer, 20, 28, 48, 255);
-    SDL_RenderClear(writer.renderer);
-    writer.Draw(30, 20, "XODK saves", WHITE);
-    writer.Draw(30, 46, "Title folder: " + state.titleFolder, GREY);
+    const ui::Theme &theme = ui::GetTheme();
+    ui::DrawPanelSection(panel, "Profile");
+    ui::DrawText(panel.x + 8, panel.y, "Player: " + state.profile.player, theme.text);
+    ui::DrawText(panel.x + 8, panel.y + LINE_HEIGHT, "Level: " + std::to_string(state.profile.level), theme.text);
+    float scoreY = panel.y + 2 * LINE_HEIGHT;
+    std::string label = "Score: ";
+    ui::DrawText(panel.x + 8, scoreY, label, theme.text);
+    // The selector, centred on the line.
+    float selectorTop = scoreY - (ui::GetSelectorHeight() - ui::GetTextHeight()) / 2;
+    ui::DrawSelector(panel.x + 8 + ui::MeasureText(label), selectorTop, std::to_string(state.profile.score), state.profile.score > 0, true);
+}
 
-    writer.Draw(30, 84, "Profile", YELLOW);
-    writer.Draw(50, 108, "Player: " + state.profile.player, WHITE);
-    writer.Draw(50, 130, "Level: " + std::to_string(state.profile.level), WHITE);
-    writer.Draw(50, 152, "Score: " + std::to_string(state.profile.score), WHITE);
-
-    writer.Draw(330, 84, "Saves (" + std::to_string(state.list.size()) + ")", YELLOW);
-    if (state.list.empty())
-        writer.Draw(350, 108, "None yet: X makes one", GREY);
-    for (size_t index = 0; index < state.list.size() && index < 10; index++) {
-        bool chosen = static_cast<int>(index) == state.selected;
-        if (chosen) {
-            SDL_SetRenderDrawColor(writer.renderer, 60, 80, 130, 255);
-            SDL_FRect bar{335, 106 + 22.0f * static_cast<float>(index), 280, 22};
-            SDL_RenderFillRect(writer.renderer, &bar);
-        }
-        writer.Draw(350, 108 + 22.0f * static_cast<float>(index), state.list[index].name, chosen ? WHITE : GREY);
+// The saves as a list, the chosen one under the selection bar.
+void DrawSaves(State &state, ui::Panel panel)
+{
+    const ui::Theme &theme = ui::GetTheme();
+    ui::DrawPanelSection(panel, "Saves (" + std::to_string(state.list.size()) + ")");
+    if (state.list.empty()) {
+        ui::DrawText(panel.x + 8, panel.y, "None yet: X makes one", theme.dimText);
+        return;
     }
-    if (!state.list.empty())
-        writer.Draw(30, 350, "Folder: " + state.list[static_cast<size_t>(state.selected)].path, GREY);
+    int count = static_cast<int>(state.list.size());
+    ui::ListView view = ui::BeginList(ui::Rect{panel.x, panel.y, panel.width, panel.bottom - panel.y}, count, ROW_HEIGHT, state.selected,
+                                      state.listState);
+    for (int index = 0; index < count; index++) {
+        if (!ui::IsRowVisible(view, index))
+            continue;
+        ui::Rect row = ui::ListRow(view, index);
+        ui::DrawTextAsWritten(row.x + 16, row.y + (ROW_HEIGHT - ui::GetTextHeight()) / 2, state.list[static_cast<size_t>(index)].name,
+                              index == state.selected ? theme.accentPale : theme.text);
+    }
+    ui::EndList(view);
+}
 
-    writer.Draw(30, 380, state.status, YELLOW);
-    writer.Draw(30, 414, "Left/right: score   WHITE/BLACK: level   START: player", GREY);
-    writer.Draw(30, 436, "X: new save   Y: overwrite   A: load   B: delete   BACK: end", GREY);
-    SDL_RenderPresent(writer.renderer);
+void DrawScreen(State &state)
+{
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    float textWidth = screen.w - 2 * MARGIN;
+    ui::DrawText(MARGIN, 18, "XODK saves", theme.accentPale, 2);
+    ui::DrawTextAsWritten(MARGIN, 44, ui::ShortenToWidth("Title folder: " + state.titleFolder, textWidth), theme.dimText);
+
+    DrawProfile(state, ui::DrawPanel(ui::Rect{MARGIN, PANEL_TOP, PROFILE_WIDTH, PANEL_HEIGHT}));
+    float savesLeft = MARGIN + PROFILE_WIDTH + PANEL_GAP;
+    DrawSaves(state, ui::DrawPanel(ui::Rect{savesLeft, PANEL_TOP, screen.w - MARGIN - savesLeft, PANEL_HEIGHT}));
+    if (!state.list.empty()) {
+        std::string folder = "Folder: " + state.list[static_cast<size_t>(state.selected)].path;
+        ui::DrawTextAsWritten(MARGIN, PANEL_TOP + PANEL_HEIGHT + 10, ui::ShortenToWidth(folder, textWidth), theme.dimText);
+    }
+    ui::DrawToast(state.status, screen.w / 2, PANEL_TOP + PANEL_HEIGHT + 30);
+
+    ui::DrawHints(MARGIN, screen.h - 58,
+                  {{ui::ArrowGlyph(ui::ButtonShape::LEFT_RIGHT), "SCORE"},
+                   {ui::GamepadGlyph(Button::WHITE), ""},
+                   {ui::GamepadGlyph(Button::BLACK), "LEVEL"},
+                   {ui::GamepadGlyph(Button::START), "PLAYER"}});
+    ui::DrawHints(MARGIN, screen.h - 32,
+                  {{ui::GamepadGlyph(Button::X), "NEW SAVE"},
+                   {ui::GamepadGlyph(Button::Y), "OVERWRITE"},
+                   {ui::GamepadGlyph(Button::A), "LOAD"},
+                   {ui::GamepadGlyph(Button::B), "DELETE"},
+                   {ui::GamepadGlyph(Button::BACK), "END"}});
+}
+
+void Draw(State &state)
+{
+    ui::BeginFrame();
+    DrawScreen(state);
+    ui::EndFrame();
+}
+
+// Asks before deleting, over the screen; true when the player chose Delete.
+bool ConfirmDelete(State &state, const std::string &name)
+{
+    ui::Dialog question;
+    question.kind = ui::DialogKind::WARNING;
+    question.title = "Delete \"" + name + "\"?";
+    question.confirm = "Delete";
+    question.cancel = "Keep";
+    return ui::Ask(question, [&state]() {
+        DrawScreen(state);
+    });
 }
 
 // --- The pad
@@ -182,11 +216,11 @@ void NewSave(State &state)
     std::string folder;
     saves::SaveResult opened = saves::OpenSave(name, &folder);
     if (opened != saves::SaveResult::SUCCESS)
-        state.status = name + ": " + saves::DescribeSaveResult(opened);
+        ui::ShowToast(state.status, name + ": " + saves::DescribeSaveResult(opened), STATUS_SECONDS);
     else if (!WriteProfile(folder, state.profile))
-        state.status = name + ": the profile could not be written";
+        ui::ShowToast(state.status, name + ": the profile could not be written", STATUS_SECONDS);
     else
-        state.status = "Saved as \"" + name + "\"";
+        ui::ShowToast(state.status, "Saved as \"" + name + "\"", STATUS_SECONDS);
     Refresh(state);
 }
 
@@ -194,141 +228,115 @@ void OverwriteSave(State &state)
 {
     const saves::Save *save = Selected(state);
     if (save == nullptr)
-        state.status = "No save chosen";
+        ui::ShowToast(state.status, "No save chosen", STATUS_SECONDS);
     else if (!WriteProfile(save->path, state.profile))
-        state.status = save->name + ": the profile could not be written";
+        ui::ShowToast(state.status, save->name + ": the profile could not be written", STATUS_SECONDS);
     else
-        state.status = "Saved over \"" + save->name + "\"";
+        ui::ShowToast(state.status, "Saved over \"" + save->name + "\"", STATUS_SECONDS);
 }
 
 void LoadSave(State &state)
 {
     const saves::Save *save = Selected(state);
     if (save == nullptr)
-        state.status = "No save chosen";
+        ui::ShowToast(state.status, "No save chosen", STATUS_SECONDS);
     else if (!ReadProfile(save->path, &state.profile))
-        state.status = save->name + " has no profile";
+        ui::ShowToast(state.status, save->name + " has no profile", STATUS_SECONDS);
     else
-        state.status = "Loaded \"" + save->name + "\"";
+        ui::ShowToast(state.status, "Loaded \"" + save->name + "\"", STATUS_SECONDS);
 }
 
 void RemoveSave(State &state)
 {
     const saves::Save *save = Selected(state);
-    if (save == nullptr || !ConfirmDelete(save->name))
+    if (save == nullptr || !ConfirmDelete(state, save->name))
         return;
     std::string name = save->name;
     saves::SaveResult deleted = saves::DeleteSave(name);
-    state.status = deleted == saves::SaveResult::SUCCESS ? "Deleted \"" + name + "\"" : name + ": " + saves::DescribeSaveResult(deleted);
+    ui::ShowToast(state.status, deleted == saves::SaveResult::SUCCESS ? "Deleted \"" + name + "\"" : name + ": " + saves::DescribeSaveResult(deleted),
+                  STATUS_SECONDS);
     Refresh(state);
 }
 
-// Handles one button; false when the title should end.
-bool OnButton(State &state, Uint8 button)
+void NextPlayer(State &state)
+{
+    auto *current = std::find(std::begin(PLAYER_NAMES), std::end(PLAYER_NAMES), state.profile.player);
+    size_t next = current == std::end(PLAYER_NAMES) ? 0 : (static_cast<size_t>(current - std::begin(PLAYER_NAMES)) + 1) % std::size(PLAYER_NAMES);
+    state.profile.player = PLAYER_NAMES[next];
+}
+
+// Handles one press: the D-pad or the left stick moves, the buttons act.
+void OnButton(State &state, Button button)
 {
     int saveCount = static_cast<int>(state.list.size());
-    switch (button) {
-    case SDL_GAMEPAD_BUTTON_DPAD_UP:
+    switch (ui::GetDirection(button)) {
+    case ui::Direction::UP:
         state.selected = std::max(0, state.selected - 1);
-        break;
-    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+        return;
+    case ui::Direction::DOWN:
         state.selected = std::min(std::max(0, saveCount - 1), state.selected + 1);
-        break;
-    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+        return;
+    case ui::Direction::LEFT:
         state.profile.score = std::max(0, state.profile.score - 100);
-        break;
-    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+        return;
+    case ui::Direction::RIGHT:
         state.profile.score += 100;
-        break;
-    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
-        state.profile.level = std::max(1, state.profile.level - 1);
-        break;
-    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
-        state.profile.level++;
-        break;
-    case SDL_GAMEPAD_BUTTON_START: {
-        auto *current = std::find(std::begin(PLAYER_NAMES), std::end(PLAYER_NAMES), state.profile.player);
-        size_t next = current == std::end(PLAYER_NAMES) ? 0 : (static_cast<size_t>(current - std::begin(PLAYER_NAMES)) + 1) % std::size(PLAYER_NAMES);
-        state.profile.player = PLAYER_NAMES[next];
+        return;
+    case ui::Direction::NONE:
         break;
     }
-    case SDL_GAMEPAD_BUTTON_WEST:
+    switch (button) {
+    case Button::WHITE:
+        state.profile.level = std::max(1, state.profile.level - 1);
+        break;
+    case Button::BLACK:
+        state.profile.level++;
+        break;
+    case Button::START:
+        NextPlayer(state);
+        break;
+    case Button::X:
         NewSave(state);
         break;
-    case SDL_GAMEPAD_BUTTON_NORTH:
+    case Button::Y:
         OverwriteSave(state);
         break;
-    case SDL_GAMEPAD_BUTTON_SOUTH:
+    case Button::A:
         LoadSave(state);
         break;
-    case SDL_GAMEPAD_BUTTON_EAST:
+    case Button::B:
         RemoveSave(state);
         break;
-    case SDL_GAMEPAD_BUTTON_BACK:
-        return false;
+    case Button::BACK:
+        state.running = false;
+        break;
     default:
         break;
     }
-    return true;
-}
-
-// Shows what failed and its reason in a message box (answered with A), or on the debug screen without SDL's video.
-int Fail(const char *what)
-{
-    std::string message = what;
-    if (*SDL_GetError() != '\0')
-        message += std::string(": ") + SDL_GetError();
-    SDL_Log("saves: %s", message.c_str());
-    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Saves", message.c_str(), nullptr) &&
-        xodk::graphics::video::SetMode(WIDTH, HEIGHT, 32, xodk::graphics::video::DEFAULT_REFRESH_HZ)) {
-        xodk::debug::screen::Print("%s\n", message.c_str());
-        SDL_Delay(10000);
-    }
-    SDL_Quit();
-    return 1;
 }
 
 }  // namespace
 
 int main()
 {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) || !TTF_Init())
-        return Fail("SDL_Init");
-    SDL_Window *window = nullptr;
-    SDL_Renderer *renderer = nullptr;
-    if (!SDL_CreateWindowAndRenderer("Saves", WIDTH, HEIGHT, 0, &window, &renderer))
-        return Fail("Window or renderer");
-    SDL_SetRenderVSync(renderer, 1);
-    TTF_Font *font = TTF_OpenFontIO(SDL_IOFromConstMem(FONT, sizeof(FONT)), true, 17.0f);
-    TTF_TextEngine *engine = font != nullptr ? TTF_CreateRendererTextEngine(renderer) : nullptr;
-    TTF_Text *text = engine != nullptr ? TTF_CreateText(engine, font, "", 0) : nullptr;
-    if (text == nullptr)
-        return Fail("Font");
-
+    // The widgets on their own: the screen, the theme and the controllers (the debug output says why when it fails).
+    if (!ui::Open())
+        return 1;
     State state;
     saves::SaveResult prepared = saves::PrepareTitleFolder(&state.titleFolder);
-    state.status = prepared == saves::SaveResult::SUCCESS ? "Ready" : std::string("No title folder: ") + saves::DescribeSaveResult(prepared);
+    if (prepared == saves::SaveResult::SUCCESS)
+        ui::ShowToast(state.status, "Ready", STATUS_SECONDS);
+    else
+        ui::ShowToast(state.status, std::string("No title folder: ") + saves::DescribeSaveResult(prepared), START_FAILURE_SECONDS);
     Refresh(state);
-    Writer writer{renderer, text};
-    bool running = true;
-    while (running) {
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_QUIT)
-                running = false;
-            else if (event.type == SDL_EVENT_GAMEPAD_ADDED)
-                SDL_OpenGamepad(event.gdevice.which);
-            else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
-                running = OnButton(state, event.gbutton.button) && running;
+    while (state.running) {
+        gamepad::ButtonEvent event;
+        while (state.running && gamepad::NextButtonEvent(&event)) {
+            if (event.pressed)
+                OnButton(state, event.button);
         }
-        Draw(writer, state);
+        Draw(state);
     }
-    TTF_DestroyText(text);
-    TTF_DestroyRendererTextEngine(engine);
-    TTF_CloseFont(font);
-    TTF_Quit();
-    SDL_DestroyRenderer(renderer);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
+    ui::Close();
     return 0;
 }

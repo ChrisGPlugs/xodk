@@ -22,16 +22,15 @@
 // - one buffer: the same buffer object every frame; mapping it waits until the GPU has drawn the last frame from it;
 // - glFinish each frame: the CPU waits for the GPU to finish the frame it has just submitted, so the two take turns
 //   instead of working side by side.
-// The HUD's text goes into two textures in turn for the same reason: the one written was last drawn long ago.
 //
 // D-pad up and down change the GPU's load, left and right the CPU's; A changes the sync mode, Y switches between 60
 // and 30 frames a second (50 and 25 on a 50 Hz mode), BACK (or Escape) ends the title. A line a second goes to the debug
-// output.
+// output. The figures, the loads and the buttons' hints are XODK UI's widgets drawn over the OpenGL frame
+// (ui::OpenOverlay) after the frame's second fence, so the GPU's time is the scene's and the graph's; the graph is OpenGL.
 
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_ttf.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -51,15 +50,12 @@
 namespace {
 
 namespace gpu = xodk::graphics::gpu;
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
 
 constexpr int WIDTH = 640;
 constexpr int HEIGHT = 480;
 constexpr float FULL_TURN = 2.0f * std::numbers::pi_v<float>;
-
-// The font, built into the XBE (Roboto, OFL-1.1, THIRD_PARTY.md).
-constexpr unsigned char FONT[] = {
-#embed "assets/Roboto-Regular.ttf"
-};
 
 // The milliseconds between two of SDL's times.
 double MillisecondsBetween(Uint64 earlierNanoseconds, Uint64 laterNanoseconds)
@@ -502,88 +498,6 @@ void DrawGraph(uint64_t currentFrame, float targetMilliseconds)
     glDisable(GL_BLEND);
 }
 
-// --- The text
-
-constexpr int HUD_WIDTH = 640;
-constexpr int HUD_HEIGHT = 160;
-constexpr int HUD_TEXTURES = 2;
-
-// The HUD's textures, written in turn (the one written was last drawn long ago, so the write does not wait for the GPU),
-// and the one shown.
-struct Hud {
-    std::array<GLuint, HUD_TEXTURES> textures{};
-    int shown = 0;
-};
-
-// Grey with alpha (two bytes a texel, half of RGBA): the text is white on a dark backdrop.
-Hud MakeHud()
-{
-    Hud hud;
-    glGenTextures(HUD_TEXTURES, hud.textures.data());
-    for (GLuint texture : hud.textures) {
-        glBindTexture(GL_TEXTURE_2D, texture);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, HUD_WIDTH, HUD_HEIGHT, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, nullptr);
-    }
-    return hud;
-}
-
-// Draws the lines with SDL_ttf and puts them into the HUD texture not shown, which is shown from now on.
-void WriteHud(Hud &hud, TTF_Font *font, const std::vector<std::string> &lines)
-{
-    SDL_Surface *surface = SDL_CreateSurface(HUD_WIDTH, HUD_HEIGHT, SDL_PIXELFORMAT_RGBA32);
-    if (surface == nullptr)
-        return;
-    SDL_FillSurfaceRect(surface, nullptr, SDL_MapSurfaceRGBA(surface, 0, 0, 0, 170));
-    int y = 6;
-    for (const std::string &line : lines) {
-        SDL_Surface *text = line.empty() ? nullptr : TTF_RenderText_Blended(font, line.c_str(), 0, SDL_Color{255, 255, 255, 255});
-        if (text != nullptr) {
-            SDL_Rect where{12, y, text->w, text->h};
-            SDL_BlitSurface(text, nullptr, surface, &where);
-            SDL_DestroySurface(text);
-        }
-        y += TTF_GetFontLineSkip(font);
-    }
-    // Red as the grey, alpha as it is.
-    std::vector<GLubyte> texels(static_cast<size_t>(HUD_WIDTH * HUD_HEIGHT * 2));
-    for (int row = 0; row < HUD_HEIGHT; row++) {
-        const auto *pixel = static_cast<const GLubyte *>(surface->pixels) + static_cast<ptrdiff_t>(row) * surface->pitch;
-        GLubyte *texel = &texels[static_cast<size_t>(row * HUD_WIDTH * 2)];
-        for (int column = 0; column < HUD_WIDTH; column++) {
-            texel[column * 2] = pixel[column * 4];
-            texel[column * 2 + 1] = pixel[column * 4 + 3];
-        }
-    }
-    SDL_DestroySurface(surface);
-    hud.shown = (hud.shown + 1) % HUD_TEXTURES;
-    glBindTexture(GL_TEXTURE_2D, hud.textures[static_cast<size_t>(hud.shown)]);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, HUD_WIDTH, HUD_HEIGHT, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, texels.data());
-}
-
-void DrawHud(const Hud &hud)
-{
-    glEnable(GL_TEXTURE_2D);
-    glBindTexture(GL_TEXTURE_2D, hud.textures[static_cast<size_t>(hud.shown)]);
-    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-    glBegin(GL_QUADS);
-    glTexCoord2f(0.0f, 0.0f);
-    glVertex2f(0.0f, 0.0f);
-    glTexCoord2f(0.0f, 1.0f);
-    glVertex2f(0.0f, HUD_HEIGHT);
-    glTexCoord2f(1.0f, 1.0f);
-    glVertex2f(HUD_WIDTH, HUD_HEIGHT);
-    glTexCoord2f(1.0f, 0.0f);
-    glVertex2f(HUD_WIDTH, 0.0f);
-    glEnd();
-    glDisable(GL_BLEND);
-    glDisable(GL_TEXTURE_2D);
-}
-
 // --- Pacing
 
 // How the frame keeps the CPU from writing what the GPU still reads.
@@ -704,6 +618,7 @@ std::string DescribeBound(const Averages &averages, double targetMilliseconds)
     return averages.gpu > averages.cpu ? "the GPU (fewer layers, or 16-bit colour)" : "the CPU (fewer objects)";
 }
 
+// The figures the panel shows, made again twice a second so they can be read.
 std::vector<std::string> HudLines(const Averages &averages, const Settings &settings, int refreshHz, uint64_t missed)
 {
     double target = 1000.0 * settings.swapInterval / refreshHz;
@@ -719,11 +634,57 @@ std::vector<std::string> HudLines(const Averages &averages, const Settings &sett
                  averages.pushBufferWait);
     lines.push_back(line);
     lines.push_back("Bound by " + DescribeBound(averages, target));
-    SDL_snprintf(line, sizeof(line), "GPU load %d layers (up, down)   CPU load %d objects (left, right)", settings.layers, settings.objects);
-    lines.push_back(line);
-    lines.push_back(std::string("Sync (A): ") + DescribeSyncMode(settings.mode));
-    lines.push_back("Y: 60 or 30 fps   Graph: frame (red: missed), CPU blue, GPU orange");
     return lines;
+}
+
+// The widgets' layout in logical units (ui::GetScreenArea, 640 x 480 over this window): the panel above the graph.
+constexpr float PANEL_MARGIN = 8;
+constexpr float PANEL_PADDING = 10;
+constexpr float LINE_HEIGHT = 12;
+constexpr float ROW_HEIGHT = 20;
+constexpr float LOADS_GAP = 4;
+constexpr float HINTS_HEIGHT = 18;
+constexpr float VALUE_X = 80;
+constexpr float SECOND_LOAD_X = 300;
+constexpr float SLIDER_WIDTH = 100;
+constexpr float SLIDER_HEIGHT = 12;
+constexpr float SLIDER_GAP = 10;
+
+// A load at x, y (the row's top): its label, a slider from none to its maximum, and its value as text.
+void DrawLoad(float x, float y, const char *label, int value, const char *unit, int maximum)
+{
+    char text[32];
+    SDL_snprintf(text, sizeof(text), "%d %s", value, unit);
+    ui::DrawText(x, y + 3, label, ui::GetTheme().dimText);
+    ui::DrawSlider(ui::Rect{x + VALUE_X, y + 1, SLIDER_WIDTH, SLIDER_HEIGHT}, static_cast<float>(value) / static_cast<float>(maximum));
+    ui::DrawText(x + VALUE_X + SLIDER_WIDTH + SLIDER_GAP, y + 3, text, ui::GetTheme().text);
+}
+
+// The panel at the top: the figures, the two loads on sliders, the sync mode, the graph's key and the buttons' hints.
+void DrawHud(const std::vector<std::string> &lines, const Settings &settings)
+{
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    float height = 2 * PANEL_PADDING + LINE_HEIGHT * static_cast<float>(lines.size() + 1) + LOADS_GAP + 2 * ROW_HEIGHT + HINTS_HEIGHT;
+    ui::Panel panel = ui::DrawPanel(ui::Rect{PANEL_MARGIN, PANEL_MARGIN, screen.w - 2 * PANEL_MARGIN, height}, PANEL_PADDING);
+    for (const std::string &line : lines) {
+        ui::DrawText(panel.x, panel.y, line, theme.text);
+        panel.y += LINE_HEIGHT;
+    }
+    panel.y += LOADS_GAP;
+    DrawLoad(panel.x, panel.y, "GPU load", settings.layers, "layers", MAXIMUM_LAYERS);
+    DrawLoad(panel.x + SECOND_LOAD_X, panel.y, "CPU load", settings.objects, "objects", MAXIMUM_OBJECTS);
+    panel.y += ROW_HEIGHT;
+    ui::DrawText(panel.x, panel.y + 3, "Sync", theme.dimText);
+    ui::DrawText(panel.x + VALUE_X, panel.y + 3, DescribeSyncMode(settings.mode), theme.accentLight);
+    panel.y += ROW_HEIGHT;
+    ui::DrawText(panel.x, panel.y, "Graph: frame (red: missed), CPU blue, GPU orange", theme.dimText);
+    panel.y += LINE_HEIGHT;
+    ui::DrawHints(panel.x, panel.y,
+                  {{ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "LAYERS"},
+                   {ui::ArrowGlyph(ui::ButtonShape::LEFT_RIGHT), "OBJECTS"},
+                   {ui::GamepadGlyph(Button::A), "SYNC"},
+                   {ui::GamepadGlyph(Button::Y), "60 OR 30 FPS"}});
 }
 
 void LogAverages(const Averages &averages, const Settings &settings, uint64_t missed)
@@ -748,7 +709,7 @@ bool IsQuit(const SDL_Event &event)
 
 int main()
 {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) || !TTF_Init()) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::printf("gl_frame_pacing: SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
@@ -758,11 +719,13 @@ int main()
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_Window *window = SDL_CreateWindow("GL Frame Pacing", WIDTH, HEIGHT, SDL_WINDOW_OPENGL);
     SDL_GLContext context = window != nullptr ? SDL_GL_CreateContext(window) : nullptr;
-    TTF_Font *font = TTF_OpenFontIO(SDL_IOFromConstMem(FONT, sizeof(FONT)), true, 17.0f);
-    if (context == nullptr || font == nullptr) {
+    if (context == nullptr) {
         std::printf("gl_frame_pacing: %s\n", SDL_GetError());
         return 1;
     }
+    // The widgets over the OpenGL frame: the window keeps the screen, its swap shows them.
+    if (!ui::OpenOverlay())
+        std::printf("gl_frame_pacing: the widgets did not open\n");
     const SDL_DisplayMode *displayMode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
     int refreshHz = displayMode != nullptr && displayMode->refresh_rate >= 1.0f ? static_cast<int>(std::lround(displayMode->refresh_rate)) : 60;
 
@@ -778,7 +741,6 @@ int main()
     std::array<GLuint, SWARM_BUFFERS> frameFences{};
     std::array<bool, SWARM_BUFFERS> frameFenceSet{};
     glGenFencesNV(SWARM_BUFFERS, frameFences.data());
-    Hud hud = MakeHud();
     glDisable(GL_DEPTH_TEST);
     glClearColor(0.01f, 0.01f, 0.03f, 1.0f);
     glMatrixMode(GL_PROJECTION);
@@ -791,6 +753,7 @@ int main()
 
     std::deque<PendingGpuTime> pendingGpuTimes;
     Averages sums;
+    std::vector<std::string> hudLines = HudLines(Averages{}, settings, refreshHz, 0);
     uint64_t missed = 0;
     uint64_t frame = 1;
     Uint64 start = SDL_GetTicksNS();
@@ -841,10 +804,13 @@ int main()
         DrawNebula(nebula, layerQuad, settings.layers, time);
         DrawSwarm(swarmBuffers[bufferIndex], dot, settings.objects);
         DrawGraph(frame, static_cast<float>(1000.0 * settings.swapInterval / refreshHz));
-        DrawHud(hud);
         int64_t endFence = startFence >= 0 ? InsertTimedFence() : -1;
         if (endFence >= 0)
             pendingGpuTimes.push_back(PendingGpuTime{frame, static_cast<uint32_t>(startFence)});
+        // The widgets after the timed draws: the GPU's time is the scene's and the graph's; the CPU's counts them.
+        ui::BeginFrame();
+        DrawHud(hudLines, settings);
+        ui::EndFrame();
         Uint64 submitted = SDL_GetTicksNS();
         double finishWait = 0.0;
         if (settings.mode == SyncMode::FINISH_EACH_FRAME) {
@@ -880,7 +846,7 @@ int main()
         double secondsSummed = MillisecondsBetween(averagesStart, swapEnd) / 1000.0;
         if (secondsSummed >= 0.5) {
             Averages averages = Average(sums, secondsSummed);
-            WriteHud(hud, font, HudLines(averages, settings, refreshHz, missed));
+            hudLines = HudLines(averages, settings, refreshHz, missed);
             if (MillisecondsBetween(lastLog, swapEnd) >= 1000.0) {
                 LogAverages(averages, settings, missed);
                 lastLog = swapEnd;
@@ -896,11 +862,9 @@ int main()
     glDeleteFencesNV(SWARM_BUFFERS, frameFences.data());
     glDeleteBuffers(SWARM_BUFFERS, swarmBuffers.data());
     glDeleteBuffers(1, &layerQuad);
-    glDeleteTextures(HUD_TEXTURES, hud.textures.data());
     glDeleteTextures(1, &dot);
     glDeleteTextures(1, &nebula);
-    TTF_CloseFont(font);
-    TTF_Quit();
+    ui::Close();
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();

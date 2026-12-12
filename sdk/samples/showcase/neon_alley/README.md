@@ -16,7 +16,9 @@ XODK's tech demo: a rain-slicked alley at night, made at start-up from nothing b
 
 **Controls:** the left stick flies (the right trigger speeds it up), the right stick looks, A steps through the render
 modes from wireframe to full beauty, B pauses the animation, D-pad right calls a lightning strike, START opens the options
-(video mode, volumes, effects; saved with `xodk::console::saves`), BACK ends the title.
+(video mode, volumes, effects; saved with `xodk::console::saves`), BACK ends the title. The options are XODK UI's
+widgets over the OpenGL frame (`ui::OpenOverlay`: a list with switches, sliders and selectors, and hints) in the HUD's
+colours and font, set through the theme.
 
 Written for XODK. Music: "Cyberpunk Moonlight Sonata" by Joth
 ([OpenGameArt](https://opengameart.org/content/cyberpunk-moonlight-sonata), CC0-1.0), in the disc's `music` folder. Font:

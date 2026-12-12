@@ -11,7 +11,8 @@
 //     XODKLAN|HELLO|<sender ID>|<name>|<sender's time in ms>
 //     XODKLAN|REPLY|<sender ID>|<name>|<the hello's time, echoed>
 //     XODKLAN|SAY|<sender ID>|<name>|<message>
-// BACK ends the title.
+// BACK ends the title. The list, the messages and the buttons are XODK UI's widgets drawn over SDL's frame
+// (ui::OpenOverlay).
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -29,6 +30,9 @@ using namespace xodk;
 
 namespace {
 
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
+
 constexpr int WIDTH = 640;
 constexpr int HEIGHT = 480;
 constexpr uint16_t LAN_PORT = 47800;
@@ -36,7 +40,18 @@ constexpr network::Ipv4Address EVERYONE{{255, 255, 255, 255}};
 constexpr Uint64 HELLO_INTERVAL_MS = 1000;
 constexpr Uint64 PEER_TIMEOUT_MS = 5000;
 constexpr size_t LOG_LINES = 8;
+// What A, B, X and Y send (indexed by SDL's gamepad button).
 constexpr const char *MESSAGES[] = {"Hello!", "Ready?", "Go!", "Good game"};
+// The layout in logical units (ui::GetScreenArea): who is there, the messages under it, the buttons along the bottom.
+constexpr float MARGIN = 24;
+constexpr float PEERS_TOP = 72;
+constexpr float PEERS_HEIGHT = 176;
+constexpr float MESSAGES_TOP = 258;
+constexpr float MESSAGES_HEIGHT = 156;
+constexpr float ROW_HEIGHT = 18;
+constexpr float ADDRESS_COLUMN = 140;
+constexpr float LOG_LINE_HEIGHT = 15;
+constexpr float HINTS_FROM_BOTTOM = 32;
 
 // --- Packets
 
@@ -191,36 +206,56 @@ bool Join(Lan &lan)
 
 // --- The screen
 
-void Draw(SDL_Renderer *renderer, const Lan &lan, bool joined)
+// Who is there as a list (name, address, ping at the right), the messages in a panel under it, the buttons along the
+// bottom: XODK UI's widgets over SDL's frame (ui::OpenOverlay).
+void Draw(SDL_Renderer *renderer, const Lan &lan, bool joined, ui::ListState &peerList)
 {
     SDL_SetRenderDrawColor(renderer, 12, 24, 36, 255);
     SDL_RenderClear(renderer);
-    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-    SDL_SetRenderScale(renderer, 2.0f, 2.0f);
-    SDL_RenderDebugText(renderer, 16, 12, "XODK LAN");
-    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
-    SDL_SetRenderDrawColor(renderer, 255, 220, 120, 255);
-    SDL_RenderDebugText(renderer, 32, 60, lan.status.c_str());
+    // SDL's renderer keeps its draws until it presents: its clear goes first, then the widgets.
+    SDL_FlushRenderer(renderer);
+    ui::BeginFrame();
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    ui::DrawText(MARGIN, 20, "XODK LAN", theme.accentPale, 2);
+    ui::DrawTextAsWritten(MARGIN, 46, ui::ShortenToWidth(lan.status, screen.w - 2 * MARGIN), theme.warning);
 
-    SDL_SetRenderDrawColor(renderer, 200, 230, 255, 255);
-    SDL_RenderDebugText(renderer, 32, 96, "Who's there:");
+    ui::Panel peers = ui::DrawPanel(ui::Rect{MARGIN, PEERS_TOP, screen.w - 2 * MARGIN, PEERS_HEIGHT});
+    ui::DrawPanelSection(peers, "Who's there");
     if (joined && lan.peers.empty()) {
         // Three dots that count up, so the screen shows it is still listening.
-        std::string waiting = "  waiting for others" + std::string(SDL_GetTicks() / 500 % 4, '.');
-        SDL_RenderDebugText(renderer, 32, 116, waiting.c_str());
+        std::string waiting = "waiting for others" + std::string(SDL_GetTicks() / 500 % 4, '.');
+        ui::DrawText(peers.x + 8, peers.y + 4, waiting, theme.dimText);
     }
-    for (size_t index = 0; index < lan.peers.size(); index++) {
-        const Peer &peer = lan.peers[index];
+    int count = static_cast<int>(lan.peers.size());
+    ui::ListView view = ui::BeginList(ui::Rect{peers.x, peers.y, peers.width, peers.bottom - peers.y}, count, ROW_HEIGHT, -1, peerList);
+    for (int index = 0; index < count; index++) {
+        if (!ui::IsRowVisible(view, index))
+            continue;
+        const Peer &peer = lan.peers[static_cast<size_t>(index)];
+        ui::Rect row = ui::ListRow(view, index);
+        float textY = row.y + (ROW_HEIGHT - ui::GetTextHeight()) / 2;
         std::string ping = peer.pingMs < 0 ? "ping ..." : "ping " + std::to_string(peer.pingMs) + " ms";
-        std::string line = "  " + peer.name + "   " + network::FormatAddress(peer.address) + "   " + ping;
-        SDL_RenderDebugText(renderer, 32, 116 + 16.0f * static_cast<float>(index), line.c_str());
+        ui::DrawTextAsWritten(row.x + 8, textY, peer.name, theme.text);
+        ui::DrawTextAsWritten(row.x + ADDRESS_COLUMN, textY, network::FormatAddress(peer.address), theme.text);
+        ui::DrawTextAsWritten(row.x + row.w - 8 - ui::MeasureText(ping), textY, ping, theme.dimText);
     }
+    ui::EndList(view);
 
-    SDL_RenderDebugText(renderer, 32, 270, "Messages:");
-    for (size_t index = 0; index < lan.log.size(); index++)
-        SDL_RenderDebugText(renderer, 48, 290 + 14.0f * static_cast<float>(index), lan.log[index].c_str());
-    SDL_SetRenderDrawColor(renderer, 140, 160, 180, 255);
-    SDL_RenderDebugText(renderer, 32, 440, "A B X Y: send a message to everyone   BACK: end");
+    ui::Panel messages = ui::DrawPanel(ui::Rect{MARGIN, MESSAGES_TOP, screen.w - 2 * MARGIN, MESSAGES_HEIGHT});
+    ui::DrawPanelSection(messages, "Messages");
+    for (size_t index = 0; index < lan.log.size(); index++) {
+        std::string line = ui::ShortenToWidth(lan.log[index], messages.width - 8);
+        ui::DrawTextAsWritten(messages.x + 8, messages.y + LOG_LINE_HEIGHT * static_cast<float>(index), line, theme.text);
+    }
+    // Each button sends its own message to everyone.
+    ui::DrawHints(MARGIN, screen.h - HINTS_FROM_BOTTOM,
+                  {{ui::GamepadGlyph(Button::A), MESSAGES[SDL_GAMEPAD_BUTTON_SOUTH]},
+                   {ui::GamepadGlyph(Button::B), MESSAGES[SDL_GAMEPAD_BUTTON_EAST]},
+                   {ui::GamepadGlyph(Button::X), MESSAGES[SDL_GAMEPAD_BUTTON_WEST]},
+                   {ui::GamepadGlyph(Button::Y), MESSAGES[SDL_GAMEPAD_BUTTON_NORTH]},
+                   {ui::GamepadGlyph(Button::BACK), "END"}});
+    ui::EndFrame();
     SDL_RenderPresent(renderer);
 }
 
@@ -251,10 +286,14 @@ int main()
     if (!SDL_CreateWindowAndRenderer("LAN", WIDTH, HEIGHT, 0, &window, &renderer))
         return Fail("Window or renderer");
     SDL_SetRenderVSync(renderer, 1);
+    // The widgets over SDL's frame: the renderer keeps the screen, its present shows them.
+    if (!ui::OpenOverlay())
+        SDL_Log("lan: the widgets did not open");
+    ui::ListState peerList;
 
     Lan lan;
     lan.status = "Starting the network (DHCP waits up to 10 seconds)...";
-    Draw(renderer, lan, false);
+    Draw(renderer, lan, false, peerList);
     bool joined = Join(lan);
     bool running = true;
     while (running) {
@@ -278,8 +317,9 @@ int main()
             Receive(lan);
             Tick(lan);
         }
-        Draw(renderer, lan, joined);
+        Draw(renderer, lan, joined, peerList);
     }
+    ui::Close();
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();

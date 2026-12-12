@@ -14,7 +14,8 @@ The video modes the console offers and what each costs.
 
 The HD modes need an HD AV pack and the dashboard's HD settings.
 
-**Controls:** D-pad up and down choose a mode, A switches to it, X switches the colour depth, BACK ends the title.
+**Controls:** D-pad up and down choose a mode, A switches to it, X switches the colour depth, BACK ends the title. The
+text, the list of modes and the button hints are XODK UI's widgets over the OpenGL frame (`ui::OpenOverlay`), closed
+before each switch and opened again over the new mode.
 
-Written for XODK. Font: Roboto (Copyright 2011 The Roboto Project Authors,
-[OFL-1.1](https://github.com/googlefonts/roboto-classic)), built into the XBE.
+Written for XODK.

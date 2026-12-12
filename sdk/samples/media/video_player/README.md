@@ -6,7 +6,8 @@ video_player
 MPEG clips full screen with sound through `xodk::media::video`: MPEG-1 or MPEG-2 video (main profile, 4:2:0, progressive
 or interlaced) with MP2 or MP3 sound, the picture turned into RGB on the GPU. It lists the `.mpg` files in `D:\clips` and
 plays the one chosen, letterboxed, cropped or stretched; afterwards it shows decode, upload and present times, frames per
-second, frames skipped and the picture's drift from the sound.
+second, frames skipped and the picture's drift from the sound. The menu is XODK UI's widgets (`ui::Open`: a list, a
+switch for the sound, button hints), read with gamepad button events; a clip plays over them on the same GPU.
 
 - **Clips:** the build makes six with ffmpeg from its own test patterns and tones (without ffmpeg it still builds and says
   it has none): colour bars, a 720p test pattern, a Mandelbrot zoom with MP3 sound, a sync test flashing and beeping once a

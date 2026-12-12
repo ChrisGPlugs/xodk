@@ -18,12 +18,12 @@ moves and writes into a buffer object each frame, drawn in one call (CPU work).
     from it has passed (`glFinishFenceNV`): the write never waits;
   - one buffer object rewritten each frame: `glMapBuffer` waits until the GPU has drawn the last frame from it;
   - `glFinish` each frame: the CPU waits for the frame it has just submitted, so CPU and GPU take turns.
-- The HUD's text goes into two textures in turn for the same reason, as grey with alpha (half of RGBA).
+- The figures, the two loads on sliders (`ui::DrawSlider`) and the buttons' hints are XODK UI's widgets drawn
+  over the OpenGL frame (`ui::OpenOverlay`) after the frame's second fence: the GPU time is the scene's and the graph's.
 
 xemu draws on the PC's GPU and is bound by its own vertical blank: measure on a console.
 
 **Controls:** D-pad up and down change the layers, left and right the objects; A changes the sync mode, Y switches 60 and
 30 fps, BACK (or Escape) ends the title. A line a second goes to the debug output.
 
-Written for XODK. Font: Roboto (Copyright 2011 The Roboto Project Authors,
-[OFL-1.1](https://github.com/googlefonts/roboto-classic)), built into the XBE.
+Written for XODK.

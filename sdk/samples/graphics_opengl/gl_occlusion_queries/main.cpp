@@ -17,12 +17,12 @@
 // A query whose answer has not come keeps its ring's last answer and is not started again until it comes, so a ring
 // coming out from behind the wall can appear a frame or two late. The camera swings so the sun and the rings go in and
 // out of cover. A toggles the culling, Y the boxes' outlines (green drawn, red culled, seen through the wall), BACK (or
-// Escape) ends the title.
+// Escape) ends the title. The figures, the two switches and the buttons' hints are XODK UI's widgets drawn over the
+// OpenGL frame (ui::OpenOverlay).
 
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_ttf.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -37,9 +37,11 @@
 namespace {
 
 namespace math = xodk::math;
+namespace ui = xodk::ui;
 using math::Matrix4;
 using math::Vector3;
 using math::Vector4;
+using xodk::input::gamepad::Button;
 
 constexpr int WIDTH = 640;
 constexpr int HEIGHT = 480;
@@ -52,11 +54,6 @@ constexpr float FAR_DISTANCE = 300.0f;
 const Vector3 SUN_DIRECTION = math::Normalize(Vector3{0.0f, std::tan(5.0f * std::numbers::pi_v<float> / 180.0f), -1.0f});
 // The sky's colour at the horizon, which the fog fades the ground into.
 constexpr GLfloat HORIZON[4] = {0.93f, 0.52f, 0.30f, 1.0f};
-
-// The font, built into the XBE (Roboto, OFL-1.1, THIRD_PARTY.md).
-constexpr unsigned char FONT[] = {
-#embed "assets/Roboto-Regular.ttf"
-};
 
 // --- Meshes
 
@@ -622,73 +619,6 @@ void DrawGlare(const Sun &sun, Vector3 sunOnScreen)
     glDisable(GL_BLEND);
 }
 
-// --- The text
-
-constexpr int HUD_WIDTH = 1024;
-constexpr int HUD_HEIGHT = 256;
-constexpr float HUD_SCALE = 0.625f;  // HUD texels to window pixels
-
-GLuint MakeHudTexture()
-{
-    GLuint texture = 0;
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, HUD_WIDTH, HUD_HEIGHT, 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
-    return texture;
-}
-
-// Draws the lines into a surface with SDL_ttf, on a dark band as tall as they are, and uploads it into the HUD texture.
-void UpdateHud(TTF_Font *font, GLuint hudTexture, const std::vector<std::string> &lines)
-{
-    SDL_Surface *hud = SDL_CreateSurface(HUD_WIDTH, HUD_HEIGHT, SDL_PIXELFORMAT_ARGB8888);
-    if (hud == nullptr)
-        return;
-    SDL_FillSurfaceRect(hud, nullptr, SDL_MapSurfaceRGBA(hud, 0, 0, 0, 0));
-    int lineHeight = TTF_GetFontLineSkip(font);
-    SDL_Rect band{0, 0, HUD_WIDTH, 16 + lineHeight * static_cast<int>(lines.size())};
-    SDL_FillSurfaceRect(hud, &band, SDL_MapSurfaceRGBA(hud, 0, 0, 0, 140));
-    int y = 8;
-    for (const std::string &line : lines) {
-        SDL_Surface *text = line.empty() ? nullptr : TTF_RenderText_Blended(font, line.c_str(), 0, SDL_Color{255, 255, 255, 255});
-        if (text != nullptr) {
-            SDL_Rect where{16, y, text->w, text->h};
-            SDL_BlitSurface(text, nullptr, hud, &where);
-            SDL_DestroySurface(text);
-        }
-        y += lineHeight;
-    }
-    // ARGB8888 is B, G, R, A in memory: GL_BGRA, the GPU's own order.
-    glBindTexture(GL_TEXTURE_2D, hudTexture);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, HUD_WIDTH, HUD_HEIGHT, GL_BGRA, GL_UNSIGNED_BYTE, hud->pixels);
-    SDL_DestroySurface(hud);
-}
-
-// The HUD texture at the top left of the window (window pixels, y up).
-void DrawHud(GLuint hudTexture)
-{
-    constexpr float RIGHT = HUD_WIDTH * HUD_SCALE;
-    constexpr float BOTTOM = HEIGHT - HUD_HEIGHT * HUD_SCALE;
-    glEnable(GL_TEXTURE_2D);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glBindTexture(GL_TEXTURE_2D, hudTexture);
-    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-    glBegin(GL_QUADS);
-    glTexCoord2f(0.0f, 0.0f);
-    glVertex2f(0.0f, HEIGHT);
-    glTexCoord2f(0.0f, 1.0f);
-    glVertex2f(0.0f, BOTTOM);
-    glTexCoord2f(1.0f, 1.0f);
-    glVertex2f(RIGHT, BOTTOM);
-    glTexCoord2f(1.0f, 0.0f);
-    glVertex2f(RIGHT, HEIGHT);
-    glEnd();
-    glDisable(GL_BLEND);
-    glDisable(GL_TEXTURE_2D);
-}
-
 // --- The scene
 
 constexpr int PILLAR_COUNT = 4;
@@ -834,24 +764,65 @@ enum class Measurement : uint8_t {
     ALL,
 };
 
-std::vector<std::string> HudLines(bool culling, bool outlines, int seen, int waiting, const CullingCost &cost, const Sun &sun, double frameMilliseconds)
+// The widgets' layout in logical units (ui::GetScreenArea, 640 x 480 over this window): the panel across the top, the
+// hints along the bottom.
+constexpr float PANEL_MARGIN = 8;
+constexpr float PANEL_PADDING = 10;
+constexpr float SWITCH_ROW_HEIGHT = 22;
+constexpr float LINE_HEIGHT = 12;
+constexpr float SWITCH_GAP = 8;
+constexpr float HINTS_FROM_BOTTOM = 28;
+
+// The figures under the switches, made again twice a second so they can be read: the frame's time first, then a line
+// each.
+std::vector<std::string> HudLines(bool culling, int seen, int waiting, const CullingCost &cost, const Sun &sun, double frameMilliseconds)
 {
     char line[160];
     std::vector<std::string> lines;
-    SDL_snprintf(line, sizeof(line), "Occlusion culling %s (A)    box outlines %s (Y)    frame %.1f ms", culling ? "on" : "off",
-                 outlines ? "shown" : "hidden", frameMilliseconds);
+    SDL_snprintf(line, sizeof(line), "frame %.1f ms", frameMilliseconds);
     lines.push_back(line);
     SDL_snprintf(line, sizeof(line), "Rings drawn %d, culled %d of %d    answers not in yet %d", culling ? seen : FIELD_SIZE, culling ? FIELD_SIZE - seen : 0,
                  FIELD_SIZE, waiting);
     lines.push_back(line);
+    SDL_snprintf(line, sizeof(line), "Box queries and %d rings %.2f ms, all %d rings %.2f ms:", cost.drawnRings, cost.culledMilliseconds, FIELD_SIZE,
+                 cost.allMilliseconds);
+    lines.push_back(line);
     double saved = cost.allMilliseconds - cost.culledMilliseconds;
-    SDL_snprintf(line, sizeof(line), "Box queries and %d rings %.2f ms, all %d rings %.2f ms: culling %s %.2f ms", cost.drawnRings, cost.culledMilliseconds,
-                 FIELD_SIZE, cost.allMilliseconds, saved >= 0.0 ? "saves" : "costs", std::fabs(saved));
+    SDL_snprintf(line, sizeof(line), "culling %s %.2f ms", saved >= 0.0 ? "saves" : "costs", std::fabs(saved));
     lines.push_back(line);
     SDL_snprintf(line, sizeof(line), "Sun %d%% visible (%u of %u pixels): the glare follows it", static_cast<int>(std::lround(100.0f * sun.brightness)),
                  sun.visible.pixels, sun.onScreen.pixels);
     lines.push_back(line);
     return lines;
+}
+
+// A label and its switch at x, y (the row's top); returns the x after them.
+float DrawLabelledSwitch(float x, float y, const std::string &label, bool on)
+{
+    ui::DrawText(x, y + 2, label, ui::GetTheme().text);
+    x += ui::MeasureText(label) + SWITCH_GAP;
+    return x + ui::DrawSwitch(x, y, on) + 3 * SWITCH_GAP;
+}
+
+// The panel across the top: the culling's and the outlines' switches and the frame's time on one row, the other figures
+// under them; the buttons' hints at the bottom.
+void DrawHud(bool culling, bool outlines, const std::vector<std::string> &lines)
+{
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    float height = 2 * PANEL_PADDING + SWITCH_ROW_HEIGHT + LINE_HEIGHT * static_cast<float>(lines.size() - 1);
+    ui::Panel panel = ui::DrawPanel(ui::Rect{PANEL_MARGIN, PANEL_MARGIN, screen.w - 2 * PANEL_MARGIN, height}, PANEL_PADDING);
+    float x = DrawLabelledSwitch(panel.x, panel.y, "Occlusion culling", culling);
+    x = DrawLabelledSwitch(x, panel.y, "Box outlines", outlines);
+    if (!lines.empty())
+        ui::DrawText(x, panel.y + 2, lines.front(), theme.accentLight);
+    panel.y += SWITCH_ROW_HEIGHT;
+    for (size_t index = 1; index < lines.size(); index++) {
+        ui::DrawText(panel.x, panel.y, lines[index], theme.text);
+        panel.y += LINE_HEIGHT;
+    }
+    ui::DrawHints(PANEL_MARGIN + PANEL_PADDING, screen.h - HINTS_FROM_BOTTOM,
+                  {{ui::GamepadGlyph(Button::A), "OCCLUSION CULLING"}, {ui::GamepadGlyph(Button::Y), "BOX OUTLINES"}});
 }
 
 bool IsQuit(const SDL_Event &event)
@@ -867,7 +838,7 @@ bool IsQuit(const SDL_Event &event)
 
 int main()
 {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) || !TTF_Init()) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::printf("gl_occlusion_queries: SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
@@ -875,19 +846,20 @@ int main()
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_Window *window = SDL_CreateWindow("GL Occlusion Queries", WIDTH, HEIGHT, SDL_WINDOW_OPENGL);
     SDL_GLContext context = window != nullptr ? SDL_GL_CreateContext(window) : nullptr;
-    TTF_Font *font = TTF_OpenFontIO(SDL_IOFromConstMem(FONT, sizeof(FONT)), true, 22.0f);
-    if (context == nullptr || font == nullptr) {
+    if (context == nullptr) {
         std::printf("gl_occlusion_queries: %s\n", SDL_GetError());
         return 1;
     }
     SDL_GL_SetSwapInterval(1);
+    // The widgets over the OpenGL frame: the window keeps the screen, its swap shows them.
+    if (!ui::OpenOverlay())
+        std::printf("gl_occlusion_queries: the widgets did not open\n");
 
     Scenery scenery{MakeGround(400.0f, 40), MakeWall(), MakePillar()};
     Mesh ringMesh = MakeRing();
     std::vector<FieldRing> field = MakeField();
     FieldBoxes boxes = MakeFieldBoxes(field);
     Sun sun = MakeSun();
-    GLuint hudTexture = MakeHudTexture();
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_NORMAL_ARRAY);
     glEnable(GL_DEPTH_TEST);
@@ -908,6 +880,7 @@ int main()
     double frameSum = 0.0;
     int framesSummed = 0;
     double frameMilliseconds = 0.0;
+    std::vector<std::string> hudLines;
     bool running = true;
     while (running) {
         SDL_Event event;
@@ -973,8 +946,10 @@ int main()
         Vector3 sunOnScreen = ToWindow(projectionView, eye + SUN_DIRECTION * SUN_DISTANCE);
         if (sunOnScreen.z > 0.0f)
             DrawGlare(sun, sunOnScreen);
-        DrawHud(hudTexture);
         glEnable(GL_DEPTH_TEST);
+        ui::BeginFrame();
+        DrawHud(culling, outlines, hudLines);
+        ui::EndFrame();
         SDL_GL_SwapWindow(window);
 
         Uint64 now = SDL_GetTicksNS();
@@ -986,7 +961,7 @@ int main()
             frameMilliseconds = frameSum / framesSummed;
             frameSum = 0.0;
             framesSummed = 0;
-            UpdateHud(font, hudTexture, HudLines(culling, outlines, seen, waiting, cost, sun, frameMilliseconds));
+            hudLines = HudLines(culling, seen, waiting, cost, sun, frameMilliseconds);
             nextHudUpdate = now + SDL_NS_PER_SECOND / 2;
         }
         if (now >= nextLog) {
@@ -997,8 +972,7 @@ int main()
             nextLog = now + SDL_NS_PER_SECOND;
         }
     }
-    TTF_CloseFont(font);
-    TTF_Quit();
+    ui::Close();
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();

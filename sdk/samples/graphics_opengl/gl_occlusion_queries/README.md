@@ -17,8 +17,10 @@ Occlusion queries (ARB_occlusion_query) used two ways, their answers read a fram
   two seconds two frames wait for the GPU on purpose (`glFinish`) to time the box queries with the rings they let
   through, then all 48 rings. xemu emulates each query slowly, so only a console's figures count.
 
+- **The panel:** the figures, a switch for the culling and one for the outlines, and the buttons' hints are XODK UI's
+  widgets drawn over the OpenGL frame (`ui::OpenOverlay`).
+
 **Controls:** A turns the culling on and off, Y shows or hides the boxes' outlines (green drawn, red culled, seen through
 the wall), BACK (or Escape) ends the title. A line of figures goes to the debug output once a second.
 
-Written for XODK. Font: Roboto (Copyright 2011 The Roboto Project Authors,
-[OFL-1.1](https://github.com/googlefonts/roboto-classic)), built into the XBE.
+Written for XODK.

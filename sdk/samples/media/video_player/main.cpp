@@ -18,77 +18,39 @@
 //
 // After each clip the screen shows how it played: the decode, upload and present times, the frames per second, the
 // frames skipped and the picture's drift from the sound (the same lines go to the debug output). Each seek prints the
-// new position to the debug output.
+// new position to the debug output. The menu is XODK UI's widgets (ui::Open), read with gamepad button events; their
+// canvas closes while a clip plays (Play takes the GPU) and opens again after it.
 
-#include <SDL3/SDL.h>
 #include <algorithm>
-#include <chrono>
 #include <cstdarg>
 #include <cstdio>
-#include <xodk.hpp>
 #include <string>
-#include <thread>
 #include <vector>
+#include <xodk.hpp>
 
 using namespace xodk;
 namespace video = xodk::media::video;
-using debug::screen::Print;
+namespace gamepad = xodk::input::gamepad;
+namespace ui = xodk::ui;
+using gamepad::Button;
 
 namespace {
 
 constexpr const char *CLIP_FOLDER = "D:\\clips";
 
-constexpr uint32_t TITLE_COLOR = 0x80C0FF;
-constexpr uint32_t TEXT_COLOR = 0xFFFFFF;
-constexpr uint32_t CHOSEN_COLOR = 0xFFE060;
-constexpr uint32_t ERROR_COLOR = 0xFF6060;
-
 constexpr const char *FIT_NAMES[] = {"letterbox", "crop", "stretch"};
 
-// The seeks: the triggers' and the D-pad's steps, and how far a trigger is pulled (of 32767) to count as pressed.
+// The seeks: the triggers' and the D-pad's steps.
 constexpr double TRIGGER_SEEK_SECONDS = 5.0 * 60.0;
 constexpr double DPAD_SEEK_SECONDS = 60.0;
-constexpr int16_t TRIGGER_PRESSED = 16000;
 
-// --- The pad
-
-// The gamepad (the first one plugged in), and the buttons and triggers (left, right) pressed since the last look.
-struct Pad {
-    SDL_Gamepad *gamepad = nullptr;
-    bool held[SDL_GAMEPAD_BUTTON_COUNT] = {};
-    bool pressed[SDL_GAMEPAD_BUTTON_COUNT] = {};
-    bool triggerHeld[2] = {};
-    bool triggerPressed[2] = {};
-};
-
-// Reads SDL's events: opens a gamepad when one is plugged in, and notes the buttons pressed.
-void ReadPad(Pad &pad)
-{
-    std::fill(std::begin(pad.pressed), std::end(pad.pressed), false);
-    SDL_Event event;
-    while (SDL_PollEvent(&event)) {
-        if (event.type == SDL_EVENT_GAMEPAD_ADDED && pad.gamepad == nullptr)
-            pad.gamepad = SDL_OpenGamepad(event.gdevice.which);
-        if (event.type == SDL_EVENT_GAMEPAD_REMOVED && pad.gamepad != nullptr && event.gdevice.which == SDL_GetGamepadID(pad.gamepad)) {
-            SDL_CloseGamepad(pad.gamepad);
-            pad.gamepad = nullptr;
-        }
-    }
-    if (pad.gamepad == nullptr)
-        return;
-    for (int button = 0; button < SDL_GAMEPAD_BUTTON_COUNT; button++) {
-        bool down = SDL_GetGamepadButton(pad.gamepad, static_cast<SDL_GamepadButton>(button));
-        pad.pressed[button] = down && !pad.held[button];
-        pad.held[button] = down;
-    }
-    // The triggers are axes: pulled past TRIGGER_PRESSED is down.
-    const SDL_GamepadAxis triggers[2] = {SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER};
-    for (int trigger = 0; trigger < 2; trigger++) {
-        bool down = SDL_GetGamepadAxis(pad.gamepad, triggers[trigger]) > TRIGGER_PRESSED;
-        pad.triggerPressed[trigger] = down && !pad.triggerHeld[trigger];
-        pad.triggerHeld[trigger] = down;
-    }
-}
+// The layout in logical units (ui::GetScreenArea): the margin, the clips' rows (at most this many shown, the list
+// scrolls), and a line of text.
+constexpr float MARGIN = 24;
+constexpr float ROW_HEIGHT = 18;
+constexpr int ROWS_SHOWN = 10;
+constexpr float LINE_HEIGHT = 14;
+constexpr float HINTS_FROM_BOTTOM = 32;
 
 // The time as hours, minutes and seconds.
 std::string Clock(double seconds)
@@ -99,22 +61,25 @@ std::string Clock(double seconds)
     return text;
 }
 
-// Play's control callback: B stops the clip, the triggers and the D-pad seek.
-video::PlayCommand ControlPlaying(const video::PlayPosition &position, void *context)
+// Play's control callback: B stops the clip, the triggers and the D-pad seek (a held D-pad's repeats do not).
+video::PlayCommand ControlPlaying(const video::PlayPosition &position, void *)
 {
-    auto *pad = static_cast<Pad *>(context);
-    ReadPad(*pad);
-    if (pad->pressed[SDL_GAMEPAD_BUTTON_EAST])
-        return {video::PlayAction::STOP, 0.0};
     double step = 0.0;
-    if (pad->triggerPressed[0])
-        step = -TRIGGER_SEEK_SECONDS;
-    else if (pad->triggerPressed[1])
-        step = TRIGGER_SEEK_SECONDS;
-    else if (pad->pressed[SDL_GAMEPAD_BUTTON_DPAD_LEFT])
-        step = -DPAD_SEEK_SECONDS;
-    else if (pad->pressed[SDL_GAMEPAD_BUTTON_DPAD_RIGHT])
-        step = DPAD_SEEK_SECONDS;
+    gamepad::ButtonEvent event;
+    while (gamepad::NextButtonEvent(&event)) {
+        if (!event.pressed || event.repeat)
+            continue;
+        if (event.button == Button::B)
+            return {video::PlayAction::STOP, 0.0};
+        if (event.button == Button::LEFT_TRIGGER)
+            step = -TRIGGER_SEEK_SECONDS;
+        else if (event.button == Button::RIGHT_TRIGGER)
+            step = TRIGGER_SEEK_SECONDS;
+        else if (event.button == Button::DPAD_LEFT)
+            step = -DPAD_SEEK_SECONDS;
+        else if (event.button == Button::DPAD_RIGHT)
+            step = DPAD_SEEK_SECONDS;
+    }
     if (step == 0.0)
         return {};
     const double target = std::clamp(position.seconds + step, 0.0, position.durationSeconds);
@@ -126,7 +91,8 @@ video::PlayCommand ControlPlaying(const video::PlayPosition &position, void *con
 
 struct Menu {
     std::vector<std::string> clips;
-    size_t chosen = 0;
+    int chosen = 0;
+    ui::ListState list;
     video::Fit fit = video::Fit::LETTERBOX;
     bool sound = true;
     // What the last clip said: its result and how it played, or an error.
@@ -150,27 +116,50 @@ std::vector<std::string> FindClips()
     return clips;
 }
 
-void Draw(const Menu &menu)
+// The heading, a panel with the clips, the fit and the sound, then the last clip's report, and the buttons.
+void Draw(Menu &menu)
 {
-    debug::screen::Clear();
-    debug::screen::SetTextColor(TITLE_COLOR);
-    Print("XODK Video Player\n\n");
-    debug::screen::SetTextColor(TEXT_COLOR);
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    ui::BeginFrame();
+    ui::DrawText(MARGIN, 16, "XODK Video Player", theme.accentLight, 2);
+
+    int count = static_cast<int>(menu.clips.size());
+    float listHeight = ROW_HEIGHT * static_cast<float>(std::clamp(count, 2, ROWS_SHOWN));
+    float reportHeight = LINE_HEIGHT * static_cast<float>(menu.report.size());
+    ui::Panel panel = ui::DrawPanel(ui::Rect{MARGIN, 52, screen.w - 2 * MARGIN, listHeight + 56 + reportHeight});
     if (menu.clips.empty()) {
-        debug::screen::SetTextColor(ERROR_COLOR);
-        Print("No .mpg files in %s.\nCopy some there and start again.\n", CLIP_FOLDER);
-        debug::screen::SetTextColor(TEXT_COLOR);
+        ui::DrawTextAsWritten(panel.x, panel.y, std::string("No .mpg files in ") + CLIP_FOLDER + ".", theme.error);
+        ui::DrawText(panel.x, panel.y + LINE_HEIGHT, "Copy some there and start again.", theme.error);
+    } else {
+        ui::ListView view = ui::BeginList(ui::Rect{panel.x, panel.y, panel.width, listHeight}, count, ROW_HEIGHT, menu.chosen, menu.list);
+        for (int index = 0; index < count; index++) {
+            if (!ui::IsRowVisible(view, index))
+                continue;
+            ui::Rect row = ui::ListRow(view, index);
+            ui::DrawTextAsWritten(row.x + 16, row.y + 5, menu.clips[static_cast<size_t>(index)], index == menu.chosen ? theme.accentPale : theme.text);
+        }
+        ui::EndList(view);
     }
-    for (size_t index = 0; index < menu.clips.size(); index++) {
-        debug::screen::SetTextColor(index == menu.chosen ? CHOSEN_COLOR : TEXT_COLOR);
-        Print("%s %s\n", index == menu.chosen ? ">" : " ", menu.clips[index].c_str());
+    panel.y += listHeight + 8;
+    ui::DrawText(panel.x, panel.y + 5, "fit:", theme.text);
+    float x = panel.x + 48;
+    x += ui::DrawBadge(x, panel.y, FIT_NAMES[static_cast<int>(menu.fit)], theme.accent) + 32;
+    ui::DrawText(x, panel.y + 5, "sound:", theme.text);
+    ui::DrawSwitch(x + 64, panel.y, menu.sound);
+    panel.y += 32;
+    for (const std::string &line : menu.report) {
+        ui::DrawTextAsWritten(panel.x, panel.y, line, menu.reportIsError ? theme.error : theme.text);
+        panel.y += LINE_HEIGHT;
     }
-    debug::screen::SetTextColor(TEXT_COLOR);
-    Print("\nA play  B stop  X fit: %s  Y sound: %s  START end\n\n", FIT_NAMES[static_cast<int>(menu.fit)], menu.sound ? "on" : "off");
-    debug::screen::SetTextColor(menu.reportIsError ? ERROR_COLOR : TEXT_COLOR);
-    for (const std::string &line : menu.report)
-        Print("%s\n", line.c_str());
-    debug::screen::SetTextColor(TEXT_COLOR);
+
+    ui::DrawHints(MARGIN, screen.h - HINTS_FROM_BOTTOM,
+                  {{ui::GamepadGlyph(Button::A), "PLAY"},
+                   {ui::GamepadGlyph(Button::B), "STOP"},
+                   {ui::GamepadGlyph(Button::X), "FIT"},
+                   {ui::GamepadGlyph(Button::Y), "SOUND"},
+                   {ui::GamepadGlyph(Button::START), "END"}});
+    ui::EndFrame();
 }
 
 std::string Line(const char *format, ...) __attribute__((format(printf, 1, 2)));
@@ -187,11 +176,11 @@ std::string Line(const char *format, ...)
 
 // --- Playing
 
-void PlayClip(Menu &menu, Pad &pad)
+void PlayClip(Menu &menu)
 {
     menu.report.clear();
     menu.reportIsError = false;
-    const std::string &name = menu.clips[menu.chosen];
+    const std::string &name = menu.clips[static_cast<size_t>(menu.chosen)];
     std::string path = std::string(CLIP_FOLDER) + "\\" + name;
     video::Video *clip = nullptr;
     video::OpenResult opened = video::Open(path.c_str(), &clip);
@@ -205,11 +194,10 @@ void PlayClip(Menu &menu, Pad &pad)
     options.fit = menu.fit;
     options.sound = menu.sound;
     options.control = ControlPlaying;
-    options.context = &pad;
     video::PlayStatistics statistics;
+    // Play shares the GPU with the widgets' canvas and draws over the screen; the next frame draws the menu again.
     video::PlayResult played = video::Play(*clip, options, &statistics);
     video::Close(clip);
-    graphics::gpu::ShowDebugScreen();
 
     menu.reportIsError = played != video::PlayResult::ENDED && played != video::PlayResult::STOPPED;
     menu.report.push_back(Line("%s: %s", name.c_str(), video::DescribePlayResult(played)));
@@ -231,49 +219,34 @@ void PlayClip(Menu &menu, Pad &pad)
 
 int main()
 {
-    if (!graphics::video::SetMode(640, 480, 32, graphics::video::DEFAULT_REFRESH_HZ))
+    // The menu's screen and the pads; Play shares the GPU with the widgets (the debug output says why it cannot open).
+    if (!ui::Open())
         return 1;
-    // The GPU runs for the whole title: the menu is on the debug screen between clips (gpu::ShowDebugScreen).
-    graphics::gpu::InitializeResult started = graphics::gpu::Initialize();
-    if (started != graphics::gpu::InitializeResult::SUCCESS) {
-        Print("The GPU did not start: %s\n", graphics::gpu::DescribeInitializeResult(started));
-        for (;;)
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-    }
-    graphics::gpu::ShowDebugScreen();
     Menu menu;
-    if (!SDL_Init(SDL_INIT_GAMEPAD)) {
-        menu.report.push_back(Line("No pad: SDL_Init failed: %s", SDL_GetError()));
-        menu.reportIsError = true;
-    }
     menu.clips = FindClips();
-    Pad pad;
-    Draw(menu);
-    for (;;) {
-        ReadPad(pad);
-        bool changed = true;
-        if (pad.pressed[SDL_GAMEPAD_BUTTON_START]) {
-            break;
-        } else if (pad.pressed[SDL_GAMEPAD_BUTTON_DPAD_UP] && !menu.clips.empty()) {
-            menu.chosen = (menu.chosen + menu.clips.size() - 1) % menu.clips.size();
-        } else if (pad.pressed[SDL_GAMEPAD_BUTTON_DPAD_DOWN] && !menu.clips.empty()) {
-            menu.chosen = (menu.chosen + 1) % menu.clips.size();
-        } else if (pad.pressed[SDL_GAMEPAD_BUTTON_WEST]) {
-            menu.fit = static_cast<video::Fit>((static_cast<int>(menu.fit) + 1) % 3);
-        } else if (pad.pressed[SDL_GAMEPAD_BUTTON_NORTH]) {
-            menu.sound = !menu.sound;
-        } else if (pad.pressed[SDL_GAMEPAD_BUTTON_SOUTH] && !menu.clips.empty()) {
-            PlayClip(menu, pad);
-        } else {
-            changed = false;
+    int count = static_cast<int>(menu.clips.size());
+    for (bool running = true; running;) {
+        gamepad::ButtonEvent event;
+        while (running && gamepad::NextButtonEvent(&event)) {
+            if (!event.pressed)
+                continue;
+            ui::Direction direction = ui::GetDirection(event.button);
+            if (event.button == Button::START) {
+                running = false;
+            } else if (direction == ui::Direction::UP && count > 0) {
+                menu.chosen = (menu.chosen + count - 1) % count;
+            } else if (direction == ui::Direction::DOWN && count > 0) {
+                menu.chosen = (menu.chosen + 1) % count;
+            } else if (event.button == Button::X) {
+                menu.fit = static_cast<video::Fit>((static_cast<int>(menu.fit) + 1) % 3);
+            } else if (event.button == Button::Y) {
+                menu.sound = !menu.sound;
+            } else if (event.button == Button::A && count > 0) {
+                PlayClip(menu);
+            }
         }
-        if (changed)
-            Draw(menu);
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        Draw(menu);
     }
-    if (pad.gamepad != nullptr)
-        SDL_CloseGamepad(pad.gamepad);
-    SDL_Quit();
-    graphics::gpu::Shutdown();
+    ui::Close();
     return 0;
 }

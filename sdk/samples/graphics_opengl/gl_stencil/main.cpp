@@ -21,12 +21,11 @@
 // After the first frames the title checks that the floor in the torus's shadow is darker than a lit spot and that the
 // mirror shows the room, and prints "gl_stencil: PASS ..." or "FAIL ...". A switches the complexity view, X between
 // z-pass and z-fail, Y the clip plane; BACK (or Escape) ends the title. The frame rate goes to the debug output once a
-// second.
+// second. The settings and the buttons are XODK UI's widgets drawn over the OpenGL frame (ui::OpenOverlay).
 
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_ttf.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -43,6 +42,8 @@
 
 namespace {
 
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
 using xodk::math::Matrix4;
 using xodk::math::Vector3;
 using xodk::math::Vector4;
@@ -757,96 +758,41 @@ void DrawHeatMap()
     LoadProjection();
 }
 
-// --- The text
+// --- The widgets
 
-constexpr int HUD_WIDTH = 512;
-constexpr int HUD_HEIGHT = 64;
+// The panel at the window's top left and the buttons along the bottom, in logical units (ui::GetScreenArea).
+constexpr float PANEL_LEFT = 24;
+constexpr float PANEL_TOP = 20;
+constexpr float PANEL_WIDTH = 424;
+constexpr float ROW_HEIGHT = 22;
+constexpr float VALUE_LEFT = 160;
+constexpr float HINTS_FROM_BOTTOM = 32;
 
-// The font, built into the XBE (Roboto, OFL-1.1, THIRD_PARTY.md).
-constexpr unsigned char FONT[] = {
-#embed "assets/Roboto-Regular.ttf"
-};
-
-std::vector<std::string> HudLines(const Settings &settings)
+// The settings in a panel, drawn over the frame with XODK UI: the complexity view and the clip plane as switches, the
+// shadow volumes' method as two choices, and in the complexity view what its colours count.
+void DrawSettings(const Settings &settings)
 {
-    std::vector<std::string> lines;
-    if (settings.complexity) {
-        lines.push_back("Fragments a pixel: dark blue 1 ... white 8 or more");
-    } else {
-        lines.push_back(std::string("Shadow volumes: ") + (settings.method == ShadowVolumeMethod::Z_FAIL ? "z-fail" : "z-pass")
-                        + "    Mirror clip plane: " + (settings.clipPlane ? "on" : "off"));
-    }
-    lines.push_back("A: complexity   X: z-pass/z-fail   Y: clip plane   BACK: end");
-    return lines;
-}
-
-// Draws the lines into a surface with SDL_ttf and uploads it into the HUD texture.
-void UpdateHud(TTF_Font *font, GLuint texture, const std::vector<std::string> &lines)
-{
-    SDL_Surface *hud = SDL_CreateSurface(HUD_WIDTH, HUD_HEIGHT, SDL_PIXELFORMAT_RGBA32);
-    if (hud == nullptr)
-        return;
-    SDL_FillSurfaceRect(hud, nullptr, SDL_MapSurfaceRGBA(hud, 0, 0, 0, 150));
-    int y = 6;
-    for (const std::string &line : lines) {
-        SDL_Surface *text = TTF_RenderText_Blended(font, line.c_str(), 0, SDL_Color{255, 255, 255, 255});
-        if (text != nullptr) {
-            SDL_Rect where{10, y, text->w, text->h};
-            SDL_BlitSurface(text, nullptr, hud, &where);
-            SDL_DestroySurface(text);
-        }
-        y += TTF_GetFontLineSkip(font);
-    }
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, HUD_WIDTH, HUD_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, hud->pixels);
-    SDL_DestroySurface(hud);
-}
-
-GLuint CreateHudTexture()
-{
-    GLuint texture = 0;
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, HUD_WIDTH, HUD_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    return texture;
-}
-
-// The HUD at the window's top left, over everything.
-void DrawHud(GLuint texture)
-{
-    constexpr float LEFT = 24.0f;
-    constexpr float TOP = 20.0f;
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    glOrtho(0.0, WIDTH, HEIGHT, 0.0, -1.0, 1.0);
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
-    glDisable(GL_STENCIL_TEST);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_LIGHTING);
-    glEnable(GL_TEXTURE_2D);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-    glBegin(GL_QUADS);
-    glTexCoord2f(0.0f, 0.0f);
-    glVertex2f(LEFT, TOP);
-    glTexCoord2f(0.0f, 1.0f);
-    glVertex2f(LEFT, TOP + HUD_HEIGHT);
-    glTexCoord2f(1.0f, 1.0f);
-    glVertex2f(LEFT + HUD_WIDTH, TOP + HUD_HEIGHT);
-    glTexCoord2f(1.0f, 0.0f);
-    glVertex2f(LEFT + HUD_WIDTH, TOP);
-    glEnd();
-    glDisable(GL_BLEND);
-    glDisable(GL_TEXTURE_2D);
-    glEnable(GL_LIGHTING);
-    glEnable(GL_DEPTH_TEST);
-    glEnable(GL_STENCIL_TEST);
-    LoadProjection();
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    float height = 3 * ROW_HEIGHT + (settings.complexity ? ROW_HEIGHT : 0) + 12;
+    ui::Panel panel = ui::DrawPanel(ui::Rect{PANEL_LEFT, PANEL_TOP, PANEL_WIDTH, height});
+    panel.y += 6;
+    ui::DrawText(panel.x, panel.y + 4, "Complexity", theme.text);
+    ui::DrawSwitch(panel.x + VALUE_LEFT, panel.y + 2, settings.complexity);
+    panel.y += ROW_HEIGHT;
+    ui::DrawText(panel.x, panel.y + 4, "Shadow volumes", theme.text);
+    ui::DrawChoices(panel.x + VALUE_LEFT, panel.y - 4, {"z-pass", "z-fail"}, settings.method == ShadowVolumeMethod::Z_FAIL ? 1 : 0, -1);
+    panel.y += ROW_HEIGHT;
+    ui::DrawText(panel.x, panel.y + 4, "Mirror clip plane", theme.text);
+    ui::DrawSwitch(panel.x + VALUE_LEFT, panel.y + 2, settings.clipPlane);
+    panel.y += ROW_HEIGHT;
+    if (settings.complexity)
+        ui::DrawText(panel.x, panel.y + 4, "Fragments a pixel: dark blue 1 ... white 8 or more", theme.dimText);
+    ui::DrawHints(PANEL_LEFT, screen.h - HINTS_FROM_BOTTOM,
+                  {{ui::GamepadGlyph(Button::A), "COMPLEXITY"},
+                   {ui::GamepadGlyph(Button::X), "Z-PASS/Z-FAIL"},
+                   {ui::GamepadGlyph(Button::Y), "CLIP PLANE"},
+                   {ui::GamepadGlyph(Button::BACK), "END"}});
 }
 
 // --- The checks
@@ -892,21 +838,21 @@ bool IsQuit(const SDL_Event &event)
     return event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE;
 }
 
-// Applies a pad button to the settings; true when they changed.
-bool ApplyButton(Settings &settings, Uint8 button)
+// Applies a pad button to the settings.
+void ApplyButton(Settings &settings, Uint8 button)
 {
     switch (button) {
     case SDL_GAMEPAD_BUTTON_SOUTH:
         settings.complexity = !settings.complexity;
-        return true;
+        break;
     case SDL_GAMEPAD_BUTTON_WEST:
         settings.method = settings.method == ShadowVolumeMethod::Z_FAIL ? ShadowVolumeMethod::Z_PASS : ShadowVolumeMethod::Z_FAIL;
-        return true;
+        break;
     case SDL_GAMEPAD_BUTTON_NORTH:
         settings.clipPlane = !settings.clipPlane;
-        return true;
+        break;
     default:
-        return false;
+        break;
     }
 }
 
@@ -936,7 +882,7 @@ void SetUpFixedState()
 
 int main()
 {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) || !TTF_Init()) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::printf("gl_stencil: SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
@@ -946,8 +892,7 @@ int main()
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_Window *window = SDL_CreateWindow("GL Stencil", WIDTH, HEIGHT, SDL_WINDOW_OPENGL);
     SDL_GLContext context = window != nullptr ? SDL_GL_CreateContext(window) : nullptr;
-    TTF_Font *font = TTF_OpenFontIO(SDL_IOFromConstMem(FONT, sizeof(FONT)), true, 18.0f);
-    if (context == nullptr || font == nullptr) {
+    if (context == nullptr) {
         std::printf("gl_stencil: %s\n", SDL_GetError());
         return 1;
     }
@@ -964,8 +909,9 @@ int main()
         std::printf("gl_stencil: FAIL a shadow caster is not closed\n");
     SetUpFixedState();
     Settings settings;
-    GLuint hudTexture = CreateHudTexture();
-    UpdateHud(font, hudTexture, HudLines(settings));
+    // The settings and the buttons are XODK UI's widgets over the OpenGL frame: the window's swap shows them.
+    if (!ui::OpenOverlay())
+        std::printf("gl_stencil: the widgets did not open\n");
 
     bool running = true;
     Uint64 start = SDL_GetTicks();
@@ -979,8 +925,8 @@ int main()
                 SDL_OpenGamepad(event.gdevice.which);
             if (IsQuit(event))
                 running = false;
-            else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && ApplyButton(settings, event.gbutton.button))
-                UpdateHud(font, hudTexture, HudLines(settings));
+            else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
+                ApplyButton(settings, event.gbutton.button);
         }
         // The first frames hold everything still for the checks.
         float time = frame < 3 ? 0.0f : static_cast<float>(SDL_GetTicks() - start) / 1000.0f;
@@ -997,7 +943,9 @@ int main()
         }
         if (frame == 2)
             CheckFrame(scene);
-        DrawHud(hudTexture);
+        ui::BeginFrame();
+        DrawSettings(settings);
+        ui::EndFrame();
         SDL_GL_SwapWindow(window);
         frame++;
 
@@ -1009,12 +957,10 @@ int main()
             framesThisSecond = 0;
         }
     }
-    glDeleteTextures(1, &hudTexture);
+    ui::Close();
     GLuint buffers[5] = {resources.room.buffer, resources.torus.vertexBuffer, resources.torus.indexBuffer, resources.cube.vertexBuffer,
                          resources.cube.indexBuffer};
     glDeleteBuffers(5, buffers);
-    TTF_CloseFont(font);
-    TTF_Quit();
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();

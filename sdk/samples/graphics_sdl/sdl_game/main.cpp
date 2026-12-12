@@ -8,7 +8,8 @@
 //   - a fixed timestep: the world moves in steps of 1/60 s whatever the frame rate, the frame draws what it has;
 //   - sprites made at start-up from pixel functions into SDL textures (no image files);
 //   - text with SDL_ttf (the font is built into the XBE);
-//   - SDL_mixer: sound effects synthesised at start-up, a music track streamed from the disc and looped.
+//   - SDL_mixer: sound effects synthesised at start-up, a music track streamed from the disc and looped;
+//   - XODK UI's widgets over SDL's frame (ui::OpenOverlay) for the buttons and the pause menu.
 // A starts, START pauses (D-pad and A choose in the menu), BACK on the title screen ends the title.
 //
 // The music: "Cyberpunk Moonlight Sonata" by Joth (CC0, https://opengameart.org/content/cyberpunk-moonlight-sonata).
@@ -26,6 +27,9 @@
 
 namespace {
 
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
+
 // The game is drawn in these units, and SDL scales them to any video mode.
 constexpr int WIDTH = 640;
 constexpr int HEIGHT = 480;
@@ -34,7 +38,7 @@ constexpr float PLAYER_Y = 430.0f;
 constexpr float PLAYER_SPEED = 360.0f;  // units a second at full stick
 constexpr int STARTING_LIVES = 3;
 constexpr const char *MUSIC_PATH = "D:\\music\\cyberpunk_moonlight_sonata.ogg";
-constexpr const char *PAUSE_CHOICES[] = {"Resume", "Restart", "Quit to title"};
+const std::vector<std::string> PAUSE_CHOICES = {"Resume", "Restart", "Quit to title"};
 
 // The font, built into the XBE (Roboto, OFL-1.1, THIRD_PARTY.md).
 constexpr unsigned char FONT[] = {
@@ -192,7 +196,7 @@ struct Game {
     int lives = STARTING_LIVES;
     float spawnWait = 0.0f;   // seconds to the next faller
     float hurtFlash = 0.0f;   // seconds the screen still flashes red
-    int pauseChoice = 0;
+    ui::MenuState pauseMenu;  // the pause menu's choice
     std::mt19937 random{static_cast<std::mt19937::result_type>(SDL_GetTicksNS())};
 };
 
@@ -270,24 +274,25 @@ bool OnButton(Game &game, const Sounds &sounds, Uint8 button)
     case Screen::PLAYING:
         if (button == SDL_GAMEPAD_BUTTON_START) {
             game.screen = Screen::PAUSED;
-            game.pauseChoice = 0;
+            game.pauseMenu.selected = 0;
             MIX_PauseTrack(sounds.musicTrack);
         }
         return true;
     case Screen::PAUSED: {
-        int count = static_cast<int>(std::size(PAUSE_CHOICES));
+        int count = static_cast<int>(PAUSE_CHOICES.size());
+        int &choice = game.pauseMenu.selected;
         if (button == SDL_GAMEPAD_BUTTON_DPAD_UP)
-            game.pauseChoice = (game.pauseChoice + count - 1) % count;
+            choice = (choice + count - 1) % count;
         else if (button == SDL_GAMEPAD_BUTTON_DPAD_DOWN)
-            game.pauseChoice = (game.pauseChoice + 1) % count;
+            choice = (choice + 1) % count;
         bool chosen = button == SDL_GAMEPAD_BUTTON_SOUTH || button == SDL_GAMEPAD_BUTTON_START;
         if (chosen || button == SDL_GAMEPAD_BUTTON_EAST)
             MIX_ResumeTrack(sounds.musicTrack);
-        if (button == SDL_GAMEPAD_BUTTON_EAST || (chosen && game.pauseChoice == 0))
+        if (button == SDL_GAMEPAD_BUTTON_EAST || (chosen && choice == 0))
             game.screen = Screen::PLAYING;
-        else if (chosen && game.pauseChoice == 1)
+        else if (chosen && choice == 1)
             StartPlaying(game, sounds);
-        else if (chosen && game.pauseChoice == 2)
+        else if (chosen && choice == 2)
             game.screen = Screen::TITLE;
         return true;
     }
@@ -332,6 +337,12 @@ void DrawSprite(SDL_Renderer *renderer, SDL_Texture *sprite, float centreX, floa
     SDL_RenderTexture(renderer, sprite, nullptr, &where);
 }
 
+// A row of hints centred across the screen at y.
+void DrawCentredHints(float y, const std::vector<ui::Hint> &hints)
+{
+    ui::DrawHints((ui::GetScreenArea().w - ui::MeasureHints(hints)) / 2, y, hints);
+}
+
 void DrawWorld(SDL_Renderer *renderer, const Sprites &sprites, const Game &game)
 {
     for (const Faller &faller : game.fallers)
@@ -349,7 +360,6 @@ void Draw(SDL_Renderer *renderer, const Sprites &sprites, const Writer &writer, 
     case Screen::TITLE:
         writer.Draw(true, MIDDLE, 140, "SDL GAME", YELLOW, true);
         writer.Draw(false, MIDDLE, 210, "Catch the gems, dodge the rocks", WHITE, true);
-        writer.Draw(false, MIDDLE, 250, "A: start    BACK: end", GREY, true);
         if (game.best > 0)
             writer.Draw(false, MIDDLE, 290, "Best: " + std::to_string(game.best), GREY, true);
         writer.Draw(false, MIDDLE, 440, sounds.musicError, GREY, true);
@@ -364,16 +374,25 @@ void Draw(SDL_Renderer *renderer, const Sprites &sprites, const Writer &writer, 
             SDL_SetRenderDrawColor(renderer, 0, 0, 0, 160);
             SDL_RenderFillRect(renderer, nullptr);
             writer.Draw(true, MIDDLE, 140, "PAUSED", WHITE, true);
-            for (int index = 0; index < static_cast<int>(std::size(PAUSE_CHOICES)); index++)
-                writer.Draw(false, MIDDLE, 220 + 32.0f * static_cast<float>(index), PAUSE_CHOICES[index], index == game.pauseChoice ? YELLOW : GREY, true);
         }
         break;
     case Screen::GAME_OVER:
         writer.Draw(true, MIDDLE, 140, "GAME OVER", YELLOW, true);
         writer.Draw(false, MIDDLE, 220, "Score " + std::to_string(game.score) + "    Best " + std::to_string(game.best), WHITE, true);
-        writer.Draw(false, MIDDLE, 260, "A: play again    B: title screen", GREY, true);
         break;
     }
+
+    // XODK UI's widgets over the frame: the buttons and the pause menu. SDL's renderer holds its draws until it
+    // presents, so they go first.
+    SDL_FlushRenderer(renderer);
+    ui::BeginFrame();
+    if (game.screen == Screen::TITLE)
+        DrawCentredHints(250, {{ui::GamepadGlyph(Button::A), "START"}, {ui::GamepadGlyph(Button::BACK), "END"}});
+    else if (game.screen == Screen::PAUSED)
+        ui::DrawMenu(ui::Rect{0, 210, WIDTH, 3 * 46 + 2 * 23}, PAUSE_CHOICES, game.pauseMenu);
+    else if (game.screen == Screen::GAME_OVER)
+        DrawCentredHints(260, {{ui::GamepadGlyph(Button::A), "PLAY AGAIN"}, {ui::GamepadGlyph(Button::B), "TITLE SCREEN"}});
+    ui::EndFrame();
     SDL_RenderPresent(renderer);
 }
 
@@ -414,6 +433,9 @@ int main()
     if (engine == nullptr || smallFont == nullptr || largeFont == nullptr)
         return Fail("Font");
     Writer writer{TTF_CreateText(engine, smallFont, "", 0), TTF_CreateText(engine, largeFont, "", 0)};
+    // The buttons and the pause menu are XODK UI's widgets over SDL's frame.
+    if (!ui::OpenOverlay())
+        SDL_Log("sdl_game: the widgets did not open");
     Sounds sounds = MakeSounds();
 
     Game game;
@@ -441,6 +463,7 @@ int main()
         }
         Draw(renderer, sprites, writer, game, sounds);
     }
+    ui::Close();
     MIX_DestroyMixer(sounds.mixer);
     MIX_Quit();
     TTF_Quit();

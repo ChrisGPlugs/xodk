@@ -2,10 +2,10 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // ui_settings: a title's options screen made with XODK's widgets (<xodk/ui/ui.hpp>): four tabs (VIDEO, AUDIO, CONTROLS,
-// PROFILE) of rows chosen with the selection bar, with choices, radio buttons, volume bars and a player name typed on the
-// on-screen keyboard; APPLY and RESET box buttons, a notice when the settings are applied, and a question before leaving
-// with changes not applied. The settings are kept in memory only. Drawn on the canvas, read with gamepad button events;
-// no SDL and no OpenGL.
+// PROFILE) of rows chosen with the selection bar, with a selector, switches, volume sliders and a player name typed on
+// the on-screen keyboard; APPLY and RESET box buttons, a notice when the settings are applied, and a question before
+// leaving with changes not applied. The settings are kept in memory only. Drawn on the canvas, read with gamepad button
+// events; no SDL and no OpenGL.
 
 #include <algorithm>
 #include <string>
@@ -85,7 +85,8 @@ int CountRows(Tab tab)
 
 // --- Input
 
-// Changes the selected row's setting: step is -1 (left), 1 (right), or 0 (A: the next value).
+// Changes the selected row's setting: step is -1 (left), 1 (right), or 0 (A: the next value). A switch is off at the
+// left and on at the right, as its knob is drawn.
 void ChangeSetting(Screen &screen, int step)
 {
     Settings &settings = screen.settings;
@@ -94,7 +95,7 @@ void ChangeSetting(Screen &screen, int step)
         if (screen.row == 0)
             settings.resolution = step < 0 ? 0 : step > 0 ? 1 : 1 - settings.resolution;
         else
-            settings.widescreen = step < 0 ? true : step > 0 ? false : !settings.widescreen;
+            settings.widescreen = step < 0 ? false : step > 0 ? true : !settings.widescreen;
         break;
     case Tab::AUDIO: {
         int &volume = screen.row == 0 ? settings.music : settings.effects;
@@ -103,7 +104,7 @@ void ChangeSetting(Screen &screen, int step)
     }
     case Tab::CONTROLS: {
         bool &on = screen.row == 0 ? settings.vibration : settings.invertY;
-        on = step < 0 ? true : step > 0 ? false : !on;
+        on = step < 0 ? false : step > 0 ? true : !on;
         break;
     }
     case Tab::PROFILE:
@@ -204,10 +205,20 @@ void Press(Screen &screen, Button button)
 
 // --- Drawing
 
+
+// A volume slider's track.
+constexpr float SLIDER_HEIGHT = 12;
+
 // The rectangle of row index in the panel.
 ui::Rect FindRow(const ui::Panel &panel, int index)
 {
     return ui::Rect{panel.x + 16, panel.y + 8 + static_cast<float>(index) * ROW_HEIGHT, panel.width - 16, ROW_HEIGHT};
+}
+
+// The top of the row's label text.
+float FindTextTop(const ui::Rect &row)
+{
+    return row.y + (ROW_HEIGHT - ui::GetTextHeight()) / 2;
 }
 
 // A row's label, in the accent while it is selected, with the selection bar under it.
@@ -216,25 +227,22 @@ void DrawRowLabel(const ui::Rect &row, const std::string &label, bool selected)
     const ui::Theme &theme = ui::GetTheme();
     if (selected)
         ui::DrawSelectionBar(row);
-    ui::DrawText(row.x + LABEL_INDENT, row.y + (ROW_HEIGHT - ui::GetTextHeight()) / 2, label, selected ? theme.accentPale : theme.text);
+    ui::DrawText(row.x + LABEL_INDENT, FindTextTop(row), label, selected ? theme.accentPale : theme.text);
 }
 
-// A row of ON and OFF radio buttons, the one that is on ringed while the row is selected.
+// A row with an on and off switch, ringed while the row is selected.
 void DrawOnOffRow(const ui::Rect &row, const std::string &label, bool on, bool selected)
 {
     DrawRowLabel(row, label, selected);
-    float y = row.y + (ROW_HEIGHT - ui::GetTextHeight()) / 2;
-    float x = ui::DrawRadio(row.x + CONTROL_INDENT, y, "ON", on, selected && on);
-    ui::DrawRadio(x, y, "OFF", !on, selected && !on, true, false);
+    ui::DrawSwitch(row.x + CONTROL_INDENT, FindTextTop(row) + (ui::GetTextHeight() - ui::GetSwitchHeight()) / 2, on, selected);
 }
 
-// A volume as a bar and its percentage.
+// A volume as a slider, its knob ringed while the row is selected, and its percentage.
 void DrawVolumeRow(const ui::Rect &row, const std::string &label, int volume, bool selected)
 {
     DrawRowLabel(row, label, selected);
-    ui::DrawProgressBar(ui::Rect{row.x + CONTROL_INDENT, row.y + (ROW_HEIGHT - 10) / 2, 300, 10}, static_cast<float>(volume) / 10);
-    ui::DrawText(row.x + CONTROL_INDENT + 316, row.y + (ROW_HEIGHT - ui::GetTextHeight()) / 2, std::to_string(volume * 10) + "%",
-                 ui::GetTheme().text);
+    ui::DrawSlider(ui::Rect{row.x + CONTROL_INDENT, row.y + (ROW_HEIGHT - SLIDER_HEIGHT) / 2, 300, SLIDER_HEIGHT}, static_cast<float>(volume) / 10, selected);
+    ui::DrawText(row.x + CONTROL_INDENT + 316, FindTextTop(row), std::to_string(volume * 10) + "%", ui::GetTheme().text);
 }
 
 void DrawSettingRows(const Screen &screen, const ui::Panel &panel)
@@ -244,7 +252,8 @@ void DrawSettingRows(const Screen &screen, const ui::Panel &panel)
     case Tab::VIDEO: {
         ui::Rect row = FindRow(panel, 0);
         DrawRowLabel(row, "RESOLUTION", screen.row == 0);
-        ui::DrawChoices(row.x + CONTROL_INDENT, row.y + 6, {"480P", "720P"}, settings.resolution, screen.row == 0 ? settings.resolution : -1);
+        float selectorTop = FindTextTop(row) - (ui::GetSelectorHeight() - ui::GetTextHeight()) / 2;
+        ui::DrawSelector(row.x + CONTROL_INDENT, selectorTop, settings.resolution == 0 ? "480P" : "720P", settings.resolution > 0, settings.resolution < 1);
         DrawOnOffRow(FindRow(panel, 1), "WIDESCREEN", settings.widescreen, screen.row == 1);
         break;
     }
@@ -288,13 +297,13 @@ std::vector<ui::Hint> FindHints(const Screen &screen)
         hints.push_back({ui::PillGlyph("LT RT"), "CARET"});
         return hints;
     }
-    std::vector<ui::Hint> hints{{ui::PillGlyph("LT RT"), "TABS"}, {ui::PillGlyph("UP DOWN"), "MOVE"}};
+    std::vector<ui::Hint> hints{{ui::PillGlyph("LT RT"), "TABS"}, {ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "MOVE"}};
     if (screen.row == CountRows(screen.tab))
         hints.push_back({ui::GamepadGlyph(Button::A), "SELECT"});
     else if (screen.tab == Tab::PROFILE)
         hints.push_back({ui::GamepadGlyph(Button::A), "TYPE"});
     else
-        hints.push_back({ui::PillGlyph("LEFT RIGHT"), "CHANGE"});
+        hints.push_back({ui::ArrowGlyph(ui::ButtonShape::LEFT_RIGHT), "CHANGE"});
     hints.push_back({ui::GamepadGlyph(Button::BACK), "QUIT"});
     return hints;
 }

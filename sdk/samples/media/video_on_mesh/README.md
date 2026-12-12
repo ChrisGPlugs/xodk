@@ -17,4 +17,8 @@ looping with its sound.
 **Controls:** BACK (or Escape) ends the title. The frame rate and the clip's pictures a second go to the debug output once
 a second.
 
+The screenshot shows 8 seconds of *Big Buck Bunny* (© 2008 Blender Foundation, [peach.blender.org](https://peach.blender.org),
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)) scaled to 320 x 240 MPEG-1 as the clip; the film is not part of
+the sample.
+
 Written for XODK.

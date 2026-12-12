@@ -8,7 +8,8 @@
 //   - std::mutex: the finished images are handed over in a queue under a lock;
 //   - only the main thread touches the renderer: it turns the handed-over pixels into textures between its frames
 //     (the GPU's state belongs to one thread, as it does with OpenGL).
-// A loads again, B stops the loading part way, BACK ends the title.
+// A loads again, B stops the loading part way, BACK ends the title. The heading, the progress bar and the buttons are
+// XODK UI's widgets drawn over SDL's frame (ui::OpenOverlay).
 
 #include <SDL3/SDL.h>
 #include <atomic>
@@ -25,10 +26,14 @@
 
 namespace {
 
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
+
 constexpr int WIDTH = 640;
 constexpr int HEIGHT = 480;
 constexpr int IMAGE_COUNT = 16;
 constexpr int IMAGE_SIZE = 128;
+constexpr float HINTS_FROM_BOTTOM = 32;
 
 // --- The worker
 
@@ -142,28 +147,16 @@ void DrawSpinner(SDL_Renderer *renderer, float centreX, float centreY, Uint64 ti
     }
 }
 
+// SDL's renderer draws the images and the spinner; XODK UI's widgets go over them (ui::OpenOverlay): the heading, the
+// progress and the buttons.
 void Draw(SDL_Renderer *renderer, const Loading &loading, SDL_Texture *const textures[IMAGE_COUNT], Uint64 ticks)
 {
     SDL_SetRenderDrawColor(renderer, 16, 18, 30, 255);
     SDL_RenderClear(renderer);
-    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-    SDL_SetRenderScale(renderer, 2.0f, 2.0f);
-    SDL_RenderDebugText(renderer, 16, 12, "XODK threads");
-    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
-
     int finished = loading.finished.load();
     bool done = loading.done.load();
-    std::string state = done ? (finished == IMAGE_COUNT ? "Loaded" : "Stopped") : "Loading on the worker thread...";
-    SDL_RenderDebugText(renderer, 32, 60, (state + " " + std::to_string(finished) + " of " + std::to_string(IMAGE_COUNT)).c_str());
-    SDL_FRect bar{32, 76, 400, 14};
-    SDL_SetRenderDrawColor(renderer, 50, 55, 80, 255);
-    SDL_RenderFillRect(renderer, &bar);
-    bar.w = 400.0f * static_cast<float>(finished) / IMAGE_COUNT;
-    SDL_SetRenderDrawColor(renderer, 90, 200, 120, 255);
-    SDL_RenderFillRect(renderer, &bar);
     if (!done)
         DrawSpinner(renderer, 490, 82, ticks);
-
     for (int index = 0; index < IMAGE_COUNT; index++) {
         SDL_FRect where{32 + static_cast<float>(index % 8) * 72, 120 + static_cast<float>(index / 8) * 72, 64, 64};
         SDL_SetRenderDrawColor(renderer, 40, 44, 64, 255);
@@ -171,9 +164,22 @@ void Draw(SDL_Renderer *renderer, const Loading &loading, SDL_Texture *const tex
         if (textures[index] != nullptr)
             SDL_RenderTexture(renderer, textures[index], nullptr, &where);
     }
-    SDL_SetRenderDrawColor(renderer, 150, 160, 190, 255);
-    SDL_RenderDebugText(renderer, 32, 290, "The spinner turns on the main thread while the worker works.");
-    SDL_RenderDebugText(renderer, 32, 440, "A: load again   B: stop loading   BACK: end");
+    // SDL's renderer keeps its draws until it presents: they go first, then the widgets.
+    SDL_FlushRenderer(renderer);
+
+    ui::BeginFrame();
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    ui::DrawText(32, 24, "XODK threads", theme.accentPale, 2);
+    std::string state = done ? (finished == IMAGE_COUNT ? "Loaded" : "Stopped") : "Loading on the worker thread...";
+    ui::DrawText(32, 60, state + " " + std::to_string(finished) + " of " + std::to_string(IMAGE_COUNT), theme.text);
+    ui::DrawProgressBar(ui::Rect{32, 76, 400, 14}, static_cast<float>(finished) / IMAGE_COUNT, done && finished < IMAGE_COUNT);
+    ui::DrawText(32, 290, "The spinner turns on the main thread while the worker works.", theme.dimText);
+    ui::DrawHints(32, screen.h - HINTS_FROM_BOTTOM,
+                  {{ui::GamepadGlyph(Button::A), "LOAD AGAIN"},
+                   {ui::GamepadGlyph(Button::B), "STOP LOADING"},
+                   {ui::GamepadGlyph(Button::BACK), "END"}});
+    ui::EndFrame();
     SDL_RenderPresent(renderer);
 }
 
@@ -204,6 +210,9 @@ int main()
     if (!SDL_CreateWindowAndRenderer("Threads", WIDTH, HEIGHT, 0, &window, &renderer))
         return Fail("Window or renderer");
     SDL_SetRenderVSync(renderer, 1);
+    // The widgets over SDL's frame: the renderer keeps the screen, its present shows them.
+    if (!ui::OpenOverlay())
+        SDL_Log("threads: the widgets did not open");
 
     SDL_Texture *textures[IMAGE_COUNT] = {};
     Loading loading;
@@ -237,6 +246,7 @@ int main()
         Draw(renderer, loading, textures, SDL_GetTicks());
     }
     StopLoading(loading);
+    ui::Close();
     for (SDL_Texture *texture : textures) {
         if (texture != nullptr)
             SDL_DestroyTexture(texture);

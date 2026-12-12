@@ -3,7 +3,7 @@
 
 // Text and panels over the frame: SDL_ttf's
 // glyphs of the printable ASCII characters in one GL texture, sized for the video mode, drawn in screen pixels for
-// the telemetry and the options menu.
+// the telemetry and the splash's meter.
 
 #pragma once
 

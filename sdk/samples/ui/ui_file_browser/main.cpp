@@ -4,6 +4,7 @@
 // ui_file_browser: the console's drives as a tree view (<xodk/ui/ui.hpp>). Each mounted drive is a top node; folders open
 // and close and are read when first opened; files show their sizes, and XBEs the title name from their certificate. A
 // panel at the left shows each drive's lamp and free space, and what is selected. A on an XBE asks, then launches it.
+// The theme draws in capitals; file and folder names, and the titles' names, show as written (an AsWrittenScope).
 // Drawn on the canvas, read with gamepad button events; no SDL and no OpenGL.
 
 #include <algorithm>
@@ -225,13 +226,19 @@ void OpenFirstDrive(Browser &browser)
 // --- Input
 
 void Draw(Browser &browser);
+void DrawDrivesPanel(const Browser &browser);
+void DrawTreePanel(Browser &browser);
 
-// Draws a last frame without the dialog, stops the pads and starts the title; the canvas stays open, so the frame
-// stays on screen for the next title. Shows a notice when the title does not start.
+// Plays the launch animation over the panels ("STARTING" and the title's name, its path under it) and starts the
+// title; the canvas stays open, so the animation's last frame stays on screen for the next title. Shows a notice when
+// the title does not start.
 void Launch(Browser &browser)
 {
     browser.dialog = Dialog::NONE;
-    Draw(browser);
+    ui::PlayLaunch("STARTING " + browser.launchName, browser.launchPath, [&browser] {
+        DrawDrivesPanel(browser);
+        DrawTreePanel(browser);
+    });
     // LaunchTitle stops the gamepads itself (an exit step) once the title will start; it returns when it will not.
     if (!xodk::title::LaunchTitle(browser.launchPath.c_str(), nullptr))
         xodk::debug::output::Print("ui_file_browser: %s did not start\n", browser.launchPath.c_str());
@@ -271,7 +278,7 @@ void Press(Browser &browser, Button button)
         OpenFolder(browser, item, !item.open);
     } else if (button == Button::A && item.kind == Kind::TITLE) {
         browser.launchPath = item.path;
-        browser.launchName = ui::UpperCase(item.titleName.empty() ? item.name : item.titleName);
+        browser.launchName = item.titleName.empty() ? item.name : item.titleName;
         browser.dialog = Dialog::LAUNCH;
     } else if ((button == Button::DPAD_RIGHT || button == Button::LEFT_STICK_RIGHT) && IsFolder(item)) {
         OpenFolder(browser, item, true);
@@ -334,7 +341,10 @@ void DrawDrivesPanel(const Browser &browser)
     if (item.kind == Kind::MESSAGE)
         return;
     size_t room = static_cast<size_t>((panel.width - 48) / 8);
-    std::vector<std::pair<std::string, std::string>> lines{{"NAME", ui::ShortenText(ui::UpperCase(item.name), room)}, {"KIND", DescribeKind(item.kind)}};
+    ui::DrawText(panel.x, panel.y, "NAME", theme.dimText);
+    ui::DrawTextAsWritten(panel.x + 48, panel.y, ui::ShortenText(item.name, room), theme.text);
+    panel.y += 14;
+    std::vector<std::pair<std::string, std::string>> lines{{"KIND", DescribeKind(item.kind)}};
     if (item.kind != Kind::FOLDER)
         lines.push_back({"SIZE", FormatSize(item.size)});
     for (const auto &[label, value] : lines) {
@@ -357,7 +367,7 @@ void DrawTreePanel(Browser &browser)
         const Item &item = *row.item;
         ui::TreeNode node;
         node.depth = row.depth;
-        node.label = ui::UpperCase(item.name);
+        node.label = item.name;
         node.expandable = IsFolder(item);
         node.open = item.open;
         if (item.kind == Kind::DRIVE) {
@@ -374,16 +384,18 @@ void DrawTreePanel(Browser &browser)
             node.icon = ui::TreeIcon::FILE;
             node.info = FormatSize(item.size);
             node.infoInAccent = item.kind == Kind::TITLE;
-            node.detail = item.titleName.empty() ? "" : "(" + ui::UpperCase(item.titleName) + ")";
+            node.detail = item.titleName.empty() ? "" : "(" + item.titleName + ")";
         }
         nodes.push_back(node);
     }
+    // Names from the drives show as written; the tree's other text (sizes, EMPTY, failures) is already in capitals.
+    ui::AsWrittenScope asWritten;
     ui::DrawTree(ui::Rect{panel.x + 8, panel.y, panel.width - 4, panel.bottom - panel.y}, nodes, browser.selected, browser.tree);
 }
 
 std::vector<ui::Hint> FindHints(const Browser &browser)
 {
-    std::vector<ui::Hint> hints{{ui::PillGlyph("UP DOWN"), "MOVE"}};
+    std::vector<ui::Hint> hints{{ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "MOVE"}};
     if (!browser.rows.empty()) {
         const Item &item = *browser.rows[static_cast<size_t>(browser.selected)].item;
         if (IsFolder(item))
@@ -410,7 +422,7 @@ void Draw(Browser &browser)
         ui::Dialog dialog;
         dialog.kind = ui::DialogKind::NOTICE;
         dialog.title = "COULD NOT LAUNCH";
-        dialog.detail = ui::UpperCase(browser.launchPath);
+        dialog.detail = browser.launchPath;
         ui::DrawDialog(screen, dialog);
     } else {
         ui::DrawHints(30, HINTS_Y, FindHints(browser));
@@ -422,7 +434,9 @@ void Draw(Browser &browser)
 
 int main()
 {
-    if (!ui::Open(ui::PlainTheme()))
+    ui::Theme theme = ui::PlainTheme();
+    theme.capitals = true;
+    if (!ui::Open(theme))
         return 1;
     // One layout at both screen sizes: 854 x 480 units, squeezed into 640 x 480 at 480p.
     canvas::SetLogicalSize(static_cast<int>(WIDTH), static_cast<int>(HEIGHT));

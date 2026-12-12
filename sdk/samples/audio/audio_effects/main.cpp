@@ -7,7 +7,8 @@
 // screen shows the DSP's load (its cycles a frame against its budget) and the speaker mode.
 //
 // A, B, X and Y play the effects; the D-pad up and down picks a row, left and right changes it; START changes the
-// speaker mode (stereo, mono, surround; the console's setting at start-up); BACK ends the title.
+// speaker mode (stereo, mono, surround; the console's setting at start-up); BACK ends the title. The screen is XODK UI's
+// widgets (ui::Open) read with gamepad button events: SDL here only plays the music.
 //
 // The music: "Cyberpunk Moonlight Sonata" by Joth (CC0, https://opengameart.org/content/cyberpunk-moonlight-sonata).
 
@@ -17,17 +18,19 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
 #include <xodk.hpp>
 
 namespace apu = xodk::audio::apu;
+namespace gamepad = xodk::input::gamepad;
+namespace ui = xodk::ui;
+using gamepad::Button;
 
 namespace {
 
-constexpr int WIDTH = 640;
-constexpr int HEIGHT = 480;
 constexpr const char *MUSIC_PATH = "D:\\music\\cyberpunk_moonlight_sonata.ogg";
 constexpr uint32_t SOUND_RATE = 22050;
 constexpr int VOICES_PER_SOUND = 3;
@@ -192,94 +195,103 @@ void Change(Settings &settings, int step, MIX_Track *music)
 
 // --- The screen
 
-void Text(SDL_Renderer *renderer, float x, float y, const std::string &text, Uint8 red = 220, Uint8 green = 220, Uint8 blue = 230)
+// The layout in logical units (ui::GetScreenArea): a margin at the sides, the rows' height, where each row's value starts.
+constexpr float MARGIN = 24;
+constexpr float ROW_HEIGHT = 22;
+constexpr float VALUE_COLUMN = 220;
+constexpr float SLIDER_WIDTH = 160;
+constexpr float LINE_HEIGHT = 16;
+constexpr float HINTS_FROM_BOTTOM = 32;
+
+void Draw(const std::array<Sound, 4> &sounds, const Settings &settings, const std::string &musicLine, ui::ListState &list)
 {
-    SDL_SetRenderDrawColor(renderer, red, green, blue, 255);
-    SDL_RenderDebugText(renderer, x, y, text.c_str());
-}
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    ui::BeginFrame();
+    ui::DrawText(MARGIN, 18, "XODK audio effects", theme.accentPale, 2);
 
-void Bar(SDL_Renderer *renderer, float y, float amount, Uint8 red, Uint8 green, Uint8 blue)
-{
-    SDL_FRect back{260, y - 2, 320, 12};
-    SDL_SetRenderDrawColor(renderer, 50, 55, 80, 255);
-    SDL_RenderFillRect(renderer, &back);
-    SDL_FRect filled{260, y - 2, 320 * std::clamp(amount, 0.0f, 1.0f), 12};
-    SDL_SetRenderDrawColor(renderer, red, green, blue, 255);
-    SDL_RenderFillRect(renderer, &filled);
-}
+    // The sounds, as the buttons that play them.
+    const Button buttons[] = {Button::A, Button::B, Button::X, Button::Y};
+    std::vector<ui::Hint> soundHints;
+    for (size_t index = 0; index < sounds.size(); index++)
+        soundHints.push_back({ui::GamepadGlyph(buttons[index]), ui::UpperCase(std::string(sounds[index].name) + (sounds[index].ready ? "" : " (failed)"))});
+    ui::DrawHints(MARGIN, 52, soundHints);
 
-void Draw(SDL_Renderer *renderer, const std::array<Sound, 4> &sounds, const Settings &settings, const std::string &musicLine)
-{
-    SDL_SetRenderDrawColor(renderer, 16, 20, 36, 255);
-    SDL_RenderClear(renderer);
-    SDL_SetRenderScale(renderer, 2.0f, 2.0f);
-    Text(renderer, 20, 14, "XODK audio effects", 255, 255, 255);
-    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
-
-    const char *buttons[] = {"A", "B", "X", "Y"};
-    for (size_t index = 0; index < sounds.size(); index++) {
-        std::string line = std::string(buttons[index]) + " " + sounds[index].name + (sounds[index].ready ? "" : " (failed)");
-        Text(renderer, 40 + 140.0f * static_cast<float>(index), 70, line, 150, 200, 255);
-    }
-
-    // The rows.
+    // The rows, the picked one under the selection bar: the named choices between arrows, the levels on sliders.
+    constexpr int ROWS = static_cast<int>(Row::COUNT);
+    ui::Panel panel = ui::DrawPanel(ui::Rect{MARGIN, 84, screen.w - 2 * MARGIN, 252});
     std::string reverb = settings.reverb == 0 ? "Off" : apu::DescribeReverbPreset(static_cast<apu::ReverbPreset>(settings.reverb - 1));
     std::string master = settings.masterEffect == 0 ? "None" : apu::DescribeEffectType(static_cast<apu::EffectType>(settings.masterEffect - 1));
     const std::string labels[] = {"Reverb", "Effects' send", "Effect on the mix", "Music volume"};
     const std::string values[] = {reverb, std::to_string(static_cast<int>(settings.send * 100.0f + 0.5f)) + " %", master,
                                   std::to_string(static_cast<int>(settings.musicVolume * 100.0f + 0.5f)) + " %"};
-    for (int row = 0; row < static_cast<int>(Row::COUNT); row++) {
-        float y = 110.0f + 22.0f * static_cast<float>(row);
-        bool picked = static_cast<int>(settings.row) == row;
-        if (picked) {
-            SDL_FRect highlight{30, y - 5, 580, 18};
-            SDL_SetRenderDrawColor(renderer, 40, 60, 110, 255);
-            SDL_RenderFillRect(renderer, &highlight);
+    const float levels[] = {-1.0f, settings.send, -1.0f, settings.musicVolume};
+    int picked = static_cast<int>(settings.row);
+    ui::ListView view = ui::BeginList(ui::Rect{panel.x, panel.y, panel.width, ROW_HEIGHT * ROWS}, ROWS, ROW_HEIGHT, picked, list);
+    for (int row = 0; row < ROWS; row++) {
+        ui::Rect rowArea = ui::ListRow(view, row);
+        ui::DrawText(rowArea.x + 16, rowArea.y + 7, labels[row], row == picked ? theme.accentPale : theme.text);
+        if (levels[row] >= 0.0f) {
+            ui::DrawSlider(ui::Rect{rowArea.x + VALUE_COLUMN + 12, rowArea.y + 5, SLIDER_WIDTH, 12}, levels[row], row == picked);
+            ui::DrawText(rowArea.x + VALUE_COLUMN + SLIDER_WIDTH + 24, rowArea.y + 7, values[row], row == picked ? theme.accentPale : theme.text);
+            continue;
         }
-        Text(renderer, 40, y, labels[row], picked ? 255 : 200, picked ? 220 : 200, picked ? 120 : 210);
-        Text(renderer, 260, y, std::string("< ") + values[row] + " >");
+        std::optional<ui::Colour> colour = row == picked ? std::nullopt : std::optional<ui::Colour>(theme.metal);
+        ui::DrawSelector(rowArea.x + VALUE_COLUMN, rowArea.y + 2, values[row], true, true, colour);
     }
+    ui::EndList(view);
+    panel.y += ROW_HEIGHT * ROWS + 10;
 
     // The DSP.
+    ui::DrawPanelSection(panel, "GP DSP");
     apu::EffectStatistics statistics{};
     (void)apu::GetEffectStatistics(&statistics);
-    Text(renderer, 40, 220, "GP DSP", 255, 255, 255);
     if (!statistics.running) {
-        Text(renderer, 40, 240, "The DSP program does not run: no effects", 255, 120, 120);
+        ui::DrawText(panel.x, panel.y, "The DSP program does not run: no effects", theme.error);
+        panel.y += LINE_HEIGHT;
     } else {
         float load = static_cast<float>(statistics.estimatedCycles) / static_cast<float>(statistics.cycleBudget);
-        Text(renderer, 40, 242, "Cycles a frame");
-        Bar(renderer, 242, load, load < 0.8f ? 90 : 255, load < 0.8f ? 200 : 140, load < 0.8f ? 255 : 80);
+        ui::DrawText(panel.x, panel.y, "Cycles a frame", theme.text);
+        ui::DrawProgressBar(ui::Rect{panel.x + VALUE_COLUMN + 16, panel.y, panel.width - VALUE_COLUMN - 16, 8}, std::clamp(load, 0.0f, 1.0f), load >= 0.8f);
+        panel.y += LINE_HEIGHT;
         std::string cycles = std::to_string(statistics.estimatedCycles) + " of " + std::to_string(statistics.cycleBudget);
-        Text(renderer, 40, 260, cycles + " (" + std::to_string(static_cast<int>(load * 100.0f)) + " %)", 170, 180, 200);
-        Text(renderer, 40, 280, "Frames " + std::to_string(statistics.framesProcessed) + ", skipped " + std::to_string(statistics.framesSkipped), 170, 180,
-             200);
-        Text(renderer, 40, 298, "Idle before the last frame: " + std::to_string(statistics.idleCycles) + " cycles", 170, 180, 200);
+        ui::DrawText(panel.x, panel.y, cycles + " (" + std::to_string(static_cast<int>(load * 100.0f)) + " %)", theme.dimText);
+        panel.y += LINE_HEIGHT;
+        ui::DrawText(panel.x, panel.y, "Frames " + std::to_string(statistics.framesProcessed) + ", skipped " + std::to_string(statistics.framesSkipped),
+                     theme.dimText);
+        panel.y += LINE_HEIGHT;
+        ui::DrawText(panel.x, panel.y, "Idle before the last frame: " + std::to_string(statistics.idleCycles) + " cycles", theme.dimText);
+        panel.y += LINE_HEIGHT;
     }
-    Text(renderer, 40, 326, std::string("Speakers: ") + apu::DescribeSpeakerMode(apu::GetSpeakerMode()) + " (console: "
-                                 + apu::DescribeSpeakerMode(apu::GetConsoleSpeakerMode()) + ")");
-    Text(renderer, 40, 346, musicLine);
+    panel.y += 8;
+    ui::DrawText(panel.x, panel.y, std::string("Speakers: ") + apu::DescribeSpeakerMode(apu::GetSpeakerMode()) + " (console: "
+                                       + apu::DescribeSpeakerMode(apu::GetConsoleSpeakerMode()) + ")", theme.text);
+    panel.y += LINE_HEIGHT;
+    ui::DrawText(panel.x, panel.y, musicLine, theme.text);
+    panel.y += LINE_HEIGHT;
     if (!settings.error.empty())
-        Text(renderer, 40, 366, settings.error, 255, 120, 120);
+        ui::DrawText(panel.x, panel.y, settings.error, theme.error);
 
-    Text(renderer, 40, 410, "A B X Y: sounds   D-pad: pick and change", 150, 160, 190);
-    Text(renderer, 40, 426, "START: speaker mode   BACK: end", 150, 160, 190);
-    SDL_RenderPresent(renderer);
+    ui::DrawHints(MARGIN, screen.h - HINTS_FROM_BOTTOM,
+                  {{ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "PICK"},
+                   {ui::ArrowGlyph(ui::ButtonShape::LEFT_RIGHT), "CHANGE"},
+                   {ui::GamepadGlyph(Button::START), "SPEAKER MODE"},
+                   {ui::GamepadGlyph(Button::BACK), "END"}});
+    ui::EndFrame();
 }
 
-// Shows what failed and its reason in a message box (answered with A), or on the debug screen without SDL's video.
+// Shows what failed and its reason in a notice (closed with A), and ends the title.
 int Fail(const char *what)
 {
-    std::string message = what;
-    if (*SDL_GetError() != '\0')
-        message += std::string(": ") + SDL_GetError();
-    SDL_Log("audio_effects: %s", message.c_str());
-    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Audio Effects", message.c_str(), nullptr) &&
-        xodk::graphics::video::SetMode(WIDTH, HEIGHT, 32, xodk::graphics::video::DEFAULT_REFRESH_HZ)) {
-        xodk::debug::screen::Print("%s\n", message.c_str());
-        SDL_Delay(10000);
-    }
+    std::string reason = SDL_GetError();
+    SDL_Log("audio_effects: %s%s%s", what, reason.empty() ? "" : ": ", reason.c_str());
+    ui::Dialog notice;
+    notice.kind = ui::DialogKind::NOTICE;
+    notice.title = what;
+    notice.detail = reason;
+    ui::Notify(notice);
     SDL_Quit();
+    ui::Close();
     return 1;
 }
 
@@ -287,13 +299,11 @@ int Fail(const char *what)
 
 int main()
 {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO) || !MIX_Init())
+    // The screen and the pads are XODK UI's (the debug output says why when the screen cannot open); SDL plays the music.
+    if (!ui::Open())
+        return 1;
+    if (!SDL_Init(SDL_INIT_AUDIO) || !MIX_Init())
         return Fail("SDL_Init");
-    SDL_Window *window = nullptr;
-    SDL_Renderer *renderer = nullptr;
-    if (!SDL_CreateWindowAndRenderer("Audio Effects", WIDTH, HEIGHT, 0, &window, &renderer))
-        return Fail("Window or renderer");
-    SDL_SetRenderVSync(renderer, 1);
     MIX_Mixer *mixer = MIX_CreateMixerDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
     if (mixer == nullptr)
         return Fail("Audio device");
@@ -320,35 +330,36 @@ int main()
         SDL_DestroyProperties(options);
     }
 
-    SDL_Gamepad *gamepad = nullptr;
+    ui::ListState list;
     bool running = true;
     while (running) {
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_QUIT)
-                running = false;
-            else if (event.type == SDL_EVENT_GAMEPAD_ADDED && gamepad == nullptr)
-                gamepad = SDL_OpenGamepad(event.gdevice.which);
-            if (event.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN)
+        gamepad::ButtonEvent event;
+        while (gamepad::NextButtonEvent(&event)) {
+            if (!event.pressed)
                 continue;
-            Uint8 button = event.gbutton.button;
-            if (button <= SDL_GAMEPAD_BUTTON_NORTH && sounds[button].ready) {
-                Play(sounds[button], settings.send);
-            } else if (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
+            Button button = event.button;
+            // The D-pad or the left stick picks and changes; A, B, X and Y are the first four buttons, in the order of the
+            // sounds.
+            ui::Direction direction = ui::GetDirection(button);
+            auto sound = static_cast<size_t>(button);
+            if (sound < sounds.size() && sounds[sound].ready) {
+                if (!event.repeat)
+                    Play(sounds[sound], settings.send);
+            } else if (direction == ui::Direction::UP || direction == ui::Direction::DOWN) {
                 int rows = static_cast<int>(Row::COUNT);
-                int row = static_cast<int>(settings.row) + (button == SDL_GAMEPAD_BUTTON_DPAD_DOWN ? 1 : rows - 1);
+                int row = static_cast<int>(settings.row) + (direction == ui::Direction::DOWN ? 1 : rows - 1);
                 settings.row = static_cast<Row>(row % rows);
-            } else if (button == SDL_GAMEPAD_BUTTON_DPAD_LEFT || button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
+            } else if (direction == ui::Direction::LEFT || direction == ui::Direction::RIGHT) {
                 settings.error.clear();
-                Change(settings, button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT ? 1 : -1, track);
-            } else if (button == SDL_GAMEPAD_BUTTON_START) {
+                Change(settings, direction == ui::Direction::RIGHT ? 1 : -1, track);
+            } else if (button == Button::START) {
                 auto mode = static_cast<apu::SpeakerMode>((static_cast<uint32_t>(apu::GetSpeakerMode()) + 1) % 3);
                 Check(settings, "Speaker mode", apu::SetSpeakerMode(mode));
-            } else if (button == SDL_GAMEPAD_BUTTON_BACK) {
+            } else if (button == Button::BACK) {
                 running = false;
             }
         }
-        Draw(renderer, sounds, settings, musicLine);
+        Draw(sounds, settings, musicLine, list);
     }
     for (Sound &sound : sounds) {
         if (!sound.ready)
@@ -363,5 +374,6 @@ int main()
     MIX_DestroyMixer(mixer);
     MIX_Quit();
     SDL_Quit();
+    ui::Close();
     return 0;
 }

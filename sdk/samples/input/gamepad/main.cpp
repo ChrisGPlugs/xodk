@@ -8,7 +8,8 @@
 // and drive the two rumble motors (left trigger, left motor). Under the pad: the controller's XID type (Duke,
 // Controller S, wheel, arcade stick, DVD remote, Steel Battalion), its USB IDs, and its last raw input report as XID
 // sent it. Devices SDL has no gamepad mapping for (the DVD remote, the Steel Battalion controller) show their joystick
-// buttons and axes instead. Plug controllers in and out at any time. BACK and START together end the title.
+// buttons and axes instead. Plug controllers in and out at any time. BACK and START together end the title. The ports'
+// panels, the bars and the heading are XODK UI's widgets (ui::OpenOverlay), drawn first, with the pads over them.
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -22,11 +23,15 @@ using namespace xodk::input;
 
 namespace {
 
+namespace ui = xodk::ui;
+
 constexpr int WIDTH = 640;
 constexpr int HEIGHT = 480;
 constexpr int PORTS = 4;
 constexpr float PANEL_WIDTH = WIDTH / 2.0f;
-constexpr float PANEL_HEIGHT = (HEIGHT - 16) / 2.0f;
+// The heading's row at the top (as tall as a hint), then the ports' panels in two rows.
+constexpr float HEADING_HEIGHT = 18.0f;
+constexpr float PANEL_HEIGHT = (HEIGHT - HEADING_HEIGHT) / 2.0f;
 constexpr float LINE = 10.0f;
 
 // The dead zones of PC XInput's documentation (XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE and its right twin): a stick at
@@ -55,12 +60,6 @@ void FillRectangle(SDL_Renderer *renderer, float x, float y, float width, float 
 {
     SDL_FRect rectangle{x, y, width, height};
     SDL_RenderFillRect(renderer, &rectangle);
-}
-
-void OutlineRectangle(SDL_Renderer *renderer, float x, float y, float width, float height)
-{
-    SDL_FRect rectangle{x, y, width, height};
-    SDL_RenderRect(renderer, &rectangle);
 }
 
 // A filled circle as a fan of triangles, in the colour set with SDL_SetRenderDrawColor.
@@ -220,14 +219,6 @@ void DrawStick(SDL_Renderer *renderer, float centreX, float centreY, const Stick
     FillCircle(renderer, centreX + stick.liveX * RADIUS, centreY + stick.liveY * RADIUS, 4.0f);
 }
 
-void DrawTriggerBar(SDL_Renderer *renderer, float x, float y, float amount)
-{
-    SDL_SetRenderDrawColor(renderer, 70, 70, 80, 255);
-    FillRectangle(renderer, x, y, 60.0f, 8.0f);
-    SetLitColour(renderer, 1.0f);
-    FillRectangle(renderer, x, y, 60.0f * amount, 8.0f);
-}
-
 void DrawButton(SDL_Renderer *renderer, float x, float y, float radius, float pressure)
 {
     SetLitColour(renderer, pressure);
@@ -242,11 +233,6 @@ void DrawGamepad(SDL_Renderer *renderer, float x, float y, Port &port)
     FillRectangle(renderer, x + 40, y + 46, 240, 100);
     FillRectangle(renderer, x + 50, y + 146, 60, 20);
     FillRectangle(renderer, x + 210, y + 146, 60, 20);
-
-    float leftTrigger = Trigger(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
-    float rightTrigger = Trigger(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
-    DrawTriggerBar(renderer, x + 50, y + 34, leftTrigger);
-    DrawTriggerBar(renderer, x + 210, y + 34, rightTrigger);
 
     Stick left = ReadStick(gamepad, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, LEFT_STICK_DEAD_ZONE);
     Stick right = ReadStick(gamepad, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, RIGHT_STICK_DEAD_ZONE);
@@ -295,7 +281,7 @@ void DrawGamepad(SDL_Renderer *renderer, float x, float y, Port &port)
     Text(renderer, x + 6, y + 170 + 2 * LINE, line);
 }
 
-// A joystick SDL has no gamepad mapping for: a square per button and a bar per axis.
+// A joystick SDL has no gamepad mapping for: a square per button (its bars are widgets, DrawPortWidgets).
 void DrawJoystick(SDL_Renderer *renderer, float x, float y, SDL_Joystick *joystick)
 {
     int buttons = SDL_GetNumJoystickButtons(joystick);
@@ -304,31 +290,50 @@ void DrawJoystick(SDL_Renderer *renderer, float x, float y, SDL_Joystick *joysti
         FillRectangle(renderer, x + 10 + static_cast<float>(button % 20) * 15, y + 36 + static_cast<float>(button / 20) * 15, 12, 12);
     }
     int axes = SDL_GetNumJoystickAxes(joystick);
-    for (int axis = 0; axis < axes; axis++) {
-        float barY = y + 90 + static_cast<float>(axis) * 9;
-        SDL_SetRenderDrawColor(renderer, 70, 70, 80, 255);
-        FillRectangle(renderer, x + 10, barY, 300, 6);
-        SetLitColour(renderer, 1.0f);
-        FillRectangle(renderer, x + 10, barY, 300 * (static_cast<float>(SDL_GetJoystickAxis(joystick, axis)) + 32768.0f) / 65535.0f, 6);
-    }
     char line[64];
     SDL_SetRenderDrawColor(renderer, 220, 220, 220, 255);
     SDL_snprintf(line, sizeof(line), "Joystick: %d buttons, %d axes", buttons, axes);
     Text(renderer, x + 6, y + 190, line);
 }
 
-void DrawPort(SDL_Renderer *renderer, int index)
+// A port's panel's top left corner.
+SDL_FPoint PortCorner(int index)
 {
-    float x = static_cast<float>(index % 2) * PANEL_WIDTH;
-    float y = 16.0f + static_cast<float>(index / 2) * PANEL_HEIGHT;
+    return SDL_FPoint{static_cast<float>(index % 2) * PANEL_WIDTH, HEADING_HEIGHT + static_cast<float>(index / 2) * PANEL_HEIGHT};
+}
+
+// A port's XODK UI widgets, drawn under its pad: the panel with the port's name, and the bars (a gamepad's triggers, a
+// joystick's axes).
+void DrawPortWidgets(int index)
+{
+    SDL_FPoint corner = PortCorner(index);
+    float x = corner.x;
+    float y = corner.y;
     Port &port = ports[index];
-    SDL_SetRenderDrawColor(renderer, 90, 100, 140, 255);
-    OutlineRectangle(renderer, x + 2, y + 2, PANEL_WIDTH - 4, PANEL_HEIGHT - 4);
+    ui::DrawPanel(ui::Rect{x + 2, y + 2, PANEL_WIDTH - 4, PANEL_HEIGHT - 4});
     char title[80];
     const char *name = port.joystick != nullptr ? SDL_GetJoystickName(port.joystick) : "empty";
     SDL_snprintf(title, sizeof(title), "Port %d: %s", index + 1, name);
-    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-    Text(renderer, x + 8, y + 8, title);
+    ui::DrawTextAsWritten(x + 8, y + 8, title, ui::GetTheme().accentPale);
+    if (port.gamepad != nullptr) {
+        ui::DrawProgressBar(ui::Rect{x + 50, y + 34, 60, 8}, Trigger(port.gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+        ui::DrawProgressBar(ui::Rect{x + 210, y + 34, 60, 8}, Trigger(port.gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+    } else if (port.joystick != nullptr) {
+        int axes = SDL_GetNumJoystickAxes(port.joystick);
+        for (int axis = 0; axis < axes; axis++) {
+            float position = (static_cast<float>(SDL_GetJoystickAxis(port.joystick, axis)) + 32768.0f) / 65535.0f;
+            ui::DrawProgressBar(ui::Rect{x + 10, y + 90 + static_cast<float>(axis) * 9, 300, 6}, position);
+        }
+    }
+}
+
+// A port's pad drawn with SDL's renderer, over its widgets.
+void DrawPort(SDL_Renderer *renderer, int index)
+{
+    SDL_FPoint corner = PortCorner(index);
+    float x = corner.x;
+    float y = corner.y;
+    Port &port = ports[index];
     if (port.joystick == nullptr)
         return;
     if (port.gamepad != nullptr)
@@ -426,6 +431,9 @@ int main()
     if (!SDL_CreateWindowAndRenderer("Gamepad", WIDTH, HEIGHT, 0, &window, &renderer))
         return Fail("Window or renderer");
     SDL_SetRenderVSync(renderer, 1);
+    // The ports' panels, the bars and the heading are XODK UI's widgets, drawn into SDL's frame.
+    if (!ui::OpenOverlay())
+        SDL_Log("gamepad: the widgets did not open");
 
     bool running = true;
     while (running) {
@@ -441,19 +449,29 @@ int main()
         if (EndRequested())
             running = false;
 
-        SDL_SetRenderDrawColor(renderer, 18, 22, 40, 255);
-        SDL_RenderClear(renderer);
-        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-        Text(renderer, 8, 4, "XODK gamepad: the triggers rumble; BACK + START ends");
         for (int index = 0; index < PORTS; index++) {
             if (ports[index].gamepad != nullptr)
                 UpdateRumble(ports[index]);
-            DrawPort(renderer, index);
         }
+
+        // The widgets first, so the pads drawn with SDL's renderer go over their panels: SDL's clear goes out before
+        // them (SDL_FlushRenderer), and SDL sends its own state again for the pads after them.
+        SDL_SetRenderDrawColor(renderer, 18, 22, 40, 255);
+        SDL_RenderClear(renderer);
+        SDL_FlushRenderer(renderer);
+        ui::BeginFrame();
+        ui::DrawText(8, 5, "XODK gamepad", ui::GetTheme().accentPale);
+        ui::DrawHints(120, 0, {{ui::PillGlyph("LT RT"), "RUMBLE"}, {ui::PillGlyph("BACK + START"), "END"}});
+        for (int index = 0; index < PORTS; index++)
+            DrawPortWidgets(index);
+        ui::EndFrame();
+        for (int index = 0; index < PORTS; index++)
+            DrawPort(renderer, index);
         SDL_RenderPresent(renderer);
     }
     for (Port &port : ports)
         Close(port.id);
+    ui::Close();
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();

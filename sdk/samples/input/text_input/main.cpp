@@ -10,14 +10,19 @@
 // On the keyboard: the D-pad moves, A types, B is backspace, X a space (a dot on the keypad), Y shift, START enter, the
 // triggers move the cursor, BLACK or BACK hide it. The text input stays active while it is hidden, so BLACK (XODK's
 // toggle button) shows it again; the title's gamepad gets the other buttons: A types notes, Y an IPv4 address, BACK
-// ends the title.
+// ends the title. The heading, the fields and the buttons are XODK UI's widgets drawn over SDL's frame
+// (ui::OpenOverlay); SDL's keyboard goes over them.
 
 #include <SDL3/SDL.h>
 #include <optional>
-#include <xodk.hpp>
 #include <string>
+#include <vector>
+#include <xodk.hpp>
 
 namespace {
+
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
 
 constexpr size_t MAXIMUM_TEXT = 60;
 constexpr size_t MAXIMUM_ADDRESS = 15;
@@ -65,9 +70,28 @@ void Backspace(Notebook &notebook)
         line.pop_back();
 }
 
-// The areas of the two fields, in the 640 x 480 units: both in the top half, so the keyboard goes below them.
-constexpr SDL_Rect ADDRESS_AREA{20, 64, 600, 16};
-constexpr SDL_Rect NOTES_AREA{20, 92, 600, NOTE_LINES * 16};
+// The layout in XODK UI's logical units (ui::GetScreenArea, 480 tall): the panel with the address and the notes, and
+// both fields in the top half, so the keyboard goes below them.
+constexpr float MARGIN = 24;
+constexpr float PANEL_TOP = 56;
+constexpr float ADDRESS_TOP = 66;
+constexpr float ADDRESS_BOX_HEIGHT = 22;
+constexpr float NOTES_TOP = 96;
+constexpr float NOTE_HEIGHT = 16;
+constexpr float LABEL_WIDTH = 120;
+constexpr float ADDRESS_BOX_WIDTH = 160;
+constexpr float LOGICAL_HEIGHT = 480;
+
+// The window's height in pixels: SDL's text input area is in the window's pixels.
+float windowHeight = LOGICAL_HEIGHT;
+
+// A field's rows (logical units, 480 tall) as the window's pixels, for SDL_SetTextInputArea.
+SDL_Rect TextInputArea(float top, float height)
+{
+    float scale = windowHeight / LOGICAL_HEIGHT;
+    ui::Rect screen = ui::GetScreenArea();
+    return SDL_Rect{0, static_cast<int>(top * scale), static_cast<int>(screen.w * scale), static_cast<int>(height * scale)};
+}
 
 // Opens the keyboard for field: letters for the notes, the IPv4 keypad for the address.
 void StartTyping(SDL_Window *window, Notebook &notebook, Field field)
@@ -77,9 +101,11 @@ void StartTyping(SDL_Window *window, Notebook &notebook, Field field)
     if (field == Field::ADDRESS) {
         SDL_SetNumberProperty(properties, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_TEXTINPUT_TYPE_NUMBER);
         SDL_SetBooleanProperty(properties, "XODK.textinput.ipv4", true);
-        SDL_SetTextInputArea(window, &ADDRESS_AREA, static_cast<int>(notebook.address.size()));
+        SDL_Rect area = TextInputArea(ADDRESS_TOP, ADDRESS_BOX_HEIGHT);
+        SDL_SetTextInputArea(window, &area, static_cast<int>(notebook.address.size()));
     } else {
-        SDL_SetTextInputArea(window, &NOTES_AREA, 0);
+        SDL_Rect area = TextInputArea(NOTES_TOP, NOTE_LINES * NOTE_HEIGHT);
+        SDL_SetTextInputArea(window, &area, 0);
     }
     SDL_StartTextInputWithProperties(window, properties);
     SDL_DestroyProperties(properties);
@@ -121,38 +147,49 @@ std::string Shown(const std::string &text, bool editing, Uint64 frame)
     return text;
 }
 
-// What the pad does now: type on the keyboard, show it again, or start typing.
-const char *Instructions(bool typing, bool keyboardShown)
-{
-    if (keyboardShown)
-        return "Type with the pad on the keyboard below; BLACK or BACK hides it.";
-    if (typing)
-        return "BLACK: keyboard   A: type notes   Y: type an IPv4 address   BACK: end";
-    return "A: type notes   Y: type an IPv4 address   BACK: end";
-}
-
-void Draw(SDL_Renderer *renderer, const Notebook &notebook, bool typing, bool keyboardShown, Uint64 frame)
+// SDL's frame (cleared), then XODK UI's widgets over it: the heading, the address in a text box, the notes in a list
+// with the line being typed under the selection bar, and the buttons. SDL's keyboard goes over everything.
+void Draw(SDL_Renderer *renderer, const Notebook &notebook, bool typing, bool keyboardShown, Uint64 frame, ui::ListState &list)
 {
     SDL_SetRenderDrawColor(renderer, 24, 32, 56, 255);
     SDL_RenderClear(renderer);
-    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-    SDL_SetRenderScale(renderer, 2.0f, 2.0f);
-    SDL_RenderDebugText(renderer, 10.0f, 8.0f, "XODK text input");
-    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
-    SDL_RenderDebugText(renderer, 20.0f, 44.0f, Instructions(typing, keyboardShown));
+    // SDL's renderer holds its draws until it presents: they go first, under the widgets.
+    SDL_FlushRenderer(renderer);
 
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    ui::BeginFrame();
+    ui::DrawText(MARGIN, 14, "XODK text input", theme.accentPale, 2);
+    if (keyboardShown)
+        ui::DrawText(MARGIN, 38, "Type with the pad on the keyboard below; BLACK or BACK hides it.", theme.dimText);
+
+    ui::Panel panel = ui::DrawPanel(ui::Rect{MARGIN - 12, PANEL_TOP, screen.w - 2 * MARGIN + 24, NOTES_TOP + NOTE_LINES * NOTE_HEIGHT + 10 - PANEL_TOP}, 10);
     bool editingAddress = typing && notebook.field == Field::ADDRESS;
-    SDL_SetRenderDrawColor(renderer, editingAddress ? 255 : 160, editingAddress ? 255 : 170, editingAddress ? 120 : 190, 255);
-    std::string address = "IPv4 address: " + Shown(notebook.address, editingAddress, frame);
-    SDL_RenderDebugText(renderer, static_cast<float>(ADDRESS_AREA.x), static_cast<float>(ADDRESS_AREA.y), address.c_str());
+    ui::DrawText(panel.x, ADDRESS_TOP + 7, "IPv4 address:", editingAddress ? theme.accentPale : theme.text);
+    ui::TextBoxState address{notebook.address, notebook.address.size(), MAXIMUM_ADDRESS};
+    ui::DrawTextBox(ui::Rect{panel.x + LABEL_WIDTH, ADDRESS_TOP, ADDRESS_BOX_WIDTH, ADDRESS_BOX_HEIGHT}, address, editingAddress);
 
+    bool editingNotes = notebook.field == Field::NOTES;
+    ui::ListView view = ui::BeginList(ui::Rect{panel.x, NOTES_TOP, panel.width, NOTE_LINES * NOTE_HEIGHT}, NOTE_LINES, NOTE_HEIGHT,
+                                      editingNotes ? notebook.current : -1, list);
     for (int index = 0; index < NOTE_LINES; index++) {
-        float y = static_cast<float>(NOTES_AREA.y) + static_cast<float>(index) * 16.0f;
-        bool current = index == notebook.current && notebook.field == Field::NOTES;
-        SDL_SetRenderDrawColor(renderer, current ? 255 : 160, current ? 255 : 170, current ? 120 : 190, 255);
-        std::string shown = Shown(notebook.lines[index], current && typing, frame);
-        SDL_RenderDebugText(renderer, static_cast<float>(NOTES_AREA.x), y, shown.c_str());
+        bool current = index == notebook.current && editingNotes;
+        ui::Rect row = ui::ListRow(view, index);
+        ui::DrawTextAsWritten(row.x + 16, row.y + 4, Shown(notebook.lines[index], current && typing, frame), current ? theme.accentPale : theme.text);
     }
+    ui::EndList(view);
+
+    // What the pad does now: start typing, or show the keyboard again; the keyboard shows its own buttons.
+    if (!keyboardShown) {
+        std::vector<ui::Hint> hints;
+        if (typing)
+            hints.push_back({ui::GamepadGlyph(Button::BLACK), "KEYBOARD"});
+        hints.push_back({ui::GamepadGlyph(Button::A), "TYPE NOTES"});
+        hints.push_back({ui::GamepadGlyph(Button::Y), "TYPE AN IPV4 ADDRESS"});
+        hints.push_back({ui::GamepadGlyph(Button::BACK), "END"});
+        ui::DrawHints(MARGIN, screen.h - 32, hints);
+    }
+    ui::EndFrame();
     SDL_RenderPresent(renderer);
 }
 
@@ -173,9 +210,12 @@ int main()
         return 1;
     }
     SDL_SetRenderVSync(renderer, 1);
-    // Draws in 640 x 480 units at any mode: SDL scales the frame to the window.
-    SDL_SetRenderLogicalPresentation(renderer, 640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     SDL_Log("text_input: %d x %d", size.x, size.y);
+    windowHeight = static_cast<float>(size.y);
+    // The heading, the fields and the buttons are XODK UI's widgets over SDL's frame (854 or 640 x 480 units).
+    if (!ui::OpenOverlay())
+        SDL_Log("text_input: the widgets did not open");
+    ui::ListState list;
 
     Notebook notebook;
     StartTyping(window, notebook, Field::NOTES);
@@ -207,9 +247,10 @@ int main()
                 SDL_OpenGamepad(event.gdevice.which);
             }
         }
-        Draw(renderer, notebook, SDL_TextInputActive(window), SDL_ScreenKeyboardShown(window), frame);
+        Draw(renderer, notebook, SDL_TextInputActive(window), SDL_ScreenKeyboardShown(window), frame, list);
         frame++;
     }
+    ui::Close();
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();

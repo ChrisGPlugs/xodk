@@ -252,6 +252,36 @@ void DeleteSelected(Manager &manager)
     manager.mode = Mode::LIST;
 }
 
+// --- The dialog
+
+// The dialog the mode shows over the saves panel, if any. The screen runs its own dialog loop: Press answers it with
+// ui::PressDialog and Draw draws it with its answers in the legend, so every dialog takes the same buttons.
+std::optional<ui::Dialog> FindDialog(const Manager &manager)
+{
+    ui::Dialog dialog;
+    if (manager.mode == Mode::DELETING) {
+        const SaveEntry &entry = manager.entries[static_cast<size_t>(manager.selected)];
+        dialog.kind = ui::DialogKind::WARNING;
+        dialog.title = "DELETE SAVE?";
+        dialog.detail = ui::ShortenText(entry.name, 40) + ", " + FormatSize(entry.bytes);
+        dialog.alert = "THIS CANNOT BE UNDONE.";
+    } else if (manager.mode == Mode::WAITING) {
+        dialog.kind = ui::DialogKind::WAIT;
+        dialog.title = manager.work == Work::RENAME ? "RENAMING SAVE" : "COPYING SAVE";
+        dialog.body = "PLEASE WAIT";
+    } else if (manager.mode == Mode::NOTICE) {
+        // A notice closes on A or START, never on B.
+        dialog.kind = ui::DialogKind::NOTICE;
+        dialog.title = manager.noticeTitle;
+        dialog.detail = manager.noticeDetail;
+        dialog.closeWithB = false;
+        dialog.closeButtons = {Button::START};
+    } else {
+        return std::nullopt;
+    }
+    return dialog;
+}
+
 // --- Input
 
 void PressRenaming(Manager &manager, Button button)
@@ -309,15 +339,14 @@ void Press(Manager &manager, Button button)
         PressRenaming(manager, button);
         break;
     case Mode::DELETING:
-        if (button == Button::A)
+    case Mode::NOTICE: {
+        ui::DialogAnswer answer = ui::PressDialog(*FindDialog(manager), button);
+        if (answer == ui::DialogAnswer::CONFIRM && manager.mode == Mode::DELETING)
             DeleteSelected(manager);
-        else if (button == Button::B)
+        else if (answer != ui::DialogAnswer::NONE)
             manager.mode = Mode::LIST;
         break;
-    case Mode::NOTICE:
-        if (button == Button::A)
-            manager.mode = Mode::LIST;
-        break;
+    }
     case Mode::WAITING:
         break;
     }
@@ -400,30 +429,6 @@ void DrawRenameBox(const Manager &manager)
     ui::DrawKeyboard(ui::PlaceKeyboard(manager.keyboard, panel.rect, panel.rect.y + KEYBOARD_TOP), manager.keyboard);
 }
 
-// The dialog shown over the saves panel, if any.
-void DrawDialogs(const Manager &manager, const ui::Rect &area)
-{
-    ui::Dialog dialog;
-    if (manager.mode == Mode::DELETING) {
-        const SaveEntry &entry = manager.entries[static_cast<size_t>(manager.selected)];
-        dialog.kind = ui::DialogKind::WARNING;
-        dialog.title = "DELETE SAVE?";
-        dialog.detail = ui::ShortenText(entry.name, 40) + ", " + FormatSize(entry.bytes);
-        dialog.alert = "THIS CANNOT BE UNDONE.";
-    } else if (manager.mode == Mode::WAITING) {
-        dialog.kind = ui::DialogKind::WAIT;
-        dialog.title = manager.work == Work::RENAME ? "RENAMING SAVE" : "COPYING SAVE";
-        dialog.body = "PLEASE WAIT";
-    } else if (manager.mode == Mode::NOTICE) {
-        dialog.kind = ui::DialogKind::NOTICE;
-        dialog.title = manager.noticeTitle;
-        dialog.detail = manager.noticeDetail;
-    } else {
-        return;
-    }
-    ui::DrawDialog(area, dialog);
-}
-
 void Draw(Manager &manager)
 {
     const ui::Theme &theme = ui::GetTheme();
@@ -434,7 +439,7 @@ void Draw(Manager &manager)
     DrawSavesPanel(manager, panel);
     ui::DrawToast(manager.toast, panel.rect.x + panel.rect.w / 2, panel.rect.y + panel.rect.h - 34);
     if (manager.mode == Mode::LIST) {
-        std::vector<ui::Hint> hints{{ui::PillGlyph("UP DOWN"), "MOVE"}};
+        std::vector<ui::Hint> hints{{ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "MOVE"}};
         if (!manager.entries.empty()) {
             hints.push_back({ui::GamepadGlyph(Button::A), "RENAME"});
             hints.push_back({ui::GamepadGlyph(Button::X), "COPY"});
@@ -447,7 +452,11 @@ void Draw(Manager &manager)
         DrawRenameBox(manager);
         ui::DrawHints(30, HINTS_Y, {{ui::PillGlyph("LT RT"), "CARET"}});
     }
-    DrawDialogs(manager, panel.rect);
+    std::optional<ui::Dialog> dialog = FindDialog(manager);
+    if (dialog) {
+        ui::DrawDialog(panel.rect, *dialog);
+        ui::DrawHints(30, HINTS_Y, ui::GetDialogHints(*dialog));
+    }
     ui::EndFrame();
 }
 

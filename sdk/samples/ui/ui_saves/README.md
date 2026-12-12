@@ -10,9 +10,10 @@ A save manager for the sample's own saves (`xodk::console::saves`), built with X
 - **Rename:** the new name is typed on the on-screen keyboard. A save is a folder named from its `SaveMeta.xbx`, so a
   rename opens a save under the new name, copies the files across and deletes the old save, under a wait dialog.
 - **Copy** makes "NAME COPY" the same way; **delete** asks first in a warning dialog. Toasts say what was done, and a
-  notice names any failure.
+  notice names any failure. The screen runs its own dialog loop: `ui::PressDialog` answers each dialog and
+  `ui::GetDialogHints` puts its answers in the legend; a notice also closes on START (`Dialog.closeButtons`).
 
-**Controls:** up and down move, A renames, X copies, Y deletes, BACK ends the title. On the keyboard: A types, B
-deletes, X space, Y shift, START enter, BACK cancel, LT and RT move the caret.
+**Controls:** up and down move, A renames, X copies, Y deletes, BACK ends the title. A notice closes on A or START. On
+the keyboard: A types, B deletes, X space, Y shift, START enter, BACK cancel, LT and RT move the caret.
 
 Written for XODK.

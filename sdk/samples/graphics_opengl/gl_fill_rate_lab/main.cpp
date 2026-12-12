@@ -17,17 +17,18 @@
 // The depth buffer, colour, multisampling and colour tiles make the window and the OpenGL context again; draw order,
 // Z-cull and vertex data change at once.
 //
-// The scene's GPU time is measured each frame from an idle GPU to glFinish after the scene's last draw (the text and
+// The scene's GPU time is measured each frame from an idle GPU to glFinish after the scene's last draw (the widgets and
 // the swap left out), averaged over half a second, and logged to the debug output once a second. The last few settings
 // tried stay listed with their times. xemu draws on the PC's GPU and ignores tiles and Z-cull: the differences show only
 // on a console.
 //
-// D-pad up and down choose a setting, left, right or A change it, BACK ends the title.
+// D-pad up and down choose a setting, left, right or A change it, BACK ends the title. The figures, the settings' list
+// with their switches and choices, and the buttons' hints are XODK UI's widgets drawn over the OpenGL frame
+// (ui::OpenOverlay), after the scene's time is taken.
 
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_ttf.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -42,11 +43,8 @@
 namespace {
 
 namespace gpu = xodk::graphics::gpu;
-
-// The font, built into the XBE (Roboto, OFL-1.1, THIRD_PARTY.md).
-constexpr unsigned char FONT[] = {
-#embed "assets/Roboto-Regular.ttf"
-};
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
 
 constexpr float DEGREES_PER_RADIAN = 180.0f / std::numbers::pi_v<float>;
 
@@ -95,25 +93,44 @@ const char *RowName(Row row)
     }
 }
 
+// Whether a row is an on and off setting (a switch), and whether it is on.
+bool IsSwitch(Row row)
+{
+    return row == Row::DEPTH_CULLING || row == Row::COLOUR_TILES;
+}
+
+bool IsOn(Row row, const Settings &settings)
+{
+    return row == Row::DEPTH_CULLING ? settings.depthCulling : settings.colourTiles;
+}
+
+// What an on and off setting that is on cannot do with the others as they are, or nothing.
+std::string DescribeNote(Row row, const Settings &settings)
+{
+    if (row == Row::DEPTH_CULLING && settings.depthCulling && !settings.depth24)
+        return "16-bit depth is never culled";
+    if (row == Row::COLOUR_TILES && settings.colourTiles && settings.samples > 1)
+        return "multisampled colour is never tiled";
+    return "";
+}
+
 std::string DescribeValue(Row row, const Settings &settings)
 {
+    if (IsSwitch(row)) {
+        std::string note = DescribeNote(row, settings);
+        if (!IsOn(row, settings))
+            return "off";
+        return note.empty() ? "on" : "on (" + note + ")";
+    }
     switch (row) {
     case Row::DRAW_ORDER:
         return settings.frontToBack ? "front to back, backdrop last" : "back to front, backdrop first";
-    case Row::DEPTH_CULLING:
-        if (!settings.depth24)
-            return settings.depthCulling ? "on (16-bit depth is never culled)" : "off";
-        return settings.depthCulling ? "on" : "off";
     case Row::DEPTH_BUFFER:
         return settings.depth24 ? "24-bit" : "16-bit";
     case Row::COLOUR:
         return settings.colour32 ? "32-bit" : "16-bit";
     case Row::MULTISAMPLING:
         return settings.samples == 1 ? "off" : std::to_string(settings.samples) + "x";
-    case Row::COLOUR_TILES:
-        if (settings.samples > 1)
-            return settings.colourTiles ? "on (multisampled colour is never tiled)" : "off";
-        return settings.colourTiles ? "on" : "off";
     case Row::VERTEX_DATA:
         return settings.packedVertices ? "shorts and bytes, 16 bytes" : "floats, 36 bytes";
     default:
@@ -348,9 +365,6 @@ GLuint MakeGlowTexture()
 
 // --- The window, its context and what lives in it
 
-constexpr int HUD_WIDTH = 1024;
-constexpr int HUD_HEIGHT = 512;
-
 struct Graphics {
     SDL_Window *window = nullptr;
     SDL_GLContext context = nullptr;
@@ -358,18 +372,20 @@ struct Graphics {
     int height = 0;
     GLuint tileTexture = 0;
     GLuint glowTexture = 0;
-    GLuint hudTexture = 0;
     GLuint floatBuffer = 0;
     GLuint packedBuffer = 0;
     GLuint indexBuffer = 0;
 };
 
+// Closes the widgets first: they hold the GPU, which must stop with the context so the next one starts it with its own
+// framebuffers.
 void Close(Graphics &graphics)
 {
+    ui::Close();
     if (graphics.context != nullptr) {
-        const GLuint textures[] = {graphics.tileTexture, graphics.glowTexture, graphics.hudTexture};
+        const GLuint textures[] = {graphics.tileTexture, graphics.glowTexture};
         const GLuint buffers[] = {graphics.floatBuffer, graphics.packedBuffer, graphics.indexBuffer};
-        glDeleteTextures(3, textures);
+        glDeleteTextures(2, textures);
         glDeleteBuffers(3, buffers);
         SDL_GL_DestroyContext(graphics.context);
     }
@@ -383,11 +399,6 @@ void CreateResources(Graphics &graphics)
 {
     graphics.tileTexture = MakeTileTexture();
     graphics.glowTexture = MakeGlowTexture();
-    glGenTextures(1, &graphics.hudTexture);
-    glBindTexture(GL_TEXTURE_2D, graphics.hudTexture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, HUD_WIDTH, HUD_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 
     std::vector<FloatVertex> floats;
     std::vector<PackedVertex> packed;
@@ -416,7 +427,8 @@ void CreateResources(Graphics &graphics)
     glActiveTexture(GL_TEXTURE0);
 }
 
-// Makes the window at mode and its context with settings' framebuffers; false with SDL_GetError set on failure.
+// Makes the window at mode and its context with settings' framebuffers, and opens the widgets over it; false with
+// SDL_GetError set on failure.
 bool Open(Graphics &graphics, const SDL_DisplayMode &mode, const Settings &settings)
 {
     Close(graphics);
@@ -445,6 +457,9 @@ bool Open(Graphics &graphics, const SDL_DisplayMode &mode, const Settings &setti
         SDL_SetError("no current OpenGL context");
         return false;
     }
+    // The widgets over the OpenGL frame: the window keeps the screen, its swap shows them.
+    if (!ui::OpenOverlay())
+        std::printf("gl_fill_rate_lab: the widgets did not open\n");
     return true;
 }
 
@@ -530,7 +545,7 @@ void SetUpTextures(const Graphics &graphics, float time)
     glMatrixMode(GL_MODELVIEW);
 }
 
-// Turns both units off and gives unit 0 back its plain texture matrix, for the text.
+// Turns both units off and gives unit 0 back its plain texture matrix, for the backdrop.
 void DisableTextures()
 {
     glActiveTexture(GL_TEXTURE1);
@@ -655,81 +670,86 @@ void DrawScene(const Graphics &graphics, const Settings &settings, float time)
         DrawBackdrop();
 }
 
-// --- The text
+// --- The widgets
 
-constexpr float HUD_SCALE = 0.62f;  // HUD pixels to the HUD's units (480 to the screen's height)
-constexpr int HUD_VALUE_X = 230;
+// The layout in logical units (ui::GetScreenArea: 854 x 480 at 720p, 640 x 480 at 480p).
+constexpr float PANEL_MARGIN = 16;
+constexpr float PANEL_WIDTH = 600;
+constexpr float PANEL_PADDING = 12;
+constexpr float LINE_HEIGHT = 12;
+constexpr float ROW_HEIGHT = 18;
+constexpr float GAP = 6;
+constexpr float SECTION_HEIGHT = 16;
+constexpr float VALUE_X = 150;
+constexpr float NOTE_GAP = 10;
+constexpr float HINTS_FROM_BOTTOM = 32;
 constexpr size_t RESULTS_SHOWN = 4;
 
-// One line of the HUD: a label, and a value lined up after it when there is one.
-struct HudLine {
+// The figures at the top of the panel, label and value, made again twice a second so they can be read.
+struct Figure {
     std::string label;
     std::string value;
-    SDL_Color colour = {255, 255, 255, 255};
 };
 
-void BlitText(TTF_Font *font, SDL_Surface *hud, const std::string &text, int x, int y, SDL_Color colour)
+// The settings' rows: the chosen one under the selection bar, each value as a switch or between arrows.
+void DrawSettings(ui::Panel &panel, const Settings &settings, Row chosen, ui::ListState &list)
 {
-    if (text.empty())
-        return;
-    SDL_Surface *rendered = TTF_RenderText_Blended(font, text.c_str(), 0, colour);
-    if (rendered == nullptr)
-        return;
-    SDL_Rect backing{x - 6, y, rendered->w + 12, rendered->h};
-    SDL_FillSurfaceRect(hud, &backing, SDL_MapSurfaceRGBA(hud, 0, 0, 0, 160));
-    SDL_Rect where{x, y, rendered->w, rendered->h};
-    SDL_BlitSurface(rendered, nullptr, hud, &where);
-    SDL_DestroySurface(rendered);
-}
-
-// Draws the lines into a surface with SDL_ttf and uploads it into the HUD texture.
-void UpdateHud(TTF_Font *font, const Graphics &graphics, const std::vector<HudLine> &lines)
-{
-    SDL_Surface *hud = SDL_CreateSurface(HUD_WIDTH, HUD_HEIGHT, SDL_PIXELFORMAT_RGBA32);
-    if (hud == nullptr)
-        return;
-    SDL_FillSurfaceRect(hud, nullptr, SDL_MapSurfaceRGBA(hud, 0, 0, 0, 0));
-    int y = 8;
-    for (const HudLine &line : lines) {
-        BlitText(font, hud, line.label, 12, y, line.colour);
-        BlitText(font, hud, line.value, HUD_VALUE_X, y, line.colour);
-        y += TTF_GetFontLineSkip(font);
+    const ui::Theme &theme = ui::GetTheme();
+    constexpr int ROWS = static_cast<int>(Row::COUNT);
+    float height = ROW_HEIGHT * ROWS;
+    ui::ListView view = ui::BeginList(ui::Rect{panel.x, panel.y, panel.width, height}, ROWS, ROW_HEIGHT, static_cast<int>(chosen), list);
+    for (int index = 0; index < ROWS; index++) {
+        if (!ui::IsRowVisible(view, index))
+            continue;
+        auto row = static_cast<Row>(index);
+        bool selected = row == chosen;
+        ui::Rect area = ui::ListRow(view, index);
+        ui::DrawText(area.x + 16, area.y + 5, RowName(row), selected ? theme.accentPale : theme.text);
+        float x = area.x + VALUE_X;
+        if (!IsSwitch(row)) {
+            ui::DrawSelector(x, area.y + 2, DescribeValue(row, settings), true, true);
+            continue;
+        }
+        x += ui::DrawSwitch(x, area.y + 3, IsOn(row, settings), selected) + NOTE_GAP;
+        std::string note = DescribeNote(row, settings);
+        if (!note.empty())
+            ui::DrawText(x, area.y + 5, note, theme.warning);
     }
-    glBindTexture(GL_TEXTURE_2D, graphics.hudTexture);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, HUD_WIDTH, HUD_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, hud->pixels);
-    SDL_DestroySurface(hud);
+    ui::EndList(view);
+    panel.y += height;
 }
 
-void DrawHud(const Graphics &graphics)
+// The panel: the figures, the settings, the last settings measured and what failed; the buttons' hints at the bottom.
+void DrawHud(const std::vector<Figure> &figures, const Settings &settings, Row chosen, ui::ListState &list, const std::vector<std::string> &results,
+             const std::string &error)
 {
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    glOrtho(0.0, 480.0 * graphics.width / graphics.height, 480.0, 0.0, -1.0, 1.0);
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
-    glDisable(GL_DEPTH_TEST);
-    glEnable(GL_TEXTURE_2D);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glBindTexture(GL_TEXTURE_2D, graphics.hudTexture);
-    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-    constexpr float LEFT = 8.0f;
-    constexpr float TOP = 8.0f;
-    constexpr float RIGHT = LEFT + HUD_WIDTH * HUD_SCALE;
-    constexpr float BOTTOM = TOP + HUD_HEIGHT * HUD_SCALE;
-    glBegin(GL_QUADS);
-    glTexCoord2f(0.0f, 0.0f);
-    glVertex2f(LEFT, TOP);
-    glTexCoord2f(0.0f, 1.0f);
-    glVertex2f(LEFT, BOTTOM);
-    glTexCoord2f(1.0f, 1.0f);
-    glVertex2f(RIGHT, BOTTOM);
-    glTexCoord2f(1.0f, 0.0f);
-    glVertex2f(RIGHT, TOP);
-    glEnd();
-    glDisable(GL_BLEND);
-    glDisable(GL_TEXTURE_2D);
-    glEnable(GL_DEPTH_TEST);
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    float height = 2 * PANEL_PADDING + LINE_HEIGHT * static_cast<float>(figures.size()) + GAP + ROW_HEIGHT * static_cast<float>(Row::COUNT) + GAP +
+                   SECTION_HEIGHT + LINE_HEIGHT * static_cast<float>(RESULTS_SHOWN + 1);
+    ui::Panel panel = ui::DrawPanel(ui::Rect{PANEL_MARGIN, PANEL_MARGIN, std::min(PANEL_WIDTH, screen.w - 2 * PANEL_MARGIN), height}, PANEL_PADDING);
+    for (size_t index = 0; index < figures.size(); index++) {
+        ui::DrawText(panel.x, panel.y, figures[index].label, theme.dimText);
+        // The scene's time is what the lab measures: it stands out.
+        ui::DrawText(panel.x + VALUE_X, panel.y, figures[index].value, index == 2 ? theme.accentLight : theme.text);
+        panel.y += LINE_HEIGHT;
+    }
+    panel.y += GAP;
+    DrawSettings(panel, settings, chosen, list);
+    panel.y += GAP;
+    ui::DrawPanelSection(panel, "MEASURED");
+    if (results.empty())
+        ui::DrawText(panel.x, panel.y, "change a setting to compare", theme.dimText);
+    for (const std::string &result : results) {
+        ui::DrawText(panel.x, panel.y, result, theme.text);
+        panel.y += LINE_HEIGHT;
+    }
+    if (!error.empty())
+        ui::DrawText(panel.x, panel.bottom - LINE_HEIGHT, error, theme.warning);
+    ui::DrawHints(PANEL_MARGIN, screen.h - HINTS_FROM_BOTTOM,
+                  {{ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "CHOOSE"},
+                   {ui::ArrowGlyph(ui::ButtonShape::LEFT_RIGHT), "CHANGE"},
+                   {ui::GamepadGlyph(Button::BACK), "END"}});
 }
 
 // --- The title
@@ -740,40 +760,21 @@ struct Timing {
     double frameMilliseconds = 0.0;
 };
 
-std::vector<HudLine> HudLines(const Graphics &graphics, const Settings &settings, Row chosen, const Timing &timing,
-                              const std::vector<std::string> &results, const std::string &error)
+std::vector<Figure> MakeFigures(const Graphics &graphics, const Timing &timing)
 {
-    constexpr SDL_Color HIGHLIGHT = {255, 220, 90, 255};
-    constexpr SDL_Color DIM = {190, 200, 220, 255};
     constexpr int TRIANGLES = PANELS * GRID_COLUMNS * GRID_ROWS * 2;
-    char line[160];
-    std::vector<HudLine> lines;
     constexpr double MEBIBYTE = 1024.0 * 1024.0;
+    char line[160];
+    std::vector<Figure> figures;
     SDL_snprintf(line, sizeof(line), "%d x %d, %d triangles", graphics.width, graphics.height, TRIANGLES);
-    lines.push_back({"Fill rate lab", line});
+    figures.push_back({"Fill rate lab", line});
     // The multisampled buffers, the textures and the vertices live in the GPU heap, beside the framebuffers.
     SDL_snprintf(line, sizeof(line), "framebuffers %.1f MiB, GPU heap %.1f MiB", static_cast<double>(gpu::GetFramebufferBytes()) / MEBIBYTE,
                  static_cast<double>(gpu::GetMemoryStatistics().usedBytes) / MEBIBYTE);
-    lines.push_back({"Memory", line});
+    figures.push_back({"Memory", line});
     SDL_snprintf(line, sizeof(line), "%.2f ms   (frame %.1f ms)", timing.sceneMilliseconds, timing.frameMilliseconds);
-    lines.push_back({"Scene on the GPU", line, HIGHLIGHT});
-    lines.push_back({});
-    for (int index = 0; index < static_cast<int>(Row::COUNT); index++) {
-        auto row = static_cast<Row>(index);
-        bool selected = row == chosen;
-        SDL_Color colour = selected ? HIGHLIGHT : SDL_Color{255, 255, 255, 255};
-        lines.push_back({std::string(selected ? "> " : "   ") + RowName(row), DescribeValue(row, settings), colour});
-    }
-    lines.push_back({});
-    lines.push_back({"Measured", results.empty() ? "change a setting to compare" : "", DIM});
-    for (const std::string &result : results)
-        lines.push_back({"", result, DIM});
-    lines.push_back({});
-    if (error.empty())
-        lines.push_back({"D-pad: choose and change   BACK: end", "", DIM});
-    else
-        lines.push_back({error, "", HIGHLIGHT});
-    return lines;
+    figures.push_back({"Scene on the GPU", line});
+    return figures;
 }
 
 // Shows what failed and its reason in a message box, or on the debug screen without SDL's video.
@@ -796,12 +797,11 @@ int Fail(const char *what)
 
 int main()
 {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) || !TTF_Init())
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
         return Fail("SDL_Init");
-    TTF_Font *font = TTF_OpenFontIO(SDL_IOFromConstMem(FONT, sizeof(FONT)), true, 22.0f);
     SDL_DisplayMode mode{};
-    if (font == nullptr || !ChooseMode(mode))
-        return Fail(font == nullptr ? "Font" : "No video modes");
+    if (!ChooseMode(mode))
+        return Fail("No video modes");
     // Two colour buffers leave room for multisampling at 720p.
     SDL_SetHint(SDL_HINT_VIDEO_DOUBLE_BUFFER, "1");
     Settings settings;
@@ -820,6 +820,8 @@ int main()
     std::vector<std::string> results;
     std::string error;
     Row chosen = Row::DRAW_ORDER;
+    ui::ListState list;
+    std::vector<Figure> figures;
     Uint64 start = SDL_GetTicksNS();
     Uint64 lastFrame = start;
     Uint64 nextHudUpdate = 0;
@@ -897,7 +899,9 @@ int main()
         DrawScene(graphics, settings, time);
         glFinish();
         Uint64 sceneEnd = SDL_GetTicksNS();
-        DrawHud(graphics);
+        ui::BeginFrame();
+        DrawHud(figures, settings, chosen, list, results, error);
+        ui::EndFrame();
         SDL_GL_SwapWindow(graphics.window);
 
         Uint64 now = SDL_GetTicksNS();
@@ -917,7 +921,7 @@ int main()
                 frameSum = 0.0;
                 framesSummed = 0;
             }
-            UpdateHud(font, graphics, HudLines(graphics, settings, chosen, timing, results, error));
+            figures = MakeFigures(graphics, timing);
             nextHudUpdate = now + SDL_NS_PER_SECOND / 2;
         }
         if (now >= nextLog) {
@@ -927,8 +931,6 @@ int main()
         }
     }
     Close(graphics);
-    TTF_CloseFont(font);
-    TTF_Quit();
     SDL_Quit();
     return 0;
 }

@@ -7,7 +7,9 @@
 // a mode from the list and switch to it, and switch between 32-bit colour (A8R8G8B8 with Z24S8 depth) and 16-bit
 // (R5G6B5 with Z16): each switch makes the window and the OpenGL context again. On screen: the framebuffers' memory
 // (xodk::graphics::gpu::GetFramebufferBytes), the frame time, and the time the GPU takes to draw the frame, which
-// includes twelve blended full-screen layers, the kind of work 16-bit colour speeds up (sdk/docs/opengl.md).
+// includes twelve blended full-screen layers, the kind of work 16-bit colour speeds up (sdk/docs/opengl.md). The text,
+// the list of modes and the buttons are XODK UI's widgets drawn over the OpenGL frame (ui::OpenOverlay), closed before
+// each switch and opened again over the new mode.
 //
 // The test scene: circles that stay round in every mode (the projection follows the TV's shape, 4:3 or 16:9, not the
 // mode's pixels), and grey and blue gradients that show 16-bit colour's banding, which the console's dithering hides
@@ -17,7 +19,7 @@
 
 #include <GL/gl.h>
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_ttf.h>
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <xodk.hpp>
@@ -26,15 +28,10 @@
 
 namespace {
 
-constexpr int HUD_WIDTH = 1024;
-constexpr int HUD_HEIGHT = 512;
-constexpr float HUD_SCALE = 0.6f;  // HUD pixels to scene units (the scene is 480 units high)
-constexpr int BLENDED_LAYERS = 12;
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
 
-// The font, built into the XBE (Roboto, OFL-1.1, THIRD_PARTY.md).
-constexpr unsigned char FONT[] = {
-#embed "assets/Roboto-Regular.ttf"
-};
+constexpr int BLENDED_LAYERS = 12;
 
 // --- The console's modes
 
@@ -85,25 +82,25 @@ bool DisplayFlag(const char *property)
 struct Graphics {
     SDL_Window *window = nullptr;
     SDL_GLContext context = nullptr;
-    GLuint hudTexture = 0;
     bool sixteenBit = false;
     int width = 0;
     int height = 0;
 };
 
+// Closes the widgets first: they draw with the GPU the context started, which goes with it.
 void Close(Graphics &graphics)
 {
-    if (graphics.context != nullptr) {
-        glDeleteTextures(1, &graphics.hudTexture);
+    ui::Close();
+    if (graphics.context != nullptr)
         SDL_GL_DestroyContext(graphics.context);
-    }
     if (graphics.window != nullptr)
         SDL_DestroyWindow(graphics.window);
     graphics.window = nullptr;
     graphics.context = nullptr;
 }
 
-// Makes the window at mode and its context in the colour depth asked for; false with SDL_GetError set on failure.
+// Makes the window at mode and its context in the colour depth asked for, and opens the widgets over it (at the new
+// mode's logical size); false with SDL_GetError set on failure.
 bool Open(Graphics &graphics, const SDL_DisplayMode &mode, bool sixteenBit)
 {
     Close(graphics);
@@ -123,36 +120,9 @@ bool Open(Graphics &graphics, const SDL_DisplayMode &mode, bool sixteenBit)
     SDL_GL_SetSwapInterval(1);
     SDL_GetWindowSizeInPixels(graphics.window, &graphics.width, &graphics.height);
     graphics.sixteenBit = sixteenBit;
-    glGenTextures(1, &graphics.hudTexture);
-    glBindTexture(GL_TEXTURE_2D, graphics.hudTexture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, HUD_WIDTH, HUD_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    if (!ui::OpenOverlay())
+        SDL_Log("video_modes: the widgets did not open");
     return true;
-}
-
-// --- The text
-
-// Draws the lines into a surface with SDL_ttf and uploads it into the HUD texture.
-void UpdateHud(TTF_Font *font, const Graphics &graphics, const std::vector<std::string> &lines)
-{
-    SDL_Surface *hud = SDL_CreateSurface(HUD_WIDTH, HUD_HEIGHT, SDL_PIXELFORMAT_RGBA32);
-    if (hud == nullptr)
-        return;
-    SDL_FillSurfaceRect(hud, nullptr, SDL_MapSurfaceRGBA(hud, 0, 0, 0, 150));
-    int y = 8;
-    for (const std::string &line : lines) {
-        SDL_Surface *text = line.empty() ? nullptr : TTF_RenderText_Blended(font, line.c_str(), 0, SDL_Color{255, 255, 255, 255});
-        if (text != nullptr) {
-            SDL_Rect where{12, y, text->w, text->h};
-            SDL_BlitSurface(text, nullptr, hud, &where);
-            SDL_DestroySurface(text);
-        }
-        y += TTF_GetFontLineSkip(font);
-    }
-    glBindTexture(GL_TEXTURE_2D, graphics.hudTexture);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, HUD_WIDTH, HUD_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, hud->pixels);
-    SDL_DestroySurface(hud);
 }
 
 // --- The test scene
@@ -215,29 +185,6 @@ void DrawScene(float sceneWidth, float time)
     glDisable(GL_BLEND);
 }
 
-void DrawHud(const Graphics &graphics)
-{
-    glEnable(GL_TEXTURE_2D);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glBindTexture(GL_TEXTURE_2D, graphics.hudTexture);
-    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-    constexpr float RIGHT = HUD_WIDTH * HUD_SCALE;
-    constexpr float BOTTOM = HUD_HEIGHT * HUD_SCALE;
-    glBegin(GL_QUADS);
-    glTexCoord2f(0.0f, 0.0f);
-    glVertex2f(0.0f, 0.0f);
-    glTexCoord2f(0.0f, 1.0f);
-    glVertex2f(0.0f, BOTTOM);
-    glTexCoord2f(1.0f, 1.0f);
-    glVertex2f(RIGHT, BOTTOM);
-    glTexCoord2f(1.0f, 0.0f);
-    glVertex2f(RIGHT, 0.0f);
-    glEnd();
-    glDisable(GL_BLEND);
-    glDisable(GL_TEXTURE_2D);
-}
-
 // --- The title
 
 struct Timing {
@@ -245,29 +192,56 @@ struct Timing {
     double drawMilliseconds = 0.0;
 };
 
-std::vector<std::string> HudLines(const Graphics &graphics, const std::vector<SDL_DisplayMode> &modes, int chosen, const Timing &timing,
-                                  const std::string &error)
+// The panel at the screen's top left and the buttons along the bottom, in logical units (ui::GetScreenArea).
+constexpr float PANEL_MARGIN = 24;
+constexpr float LINE_HEIGHT = 12;
+constexpr float MODE_ROW_HEIGHT = 16;
+constexpr int MOST_MODE_ROWS = 8;
+constexpr float HINTS_FROM_BOTTOM = 32;
+
+// The console's video settings, the mode now, its memory and times in a panel, the modes as a list with the chosen one
+// selected, and the buttons along the bottom: XODK UI's widgets over the frame.
+void DrawPanel(const Graphics &graphics, const std::vector<SDL_DisplayMode> &modes, int chosen, ui::ListState &list, const Timing &timing,
+               const std::string &error)
 {
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    int modeRows = std::min(static_cast<int>(modes.size()), MOST_MODE_ROWS);
+    float listHeight = MODE_ROW_HEIGHT * static_cast<float>(modeRows);
+    float height = 4 * LINE_HEIGHT + listHeight + 40;
+    ui::Panel panel = ui::DrawPanel(ui::Rect{PANEL_MARGIN, PANEL_MARGIN, screen.w - 2 * PANEL_MARGIN, height});
+    panel.y += 6;
     const char *avPack = SDL_GetStringProperty(SDL_GetDisplayProperties(SDL_GetPrimaryDisplay()), "XODK.display.av_pack", "unknown");
     char line[160];
-    std::vector<std::string> lines;
     SDL_snprintf(line, sizeof(line), "Video standard %s, AV pack %s, widescreen %s, letterbox %s",
                  DescribeVideoStandard(xodk::console::settings::GetTvStandard()), avPack, DisplayFlag("XODK.display.widescreen") ? "on" : "off",
                  DisplayFlag("XODK.display.letterbox") ? "on" : "off");
-    lines.push_back(line);
+    ui::DrawText(panel.x, panel.y, line, theme.dimText);
+    panel.y += LINE_HEIGHT;
     SDL_snprintf(line, sizeof(line), "Now %d x %d, %s, %s colour", graphics.width, graphics.height,
                  DisplayFlag("XODK.display.interlaced") ? "interlaced" : "progressive", graphics.sixteenBit ? "16-bit" : "32-bit");
-    lines.push_back(line);
+    ui::DrawText(panel.x, panel.y, line, theme.text);
+    panel.y += LINE_HEIGHT;
     SDL_snprintf(line, sizeof(line), "Framebuffers %.2f MiB   frame %.1f ms   GPU draw %.1f ms",
                  static_cast<double>(xodk::graphics::gpu::GetFramebufferBytes()) / (1024.0 * 1024.0), timing.frameMilliseconds, timing.drawMilliseconds);
-    lines.push_back(line);
-    lines.push_back(error);
-    lines.push_back("Modes:");
-    for (int index = 0; index < static_cast<int>(modes.size()); index++)
-        lines.push_back((index == chosen ? "  > " : "     ") + DescribeMode(modes[static_cast<size_t>(index)]));
-    lines.push_back("");
-    lines.push_back("D-pad: choose   A: switch   X: 16/32-bit colour   BACK: end");
-    return lines;
+    ui::DrawText(panel.x, panel.y, line, theme.accentLight);
+    panel.y += LINE_HEIGHT;
+    ui::DrawText(panel.x, panel.y, error, theme.warning);
+    panel.y += LINE_HEIGHT;
+    ui::DrawPanelSection(panel, "Modes");
+    ui::ListView view = ui::BeginList(ui::Rect{panel.x, panel.y, panel.width, listHeight}, static_cast<int>(modes.size()), MODE_ROW_HEIGHT, chosen, list);
+    for (int index = 0; index < static_cast<int>(modes.size()); index++) {
+        if (!ui::IsRowVisible(view, index))
+            continue;
+        ui::Rect row = ui::ListRow(view, index);
+        ui::DrawText(row.x + 12, row.y + 4, DescribeMode(modes[static_cast<size_t>(index)]), index == chosen ? theme.accentPale : theme.text);
+    }
+    ui::EndList(view);
+    ui::DrawHints(PANEL_MARGIN, screen.h - HINTS_FROM_BOTTOM,
+                  {{ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "CHOOSE"},
+                   {ui::GamepadGlyph(Button::A), "SWITCH"},
+                   {ui::GamepadGlyph(Button::X), "16/32-BIT COLOUR"},
+                   {ui::GamepadGlyph(Button::BACK), "END"}});
 }
 
 // Shows what failed and its reason in a message box (answered with A), or on the debug screen without SDL's video.
@@ -290,21 +264,21 @@ int Fail(const char *what)
 
 int main()
 {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) || !TTF_Init())
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
         return Fail("SDL_Init");
-    TTF_Font *font = TTF_OpenFontIO(SDL_IOFromConstMem(FONT, sizeof(FONT)), true, 24.0f);
     std::vector<SDL_DisplayMode> modes = ListModes();
-    if (font == nullptr || modes.empty())
-        return Fail(font == nullptr ? "Font" : "No video modes");
+    if (modes.empty())
+        return Fail("No video modes");
     int chosen = 0;
     Graphics graphics;
     if (!Open(graphics, modes[0], false))
         return Fail("Window or context");
 
+    ui::ListState list;
     std::string error;
     Timing timing;
     Uint64 lastFrame = SDL_GetTicksNS();
-    Uint64 nextHudUpdate = 0;
+    Uint64 nextTiming = 0;
     double frameSum = 0.0;
     double drawSum = 0.0;
     int framesSummed = 0;
@@ -320,7 +294,6 @@ int main()
                 SDL_OpenGamepad(event.gdevice.which);
             if (event.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN)
                 continue;
-            nextHudUpdate = 0;
             if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_UP)
                 chosen = (chosen + static_cast<int>(modes.size()) - 1) % static_cast<int>(modes.size());
             else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_DOWN)
@@ -339,7 +312,6 @@ int main()
                 if (!Open(graphics, modes[0], false))
                     return Fail("Window or context");
             }
-            nextHudUpdate = 0;
         }
 
         // The TV's shape: 16:9 for HD modes and widescreen TVs, else 4:3.
@@ -348,9 +320,12 @@ int main()
         Uint64 drawStart = SDL_GetTicksNS();
         glViewport(0, 0, graphics.width, graphics.height);
         DrawScene(sceneWidth, static_cast<float>(drawStart) / SDL_NS_PER_SECOND);
-        DrawHud(graphics);
         glFinish();
         Uint64 drawEnd = SDL_GetTicksNS();
+        // The widgets after the timed draw: the GPU time shown is the test scene's alone.
+        ui::BeginFrame();
+        DrawPanel(graphics, modes, chosen, list, timing, error);
+        ui::EndFrame();
         SDL_GL_SwapWindow(graphics.window);
 
         Uint64 now = SDL_GetTicksNS();
@@ -358,18 +333,15 @@ int main()
         drawSum += static_cast<double>(drawEnd - drawStart) / SDL_NS_PER_MS;
         framesSummed++;
         lastFrame = now;
-        if (now >= nextHudUpdate) {
+        if (now >= nextTiming) {
             timing = Timing{frameSum / framesSummed, drawSum / framesSummed};
             frameSum = 0.0;
             drawSum = 0.0;
             framesSummed = 0;
-            UpdateHud(font, graphics, HudLines(graphics, modes, chosen, timing, error));
-            nextHudUpdate = now + SDL_NS_PER_SECOND / 2;
+            nextTiming = now + SDL_NS_PER_SECOND / 2;
         }
     }
     Close(graphics);
-    TTF_CloseFont(font);
-    TTF_Quit();
     SDL_Quit();
     return 0;
 }

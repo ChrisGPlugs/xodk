@@ -16,7 +16,8 @@ into a colour texture and a depth texture, then:
   by the CPU; render targets are made at start-up, as BGRA.
 
 **Controls:** A cycles the effects (none, depth of field, heat haze, both), the left stick or the D-pad moves the focus,
-X shows the blur amount each pixel gets, BACK ends the title. The frame rate and the pass times go to the debug output
-once a second.
+X shows the blur amount each pixel gets, BACK ends the title. The effects, the focus, the frame rate and the pass times
+are in a panel of XODK UI's widgets (switches, a slider, hints) over the OpenGL frame (`ui::OpenOverlay`); the frame
+rate and the pass times go to the debug output once a second too.
 
 Written for XODK.

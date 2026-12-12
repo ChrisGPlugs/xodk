@@ -5,13 +5,14 @@
 // hold, saved in the title's save with xodk::console::saves and read back at start, and the menu START opens over the
 // frame (the D-pad moves, A changes, left and right move a slider, B or START closes it and saves). The video mode and
 // the render mode are chosen from a list A opens: every choice there is, the current one marked; the D-pad moves, A
-// applies, B cancels.
+// applies, B cancels. The menu is drawn with XODK UI's widgets over the OpenGL frame (ui::OpenOverlay), in the HUD's
+// colours (MakeNeonTheme).
 
 #pragma once
 
 #include <cstdint>
+#include <xodk.hpp>
 
-#include "hud.hpp"
 #include "renderer.hpp"
 
 namespace neon_alley {
@@ -60,11 +61,18 @@ struct Menu {
     bool offered[VIDEO_CHOICES];  // the video modes the console offers
     bool listOpen;                // the selected item's list of choices is open
     int listChoice;               // the choice the list points at
+    xodk::ui::ListState rows;     // the options' list: its scroll and sliding selection
+    xodk::ui::ListState choices;  // the open list of choices'
 };
 
 // Moves the menu on for a pad button (SDL_GamepadButton) and changes settings; what the title must then do.
 [[nodiscard]] MenuAction PressMenuButton(Menu &menu, Settings &settings, int button);
-// Draws the menu over the frame (inside BeginOverlay and EndOverlay).
-void DrawMenu(const Menu &menu, const Settings &settings, const Hud &hud);
+// Opens XODK UI over the window's OpenGL frame (ui::OpenOverlay) in the HUD's colours, its text in the HUD's Roboto
+// (the built-in 8x16 when that does not load): after the window and its GL context, and closed (ui::Close) before they
+// go. False when the widgets could not open (the debug output says why).
+[[nodiscard]] bool OpenMenuWidgets();
+
+// Draws the menu with XODK UI's widgets (between ui::BeginFrame and ui::EndFrame).
+void DrawMenu(Menu &menu, const Settings &settings);
 
 }  // namespace neon_alley

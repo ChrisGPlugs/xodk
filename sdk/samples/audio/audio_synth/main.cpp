@@ -8,8 +8,9 @@
 // only be changed while it is stopped, so a change applies to the next note; notes already sounding keep theirs.
 //
 // The screen draws the envelope, the waveform, the eight notes and the voices sounding, each at the point of its envelope
-// it has reached by the clock. When a released note's voice stops (the hardware ends it once its release has run out),
-// the time it took is shown beside the release that was set.
+// it has reached by the clock, with XODK UI's widgets over SDL's frame (ui::OpenOverlay) for the settings and the
+// buttons. When a released note's voice stops (the hardware ends it once its release has run out), the time it took is
+// shown beside the release that was set.
 //
 // A, B, X, Y, white, black, the left and right triggers: a scale of eight notes. Left stick: attack (left and right)
 // and decay (up and down). Right stick: sustain (left and right) and release (up and down). D-pad left and right: the
@@ -27,6 +28,8 @@
 #include <xodk.hpp>
 
 namespace apu = xodk::audio::apu;
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
 
 namespace {
 
@@ -283,7 +286,17 @@ void UpdateVoices(std::array<SynthVoice, VOICE_COUNT> &voices, Settings &setting
 
 // The envelope's graph: its box, how long the sustain is drawn (it lasts as long as the note is held), and the points
 // its curve is drawn with.
-constexpr SDL_FRect ENVELOPE_BOX{40, 96, 380, 150};
+constexpr SDL_FRect ENVELOPE_BOX{40, 70, 380, 150};
+constexpr SDL_FRect WAVEFORM_BOX{440, 70, 160, 150};
+constexpr float KEYS_TOP = 232;
+// The widgets' layout in logical units (640 x 480, as the window): the settings' panel under the keys, its rows, and
+// the two rows of hints at the bottom.
+constexpr float PANEL_TOP = 288;
+constexpr float PANEL_HEIGHT = 124;
+constexpr float READOUT_HEIGHT = 18;
+constexpr float LABEL_WIDTH = 72;
+constexpr float SLIDER_WIDTH = 120;
+constexpr float HINTS_ROW_HEIGHT = 24;
 constexpr float SUSTAIN_DRAWN_MILLISECONDS = 600.0f;
 constexpr int CURVE_POINTS = 120;
 // Decay and release fall at a steady rate in decibels, the time set covering about 60 dB (a level of 1/1000), and the
@@ -398,7 +411,7 @@ void DrawEnvelope(SDL_Renderer *renderer, const Settings &settings, const std::a
 // One period of the waveform the next note plays (the noise's first period).
 void DrawWaveform(SDL_Renderer *renderer, const WaveTable &table)
 {
-    constexpr SDL_FRect BOX{440, 96, 160, 150};
+    constexpr SDL_FRect BOX = WAVEFORM_BOX;
     Frame(renderer, BOX);
     std::array<SDL_FPoint, 2 * CYCLE_SAMPLES + 1> line{};
     for (uint32_t index = 0; index < line.size(); index++) {
@@ -416,7 +429,7 @@ void DrawWaveform(SDL_Renderer *renderer, const WaveTable &table)
 void DrawKeys(SDL_Renderer *renderer, const Settings &settings, const std::array<bool, 8> &held)
 {
     for (size_t key = 0; key < KEYS.size(); key++) {
-        SDL_FRect box{40 + 71.0f * static_cast<float>(key), 262, 64, 44};
+        SDL_FRect box{40 + 71.0f * static_cast<float>(key), KEYS_TOP, 64, 44};
         SDL_SetRenderDrawColor(renderer, held[key] ? 255 : 60, held[key] ? 200 : 70, held[key] ? 90 : 110, 255);
         SDL_RenderFillRect(renderer, &box);
         Uint8 shade = held[key] ? 20 : 230;
@@ -426,49 +439,77 @@ void DrawKeys(SDL_Renderer *renderer, const Settings &settings, const std::array
     }
 }
 
+// One envelope setting on a slider: its name, the slider (value of maximum) and the value as text; returns the y after it.
+float DrawLevel(float x, float y, const std::string &name, float value, float maximum, const std::string &shown)
+{
+    const ui::Theme &theme = ui::GetTheme();
+    ui::DrawText(x, y + 2, name, theme.text);
+    ui::DrawSlider(ui::Rect{x + LABEL_WIDTH, y, SLIDER_WIDTH, 12}, value / maximum);
+    ui::DrawText(x + LABEL_WIDTH + SLIDER_WIDTH + 12, y + 2, shown, theme.text);
+    return y + READOUT_HEIGHT;
+}
+
+// The SDL drawings (the envelope, the waveform, the keys), then XODK UI's widgets over them: the headings, the next
+// note's settings in a panel, and the buttons.
 void Draw(SDL_Renderer *renderer, const Settings &settings, const std::array<WaveTable, 4> &tables, const std::array<SynthVoice, VOICE_COUNT> &voices,
           const std::array<bool, 8> &held, const ReleaseMeasurement &measurement)
 {
     SDL_SetRenderDrawColor(renderer, 14, 16, 30, 255);
     SDL_RenderClear(renderer);
-    SDL_SetRenderScale(renderer, 2.0f, 2.0f);
-    Text(renderer, 20, 12, "XODK audio synth", 255, 255, 255);
-    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
-    if (settings.error.empty())
-        Text(renderer, 40, 56, "Hardware voices: amplitude envelope, pitch, effect sends", 150, 160, 190);
-    else
-        Text(renderer, 40, 56, settings.error, 255, 120, 120);
-    Text(renderer, 40, 80, "Amplitude envelope (next note)", 255, 220, 150);
-    Text(renderer, 440, 80, std::string("Waveform: ") + WAVEFORM_NAMES[static_cast<int>(settings.waveform)], 170, 255, 180);
-
     DrawEnvelope(renderer, settings, voices);
     DrawWaveform(renderer, tables[static_cast<int>(settings.waveform)]);
     DrawKeys(renderer, settings, held);
+    // SDL's renderer holds its draws until it presents: they go first, under the widgets.
+    SDL_FlushRenderer(renderer);
 
+    const ui::Theme &theme = ui::GetTheme();
+    ui::BeginFrame();
+    ui::DrawText(ENVELOPE_BOX.x, 10, "XODK audio synth", theme.accentPale, 2);
+    if (settings.error.empty())
+        ui::DrawText(ENVELOPE_BOX.x, 34, "Hardware voices: amplitude envelope, pitch, effect sends", theme.dimText);
+    else
+        ui::DrawText(ENVELOPE_BOX.x, 34, settings.error, theme.error);
+    ui::DrawSectionHeading(ENVELOPE_BOX.x, ENVELOPE_BOX.y - 18, ENVELOPE_BOX.w, "Amplitude envelope (next note)");
+    ui::DrawSectionHeading(WAVEFORM_BOX.x, WAVEFORM_BOX.y - 18, WAVEFORM_BOX.w, "Waveform", {}, WAVEFORM_NAMES[static_cast<int>(settings.waveform)]);
+
+    // The next note's envelope on sliders at the left; the octave, the effect and the voices at the right.
+    ui::Panel panel = ui::DrawPanel(ui::Rect{ENVELOPE_BOX.x - 12, PANEL_TOP, WAVEFORM_BOX.x + WAVEFORM_BOX.w - ENVELOPE_BOX.x + 24, PANEL_HEIGHT}, 10);
     apu::Envelope envelope = EnvelopeOf(settings);
     auto milliseconds = [](uint32_t units) {
         return std::to_string(static_cast<int>(Milliseconds(units) + 0.5f)) + " ms";
     };
-    Text(renderer, 40, 320, "Attack  " + milliseconds(envelope.attack));
-    Text(renderer, 200, 320, "Decay    " + milliseconds(envelope.decay));
-    Text(renderer, 40, 336, "Sustain " + std::to_string(envelope.sustainLevel * 100 / 255) + " %");
-    Text(renderer, 200, 336, "Release  " + milliseconds(envelope.release));
-    Text(renderer, 380, 320, "Octave  " + std::to_string(settings.octave));
-    Text(renderer, 380, 336, std::string("Effect  ") + EFFECT_NAMES[static_cast<int>(settings.effect)]);
-    Text(renderer, 40, 356, "Changes apply to the next note: a playing voice keeps its envelope.", 150, 160, 190);
-
+    float y = panel.y;
+    y = DrawLevel(panel.x, y, "Attack", settings.attack, MAX_ATTACK, milliseconds(envelope.attack));
+    y = DrawLevel(panel.x, y, "Decay", settings.decay, MAX_DECAY, milliseconds(envelope.decay));
+    y = DrawLevel(panel.x, y, "Sustain", settings.sustain, 255.0f, std::to_string(envelope.sustainLevel * 100 / 255) + " %");
+    y = DrawLevel(panel.x, y, "Release", settings.release, MAX_RELEASE, milliseconds(envelope.release));
+    float right = panel.x + panel.width / 2 + 8;
+    ui::DrawText(right, panel.y + 4, "Octave", theme.text);
+    ui::DrawSelector(right + LABEL_WIDTH - 12, panel.y, std::to_string(settings.octave), settings.octave > LOWEST_OCTAVE, settings.octave < HIGHEST_OCTAVE);
+    ui::DrawText(right, panel.y + READOUT_HEIGHT + 4, "Effect", theme.text);
+    ui::DrawText(right + LABEL_WIDTH, panel.y + READOUT_HEIGHT + 4, EFFECT_NAMES[static_cast<int>(settings.effect)], theme.accentLight);
     int sounding = 0;
     for (const SynthVoice &synthVoice : voices)
         sounding += synthVoice.sounding ? 1 : 0;
-    Text(renderer, 40, 378, "Voices sounding: " + std::to_string(sounding) + " of " + std::to_string(VOICE_COUNT));
+    ui::DrawText(right, panel.y + 2 * READOUT_HEIGHT + 4, "Voices sounding: " + std::to_string(sounding) + " of " + std::to_string(VOICE_COUNT), theme.text);
+    y += 4;
+    ui::DrawText(panel.x, y, "Changes apply to the next note: a playing voice keeps its envelope.", theme.dimText);
     if (measurement.measured) {
-        Text(renderer, 40, 394, "Last release: set to " + std::to_string(static_cast<int>(measurement.setMilliseconds + 0.5f)) + " ms, the voice stopped after "
-                                    + std::to_string(measurement.endedAfterMilliseconds) + " ms", 120, 220, 255);
+        std::string release = "Last release: set to " + std::to_string(static_cast<int>(measurement.setMilliseconds + 0.5f)) + " ms, the voice stopped after "
+                              + std::to_string(measurement.endedAfterMilliseconds) + " ms";
+        ui::DrawText(panel.x, y + 16, release, theme.accentLight);
     }
 
-    Text(renderer, 40, 420, "A B X Y White Black LT RT: notes   START: effect   BACK: end", 150, 160, 190);
-    Text(renderer, 40, 436, "Left stick: attack, decay   Right stick: sustain, release", 150, 160, 190);
-    Text(renderer, 40, 452, "D-pad: waveform (left, right), octave (up, down)", 150, 160, 190);
+    // The notes' buttons are on the keys; the rest in two rows of hints.
+    ui::Rect screen = ui::GetScreenArea();
+    ui::DrawHints(ENVELOPE_BOX.x, screen.h - 2 * HINTS_ROW_HEIGHT - 8,
+                  {{ui::ArrowGlyph(ui::ButtonShape::LEFT_RIGHT), "WAVEFORM"},
+                   {ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "OCTAVE"},
+                   {ui::GamepadGlyph(Button::START), "EFFECT"},
+                   {ui::GamepadGlyph(Button::BACK), "END"}});
+    ui::DrawHints(ENVELOPE_BOX.x, screen.h - HINTS_ROW_HEIGHT - 8,
+                  {{ui::PillGlyph("LEFT STICK"), "ATTACK, DECAY"}, {ui::PillGlyph("RIGHT STICK"), "SUSTAIN, RELEASE"}});
+    ui::EndFrame();
     SDL_RenderPresent(renderer);
 }
 
@@ -520,6 +561,9 @@ int main()
     if (!SDL_CreateWindowAndRenderer("Audio Synth", WIDTH, HEIGHT, 0, &window, &renderer))
         return Fail("Window or renderer");
     SDL_SetRenderVSync(renderer, 1);
+    // The headings, the settings and the buttons are XODK UI's widgets over SDL's frame.
+    if (!ui::OpenOverlay())
+        SDL_Log("audio_synth: the widgets did not open");
     if (apu::Initialize() != apu::Result::SUCCESS)
         return Fail("APU");
 
@@ -619,6 +663,7 @@ int main()
         (void)apu::RemoveEffect(settings.echo);
     (void)apu::DisableReverb();
     apu::Shutdown();
+    ui::Close();
     SDL_Quit();
     return 0;
 }

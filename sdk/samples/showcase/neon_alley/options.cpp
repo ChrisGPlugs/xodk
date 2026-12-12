@@ -8,14 +8,21 @@
 
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <span>
 #include <string>
+#include <vector>
+
+#include "procedural_textures.hpp"
 
 namespace neon_alley {
 
 namespace {
+
+namespace ui = xodk::ui;
 
 // --- The save
 
@@ -180,34 +187,6 @@ MenuAction PressListButton(Menu &menu, Settings &settings, int button)
     return MenuAction::CHANGED;
 }
 
-// The open list beside its item: each choice, the one pointed at highlighted, the current one marked.
-void DrawList(const Menu &menu, const Settings &settings, const Hud &hud, float right, float y, float line, float scale)
-{
-    auto item = static_cast<Item>(menu.selected);
-    int choices[BREAKDOWN_MODE_COUNT + VIDEO_CHOICES];
-    int count = ListChoices(menu, item, choices);
-    float padding = line * 0.5f;
-    float width = 0.0f;
-    for (int index = 0; index < count; index++)
-        width = std::max(width, MeasureText(hud, DescribeChoice(item, choices[index]), scale) + MeasureText(hud, "  (current)", 0.75f * scale));
-    width += 2.0f * padding;
-    float height = line * static_cast<float>(count) + padding;
-    float left = right - width;
-    float top = y + line;
-    DrawPanel(left, top, width, height, Vector3{0.05f, 0.03f, 0.1f}, 0.95f);
-    DrawPanel(left, top, width, 2.0f, Vector3{0.2f, 0.85f, 1.0f}, 1.0f);
-    for (int index = 0; index < count; index++) {
-        float rowY = top + padding * 0.5f + line * static_cast<float>(index);
-        bool pointed = choices[index] == menu.listChoice;
-        if (pointed)
-            DrawPanel(left + 2.0f, rowY - line * 0.05f, width - 4.0f, line * 0.95f, Vector3{0.15f, 0.45f, 0.6f}, 0.8f);
-        Vector3 color = pointed ? Vector3{1.0f, 1.0f, 1.0f} : Vector3{0.75f, 0.8f, 0.9f};
-        float textWidth = DrawText(hud, left + padding, rowY, DescribeChoice(item, choices[index]), color, scale);
-        if (choices[index] == CurrentChoice(item, settings))
-            DrawText(hud, left + padding + textWidth, rowY + line * 0.12f, "  (current)", Vector3{0.5f, 0.9f, 0.6f}, 0.75f * scale);
-    }
-}
-
 // Changes the selected item: direction 1 (A or right) or -1 (left).
 MenuAction ChangeItem(Menu &menu, Settings &settings, int direction, bool pressedA)
 {
@@ -220,6 +199,7 @@ MenuAction ChangeItem(Menu &menu, Settings &settings, int direction, bool presse
         if (pressedA) {
             menu.listOpen = true;
             menu.listChoice = CurrentChoice(static_cast<Item>(menu.selected), settings);
+            menu.choices = {};
         }
         return MenuAction::NONE;
     case Item::COLOR_DEPTH:
@@ -279,60 +259,191 @@ MenuAction ChangeItem(Menu &menu, Settings &settings, int direction, bool presse
     return MenuAction::NONE;
 }
 
-// The value shown beside an item; level is drawn as a bar instead when it is 0 or more.
-std::string ItemValue(Item item, const Settings &settings, float &level)
+// --- Drawing the menu
+
+// The menu's layout in logical units (ui::GetScreenArea): a panel down the middle of the screen, rows ROW_HEIGHT tall
+// with their values in a column VALUE_WIDTH wide at the right, the hints along the panel's bottom, and a list of choices
+// under (or over) its item.
+constexpr float PANEL_WIDTH = 440;
+constexpr float PANEL_MARGIN = 6;
+constexpr float PANEL_PADDING = 10;
+constexpr float ROW_HEIGHT = 19;
+constexpr float NAME_INDENT = 16;
+constexpr float VALUE_WIDTH = 150;
+constexpr float VALUE_RIGHT_GAP = 8;
+constexpr float SLIDER_HEIGHT = 12;
+constexpr float HINTS_HEIGHT = 18;
+constexpr float HINTS_GAP = 4;
+constexpr float CHOICES_PADDING = 8;
+constexpr const char *CURRENT_MARK = "  (current)";
+// The menu's font: the HUD's Roboto this many units tall.
+constexpr float FONT_HEIGHT = 13;
+
+// How an item shows its value.
+enum class ValueKind : uint8_t { NONE, SWITCH, LEVEL, SELECTOR, TEXT };
+
+// An item's value: a switch (on), a slider (level), a value between arrows or plain text (text; previous and next
+// say which arrows are lit).
+struct ItemValue {
+    ValueKind kind = ValueKind::NONE;
+    bool on = false;
+    float level = 0.0f;
+    std::string text;
+    bool previous = false;
+    bool next = false;
+};
+
+ItemValue MakeSwitch(bool on)
 {
-    level = -1.0f;
+    return ItemValue{.kind = ValueKind::SWITCH, .on = on};
+}
+
+ItemValue MakeLevel(float level)
+{
+    return ItemValue{.kind = ValueKind::LEVEL, .level = level};
+}
+
+// A value of two that left, right and A toggle: the first with its next arrow lit, the second with its previous.
+ItemValue MakeToggle(bool second, const char *first, const char *other)
+{
+    return ItemValue{.kind = ValueKind::SELECTOR, .text = second ? other : first, .previous = second, .next = !second};
+}
+
+ItemValue DescribeValue(Item item, const Settings &settings)
+{
     switch (item) {
     case Item::INVERT_LOOK:
-        return settings.invertLook ? "On" : "Off";
+        return MakeSwitch(settings.invertLook);
     case Item::VIDEO:
-        return DescribeVideoChoice(settings.video);
+        return ItemValue{.kind = ValueKind::TEXT, .text = DescribeVideoChoice(settings.video)};
     case Item::COLOR_DEPTH:
-        return settings.sixteenBitColor ? "16-bit" : "32-bit";
+        return MakeToggle(!settings.sixteenBitColor, "16-bit", "32-bit");
     case Item::RENDER_MODE:
-        return NameBreakdownMode(settings.renderMode);
+        return ItemValue{.kind = ValueKind::TEXT, .text = NameBreakdownMode(settings.renderMode)};
     case Item::RAIN:
-        level = settings.rain;
-        return {};
+        return MakeLevel(settings.rain);
     case Item::MUSIC:
-        level = settings.music;
-        return {};
+        return MakeLevel(settings.music);
     case Item::EFFECTS:
-        level = settings.effects;
-        return {};
+        return MakeLevel(settings.effects);
     case Item::MIST:
-        return settings.mist ? "On" : "Off";
+        return MakeSwitch(settings.mist);
     case Item::FOG:
-        level = settings.fog;
-        return {};
+        return MakeLevel(settings.fog);
     case Item::STEAM:
-        return settings.steam ? "On" : "Off";
+        return MakeSwitch(settings.steam);
     case Item::LIGHTNING:
-        return settings.lightning ? "On" : "Off";
+        return MakeSwitch(settings.lightning);
     case Item::SHADOWS:
-        return settings.shadows ? "On" : "Off";
+        return MakeSwitch(settings.shadows);
     case Item::SHADOW_STRENGTH:
-        level = settings.shadowStrength;
-        return {};
+        return MakeLevel(settings.shadowStrength);
     case Item::REFLECTION:
-        return settings.reflection ? "On" : "Off";
+        return MakeSwitch(settings.reflection);
     case Item::HALOS:
-        return settings.halos ? "On" : "Off";
+        return MakeSwitch(settings.halos);
     case Item::HALO_OCCLUSION:
-        return settings.haloOcclusion ? "On" : "Off";
+        return MakeSwitch(settings.haloOcclusion);
     case Item::HUD:
-        return settings.hud ? "On" : "Off";
+        return MakeSwitch(settings.hud);
     case Item::MSAA_FILTER:
-        return settings.msaaGaussian ? "Gaussian (soft)" : "Box (sharp)";
+        return MakeToggle(settings.msaaGaussian, "Box (sharp)", "Gaussian (soft)");
     case Item::SHADOW_MAP_VIEW:
-        return settings.shadowMapView ? "On" : "Off";
+        return MakeSwitch(settings.shadowMapView);
     case Item::GPU_TIMING:
-        return settings.gpuTiming ? "On" : "Off";
+        return MakeSwitch(settings.gpuTiming);
     case Item::BENCHMARK:
         return {};
     }
     return {};
+}
+
+// The top of something height tall centred in row.
+float CentreIn(const ui::Rect &row, float height)
+{
+    return row.y + (row.h - height) / 2;
+}
+
+// An item's value in the column at row's right.
+void DrawValue(const ItemValue &value, const ui::Rect &row, bool selected)
+{
+    const ui::Theme &theme = ui::GetTheme();
+    float x = row.x + row.w - VALUE_WIDTH;
+    switch (value.kind) {
+    case ValueKind::NONE:
+        break;
+    case ValueKind::SWITCH:
+        ui::DrawSwitch(x, CentreIn(row, ui::GetSwitchHeight()), value.on, selected);
+        break;
+    case ValueKind::LEVEL:
+        ui::DrawSlider(ui::Rect{x, CentreIn(row, SLIDER_HEIGHT), VALUE_WIDTH - VALUE_RIGHT_GAP, SLIDER_HEIGHT}, value.level, selected);
+        break;
+    case ValueKind::SELECTOR:
+        ui::DrawSelector(x, CentreIn(row, ui::GetSelectorHeight()), value.text, value.previous, value.next);
+        break;
+    case ValueKind::TEXT:
+        ui::DrawText(x, CentreIn(row, ui::GetTextHeight()), value.text, selected ? theme.accentPale : theme.text);
+        break;
+    }
+}
+
+// The open list of choices under its item (over it near the screen's bottom), right-aligned with the item's row: each
+// choice, the one pointed at under the selection bar, the current one marked.
+void DrawChoices(Menu &menu, const Settings &settings, const ui::Rect &row)
+{
+    const ui::Theme &theme = ui::GetTheme();
+    auto item = static_cast<Item>(menu.selected);
+    int choices[BREAKDOWN_MODE_COUNT + VIDEO_CHOICES];
+    int count = ListChoices(menu, item, choices);
+    int pointed = 0;
+    float textWidth = 0.0f;
+    for (int index = 0; index < count; index++) {
+        if (choices[index] == menu.listChoice)
+            pointed = index;
+        textWidth = std::max(textWidth, ui::MeasureText(DescribeChoice(item, choices[index])));
+    }
+    float width = NAME_INDENT + textWidth + ui::MeasureText(CURRENT_MARK) + 2.0f * CHOICES_PADDING + VALUE_RIGHT_GAP;
+    float height = ROW_HEIGHT * static_cast<float>(count) + 2.0f * CHOICES_PADDING;
+    float top = row.y + row.h;
+    if (top + height > ui::GetScreenArea().h - PANEL_MARGIN)
+        top = row.y - height;
+    ui::Panel panel = ui::DrawPanel(ui::Rect{row.x + row.w - width, top, width, height}, CHOICES_PADDING);
+    ui::Rect area{panel.x, panel.y, panel.width, ROW_HEIGHT * static_cast<float>(count)};
+    ui::ListView list = ui::BeginList(area, count, ROW_HEIGHT, pointed, menu.choices);
+    for (int index = 0; index < count; index++) {
+        if (!ui::IsRowVisible(list, index))
+            continue;
+        ui::Rect choice = ui::ListRow(list, index);
+        float y = CentreIn(choice, ui::GetTextHeight());
+        std::string name = DescribeChoice(item, choices[index]);
+        ui::DrawText(choice.x + NAME_INDENT, y, name, index == pointed ? theme.accentPale : theme.text);
+        if (choices[index] == CurrentChoice(item, settings))
+            ui::DrawText(choice.x + NAME_INDENT + ui::MeasureText(name), y, CURRENT_MARK, theme.accentLight);
+    }
+    ui::EndList(list);
+}
+
+// The widgets' theme in the HUD's colours (main.cpp's telemetry and the old menu's): magenta for the accent, the
+// selected option's amber for selected text, dark glass and grey plates.
+ui::Theme MakeNeonTheme(std::optional<ui::Font> font)
+{
+    ui::Theme theme = ui::PlainTheme();
+    theme.accent = ui::MakeColour(0xFF4DBF);
+    theme.accentLight = ui::MakeColour(0xFF8AD6);
+    theme.accentPale = ui::MakeColour(0xFFD940);
+    theme.accentDark = ui::MakeColour(0x4D1A59);
+    theme.accentDeep = ui::MakeColour(0x1F0A24);
+    theme.textOnAccent = ui::MakeColour(0x1F0A24);
+    theme.text = ui::MakeColour(0xD9E0F2);
+    theme.dimText = ui::MakeColour(0x999EB3);
+    theme.panelTop = ui::MakeColour(0x05050D, 0.9f);
+    theme.panelBottom = ui::MakeColour(0x05050D, 0.95f);
+    theme.plateTop = ui::MakeColour(0x40404D);
+    theme.plateBottom = ui::MakeColour(0x2A2A33);
+    theme.track = ui::MakeColour(0x2A2A33);
+    theme.headingPlate = ui::MakeColour(0x0D0614);
+    theme.font = font ? *font : ui::Font::MODERN_DOS_8X16;
+    return theme;
 }
 
 }  // namespace
@@ -421,62 +532,66 @@ MenuAction PressMenuButton(Menu &menu, Settings &settings, int button)
     }
 }
 
-void DrawMenu(const Menu &menu, const Settings &settings, const Hud &hud)
+bool OpenMenuWidgets()
 {
-    int shown = 0;
-    for (int index = 0; index < ITEMS; index++)
-        shown += IsShown(index, settings) ? 1 : 0;
-    // Rows 1.1 lines apart, the heading and the help line 3 rows between them; all of it scaled down to fit in 94 % of
-    // the screen's height when it would not.
-    constexpr float SPACING = 1.1f;
-    constexpr float FRAME_ROWS = 3.0f;
-    float natural = static_cast<float>(hud.lineHeight) * SPACING * (static_cast<float>(shown) + FRAME_ROWS);
-    float scale = std::min(1.0f, static_cast<float>(hud.screenHeight) * 0.94f / natural);
-    float line = static_cast<float>(hud.lineHeight) * SPACING * scale;
-    float width = static_cast<float>(hud.screenHeight) * 0.85f;
-    float height = line * (static_cast<float>(shown) + FRAME_ROWS);
-    float left = (static_cast<float>(hud.screenWidth) - width) * 0.5f;
-    float top = (static_cast<float>(hud.screenHeight) - height) * 0.5f;
-    float padding = line * 0.6f;
-    constexpr Vector3 PANEL{0.02f, 0.02f, 0.05f};
-    constexpr Vector3 TITLE{1.0f, 0.3f, 0.75f};
-    constexpr Vector3 TEXT{0.85f, 0.88f, 0.95f};
-    constexpr Vector3 CHOSEN{1.0f, 0.85f, 0.25f};
-    DrawPanel(left, top, width, height, PANEL, 0.82f);
-    DrawPanel(left, top, width, 3.0f, TITLE, 1.0f);
-    DrawText(hud, left + padding, top + padding * 0.5f, "Options", TITLE, 1.15f * scale);
-    int row = 0;
-    float selectedY = top;
-    for (int index = 0; index < ITEMS; index++) {
-        if (!IsShown(index, settings))
+    if (!ui::OpenOverlay(MakeNeonTheme(std::nullopt)))
+        return false;
+    std::span<const unsigned char> font = GetEmbeddedFont();
+    std::optional<ui::Font> roboto = xodk::graphics::canvas::LoadFont(font.data(), font.size(), FONT_HEIGHT);
+    if (!roboto)
+        std::printf("neon_alley: the menu's font did not load: the built-in one instead\n");
+    ui::SetTheme(MakeNeonTheme(roboto));
+    return true;
+}
+
+void DrawMenu(Menu &menu, const Settings &settings)
+{
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    std::array<int, ITEMS> shown{};
+    int count = 0;
+    int selectedRow = 0;
+    for (int item = 0; item < ITEMS; item++) {
+        if (!IsShown(item, settings))
             continue;
-        float y = top + line * (static_cast<float>(row++) + 1.45f);
-        bool selected = index == menu.selected;
-        if (selected)
-            selectedY = y;
-        if (selected)
-            DrawPanel(left + padding * 0.5f, y - line * 0.1f, width - padding, line, Vector3{0.3f, 0.1f, 0.35f}, 0.7f);
-        Vector3 color = selected ? CHOSEN : TEXT;
-        DrawText(hud, left + padding, y, ITEM_NAMES[index], color, scale);
-        float level = -1.0f;
-        std::string value = ItemValue(static_cast<Item>(index), settings, level);
-        float valueRight = left + width - padding;
-        if (level >= 0.0f) {
-            float barWidth = width * 0.3f;
-            float barHeight = line * 0.35f;
-            float barTop = y + (line - barHeight) * 0.4f;
-            DrawPanel(valueRight - barWidth, barTop, barWidth, barHeight, Vector3{0.25f, 0.25f, 0.3f}, 1.0f);
-            DrawPanel(valueRight - barWidth, barTop, barWidth * level, barHeight, color, 1.0f);
-        } else if (!value.empty()) {
-            DrawText(hud, valueRight - MeasureText(hud, value.c_str(), scale), y, value.c_str(), color, scale);
-        }
+        if (item == menu.selected)
+            selectedRow = count;
+        shown[static_cast<size_t>(count++)] = item;
     }
+    float width = std::min(PANEL_WIDTH, screen.w - 2.0f * PANEL_MARGIN);
+    ui::Panel panel = ui::DrawPanel(ui::Rect{(screen.w - width) / 2, PANEL_MARGIN, width, screen.h - 2.0f * PANEL_MARGIN}, PANEL_PADDING);
+    ui::DrawPanelHeading(panel, "Options");
+    float hintsY = panel.bottom - HINTS_HEIGHT;
+    ui::Rect area{panel.x, panel.y, panel.width, hintsY - HINTS_GAP - panel.y};
+    ui::ListView list = ui::BeginList(area, count, ROW_HEIGHT, selectedRow, menu.rows);
+    ui::Rect selectedRect = area;
+    for (int row = 0; row < count; row++) {
+        if (!ui::IsRowVisible(list, row))
+            continue;
+        int item = shown[static_cast<size_t>(row)];
+        ui::Rect rect = ui::ListRow(list, row);
+        bool selected = row == selectedRow;
+        if (selected)
+            selectedRect = rect;
+        ui::DrawText(rect.x + NAME_INDENT, CentreIn(rect, ui::GetTextHeight()), ITEM_NAMES[item], selected ? theme.accentPale : theme.text);
+        DrawValue(DescribeValue(static_cast<Item>(item), settings), rect, selected);
+    }
+    ui::EndList(list);
+    using xodk::input::gamepad::Button;
+    std::vector<ui::Hint> hints;
+    if (menu.listOpen) {
+        hints = {{ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "choose"},
+                 {ui::GamepadGlyph(Button::A), "apply"},
+                 {ui::GamepadGlyph(Button::B), "cancel"}};
+    } else {
+        hints = {{ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "choose"},
+                 {ui::GamepadGlyph(Button::A), "change"},
+                 {ui::GamepadGlyph(Button::B), "close"},
+                 {ui::GamepadGlyph(Button::START), "close"}};
+    }
+    ui::DrawHints(panel.x + (panel.width - ui::MeasureHints(hints)) / 2, hintsY, hints);
     if (menu.listOpen)
-        DrawList(menu, settings, hud, left + width - padding, selectedY, line, scale);
-    const char *help = menu.listOpen ? "D-pad: choose   A: apply   B: cancel" : "D-pad: choose   A: change   B or START: close";
-    float helpScale = 0.75f * scale;
-    DrawText(hud, left + (width - MeasureText(hud, help, helpScale)) * 0.5f, top + height - line * 1.05f, help, Vector3{0.6f, 0.62f, 0.7f},
-             helpScale);
+        DrawChoices(menu, settings, selectedRect);
 }
 
 }  // namespace neon_alley

@@ -15,10 +15,11 @@
 //
 // The pad: the left stick flies (the right trigger speeds moving and turning up, to 4 times when fully pressed), the right stick looks
 // (pushed up it looks down, unless the options say otherwise); A cycles the render modes (a toast names each), B pauses
-// the animation, D-pad right calls a lightning strike, START opens the options (saved with xodk::console::saves), BACK
-// ends the title. The options' video mode switches between 480p, 720p and 1080i (those the console offers) by making
-// the window, the GL context and everything in it again. Once a second the frame rate, frame time, draws and the
-// effects in use go to the debug output; at the start and at each mode change, the video mode, the framebuffers' bytes
+// the animation, D-pad right calls a lightning strike, START opens the options (saved with xodk::console::saves; drawn
+// with XODK UI's widgets over the OpenGL frame, ui::OpenOverlay), BACK ends the title. The options' video mode switches
+// between 480p, 720p and 1080i (those the console offers) by making the window, the GL context and everything in it
+// again. Once a second the frame rate, frame time, draws and the effects in use go to the debug output; at the start
+// and at each mode change, the video mode, the framebuffers' bytes
 // and the textures'. A start-up failure is shown on the screen, and the title waits there.
 
 #include <GL/gl.h>
@@ -109,6 +110,7 @@ void PrintVideoMode(SDL_Window *window)
 [[noreturn]] void ShowError(const char *heading, const char *what)
 {
     std::printf("neon_alley: %s %s\n", heading, what);
+    xodk::ui::Close();
     SDL_Quit();
     if (xodk::graphics::video::SetMode(640, 480, 32, xodk::graphics::video::DEFAULT_REFRESH_HZ)) {
         xodk::debug::screen::SetTextColor(0xFF6060);
@@ -255,18 +257,16 @@ bool SwitchVideoMode(Graphics &graphics, VideoChoice &choice, VideoChoice previo
     return false;
 }
 
-// The last frame before a video mode change: "Switching to 720p..." over a darkened frame, shown before the window
-// goes.
+// The last frame before a video mode change: "Switching to 720p..." in a wait dialog (XODK UI) over the darkened
+// frame, shown before the window goes.
 void ShowSwitching(const Graphics &graphics, VideoChoice choice)
 {
-    std::string text = std::string("Switching to ") + DescribeVideoChoice(choice) + "...";
-    const Hud &hud = graphics.hud;
-    BeginOverlay(hud);
-    DrawPanel(0.0f, 0.0f, static_cast<float>(hud.screenWidth), static_cast<float>(hud.screenHeight), Vector3{0.0f, 0.0f, 0.0f}, 0.75f);
-    float scale = 1.4f;
-    float x = (static_cast<float>(hud.screenWidth) - MeasureText(hud, text.c_str(), scale)) * 0.5f;
-    DrawText(hud, x, static_cast<float>(hud.screenHeight) * 0.45f, text.c_str(), Vector3{1.0f, 0.4f, 0.85f}, scale);
-    EndOverlay();
+    xodk::ui::Dialog dialog;
+    dialog.kind = xodk::ui::DialogKind::WAIT;
+    dialog.title = std::string("Switching to ") + DescribeVideoChoice(choice) + "...";
+    xodk::ui::BeginFrame();
+    xodk::ui::DrawDialog(xodk::ui::GetScreenArea(), dialog);
+    xodk::ui::EndFrame();
     SDL_GL_SwapWindow(graphics.window);
 }
 
@@ -1000,6 +1000,8 @@ int main()
     if (failure != nullptr)
         ShowStartupError(failure);
     PrintGraphics(graphics);
+    if (!OpenMenuWidgets())
+        std::printf("neon_alley: the options menu's widgets did not open\n");
     std::string startToast = "Wireframe. A: next feature   X: back   START: options";
     if (opened != settings.video) {
         startToast = std::string(DescribeVideoChoice(settings.video)) + " needs too much memory: using " + DescribeVideoChoice(opened);
@@ -1052,10 +1054,14 @@ int main()
                     splashShowing = false;
                 }
                 ShowSwitching(graphics, settings.video);
+                // The widgets' GPU memory and state are the old context's.
+                xodk::ui::Close();
                 SetColorDepth(settings.sixteenBitColor);
                 VideoChoice asked = settings.video;
                 if (!SwitchVideoMode(graphics, settings.video, videoBefore))
                     ShowStartupError("No video mode could be opened again.");
+                if (!OpenMenuWidgets())
+                    std::printf("neon_alley: the options menu's widgets did not open\n");
                 std::string result = std::string("Video: ") + DescribeVideoChoice(settings.video) + (settings.sixteenBitColor ? ", 16-bit" : ", 32-bit");
                 if (settings.video != asked)
                     result = std::string(DescribeVideoChoice(asked)) + " needs too much memory: using " + DescribeVideoChoice(settings.video);
@@ -1115,12 +1121,9 @@ int main()
             frame.frameNumber++;
             if (settings.shadowMapView)
                 DrawShadowMapView(graphics.passes, graphics.size.x, graphics.size.y);
-            if (settings.hud || menu.open) {
+            if (settings.hud) {
                 BeginOverlay(graphics.hud);
-                if (settings.hud)
-                    DrawTelemetry(graphics.hud, telemetry, graphics, frame);
-                if (menu.open)
-                    DrawMenu(menu, settings, graphics.hud);
+                DrawTelemetry(graphics.hud, telemetry, graphics, frame);
                 EndOverlay();
             }
             if (splashShowing) {
@@ -1134,6 +1137,12 @@ int main()
                         benchmarkDue = SDL_GetTicksNS() + BENCHMARK_DELAY;
                 }
             }
+            // The options menu last, over everything, with XODK UI's widgets; nothing of them is drawn while it is shut.
+            if (menu.open) {
+                xodk::ui::BeginFrame();
+                DrawMenu(menu, settings);
+                xodk::ui::EndFrame();
+            }
             SDL_GL_SwapWindow(graphics.window);
             CountBenchmarkFrame(benchmark, SDL_GetTicksNS(), renderNanoseconds, frame.timePasses);
             CountFrame(telemetry, draws, frame, settings, finale, graphics.passes);
@@ -1146,6 +1155,7 @@ int main()
         StopSound();
     if (controls.gamepad != nullptr)
         SDL_CloseGamepad(controls.gamepad);
+    xodk::ui::Close();
     CloseGraphics(graphics);
     TTF_Quit();
     SDL_Quit();

@@ -13,13 +13,13 @@
 //   console with image::CompressCubeMap in its fast mode, then uploaded the same way.
 //
 // The floor stretches far away, where only mipmaps keep its stones from shimmering: A switches them off and on (GL_LINEAR
-// against GL_LINEAR_MIPMAP_LINEAR). The HUD lists each texture's memory against A8R8G8B8 with its mipmaps, and the time
-// the loads and the compression took. BACK (or Escape) ends the title.
+// against GL_LINEAR_MIPMAP_LINEAR). A panel lists each texture's memory against A8R8G8B8 with its mipmaps, and the time
+// the loads and the compression took; it and the buttons are XODK UI's widgets drawn over the OpenGL frame
+// (ui::OpenOverlay). BACK (or Escape) ends the title.
 
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_ttf.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -35,6 +35,8 @@ namespace {
 
 namespace image = xodk::graphics::image;
 namespace math = xodk::math;
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
 using math::Matrix4;
 using math::Vector3;
 
@@ -51,11 +53,6 @@ constexpr float FLOOR_CELL_SIZE = 16.0f;
 constexpr float FLOOR_CELL_REPEATS = 4.0f;
 constexpr int SKY_SIZE = 128;
 
-// The font, built into the XBE (Roboto, OFL-1.1, THIRD_PARTY.md).
-constexpr unsigned char FONT[] = {
-#embed "assets/Roboto-Regular.ttf"
-};
-
 using Clock = std::chrono::steady_clock;
 
 double MillisecondsSince(Clock::time_point start)
@@ -65,7 +62,7 @@ double MillisecondsSince(Clock::time_point start)
 
 // --- Textures
 
-// A texture made from a compressed image, with what the HUD says about it.
+// A texture made from a compressed image, with what the panel says about it.
 struct CompressedTexture {
     GLuint name = 0;
     std::string label;
@@ -317,76 +314,13 @@ void SetUpCamera(float time, bool skyOnly)
     glLoadMatrixf(view.Data());
 }
 
-// --- HUD
+// --- The panel
 
-constexpr int HUD_WIDTH = 1024;
-constexpr int HUD_HEIGHT = 256;
-constexpr float HUD_SCALE = 0.625f;  // HUD texels to window pixels
-
-GLuint MakeHudTexture()
-{
-    GLuint texture = 0;
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, HUD_WIDTH, HUD_HEIGHT, 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
-    return texture;
-}
-
-// Draws the lines into a surface with SDL_ttf, on a dark band as tall as they are, and uploads it into the HUD texture.
-void UpdateHud(TTF_Font *font, GLuint hudTexture, const std::vector<std::string> &lines)
-{
-    SDL_Surface *hud = SDL_CreateSurface(HUD_WIDTH, HUD_HEIGHT, SDL_PIXELFORMAT_ARGB8888);
-    if (hud == nullptr)
-        return;
-    SDL_FillSurfaceRect(hud, nullptr, SDL_MapSurfaceRGBA(hud, 0, 0, 0, 0));
-    int lineHeight = TTF_GetFontLineSkip(font);
-    SDL_Rect band{0, 0, HUD_WIDTH, 16 + lineHeight * static_cast<int>(lines.size())};
-    SDL_FillSurfaceRect(hud, &band, SDL_MapSurfaceRGBA(hud, 0, 0, 0, 140));
-    int y = 8;
-    for (const std::string &line : lines) {
-        SDL_Surface *text = line.empty() ? nullptr : TTF_RenderText_Blended(font, line.c_str(), 0, SDL_Color{255, 255, 255, 255});
-        if (text != nullptr) {
-            SDL_Rect where{16, y, text->w, text->h};
-            SDL_BlitSurface(text, nullptr, hud, &where);
-            SDL_DestroySurface(text);
-        }
-        y += lineHeight;
-    }
-    // ARGB8888 is B, G, R, A in memory: GL_BGRA, the GPU's own order.
-    glBindTexture(GL_TEXTURE_2D, hudTexture);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, HUD_WIDTH, HUD_HEIGHT, GL_BGRA, GL_UNSIGNED_BYTE, hud->pixels);
-    SDL_DestroySurface(hud);
-}
-
-// The HUD texture at the top left of the window.
-void DrawHud(GLuint hudTexture)
-{
-    constexpr float RIGHT = HUD_WIDTH * HUD_SCALE;
-    constexpr float BOTTOM = HEIGHT - HUD_HEIGHT * HUD_SCALE;
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    glOrtho(0.0, WIDTH, 0.0, HEIGHT, -1.0, 1.0);
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
-    glDisable(GL_DEPTH_TEST);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glBindTexture(GL_TEXTURE_2D, hudTexture);
-    glBegin(GL_QUADS);
-    glTexCoord2f(0.0f, 0.0f);
-    glVertex2f(0.0f, HEIGHT);
-    glTexCoord2f(0.0f, 1.0f);
-    glVertex2f(0.0f, BOTTOM);
-    glTexCoord2f(1.0f, 1.0f);
-    glVertex2f(RIGHT, BOTTOM);
-    glTexCoord2f(1.0f, 0.0f);
-    glVertex2f(RIGHT, HEIGHT);
-    glEnd();
-    glDisable(GL_BLEND);
-    glEnable(GL_DEPTH_TEST);
-}
+// The panel across the window's top and the buttons along the bottom, in logical units (ui::GetScreenArea).
+constexpr float PANEL_MARGIN = 16;
+constexpr float TEXTURE_ROW_HEIGHT = 22;
+constexpr float LINE_HEIGHT = 12;
+constexpr float HINTS_FROM_BOTTOM = 32;
 
 std::string TextureLine(const CompressedTexture &texture)
 {
@@ -397,19 +331,54 @@ std::string TextureLine(const CompressedTexture &texture)
     return line;
 }
 
-std::vector<std::string> HudLines(const std::array<const CompressedTexture *, 4> &textures, double loadMilliseconds, double skyMilliseconds,
-                                  bool mipmaps, double frameMilliseconds)
+// What the panel shows: the times the loads took, and the frame time averaged over half a second.
+struct Timings {
+    double loadMilliseconds = 0.0;
+    double skyMilliseconds = 0.0;
+    double frameMilliseconds = 0.0;
+};
+
+// One texture in two lines: its name and its memory against A8R8G8B8 at the right, its size, format and levels under them.
+void DrawTextureRow(const ui::Panel &panel, float y, const CompressedTexture &texture)
 {
-    std::vector<std::string> lines;
-    for (const CompressedTexture *texture : textures)
-        lines.push_back(TextureLine(*texture));
-    char line[160];
-    std::snprintf(line, sizeof(line), "3 DDS files read and uploaded in %.1f ms; the sky compressed here in %.1f ms", loadMilliseconds, skyMilliseconds);
-    lines.emplace_back(line);
-    const char *filter = mipmaps ? "on (trilinear)" : "off (GL_LINEAR: watch the floor shimmer)";
-    std::snprintf(line, sizeof(line), "A: mipmaps %s   frame %.1f ms", filter, frameMilliseconds);
-    lines.emplace_back(line);
-    return lines;
+    const ui::Theme &theme = ui::GetTheme();
+    char text[96];
+    std::snprintf(text, sizeof(text), "%zu KB (32-bit: %zu KB)", (texture.compressedBytes + 1023) / 1024, (texture.uncompressedBytes + 1023) / 1024);
+    ui::DrawText(panel.x, y, texture.label, theme.text);
+    ui::DrawText(panel.x + panel.width - ui::MeasureText(text), y, text, theme.accentLight);
+    std::snprintf(text, sizeof(text), "%s%u x %u %s, %u levels", texture.faceCount == 6 ? "6 x " : "", texture.width, texture.height,
+                  image::DescribeCompressedFormat(texture.format), texture.levelCount);
+    ui::DrawText(panel.x, y + 10, text, theme.dimText);
+}
+
+// The textures, the load and compression times, the mipmaps' switch and the frame time in a panel, drawn over the
+// frame with XODK UI, and the buttons along the bottom.
+void DrawPanel(const std::array<const CompressedTexture *, 4> &textures, const Timings &timings, bool mipmaps)
+{
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    float height = 4 * TEXTURE_ROW_HEIGHT + 3 * LINE_HEIGHT + 30;
+    ui::Panel panel = ui::DrawPanel(ui::Rect{PANEL_MARGIN, PANEL_MARGIN, screen.w - 2 * PANEL_MARGIN, height});
+    panel.y += 6;
+    for (const CompressedTexture *texture : textures) {
+        DrawTextureRow(panel, panel.y, *texture);
+        panel.y += TEXTURE_ROW_HEIGHT;
+    }
+    ui::DrawPanelDivider(panel);
+    char line[96];
+    std::snprintf(line, sizeof(line), "3 DDS files read and uploaded in %.1f ms;", timings.loadMilliseconds);
+    ui::DrawText(panel.x, panel.y, line, theme.text);
+    panel.y += LINE_HEIGHT;
+    std::snprintf(line, sizeof(line), "the sky compressed here in %.1f ms", timings.skyMilliseconds);
+    ui::DrawText(panel.x, panel.y, line, theme.text);
+    panel.y += LINE_HEIGHT + 4;
+    ui::DrawText(panel.x, panel.y + 2, "mipmaps", theme.text);
+    float x = panel.x + ui::MeasureText("mipmaps") + 10;
+    x += ui::DrawSwitch(x, panel.y, mipmaps) + 10;
+    ui::DrawText(x, panel.y + 2, mipmaps ? "on (trilinear)" : "off (GL_LINEAR: watch the floor shimmer)", theme.dimText);
+    std::snprintf(line, sizeof(line), "frame %.1f ms", timings.frameMilliseconds);
+    ui::DrawText(panel.x + panel.width - ui::MeasureText(line), panel.y + 2, line, theme.accentLight);
+    ui::DrawHints(PANEL_MARGIN, screen.h - HINTS_FROM_BOTTOM, {{ui::GamepadGlyph(Button::A), "MIPMAPS"}, {ui::GamepadGlyph(Button::BACK), "END"}});
 }
 
 // Each texture's minification filter: trilinear with mipmaps, GL_LINEAR on the largest level without.
@@ -435,7 +404,7 @@ bool IsQuit(const SDL_Event &event)
 
 int main()
 {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) || !TTF_Init()) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::printf("gl_compressed_textures: SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
@@ -443,8 +412,7 @@ int main()
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_Window *window = SDL_CreateWindow("GL Compressed Textures", WIDTH, HEIGHT, SDL_WINDOW_OPENGL);
     SDL_GLContext context = window != nullptr ? SDL_GL_CreateContext(window) : nullptr;
-    TTF_Font *font = TTF_OpenFontIO(SDL_IOFromConstMem(FONT, sizeof(FONT)), true, 22.0f);
-    if (context == nullptr || font == nullptr) {
+    if (context == nullptr) {
         std::printf("gl_compressed_textures: %s\n", SDL_GetError());
         return 1;
     }
@@ -454,15 +422,17 @@ int main()
     CompressedTexture stone = LoadTexture("D:\\textures\\stone_floor.dds", "stone_floor.dds", GL_REPEAT);
     CompressedTexture leaves = LoadTexture("D:\\textures\\leaves.dds", "leaves.dds", GL_CLAMP_TO_EDGE);
     CompressedTexture glass = LoadTexture("D:\\textures\\stained_glass.dds", "stained_glass.dds", GL_CLAMP_TO_EDGE);
-    double loadMilliseconds = MillisecondsSince(loadStart);
-    double skyMilliseconds = 0.0;
-    CompressedTexture sky = MakeSky(&skyMilliseconds);
+    Timings timings;
+    timings.loadMilliseconds = MillisecondsSince(loadStart);
+    CompressedTexture sky = MakeSky(&timings.skyMilliseconds);
     std::array<const CompressedTexture *, 4> textures = {&stone, &leaves, &glass, &sky};
     for (const CompressedTexture *texture : textures)
         std::printf("gl_compressed_textures: %s\n", TextureLine(*texture).c_str());
-    std::printf("gl_compressed_textures: DDS files %.1f ms, sky compression %.1f ms\n", loadMilliseconds, skyMilliseconds);
+    std::printf("gl_compressed_textures: DDS files %.1f ms, sky compression %.1f ms\n", timings.loadMilliseconds, timings.skyMilliseconds);
 
-    GLuint hudTexture = MakeHudTexture();
+    // The panel and the buttons are XODK UI's widgets over the OpenGL frame: the window's swap shows them.
+    if (!ui::OpenOverlay())
+        std::printf("gl_compressed_textures: the widgets did not open\n");
     GLuint floorList = MakeFloor();
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
@@ -473,10 +443,9 @@ int main()
     bool mipmaps = true;
     Uint64 start = SDL_GetTicksNS();
     Uint64 lastFrame = start;
-    Uint64 nextHudUpdate = 0;
+    Uint64 nextFrameTime = 0;
     double frameSum = 0.0;
     int framesSummed = 0;
-    double frameMilliseconds = 0.0;
     bool running = true;
     while (running) {
         SDL_Event event;
@@ -501,23 +470,23 @@ int main()
         DrawBlock(stone, time);
         DrawLeaves(leaves);
         DrawGlass(glass);
-        DrawHud(hudTexture);
+        ui::BeginFrame();
+        DrawPanel(textures, timings, mipmaps);
+        ui::EndFrame();
         SDL_GL_SwapWindow(window);
 
         Uint64 now = SDL_GetTicksNS();
         frameSum += static_cast<double>(now - lastFrame) / SDL_NS_PER_MS;
         framesSummed++;
         lastFrame = now;
-        if (now >= nextHudUpdate) {
-            frameMilliseconds = frameSum / framesSummed;
+        if (now >= nextFrameTime) {
+            timings.frameMilliseconds = frameSum / framesSummed;
             frameSum = 0.0;
             framesSummed = 0;
-            UpdateHud(font, hudTexture, HudLines(textures, loadMilliseconds, skyMilliseconds, mipmaps, frameMilliseconds));
-            nextHudUpdate = now + SDL_NS_PER_SECOND / 2;
+            nextFrameTime = now + SDL_NS_PER_SECOND / 2;
         }
     }
-    TTF_CloseFont(font);
-    TTF_Quit();
+    ui::Close();
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();

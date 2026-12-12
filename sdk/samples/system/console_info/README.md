@@ -3,7 +3,8 @@ console_info
 
 ![screenshot](screenshot.png)
 
-What the console reports about itself and the running title, drawn with SDL:
+What the console reports about itself and the running title, in an SDL window with XODK UI's widgets over it
+(`ui::OpenOverlay`: a panel, button hints, and `ui::DrawDialog` for the questions):
 - language, region, video standard and the locale they make (`xodk::console::settings`);
 - date and time in the console's time zone with its UTC offset (SDL's clock);
 - total and free memory (`xodk::runtime::memory`);

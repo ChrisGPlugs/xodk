@@ -29,7 +29,7 @@ After the first frames it checks that the floor in the torus's shadow is darker 
 the room, and prints PASS or FAIL to the debug output.
 
 **Controls:** A switches the complexity view, X between z-pass and z-fail, Y the clip plane; BACK (or Escape) ends the
-title. The frame rate goes to the debug output once a second.
+title. The settings and the buttons are XODK UI's widgets over the OpenGL frame (`ui::OpenOverlay`): switches, two
+choices and hints. The frame rate goes to the debug output once a second.
 
-Written for XODK. Font: Roboto (Copyright 2011 The Roboto Project Authors,
-[OFL-1.1](https://github.com/googlefonts/roboto-classic)), built into the XBE.
+Written for XODK.

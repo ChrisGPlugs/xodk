@@ -15,7 +15,8 @@
 //   edges out.
 //
 // Each pass's GPU time is measured on one frame in eight (glFinish before and after the pass, so the other frames run
-// freely) and shown on screen; the picture is never read back by the CPU (sdk/PERFORMANCE.md).
+// freely) and shown on screen in a panel of XODK UI's widgets drawn over the OpenGL frame (ui::OpenOverlay); the
+// picture is never read back by the CPU (sdk/PERFORMANCE.md).
 //
 // A cycles the effects (off, depth of field, heat haze, both), the left stick or the D-pad moves the focus, X shows the
 // blur amount the depth gives each pixel, BACK ends the title.
@@ -23,7 +24,6 @@
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_ttf.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -39,6 +39,9 @@ using xodk::math::Matrix4;
 using xodk::math::Vector3;
 
 namespace {
+
+namespace ui = xodk::ui;
+using xodk::input::gamepad::Button;
 
 constexpr int WIDTH = 640;
 constexpr int HEIGHT = 480;
@@ -63,11 +66,6 @@ constexpr float MINIMUM_FOCUS = 2.0f;
 constexpr float MAXIMUM_FOCUS = 40.0f;
 // Each pass's GPU time is measured on one frame in this many.
 constexpr int TIMED_FRAME_INTERVAL = 8;
-
-// The font, built into the XBE (Roboto, OFL-1.1, THIRD_PARTY.md).
-constexpr unsigned char FONT[] = {
-#embed "assets/Roboto-Regular.ttf"
-};
 
 // The effects A cycles through.
 enum class Effects : int { NONE, DEPTH_OF_FIELD, HEAT_HAZE, BOTH, COUNT };
@@ -722,61 +720,62 @@ std::string DescribePassTimes(const PassClock &clock, Pass first = Pass::SCENE, 
     return text;
 }
 
-// --- The text on screen
+// --- The panel
 
-constexpr int TEXT_WIDTH = 512;
-constexpr int TEXT_HEIGHT = 128;
+// The panel at the screen's top left and the buttons along the bottom, in logical units (ui::GetScreenArea).
+constexpr float PANEL_LEFT = 24;
+constexpr float PANEL_TOP = 20;
+constexpr float PANEL_WIDTH = 330;
+constexpr float ROW_HEIGHT = 20;
+constexpr float VALUE_LEFT = 140;
+constexpr float HINTS_FROM_BOTTOM = 32;
 
-// Draws lines into the text texture with SDL_ttf, white on a translucent black (ARGB8888, which is GL_BGRA's byte
-// order, so the upload converts nothing).
-void UpdateText(TTF_Font *font, GLuint texture, const std::vector<std::string> &lines)
+// What the panel shows besides the settings: the last second's frames and its pass times, as DescribePassTimes words
+// them (empty while nothing is measured yet).
+struct Measurements {
+    int framesLastSecond = 0;
+    std::string firstPasses;
+    std::string otherPasses;
+};
+
+// A row's name at the left and a switch after it.
+void DrawSwitchRow(ui::Panel &panel, const char *name, bool on, bool usable)
 {
-    SDL_Surface *surface = SDL_CreateSurface(TEXT_WIDTH, TEXT_HEIGHT, SDL_PIXELFORMAT_ARGB8888);
-    if (surface == nullptr)
-        return;
-    SDL_FillSurfaceRect(surface, nullptr, SDL_MapSurfaceRGBA(surface, 0, 0, 0, 140));
-    int y = 6;
-    for (const std::string &line : lines) {
-        SDL_Surface *text = TTF_RenderText_Blended(font, line.c_str(), 0, SDL_Color{255, 255, 255, 255});
-        if (text != nullptr) {
-            SDL_Rect where{10, y, text->w, text->h};
-            SDL_BlitSurface(text, nullptr, surface, &where);
-            SDL_DestroySurface(text);
-        }
-        y += TTF_GetFontLineSkip(font);
-    }
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, TEXT_WIDTH, TEXT_HEIGHT, GL_BGRA, GL_UNSIGNED_BYTE, surface->pixels);
-    SDL_DestroySurface(surface);
+    const ui::Theme &theme = ui::GetTheme();
+    ui::DrawText(panel.x, panel.y + 2, name, usable ? theme.text : theme.dimText);
+    ui::DrawSwitch(panel.x + VALUE_LEFT, panel.y, on, false, usable);
+    panel.y += ROW_HEIGHT;
 }
 
-// Draws the text texture at the screen's top left, one texel a pixel, blended.
-void DrawText(GLuint texture)
+// The effects and the blur amount as switches, the focus on a slider, the frame rate and each pass's GPU time in a panel, drawn
+// over the frame with XODK UI, and the buttons along the bottom.
+void DrawPanel(bool depthOfField, bool heatHaze, bool focusOnly, float focusDistance, const Measurements &measurements)
 {
-    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
-    glViewport(0, 0, WIDTH, HEIGHT);
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    glOrtho(0.0, WIDTH, HEIGHT, 0.0, -1.0, 1.0);
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
-    BindUnits({texture});
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    constexpr float LEFT = 24.0f;
-    constexpr float TOP = 20.0f;
-    glBegin(GL_QUADS);
-    glTexCoord2f(0.0f, 0.0f);
-    glVertex2f(LEFT, TOP);
-    glTexCoord2f(1.0f, 0.0f);
-    glVertex2f(LEFT + TEXT_WIDTH, TOP);
-    glTexCoord2f(1.0f, 1.0f);
-    glVertex2f(LEFT + TEXT_WIDTH, TOP + TEXT_HEIGHT);
-    glTexCoord2f(0.0f, 1.0f);
-    glVertex2f(LEFT, TOP + TEXT_HEIGHT);
-    glEnd();
-    glDisable(GL_BLEND);
-    glDisable(GL_TEXTURE_2D);
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Rect screen = ui::GetScreenArea();
+    ui::Panel panel = ui::DrawPanel(ui::Rect{PANEL_LEFT, PANEL_TOP, PANEL_WIDTH, 4 * ROW_HEIGHT + 56});
+    panel.y += 6;
+    char text[64];
+    std::snprintf(text, sizeof(text), "%d fps", measurements.framesLastSecond);
+    ui::DrawText(panel.x + panel.width - ui::MeasureText(text), panel.y + 2, text, theme.accentLight);
+    DrawSwitchRow(panel, "Depth of field", depthOfField, true);
+    DrawSwitchRow(panel, "Heat haze", heatHaze, true);
+    // The focus on a slider that moves as evenly as the stick moves it (by a share of the distance), its value after it.
+    ui::DrawText(panel.x, panel.y + 2, "Focus", depthOfField ? theme.text : theme.dimText);
+    std::snprintf(text, sizeof(text), "%.1f m", static_cast<double>(focusDistance));
+    float valueWidth = ui::MeasureText("00.0 m");
+    float fraction = std::log(focusDistance / MINIMUM_FOCUS) / std::log(MAXIMUM_FOCUS / MINIMUM_FOCUS);
+    ui::DrawSlider(ui::Rect{panel.x + VALUE_LEFT, panel.y, panel.width - VALUE_LEFT - valueWidth - 12, 12}, fraction, false, depthOfField);
+    ui::DrawText(panel.x + panel.width - valueWidth, panel.y + 2, text, depthOfField ? theme.text : theme.dimText);
+    panel.y += ROW_HEIGHT;
+    DrawSwitchRow(panel, "Blur amount", focusOnly, depthOfField);
+    ui::DrawPanelSection(panel, "GPU ms");
+    ui::DrawText(panel.x, panel.y, measurements.firstPasses.empty() ? "measuring" : measurements.firstPasses, theme.text);
+    ui::DrawText(panel.x, panel.y + 12, measurements.otherPasses, theme.text);
+    ui::DrawHints(PANEL_LEFT, screen.h - HINTS_FROM_BOTTOM,
+                  {{ui::GamepadGlyph(Button::A), "EFFECTS"},
+                   {ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "FOCUS"},
+                   {ui::GamepadGlyph(Button::X), "BLUR AMOUNT"}});
 }
 
 // Shows what failed and its reason in a message box (answered with A), or on the debug screen without SDL's video.
@@ -799,7 +798,7 @@ int Fail(const char *what)
 
 int main()
 {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) || !TTF_Init())
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
         return Fail("SDL_Init");
     // The window needs no depth buffer: the scene draws into its own.
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
@@ -808,16 +807,12 @@ int main()
     SDL_GLContext context = window != nullptr ? SDL_GL_CreateContext(window) : nullptr;
     if (context == nullptr)
         return Fail("OpenGL context");
-    TTF_Font *font = TTF_OpenFontIO(SDL_IOFromConstMem(FONT, sizeof(FONT)), true, 16.0f);
-    if (font == nullptr)
-        return Fail("Font");
     SDL_GL_SetSwapInterval(1);
 
     Scene scene;
     BuildScene(scene);
     GLuint hazeOffsets = MakeHazeOffsets();
     GLuint hazeMask = MakeHazeMask();
-    GLuint text = MakeTexture(TEXT_WIDTH, TEXT_HEIGHT, GL_RGBA8, GL_BGRA, GL_UNSIGNED_BYTE, nullptr, false);
     RenderTarget sceneTarget;
     RenderTarget composed;
     RenderTarget smallA;
@@ -825,20 +820,21 @@ int main()
     if (!MakeRenderTarget(sceneTarget, WIDTH, HEIGHT, true) || !MakeRenderTarget(composed, WIDTH, HEIGHT, false) ||
         !MakeRenderTarget(smallA, SMALL_WIDTH, SMALL_HEIGHT, false) || !MakeRenderTarget(smallB, SMALL_WIDTH, SMALL_HEIGHT, false))
         return Fail("Render target");
+    // The panel and the buttons are XODK UI's widgets over the OpenGL frame: the window's swap shows them.
+    if (!ui::OpenOverlay())
+        std::printf("gl_post_effects: the widgets did not open\n");
 
     SDL_Gamepad *gamepad = nullptr;
     Effects effects = Effects::BOTH;
     bool focusOnly = false;
     float focusDistance = 11.0f;
     PassClock clock;
-    // The last second's pass times, as the text shows them.
-    PassClock lastSecond;
+    // The last second's frames and pass times, as the panel shows them.
+    Measurements measurements;
     Uint64 start = SDL_GetTicks();
     Uint64 previous = start;
     Uint64 secondStart = start;
     int frames = 0;
-    int framesLastSecond = 0;
-    bool textChanged = true;
     bool running = true;
     while (running) {
         SDL_Event event;
@@ -850,11 +846,10 @@ int main()
             } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) {
                 effects = static_cast<Effects>((static_cast<int>(effects) + 1) % static_cast<int>(Effects::COUNT));
                 clock = PassClock{};
-                lastSecond = PassClock{};
-                textChanged = true;
+                measurements.firstPasses.clear();
+                measurements.otherPasses.clear();
             } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) {
                 focusOnly = !focusOnly;
-                textChanged = true;
             } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
                 running = false;
             }
@@ -871,11 +866,9 @@ int main()
                 stick = 1.0f;
             if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN))
                 stick = -1.0f;
-            if (stick != 0.0f) {
-                // Faster far off, where depth changes slowly.
+            // Faster far off, where depth changes slowly.
+            if (stick != 0.0f)
                 focusDistance = std::clamp(focusDistance * (1.0f + stick * elapsed), MINIMUM_FOCUS, MAXIMUM_FOCUS);
-                textChanged = true;
-            }
         }
         bool depthOfField = effects == Effects::DEPTH_OF_FIELD || effects == Effects::BOTH;
         bool heatHaze = effects == Effects::HEAT_HAZE || effects == Effects::BOTH;
@@ -906,33 +899,26 @@ int main()
             HazePass(*picture, view, hazeOffsets, hazeMask, seconds);
             EndPass(clock, Pass::HAZE);
         }
-        if (textChanged) {
-            char focus[64];
-            std::snprintf(focus, sizeof(focus), "Focus %.1f m%s", static_cast<double>(focusDistance), focusOnly ? ", showing the blur amount" : "");
-            std::string firstPasses = DescribePassTimes(lastSecond, Pass::SCENE, Pass::FOCUS);
-            UpdateText(font, text,
-                       {std::string(DescribeEffects(effects)) + "   " + std::to_string(framesLastSecond) + " fps", depthOfField ? focus : "",
-                        "GPU ms:   " + (firstPasses.empty() ? std::string("measuring") : firstPasses), DescribePassTimes(lastSecond, Pass::FOCUS),
-                        "A: effects   stick: focus   X: blur amount"});
-            textChanged = false;
-        }
-        DrawText(text);
+        // The passes leave texture units on: the next frame's scene starts with every unit off.
+        BindUnits({});
+        ui::BeginFrame();
+        DrawPanel(depthOfField, heatHaze, focusOnly, focusDistance, measurements);
+        ui::EndFrame();
         SDL_GL_SwapWindow(window);
 
         frames++;
         if (now - secondStart >= 1000) {
-            lastSecond = clock;
+            measurements.firstPasses = DescribePassTimes(clock, Pass::SCENE, Pass::FOCUS);
+            measurements.otherPasses = DescribePassTimes(clock, Pass::FOCUS);
+            measurements.framesLastSecond = frames;
             std::printf("gl_post_effects: %d frames a second, %s, GPU ms: %s, GL error 0x%04X\n", frames, DescribeEffects(effects),
                         DescribePassTimes(clock).c_str(), glGetError());
-            framesLastSecond = frames;
             secondStart = now;
             frames = 0;
             clock = PassClock{};
-            textChanged = true;
         }
     }
-    TTF_CloseFont(font);
-    TTF_Quit();
+    ui::Close();
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();

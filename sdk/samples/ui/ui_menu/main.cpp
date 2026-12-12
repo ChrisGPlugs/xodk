@@ -25,6 +25,7 @@ constexpr float HINTS_Y = HEIGHT - 32;
 
 // The menu's buttons, top to bottom, and where the column of them goes.
 const std::vector<std::string> BUTTONS = {"START", "OPTIONS", "CREDITS", "QUIT"};
+constexpr int START = 0;
 constexpr int QUIT = 3;
 constexpr float BUTTON_WIDTH = 280;
 constexpr float BUTTON_HEIGHT = 44;
@@ -85,7 +86,8 @@ void Draw(const Menu &menu)
     for (int index = 0; index < static_cast<int>(BUTTONS.size()); index++) {
         bool lit = index == menu.selected;
         ui::Rect button{buttonX, BUTTONS_Y + static_cast<float>(index) * BUTTON_STEP, BUTTON_WIDTH, BUTTON_HEIGHT};
-        ui::DrawBoxButton(button, BUTTONS[static_cast<size_t>(index)], lit, ui::BoxButtonOptions{3, lit});
+        // START is the play button: its chevron shows lit or not.
+        ui::DrawBoxButton(button, BUTTONS[static_cast<size_t>(index)], lit, ui::BoxButtonOptions{3, lit, index == START});
     }
     ui::DrawToast(menu.toast, WIDTH / 2, BUTTONS_Y + static_cast<float>(BUTTONS.size()) * BUTTON_STEP + 8);
     if (menu.asking) {
@@ -94,7 +96,7 @@ void Draw(const Menu &menu)
         dialog.title = "QUIT?";
         ui::DrawDialog(ui::GetScreenArea(), dialog);
     } else {
-        std::vector<ui::Hint> hints{{ui::PillGlyph("UP DOWN"), "MOVE"}, {ui::GamepadGlyph(Button::A), "SELECT"}};
+        std::vector<ui::Hint> hints{{ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "MOVE"}, {ui::GamepadGlyph(Button::A), "SELECT"}};
         ui::DrawHints((WIDTH - ui::MeasureHints(hints)) / 2, HINTS_Y, hints);
     }
     ui::EndFrame();

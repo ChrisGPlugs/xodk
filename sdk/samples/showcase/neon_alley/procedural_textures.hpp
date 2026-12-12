@@ -11,6 +11,7 @@
 
 #include <GL/gl.h>
 #include <cstddef>
+#include <span>
 
 struct TTF_Font;
 
@@ -68,6 +69,9 @@ struct Textures {
 
 // The font built into the XBE (Roboto, bold) at pointSize, or null; the caller closes it. SDL_ttf must be initialised.
 [[nodiscard]] TTF_Font *OpenEmbeddedFont(float pointSize);
+
+// The bytes of that font file, for loaders other than SDL_ttf (the options menu's, canvas::LoadFont).
+[[nodiscard]] std::span<const unsigned char> GetEmbeddedFont();
 
 // How much water stands on the street at (x, z): its pools (the cobbles' puddle mask) and its trough and gutters, 0 to 1.
 [[nodiscard]] float StreetWetness(float x, float z);

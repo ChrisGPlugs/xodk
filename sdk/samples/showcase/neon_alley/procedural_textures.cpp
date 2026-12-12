@@ -1186,6 +1186,11 @@ TTF_Font *OpenEmbeddedFont(float pointSize)
     return font;
 }
 
+std::span<const unsigned char> GetEmbeddedFont()
+{
+    return std::span<const unsigned char>(FONT, sizeof(FONT));
+}
+
 const char *TextureGeneratorVersion()
 {
     return "2 " __DATE__ " " __TIME__;

@@ -15,7 +15,7 @@ bandwidth of A8R8G8B8.
 - **On screen:** each texture's memory against A8R8G8B8 with its mipmaps, and how long the DDS loads and the sky's
   compression took. The floor reaches the horizon, where only the mipmaps keep its stones from shimmering.
 
-**Controls:** A switches the mipmaps off and on (GL_LINEAR against trilinear), BACK (or Escape) ends the title.
+**Controls:** A switches the mipmaps off and on (GL_LINEAR against trilinear), BACK (or Escape) ends the title. The panel,
+its mipmaps switch and the button hints are XODK UI's widgets over the OpenGL frame (`ui::OpenOverlay`).
 
-Written for XODK. Font: Roboto (Copyright 2011 The Roboto Project Authors,
-[OFL-1.1](https://github.com/googlefonts/roboto-classic)), built into the XBE.
+Written for XODK.
