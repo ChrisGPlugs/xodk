@@ -12,6 +12,7 @@
 // the title); each thread's errno, which mmap does set, is made when the thread starts (src/runtime/win32/threads.cpp).
 
 #include "runtime/kernel/kernel.h"
+#include <cstdint>
 #include <errno.h>
 #include <sched.h>
 #include <sys/mman.h>
@@ -58,23 +59,68 @@ extern "C" void *mmap(void *, size_t length, int protection, int flags, int desc
     return mapping;
 }
 
-// Releases a whole mapping, or decommits a range of one: the heap returns a segment, or the tail of one, this way.
+namespace xodk::runtime::c {
+
+namespace {
+
+// Where the allocation that holds address ends: its regions (runs of pages in one state) follow each other until the
+// next allocation or free memory. Null when address is not in an allocation.
+uint8_t *AllocationEnd(uint8_t *address, void **allocationBase)
+{
+    MEMORY_BASIC_INFORMATION information;
+    if (!NT_SUCCESS(NtQueryVirtualMemory(address, &information)) || information.State == MEM_FREE)
+        return nullptr;
+    *allocationBase = information.AllocationBase;
+    uint8_t *cursor = static_cast<uint8_t *>(information.BaseAddress) + information.RegionSize;
+    while (NT_SUCCESS(NtQueryVirtualMemory(cursor, &information)) && information.State != MEM_FREE &&
+           information.AllocationBase == *allocationBase) {
+        cursor = static_cast<uint8_t *>(information.BaseAddress) + information.RegionSize;
+    }
+    return cursor;
+}
+
+}  // namespace
+
+}  // namespace xodk::runtime::c
+
+// Gives back the pages of a range: each allocation that lies wholly inside it is released, the part of one it covers only
+// partly is decommitted. dlmalloc joins mappings that lie end to end into one segment and returns the segment (or its
+// tail) with one munmap over all of them, as POSIX allows; the kernel releases one allocation per call, so a single
+// release kept every mapping after the first committed while the heap counted it as given back.
 extern "C" int munmap(void *address, size_t length)
 {
     if (address == nullptr || length == 0) {
         errno = EINVAL;
         return -1;
     }
-    void *base = address;
-    SIZE_T size = 0;
-    if (NT_SUCCESS(NtFreeVirtualMemory(&base, &size, MEM_RELEASE)))
-        return 0;
-    base = address;
-    size = length;
-    if (NT_SUCCESS(NtFreeVirtualMemory(&base, &size, MEM_DECOMMIT)))
-        return 0;
-    errno = EINVAL;
-    return -1;
+    auto *cursor = static_cast<uint8_t *>(address);
+    uint8_t *end = cursor + length;
+    while (cursor < end) {
+        void *allocationBase = nullptr;
+        uint8_t *allocationEnd = xodk::runtime::c::AllocationEnd(cursor, &allocationBase);
+        if (allocationEnd == nullptr) {
+            errno = EINVAL;
+            return -1;
+        }
+        void *base = cursor;
+        SIZE_T size = 0;
+        if (allocationBase == cursor && allocationEnd <= end) {
+            if (!NT_SUCCESS(NtFreeVirtualMemory(&base, &size, MEM_RELEASE))) {
+                errno = EINVAL;
+                return -1;
+            }
+        } else {
+            uint8_t *partEnd = allocationEnd < end ? allocationEnd : end;
+            size = static_cast<SIZE_T>(partEnd - cursor);
+            if (!NT_SUCCESS(NtFreeVirtualMemory(&base, &size, MEM_DECOMMIT))) {
+                errno = EINVAL;
+                return -1;
+            }
+            allocationEnd = partEnd;
+        }
+        cursor = allocationEnd;
+    }
+    return 0;
 }
 
 extern "C" int sched_yield(void)
