@@ -1284,10 +1284,12 @@ void Present()
     waitWhile([sameBuffer, presented] {
         return !sameBuffer(gpu::GetFrontBuffer(), presented);
     });
-    // FinishFrame targeted the next back buffer: the viewport and scissor are sent again.
+    // FinishFrame targeted the next back buffer: the viewport and scissor are sent again. The block is closed again, so
+    // another client (a video played between frames) never pushes into the middle of it.
     BeginDraw();
     push.SetViewportOffset(0.0f, 0.0f, 0.0f, 0.0f);
     PushCurrentScissor();
+    ClosePush();
 }
 
 }  // namespace xodk::graphics::canvas
