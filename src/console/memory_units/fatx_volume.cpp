@@ -236,8 +236,10 @@ bool FATXVolume::FindLayout(uint32_t deviceSectors)
             found = candidate;
     }
     if (found == 0) {
-        Describe("no FATX folder where the layout puts the top folder (sector %lu) nor in the cluster table's area before it; %lu sectors a cluster",
-                 static_cast<unsigned long>(computedData), static_cast<unsigned long>(sectorsPerCluster));
+        unsigned firstByte = reader(context, computedData, 1, sector.data()) ? sector[0] : 0x100;
+        Describe("the top folder (sector %lu) is not a FATX folder (first entry name length %u), and none is before it in the cluster table's area; "
+                 "%lu sectors a cluster, %s table, %lu clusters", static_cast<unsigned long>(computedData), firstByte,
+                 static_cast<unsigned long>(sectorsPerCluster), wideTable ? "32-bit" : "16-bit", static_cast<unsigned long>(clusterCount));
         return false;
     }
     uint64_t foundData = found - static_cast<uint64_t>(rootCluster - 1) * sectorsPerCluster;
