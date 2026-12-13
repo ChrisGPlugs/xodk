@@ -174,6 +174,7 @@ bool FATXVolume::Open(SectorReader sectorReader, void *readerContext, uint32_t d
     sectorsPerCluster = superblock.sectorsPerCluster;
     rootCluster = superblock.rootDirectoryCluster;
     note.clear();
+    foundBySearch = false;
     if (known != nullptr && known->sectorsPerCluster != 0) {
         // The layout an earlier Open found for this device.
         sectorsPerCluster = known->sectorsPerCluster;
@@ -182,6 +183,7 @@ bool FATXVolume::Open(SectorReader sectorReader, void *readerContext, uint32_t d
         wideTable = known->wideTable;
         tableSector = SUPERBLOCK_BYTES / SECTOR_BYTES;
         note = known->note;
+        foundBySearch = known->foundBySearch;
         return true;
     }
     // Memory units count a cluster in 4 KiB sectors: the console formats a unit with 4 in this field for 16 KiB
@@ -229,6 +231,7 @@ bool FATXVolume::Open(SectorReader sectorReader, void *readerContext, uint32_t d
     clusterCount = emptyTop->clusterCount;
     wideTable = emptyTop->wideTable;
     note.clear();
+    foundBySearch = false;
     problem.clear();
     return true;
 }
@@ -287,11 +290,13 @@ bool FATXVolume::FindLayout(uint32_t deviceSectors)
     uint64_t byTable = tableBytes / (wideTable ? 4 : 2);
     uint64_t byDevice = (deviceSectors - static_cast<uint64_t>(dataSector)) / sectorsPerCluster + 1;
     clusterCount = static_cast<uint32_t>(std::min(byTable, byDevice));
-    char text[200];
-    std::snprintf(text, sizeof(text), "FATX layout found by search: data at sector %lu (computed %lu), %s table, %lu sectors a cluster (superblock says %lu)",
+    char text[240];
+    std::snprintf(text, sizeof(text),
+                  "FATX layout found by search, read only: data at sector %lu (computed %lu), %s table, %lu sectors a cluster (superblock says %lu)",
                   static_cast<unsigned long>(dataSector), static_cast<unsigned long>(computedData), wideTable ? "32-bit" : "16-bit",
                   static_cast<unsigned long>(sectorsPerCluster), static_cast<unsigned long>(superblockSectors));
     note = text;
+    foundBySearch = true;
     return true;
 }
 
@@ -330,7 +335,7 @@ uint32_t FATXVolume::PickClusterSize(uint32_t rootSector, uint32_t superblockSec
 
 FATXVolume::Layout FATXVolume::GetLayout() const
 {
-    return Layout{sectorsPerCluster, dataSector, clusterCount, wideTable, note};
+    return Layout{sectorsPerCluster, dataSector, clusterCount, wideTable, note, foundBySearch};
 }
 
 // --- Clusters

@@ -97,6 +97,7 @@ void CheckUnit(const memory_units::MemoryUnit &unit)
         written[index] = static_cast<uint8_t>(index ^ 0x5A);
     memory_units::AccessResult result = memory_units::ReadSectors(unit.id, first, COUNT, original.data());
     Check(result == memory_units::AccessResult::SUCCESS, "reading the last sectors", memory_units::DescribeAccessResult(result));
+    Check(!memory_units::IsReadOnly(unit.id), "a unit in the console's layout is writable");
     result = memory_units::WriteSectors(unit.id, first, COUNT, written.data());
     Check(result == memory_units::AccessResult::SUCCESS, "writing them", memory_units::DescribeAccessResult(result));
     result = memory_units::ReadSectors(unit.id, first, COUNT, back.data());

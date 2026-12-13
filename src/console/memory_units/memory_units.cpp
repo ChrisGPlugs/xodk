@@ -368,6 +368,8 @@ const char *DescribeAccessResult(AccessResult result)
         return "the memory unit did not answer";
     case AccessResult::OUT_OF_MEMORY:
         return "out of USB memory";
+    case AccessResult::READ_ONLY:
+        return "the memory unit is read only: its layout was found by search";
     }
     return "unknown result";
 }
@@ -429,6 +431,8 @@ AccessResult ReadSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorC
 
 AccessResult WriteSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorCount, const void *buffer)
 {
+    if (IsReadOnly(unitId))
+        return AccessResult::READ_ONLY;
     // The data is only read: it is copied into DMA memory before it is sent.
     return AccessSectors(unitId, false, firstSector, sectorCount, static_cast<uint8_t *>(const_cast<void *>(buffer)));
 }
@@ -469,6 +473,12 @@ const char *LastFailure()
 const char *LastNote()
 {
     return lastNote.c_str();
+}
+
+bool IsReadOnly(uint32_t unitId)
+{
+    Unit *unit = FindUnit(unitId);
+    return unit != nullptr && unit->layout.foundBySearch;
 }
 
 }  // namespace xodk::console::memory_units

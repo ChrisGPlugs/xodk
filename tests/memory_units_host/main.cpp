@@ -273,7 +273,8 @@ void CheckOtherFormatter()
     device.sectorCount = VOLUME_SECTORS * 4;  // the unit reports 4 GB
     FATXVolume volume;
     Check("a 1 GB volume on a 4 GB unit opens", volume.Open(ReadDevice, &device, device.sectorCount));
-    Check("its layout was found by search", volume.Note().starts_with("FATX layout found by search: data at sector 4112"), volume.Note());
+    Check("its layout was found by search", volume.Note().starts_with("FATX layout found by search, read only: data at sector 4112"), volume.Note());
+    Check("so it is read only", volume.GetLayout().foundBySearch);
     std::vector<storage::DirectoryEntry> entries;
     std::vector<uint8_t> contents;
     Check("its top folder lists", volume.ListDirectory("\\", &entries) == storage::ListResult::SUCCESS && Names(entries) == "OMOS/", Names(entries));
@@ -283,6 +284,7 @@ void CheckOtherFormatter()
     FATXVolume::Layout layout = volume.GetLayout();
     Check("a known layout opens without looking", again.Open(ReadDevice, &device, device.sectorCount, &layout) && device.reads - reads <= 1,
           std::to_string(device.reads - reads) + " sector reads");
+    Check("and stays read only", again.GetLayout().foundBySearch && again.Note() == volume.Note());
 }
 
 // A superblock that counts 512-byte sectors (32 for 16 KB clusters), as other formatters write it: the volume opens
@@ -311,6 +313,7 @@ void CheckConsoleUnit()
     std::vector<storage::DirectoryEntry> entries;
     Check("a 4 GB unit as the console formats it opens", volume.Open(ReadDevice, &device, device.sectorCount), volume.Problem());
     Check("without looking", volume.Note().empty(), volume.Note());
+    Check("and is not read only", !volume.GetLayout().foundBySearch);
     Check("at the console's layout", volume.GetLayout().dataSector == 1928 && volume.GetLayout().sectorsPerCluster == 32 && volume.GetLayout().wideTable,
           std::to_string(volume.GetLayout().dataSector));
     Check("its top folder lists", volume.ListDirectory("\\", &entries) == storage::ListResult::SUCCESS && Names(entries) == "bios.bin", Names(entries));

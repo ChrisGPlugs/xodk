@@ -28,6 +28,7 @@ public:
         uint32_t clusterCount = 0;
         bool wideTable = false;
         std::string note;                // how the layout was found, when it was not the usual one
+        bool foundBySearch = false;      // found by looking for the top folder: another formatter's layout, read only
     };
 
     // Reads the superblock at the device's first sector, for a device of deviceSectors sectors. False when there is no
@@ -37,7 +38,8 @@ public:
     // The layout found by Open.
     [[nodiscard]] Layout GetLayout() const;
 
-    // Set when Open found the layout by looking for the top folder (another formatter's layout); else empty.
+    // Set when Open found the layout by looking for the top folder (another formatter's layout); else empty. Such a
+    // volume is read only: its table and cluster size are inferred, so a write could land in the wrong place.
     [[nodiscard]] const std::string &Note() const
     {
         return note;
@@ -96,6 +98,7 @@ private:
     uint32_t cachedSector = UINT32_MAX; // which sector tableCache holds
     std::string problem;             // Problem()
     std::string note;                // Note()
+    bool foundBySearch = false;      // Layout::foundBySearch
     uint32_t consoleTopSector = 0;   // where the console's layout puts the top folder, and the first byte there
     unsigned consoleTopByte = 0;
 };

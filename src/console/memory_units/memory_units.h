@@ -37,6 +37,7 @@ typedef enum xodk_memory_unit_access_result {
     XODK_MEMORY_UNIT_ACCESS_DEVICE_ERROR = 3,
     XODK_MEMORY_UNIT_ACCESS_TIMED_OUT = 4,
     XODK_MEMORY_UNIT_ACCESS_OUT_OF_MEMORY = 5,
+    XODK_MEMORY_UNIT_ACCESS_READ_ONLY = 6,
 } xodk_memory_unit_access_result;
 
 typedef enum xodk_memory_unit_read_file_result {
@@ -62,6 +63,7 @@ xodk_console_list_result xodk_memory_unit_list_directory(uint32_t unit_id, const
 xodk_memory_unit_read_file_result xodk_memory_unit_read_file(uint32_t unit_id, const char *path, void *buffer, size_t capacity, size_t *size);
 const char *xodk_memory_unit_last_failure(void);
 const char *xodk_memory_unit_last_note(void);
+bool xodk_memory_unit_is_read_only(uint32_t unit_id);
 
 #ifdef __cplusplus
 }

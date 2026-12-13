@@ -45,6 +45,7 @@ enum class AccessResult : uint32_t {
     DEVICE_ERROR = 3,   // the unit reported an error, or the transfer failed
     TIMED_OUT = 4,      // the unit did not answer in time
     OUT_OF_MEMORY = 5,  // no USB transfer memory
+    READ_ONLY = 6,      // the unit's FATX layout was found by search (IsReadOnly), so it is not written
 };
 
 [[nodiscard]] const char *DescribeAccessResult(AccessResult result);
@@ -71,7 +72,7 @@ void Start();
 // few seconds; call from the title's thread, never from a callback of the USB host.
 [[nodiscard]] AccessResult ReadSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorCount, void *buffer);
 
-// Writes sectorCount sectors from buffer at firstSector, as ReadSectors reads them.
+// Writes sectorCount sectors from buffer at firstSector, as ReadSectors reads them. READ_ONLY when IsReadOnly(unitId).
 [[nodiscard]] AccessResult WriteSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorCount, const void *buffer);
 
 // The entries of the folder at path on the unit's FATX volume ("\" for its top, "\Saves"; "/" also separates), as
@@ -89,7 +90,12 @@ void Start();
 [[nodiscard]] const char *LastFailure();
 
 // Anything unusual the last ListDirectory or ReadFile found on the unit, for a log or a screen: a FATX volume laid out
-// otherwise than the console's formatter does it ("FATX layout found by search: ..."). Empty when nothing was.
+// otherwise than the console's formatter does it ("FATX layout found by search, read only: ..."). Empty when nothing was.
 [[nodiscard]] const char *LastNote();
+
+// Whether the unit's FATX layout was found by search when its volume was last opened (by ListDirectory or ReadFile):
+// another formatter's layout, whose table and cluster size are inferred. Such a unit is only read; WriteSectors gives
+// READ_ONLY. False for a unit not opened yet or not connected.
+[[nodiscard]] bool IsReadOnly(uint32_t unitId);
 
 }  // namespace xodk::console::memory_units
