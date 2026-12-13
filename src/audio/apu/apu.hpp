@@ -247,7 +247,9 @@ inline constexpr uint32_t STOP_WAIT_MICROSECONDS = 20000;
 // Gives a stopped voice one buffer to play once or loop (a static voice); it replaces the one before.
 [[nodiscard]] Result SubmitBuffer(Voice &voice, const Buffer &buffer);
 
-// Queues a buffer on a stream (up to two); when one has played, the callback runs and the next one plays.
+// Queues a buffer on a stream (up to two); when one has played, the callback runs and the next one plays. A buffer holds
+// at most 16 segments of 65535 samples each (1023 blocks for ADPCM): about 21 s at 48 kHz in contiguous memory, less
+// when its memory is in more pieces; a longer one gives OUT_OF_MEMORY.
 [[nodiscard]] Result QueueBuffer(Voice &voice, const Buffer &buffer);
 
 void SetBufferCallback(Voice &voice, BufferCallback callback, void *context);
