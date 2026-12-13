@@ -90,18 +90,25 @@ void ListFolder(const std::string &folder, const std::string &location, bool dep
         std::vector<xodk::console::storage::DirectoryEntry> files;
         if (xodk::console::storage::ListDirectory(folderPath.c_str(), &files) != xodk::console::storage::ListResult::SUCCESS)
             continue;
-        bool hasTitle = false;
+        size_t firstTitle = found.size();
         for (const xodk::console::storage::DirectoryEntry &file : files) {
             if (file.isDirectory || !IsXbe(file.name))
                 continue;
-            std::optional<InstalledTitle> title = DescribeTitle(folderPath + "\\" + file.name, deployFolder);
+            std::optional<InstalledTitle> title = DescribeTitle(folderPath + "\\" + file.name, false);
             if (title) {
                 title->location = location;
                 title->parent = folder;
                 title->inDeployFolder = deployFolder;
                 found.push_back(*title);
-                hasTitle = true;
             }
+        }
+        bool hasTitle = found.size() > firstTitle;
+        // A deploy folder's titles show their folder's size: the folder is walked once, however many XBEs it holds (a
+        // port's folder of thousands of files with many test XBEs was walked once for each).
+        if (hasTitle && deployFolder) {
+            uint64_t bytes = MeasureFolder(folderPath);
+            for (size_t index = firstTitle; index < found.size(); index++)
+                found[index].bytes = bytes;
         }
         if (!hasTitle)
             subfolders.push_back(Subfolder{entry.name, folderPath, folder, location, deployFolder});
