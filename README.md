@@ -108,18 +108,21 @@ Set-up: [`sdk/docs/debugging.md`](sdk/docs/debugging.md)
 
 ## On a real Xbox
 
-Two titles built on XODK, with full source code to both!
+Three titles built on XODK, with full source code to all three!
 
 <table>
 <tr>
-<th width="50%"><a href="https://github.com/kooscode/redbaboon_remastered">RedBaboon Remastered</a></th>
-<th width="50%"><a href="https://github.com/kooscode/SecondReality_Remastered">Second Reality Remastered</a></th>
+<th width="33%"><a href="https://github.com/kooscode/brick_and_mortal">Brick &amp; Mortal</a></th>
+<th width="33%"><a href="https://github.com/kooscode/redbaboon_remastered">RedBaboon Remastered</a></th>
+<th width="33%"><a href="https://github.com/kooscode/SecondReality_Remastered">Second Reality Remastered</a></th>
 </tr>
 <tr>
-<td width="50%"><a href="https://github.com/kooscode/redbaboon_remastered"><img src="docs/images/redbaboon_sunset.jpg" alt="RedBaboon Remastered in a sunset dogfight" width="450"></a></td>
-<td width="50%"><a href="https://github.com/kooscode/SecondReality_Remastered"><img src="docs/images/second_reality_lens.jpg" alt="Second Reality Remastered: the glass ball over the face, in smoke and embers" width="450"></a></td>
+<td width="33%"><a href="https://github.com/kooscode/brick_and_mortal"><img src="docs/images/brick_and_mortal_ember_king.jpg" alt="Brick &amp; Mortal: the Ember King in his citadel, rings of fire across the arena" width="300"></a></td>
+<td width="33%"><a href="https://github.com/kooscode/redbaboon_remastered"><img src="docs/images/redbaboon_sunset.jpg" alt="RedBaboon Remastered in a sunset dogfight" width="300"></a></td>
+<td width="33%"><a href="https://github.com/kooscode/SecondReality_Remastered"><img src="docs/images/second_reality_lens.jpg" alt="Second Reality Remastered: the glass ball over the face, in smoke and embers" width="300"></a></td>
 </tr>
 <tr>
+<td><sub>An original voxel dungeon crawler: twenty floors, four guardians and the Ember King, at 720p and 60 frames a second.</sub></td>
 <td><sub>A complete title built on XODK: 1930s air combat at 720p in 16-bit colour, with DSP reverb and APU sound effects.</sub></td>
 <td><sub>Future Crew's 1993 demo remastered at 720p on the 1993 timing: register combiners, Z-cull, tiled buffers and the APU's DSP.</sub></td>
 </tr>
