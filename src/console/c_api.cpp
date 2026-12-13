@@ -206,6 +206,11 @@ extern "C" xodk_memory_unit_read_file_result xodk_memory_unit_read_file(uint32_t
     return static_cast<xodk_memory_unit_read_file_result>(result);
 }
 
+extern "C" const char *xodk_memory_unit_last_failure(void)
+{
+    return memory_units::LastFailure();
+}
+
 // Console settings.
 
 extern "C" xodk_console_language xodk_console_get_language(void)

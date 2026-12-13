@@ -244,6 +244,20 @@ void CheckWideTable()
     Check("a 32-bit cluster table chain reads back", read == ReadFileResult::SUCCESS && contents == data);
 }
 
+// A folder whose entries hold bytes no FATX name has (a cluster that is not a folder) fails to list, not shown as names.
+void CheckDamagedFolder()
+{
+    Device device{8 * 1024 * 1024 / SECTOR_BYTES, {}};
+    VolumeBuilder builder(&device, 16384);
+    builder.Add(1, "good.bin", false, Pattern(100, 1));
+    builder.Add(1, std::string("F\x01;i\xB0" "fX"), false, Pattern(100, 2));
+    FATXVolume volume;
+    std::vector<storage::DirectoryEntry> entries;
+    Check("a damaged folder opens", volume.Open(ReadDevice, &device, device.sectorCount));
+    Check("a folder with a name no FATX name has fails to list", volume.ListDirectory("\\", &entries) == storage::ListResult::FAILED);
+    Check("the problem names the entry", volume.Problem().starts_with("folder cluster 1 (sector 16) entry 1 is not a FATX entry"), volume.Problem());
+}
+
 void CheckNotFATX()
 {
     Device device{16384, {}};
@@ -262,6 +276,7 @@ int main()
 {
     CheckMemoryUnitVolume();
     CheckWideTable();
+    CheckDamagedFolder();
     CheckNotFATX();
     std::printf("memory_units_host: done, %d failed\n", failures);
     return failures;

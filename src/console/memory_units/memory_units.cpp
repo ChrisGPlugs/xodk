@@ -17,7 +17,9 @@
 #include "runtime/kernel/kernel.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <windows.h>
 
 namespace xodk::console::memory_units {
@@ -42,6 +44,7 @@ struct Unit {
 
 Unit units[MAX_UNITS];
 uint32_t lastId = 0;     // the id the last unit got
+std::string lastFailure; // LastFailure()
 
 Unit *FindUnit(uint32_t id)
 {
@@ -183,6 +186,12 @@ void ResetRecovery(Unit &unit)
     usbh_clear_halt(unit.interface->udev, unit.bulkOut->bEndpointAddress);
 }
 
+// The first sector a READ(10) or WRITE(10) names.
+uint32_t SectorOf(const uint8_t *command)
+{
+    return (uint32_t{command[2]} << 24) | (uint32_t{command[3]} << 16) | (uint32_t{command[4]} << 8) | command[5];
+}
+
 // Sends the command block command (commandLength bytes), moves length bytes of data in or out of data, and reads the
 // status. Data goes through DMA memory the library allocates.
 AccessResult RunCommand(Unit &unit, const uint8_t *command, uint8_t commandLength, bool dataIn, void *data, uint32_t length)
@@ -204,15 +213,18 @@ AccessResult RunCommand(Unit &unit, const uint8_t *command, uint8_t commandLengt
     memcpy(block, &wrapper, sizeof(wrapper));
     uint32_t transferred;
     AccessResult result = BulkTransfer(unit, unit.bulkOut, block, sizeof(wrapper), &transferred);
+    // The data counts only when all of it moved: a failed or short data stage still ends with a status, which is read,
+    // but the command fails, so a caller never takes a buffer the unit did not fill for data.
+    bool dataComplete = length == 0;
+    uint32_t transferredData = 0;
     if (result == AccessResult::SUCCESS && length > 0) {
         if (!dataIn)
             memcpy(dataBuffer, data, length);
-        // A stalled data stage still ends with a status, which says what went wrong.
         result = BulkTransfer(unit, dataIn ? unit.bulkIn : unit.bulkOut, dataBuffer, length, &transferred);
+        transferredData = transferred;
+        dataComplete = result == AccessResult::SUCCESS && transferred == length;
         if (result == AccessResult::DEVICE_ERROR)
             result = AccessResult::SUCCESS;
-        else if (result == AccessResult::SUCCESS && dataIn)
-            memcpy(data, dataBuffer, std::min(length, transferred));
     }
     if (result == AccessResult::SUCCESS) {
         result = BulkTransfer(unit, unit.bulkIn, block, sizeof(CommandStatusWrapper), &transferred);
@@ -224,11 +236,23 @@ AccessResult RunCommand(Unit &unit, const uint8_t *command, uint8_t commandLengt
         CommandStatusWrapper status;
         memcpy(&status, block, sizeof(status));
         bool valid = transferred == sizeof(status) && status.signature == STATUS_SIGNATURE && status.tag == wrapper.tag;
-        if (!valid || status.status != 0)
+        if (!valid || status.status != 0 || status.residue != 0 || !dataComplete) {
             result = AccessResult::DEVICE_ERROR;
+            char text[160];
+            std::snprintf(text, sizeof(text), "command %02x at sector %lu: data %lu of %lu bytes, status %s %u residue %lu", command[0],
+                          static_cast<unsigned long>(SectorOf(command)), static_cast<unsigned long>(dataComplete ? length : transferredData),
+                          static_cast<unsigned long>(length), valid ? "valid" : "not valid", status.status, static_cast<unsigned long>(status.residue));
+            lastFailure = text;
+        } else if (dataIn && length > 0) {
+            memcpy(data, dataBuffer, length);
+        }
         if (!valid || status.status == 2) // a phase error or a status that makes no sense needs the reset
             ResetRecovery(unit);
     } else if (result != AccessResult::OUT_OF_MEMORY) {
+        char text[96];
+        std::snprintf(text, sizeof(text), "command %02x at sector %lu: no status (%s)", command[0], static_cast<unsigned long>(SectorOf(command)),
+                      DescribeAccessResult(result));
+        lastFailure = text;
         ResetRecovery(unit);
     }
     usbh_free_mem(block, 64);
@@ -279,7 +303,7 @@ Unit *ReadyUnit(uint32_t id)
     return unit->sectorCount != 0 ? unit : nullptr;
 }
 
-// Reads or writes sectors in commands of at most MAX_COMMAND_SECTORS.
+// Reads or writes sectors in commands of at most MAX_COMMAND_SECTORS. A command that fails is sent again, a few times.
 AccessResult AccessSectors(uint32_t unitId, bool read, uint32_t firstSector, uint32_t sectorCount, uint8_t *buffer)
 {
     Unit *unit = ReadyUnit(unitId);
@@ -289,7 +313,10 @@ AccessResult AccessSectors(uint32_t unitId, bool read, uint32_t firstSector, uin
         return AccessResult::OUT_OF_RANGE;
     while (sectorCount > 0) {
         uint32_t count = std::min(sectorCount, MAX_COMMAND_SECTORS);
-        AccessResult result = TransferSectors(*unit, read, firstSector, count, buffer);
+        constexpr int MAX_COMMAND_TRIES = 3;
+        AccessResult result = AccessResult::DEVICE_ERROR;
+        for (int tries = 0; tries < MAX_COMMAND_TRIES && result == AccessResult::DEVICE_ERROR; tries++)
+            result = TransferSectors(*unit, read, firstSector, count, buffer);
         if (result != AccessResult::SUCCESS)
             return result;
         firstSector += count;
@@ -398,10 +425,13 @@ storage::ListResult ListDirectory(uint32_t unitId, const char *path, std::vector
     Unit *unit = ReadyUnit(unitId);
     if (unit == nullptr)
         return storage::ListResult::NOT_FOUND;
+    lastFailure.clear();
     FATXVolume volume;
-    if (!volume.Open(ReadUnitSectors, &unitId, unit->sectorCount))
-        return storage::ListResult::FAILED;
-    return volume.ListDirectory(path, entries);
+    storage::ListResult result = volume.Open(ReadUnitSectors, &unitId, unit->sectorCount) ? volume.ListDirectory(path, entries)
+                                                                                          : storage::ListResult::FAILED;
+    if (result != storage::ListResult::SUCCESS && lastFailure.empty())
+        lastFailure = volume.Problem();
+    return result;
 }
 
 ReadFileResult ReadFile(uint32_t unitId, const char *path, size_t maxBytes, std::vector<uint8_t> *contents)
@@ -410,10 +440,18 @@ ReadFileResult ReadFile(uint32_t unitId, const char *path, size_t maxBytes, std:
     Unit *unit = ReadyUnit(unitId);
     if (unit == nullptr)
         return ReadFileResult::NOT_FOUND;
+    lastFailure.clear();
     FATXVolume volume;
-    if (!volume.Open(ReadUnitSectors, &unitId, unit->sectorCount))
-        return ReadFileResult::NOT_FATX;
-    return volume.ReadFile(path, maxBytes, contents);
+    ReadFileResult result = volume.Open(ReadUnitSectors, &unitId, unit->sectorCount) ? volume.ReadFile(path, maxBytes, contents)
+                                                                                     : ReadFileResult::NOT_FATX;
+    if (result != ReadFileResult::SUCCESS && lastFailure.empty())
+        lastFailure = volume.Problem();
+    return result;
+}
+
+const char *LastFailure()
+{
+    return lastFailure.c_str();
 }
 
 }  // namespace xodk::console::memory_units

@@ -83,4 +83,9 @@ void Start();
 // left empty.
 [[nodiscard]] ReadFileResult ReadFile(uint32_t unitId, const char *path, size_t maxBytes, std::vector<uint8_t> *contents);
 
+// What made the last ListDirectory or ReadFile fail, for a log or a screen: the unit's answer to the command that failed
+// ("command 28 at sector 16: data 0 of 16384 bytes, status valid 1 residue 16384") or what was wrong with the volume.
+// Empty when the last call succeeded or failed for no such reason.
+[[nodiscard]] const char *LastFailure();
+
 }  // namespace xodk::console::memory_units

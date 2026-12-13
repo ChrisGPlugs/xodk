@@ -10,6 +10,8 @@
 
 #include "console/storage/fatx.h"
 
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -50,6 +52,19 @@ constexpr uint8_t ATTRIBUTE_HIDDEN = 0x02;
 constexpr uint8_t ATTRIBUTE_DIRECTORY = 0x10;
 constexpr size_t MAX_NAME_LENGTH = 42;
 
+// FATX names hold printable ASCII other than "*/:<>?\| (https://xboxdevwiki.net/FATX). A name with any other byte
+// means the folder's cluster does not hold a folder (a wrong cluster, or data that never arrived), and its listing fails
+// instead of showing it.
+bool IsValidName(const char *name, size_t length)
+{
+    for (size_t index = 0; index < length; index++) {
+        auto character = static_cast<unsigned char>(name[index]);
+        if (character < 0x20 || character > 0x7E || std::string_view("\"*/:<>?\\|").find(static_cast<char>(character)) != std::string_view::npos)
+            return false;
+    }
+    return length > 0;
+}
+
 // Days from 1970-01-01 to the given date of the proleptic Gregorian calendar.
 int64_t DaysSince1970(int year, unsigned month, unsigned day)
 {
@@ -86,6 +101,18 @@ std::string_view NextPart(const char *path, size_t *position)
 
 }  // namespace
 
+// --- Problems
+
+void FATXVolume::Describe(const char *format, ...)
+{
+    char text[256];
+    va_list arguments;
+    va_start(arguments, format);
+    std::vsnprintf(text, sizeof(text), format, arguments);
+    va_end(arguments);
+    problem = text;
+}
+
 // --- Opening
 
 bool FATXVolume::Open(SectorReader sectorReader, void *readerContext, uint32_t deviceSectors)
@@ -93,13 +120,17 @@ bool FATXVolume::Open(SectorReader sectorReader, void *readerContext, uint32_t d
     reader = sectorReader;
     context = readerContext;
     cachedSector = UINT32_MAX;
+    problem.clear();
     std::vector<uint8_t> sector(SECTOR_BYTES);
     if (deviceSectors == 0 || !reader(context, 0, 1, sector.data()))
         return false;
     storage::FatxSuperblock superblock;
     memcpy(&superblock, sector.data(), sizeof(superblock));
-    if (superblock.signature != storage::FATX_SIGNATURE || superblock.sectorsPerCluster == 0 || superblock.sectorsPerCluster > 1024)
+    if (superblock.signature != storage::FATX_SIGNATURE || superblock.sectorsPerCluster == 0 || superblock.sectorsPerCluster > 1024) {
+        Describe("no FATX superblock (signature %08lx, %lu sectors a cluster)", static_cast<unsigned long>(superblock.signature),
+                 static_cast<unsigned long>(superblock.sectorsPerCluster));
         return false;
+    }
     sectorsPerCluster = superblock.sectorsPerCluster;
     rootCluster = superblock.rootDirectoryCluster;
     uint64_t deviceBytes = static_cast<uint64_t>(deviceSectors) * SECTOR_BYTES;
@@ -110,9 +141,12 @@ bool FATXVolume::Open(SectorReader sectorReader, void *readerContext, uint32_t d
     tableBytes = (tableBytes + TABLE_ALIGNMENT - 1) & ~static_cast<uint64_t>(TABLE_ALIGNMENT - 1);
     tableSector = SUPERBLOCK_BYTES / SECTOR_BYTES;
     uint64_t data = tableSector + tableBytes / SECTOR_BYTES;
-    if (data + sectorsPerCluster > deviceSectors || !IsDataCluster(rootCluster))
-        return false;
     dataSector = static_cast<uint32_t>(data);
+    if (data + sectorsPerCluster > deviceSectors || !IsDataCluster(rootCluster)) {
+        Describe("the FATX layout does not fit %lu sectors: %lu sectors a cluster, top folder at cluster %lu", static_cast<unsigned long>(deviceSectors),
+                 static_cast<unsigned long>(sectorsPerCluster), static_cast<unsigned long>(rootCluster));
+        return false;
+    }
     return true;
 }
 
@@ -172,8 +206,16 @@ bool FATXVolume::ReadDirectory(uint32_t firstCluster, std::vector<Entry> *entrie
             memcpy(&stored, cluster.data() + offset, sizeof(stored));
             if (stored.nameLength == END_OF_FOLDER || stored.nameLength == END_OF_FOLDER_ERASED)
                 return true;
-            if (stored.nameLength == DELETED_ENTRY || stored.nameLength > MAX_NAME_LENGTH)
+            if (stored.nameLength == DELETED_ENTRY)
                 continue;
+            if (stored.nameLength > MAX_NAME_LENGTH || !IsValidName(stored.name, stored.nameLength)) {
+                Describe("folder cluster %lu (sector %lu) entry %u is not a FATX entry (name length %u); %lu sectors a cluster, table at sector %lu, "
+                         "data at sector %lu, %lu clusters", static_cast<unsigned long>(current),
+                         static_cast<unsigned long>(dataSector + (current - 1) * sectorsPerCluster), static_cast<unsigned>(offset / sizeof(FATXDirectoryEntry)),
+                         static_cast<unsigned>(stored.nameLength), static_cast<unsigned long>(sectorsPerCluster), static_cast<unsigned long>(tableSector),
+                         static_cast<unsigned long>(dataSector), static_cast<unsigned long>(clusterCount));
+                return false;
+            }
             Entry entry;
             entry.entry.name.assign(stored.name, stored.nameLength);
             entry.entry.isDirectory = (stored.attributes & ATTRIBUTE_DIRECTORY) != 0;
