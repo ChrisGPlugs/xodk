@@ -17,6 +17,7 @@ import { answersFor, Console, ManualConsole, manualConsole, withPort } from './c
 import { addRecent, childPath, consolePath, isXbe, launchArguments, launchWay, parentFolder } from './launch';
 import { ConsoleRegistry, ConsoleState, Title, TitleFolder, TitleXbe } from './registry';
 import { readXemuFolder, scanNetwork } from './discovery';
+import { DISPLAY_LINE, DisplayQuestion, readDisplayAnswer } from './display_answer';
 import { Helpers, planSession, SessionSettings, TitlePaths } from './session';
 import { lastJson, run } from './tool';
 import { ControllerAction, ControllerTarget, controllerFollows, showController } from './virtual_pad';
@@ -171,6 +172,7 @@ function ftpArguments(target: Console): string[] {
 // screenshot listens for `monitor display`'s answer.
 interface SessionWatch {
     stopped: boolean;
+    stoppedThread?: number;  // the thread the last stop named
     listener?: (text: string) => void;
     stoppedWaiters: (() => void)[];
 }
@@ -188,13 +190,14 @@ function watchOf(session: vscode.DebugSession): SessionWatch {
 const sessionTracker: vscode.DebugAdapterTrackerFactory = {
     createDebugAdapterTracker(session: vscode.DebugSession) {
         return {
-            onDidSendMessage(message: { type?: string; event?: string; body?: { output?: string } }) {
+            onDidSendMessage(message: { type?: string; event?: string; body?: { output?: string; threadId?: number } }) {
                 if (message.type !== 'event') {
                     return;
                 }
                 const watch = watchOf(session);
                 if (message.event === 'stopped') {
                     watch.stopped = true;
+                    watch.stoppedThread = message.body?.threadId;
                     watch.stoppedWaiters.splice(0).forEach((resolve) => resolve());
                 } else if (message.event === 'continued') {
                     watch.stopped = false;
@@ -226,13 +229,29 @@ function screenshotPath(target: Console): string {
     return path.join(folder, `${name}_${stamp}.png`);
 }
 
-// The debugger's line naming the frame on screen (tools/xodk/xodk.py, parse_display), whole: the tool reads the aspect
-// fields after the format too.
-const DISPLAY_LINE = /framebuffer\s+(none|0x[0-9a-fA-F]+\s+width\s+\d+\s+height\s+\d+\s+pitch\s+\d+\s+format\s+\w+)[^\r\n]*/;
 const BYTES_PER_PIXEL: Record<string, number> = { X8R8G8B8: 4, R5G6B5: 2, X1R5G5B5: 2 };
 // The GPU's linear view of memory: tiled buffers read untiled through it.
 const LINEAR_VIEW = 0xF0000000;
 const READ_CHUNK = 0x10000;
+
+// The top stack frame of the stopped title, for a debug console command: Microsoft's C/C++ adapter runs `-exec` only
+// on a frame ("Cannot evaluate expression on the specified stack frame" without one). Undefined when there is none.
+async function topFrameOf(session: vscode.DebugSession, threadId: number | undefined): Promise<number | undefined> {
+    try {
+        let thread = threadId;
+        if (thread === undefined) {
+            const threads = await session.customRequest('threads') as { threads: { id: number }[] };
+            thread = threads.threads[0]?.id;
+        }
+        if (thread === undefined) {
+            return undefined;
+        }
+        const trace = await session.customRequest('stackTrace', { threadId: thread, startFrame: 0, levels: 1 }) as { stackFrames: { id: number }[] };
+        return trace.stackFrames[0]?.id;
+    } catch {
+        return undefined;
+    }
+}
 
 // Inside a debug session gdb owns the console's debugger: the frame is read through the session (paused for it if it
 // runs, resumed afterwards), then the SDK's tool makes the PNG.
@@ -244,26 +263,39 @@ async function screenshotThroughSession(session: vscode.DebugSession, out: strin
         const stopped = new Promise<void>((resolve) => watch.stoppedWaiters.push(resolve));
         const threads = await session.customRequest('threads') as { threads: { id: number }[] };
         threadId = threads.threads[0]?.id ?? 0;
-        await session.customRequest('pause', { threadId });
+        await Promise.resolve(session.customRequest('pause', { threadId })).catch(() => undefined);
         await Promise.race([stopped, new Promise((resolve) => setTimeout(resolve, 5000))]);
     }
     try {
-        let said = '';
-        watch.listener = (text) => said += text;
-        await Promise.resolve(session.customRequest('evaluate', { expression: '-exec monitor display', context: 'repl' })).catch(() => undefined);
-        for (let waited = 0; !DISPLAY_LINE.test(said) && waited < 3000; waited += 100) {
-            await new Promise((resolve) => setTimeout(resolve, 100));
+        // The answer comes as debug console output or as the evaluate request's result, depending on the adapter.
+        const question: DisplayQuestion = { output: '', result: '', error: '', stopped: watch.stopped };
+        watch.listener = (text) => question.output += text;
+        if (question.stopped) {
+            const frameId = await topFrameOf(session, watch.stoppedThread);
+            const request = { expression: '-exec monitor display', context: 'repl', ...(frameId !== undefined ? { frameId } : {}) };
+            await Promise.resolve(session.customRequest('evaluate', request)).then(
+                (reply: { result?: string } | undefined) => {
+                    question.result = reply?.result ?? '';
+                },
+                (error: unknown) => {
+                    question.error = error instanceof Error ? error.message : String(error);
+                });
+            for (let waited = 0; !DISPLAY_LINE.test(question.output + question.result) && !question.error && waited < 3000; waited += 100) {
+                await new Promise((resolve) => setTimeout(resolve, 100));
+            }
         }
         watch.listener = undefined;
-        const line = said.match(DISPLAY_LINE);
-        if (!line) {
-            void vscode.window.showErrorMessage('XODK: the console\'s debugger has no `monitor display` (screenshots need OXOS 0.6.8 or later)');
+        const answer = readDisplayAnswer(question);
+        if ('failure' in answer) {
+            void vscode.window.showErrorMessage(`XODK: Screenshot failed (${answer.failure})`);
             return false;
         }
+        const line = answer.line.match(DISPLAY_LINE) as RegExpMatchArray;
         const fields = line[1].split(/\s+/);
         if (fields[0] === 'none') {
             // A debugger that adds the video registers after `none` has a display on that it cannot read.
-            void vscode.window.showErrorMessage(`XODK: Screenshot failed (${/none\s+\S/.test(line[0]) ? `\`monitor display\`: ${line[0].trim()}` : 'the console\'s display is off'})`);
+            const why = /none\s+\S/.test(line[0]) ? `\`monitor display\`: ${line[0].trim()}` : 'the console\'s display is off';
+            void vscode.window.showErrorMessage(`XODK: Screenshot failed (${why})`);
             return false;
         }
         const physical = parseInt(fields[0], 16);
