@@ -130,7 +130,8 @@ for (;;) {
   passes what changed to the widgets' state (`ListState`, `MenuState`), as it would for its own drawing.
 - `ui::Ask`, `ui::Notify`, `ui::Wait` and `ui::Screen` run frames of their own, so they are not for an overlay: draw a
   `ui::Dialog` with `ui::DrawDialog` in the title's frame instead.
-- The same logical size as `ui::Open`: 854 x 480 over a 720p window, 640 x 480 over a 480-line one.
+- The same logical size as `ui::Open`: 854 x 480 over a 720p window or a 480-line one with the console set to
+  widescreen, else 640 x 480.
 - `samples/graphics_opengl/gl_transitions` draws its list, its length and its buttons this way.
 
 ## How the widgets work
@@ -142,7 +143,7 @@ for (;;) {
 - **Input is the title's:** the widgets draw; the title reads `gamepad::NextButtonEvent` and changes its state. Draw the
   selection a widget is told about (`selected`, `highlighted`, `lit`).
 - **Coordinates** are the logical size's units (854 x 480 above). 854 x 480 is 16:9 at 720p and is squeezed into 640 x 480
-  at 480p; a 4:3-only title uses 640 x 480. Text is 8 units a character; keep text at whole scales (1, 2, 3) where it
+  at 480p for a TV set to widescreen; on a 4:3 one the widgets lay out 640 x 480. Text is 8 units a character; keep text at whole scales (1, 2, 3) where it
   must be sharp, 1.5 is fine for titles.
 - **Capitals:** with the theme's `capitals` on, every widget draws its text in capitals; text that must stay as written
   (units such as "MB/s", typed text, descriptions) goes through `ui::DrawTextAsWritten`, and every widget drawn while a
@@ -389,15 +390,18 @@ fresh press wraps round. A menu's labels share one size, the largest that fits t
 
 `gamepad::GetButtonKind(button)` tells a digital button from a trigger or a stick direction (a resting stick that drifts
 should not skip a video). `gamepad::Start(false)` returns at once and the pads arrive as they are found; `ui::Open`
-waits for them.
+waits for them (1.8 s to the first frame on a 1.6 with a pad), and `ui::Open(theme, false)` does not: the first frame
+comes after 0.1 s, and the frames that set up the pads stall about 0.4 s each, so a launcher opens that way behind a
+splash that can take it.
 
 `ui::GetDirection(button)` turns the D-pad and the left stick alike into `UP`, `DOWN`, `LEFT` or `RIGHT`, so a screen
 reads one direction from either. With `ui::Open`, a held direction repeats (`gamepad::SetRepeat`).
 
 **Controls laid out in two dimensions** (a grid, a form with buttons side by side) move the focus by where they lie: the
 title keeps each focusable control's rectangle as it was last drawn and the focused one's index, and
-`ui::PressFocus(targets, focused, button)` moves it to the nearest control in the direction pressed
-(`ui::FindFocus(targets, focused, direction)` for a direction of its own). A control with no highlight of its own (a
+`ui::PressFocus(targets, focused, button)` moves it in the direction pressed
+(`ui::FindFocus(targets, focused, direction)` for a direction of its own): up and down to the nearest row that way,
+never past it, and there to the control most in line; left and right to the next control in the same row. A control with no highlight of its own (a
 selector) shows the focus with `ui::DrawFocusRing(rect)`. Lists and menus keep their own selection. The WIDGETS tab of
 `samples/ui/ui_gallery` moves its focus this way.
 
@@ -504,7 +508,9 @@ the same keys with SDL or with the widgets:
 
 | `ui::KeyboardLayout` | Keys |
 |---|---|
-| `TEXT` | letters and digits, punctuation with shift |
+| `TEXT` | letters and digits, punctuation with shift; its ÀÉ key opens a page of accented letters (ABC goes back) |
+| `ACCENTS` | TEXT's page of accented letters: Western European (à é ñ ö ß ...) and Central European (ą ł ś ż č ř š ž ő ű ...), capitals with shift; shown with a loaded font |
+| `LATIN1_ACCENTS` | the same page with the Western European letters only, shown with the built-in fonts (they draw no others) and on SDL's keyboard |
 | `EMAIL` | @ . _ - beside the letters, ".com" (e-mail addresses and user names) |
 | `URL` | : / . - beside the letters, "https://" and ".com" |
 | `NUMBER` | a keypad of digits |
@@ -624,6 +630,25 @@ narrow panels, 30 tabs) at both screen widths, so a fitting bug shows in a scree
 
 ## Costs
 
-The canvas draws each call at once on the GPU; a widget is a few dozen triangles. The widgets keep nothing between
-frames but the state structures the title owns. The two font atlases take about 220 KB of GPU memory while the canvas is
-open. A title links only what it calls: the canvas alone pulls in no widgets.
+The canvas batches: draws in the same state whose vertices follow one another become one, and a string's glyphs go in
+one draw, so a menu screen is about two dozen draws (`ui::GetFrameStatistics`, `ui::DrawDebugOverlay`). On a 1.6 a menu
+costs about 1.3 ms of CPU and 0.9 ms of GPU, 1 400 glyphs of text about 1.6 ms of CPU, a near full-screen panel about
+1.5 ms of GPU fill ([`PERFORMANCE.md`](../PERFORMANCE.md) section 8 has the table). A screen that does not animate pays
+nothing for motion.
+
+The widgets allocate nothing on the heap in a steady frame: text is passed as `std::string_view`, braced lists of hints,
+status lines, tabs, choices and menu items build no vector, `ui::FitText` keeps its last 32 results (it returns a
+reference), and the widgets shorten, wrap and put text in capitals in buffers they keep between frames. What a title
+builds for them is the title's: `ui::Hint`, `ui::StatusLine`, `ui::TreeNode` and `ui::Dialog` hold their words as
+`std::string`, so one with a text longer than 10 characters allocates each time it is made (libc++ keeps shorter ones
+inside the string). Make those that do not change once (a `static const` list, rows made again when a folder opens),
+and write numbers into a `char` buffer with `snprintf` rather than joining strings; a legend made from the widgets' own
+hints fills a kept list (`ui::GetKeyboardHints(keyboard, hints)`, `ui::GetDialogHints(dialog, hints)`). Text in the
+theme's capitals, translated words and a dialog's own answer labels of any length allocate nothing once seen.
+`ui_stress`, `ui_gallery`, `ui_file_browser` and `ui_saves` allocate nothing in a steady frame. XODK Dash's main screen
+makes about 96 allocations a second: it remakes its console card and subtitle (the address, the FTP clients, the
+debugger) four times a second from the network's live state, and the frames between allocate nothing.
+
+Besides the state structures the title owns, the widgets keep those buffers, the fitted texts, the dialogs' layouts and
+the words translated. The two font atlases take about 220 KB of GPU memory while the canvas is open. A title links only
+what it calls: the canvas alone pulls in no widgets.

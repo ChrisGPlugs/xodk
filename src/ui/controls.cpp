@@ -5,6 +5,8 @@
 
 #include <xodk/ui/ui.hpp>
 
+#include "ui/scratch_text.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -71,7 +73,7 @@ Colour GetLampTextColour(Lamp lamp)
     return theme.dimText;
 }
 
-float DrawStatus(float x, float y, float width, const std::string &name, Lamp lamp, const std::vector<StatusLine> &lines)
+float DrawStatus(float x, float y, float width, std::string_view name, Lamp lamp, std::span<const StatusLine> lines)
 {
     const Theme &theme = GetTheme();
     DrawLamp(x + 6, y + 8, lamp);
@@ -80,23 +82,33 @@ float DrawStatus(float x, float y, float width, const std::string &name, Lamp la
     float room = width - 22;
     float lineHeight = GetTextHeight() + 4;
     float lineY = y + 18;
+    // The pieces of a line, kept between frames so a steady status panel allocates nothing.
+    static std::string piece;
+    static std::string shortened;
     for (const StatusLine &line : lines) {
         size_t label = line.text.find(": ");
         if (MeasureText(line.text) > room && label != std::string::npos) {
-            DrawText(x + 20, lineY, line.text.substr(0, label + 1), line.colour);
+            piece.assign(line.text, 0, label + 1);
+            DrawText(x + 20, lineY, piece, line.colour);
             lineY += lineHeight;
-            DrawText(x + 20, lineY, ShortenToWidth(line.text.substr(label + 2), room), line.colour);
+            piece.assign(line.text, label + 2);
+            DrawText(x + 20, lineY, ShortenInto(piece, room, 1, shortened), line.colour);
         } else {
-            DrawText(x + 20, lineY, ShortenToWidth(line.text, room), line.colour);
+            DrawText(x + 20, lineY, ShortenInto(line.text, room, 1, shortened), line.colour);
         }
         lineY += lineHeight;
     }
     return lineY + 6;
 }
 
+float DrawStatus(float x, float y, float width, std::string_view name, Lamp lamp, std::initializer_list<StatusLine> lines)
+{
+    return DrawStatus(x, y, width, name, lamp, std::span<const StatusLine>(lines.begin(), lines.size()));
+}
+
 // --- Choices
 
-float DrawRadio(float x, float y, const std::string &label, bool on, bool highlighted, bool usable, bool accentWhenOn)
+float DrawRadio(float x, float y, std::string_view label, bool on, bool highlighted, bool usable, bool accentWhenOn)
 {
     const Theme &theme = GetTheme();
     float centreX = x + RADIO_RADIUS;
@@ -119,12 +131,16 @@ float DrawRadio(float x, float y, const std::string &label, bool on, bool highli
     return x + 2 * RADIO_RADIUS + 5 + MeasureText(label) + 14;
 }
 
-float DrawChoices(float x, float y, const std::vector<std::string> &labels, int chosen, int highlighted)
+namespace {
+
+// The body of DrawChoices for a vector of strings and a list of words alike.
+template <typename Words>
+float DrawChoicesOf(float x, float y, const Words &labels, int chosen, int highlighted)
 {
     const Theme &theme = GetTheme();
     float pillHeight = GetTextHeight() + 10;
     for (int index = 0; index < static_cast<int>(labels.size()); index++) {
-        const std::string &label = labels[static_cast<size_t>(index)];
+        std::string_view label = labels[static_cast<size_t>(index)];
         Rect pill{x, y + 3, MeasureText(label) + 20, pillHeight};
         if (index == highlighted) {
             float pulse = 0.6f + 0.4f * std::sin(GetTime() * 4);
@@ -146,9 +162,21 @@ float DrawChoices(float x, float y, const std::vector<std::string> &labels, int 
     return x;
 }
 
+}  // namespace
+
+float DrawChoices(float x, float y, const std::vector<std::string> &labels, int chosen, int highlighted)
+{
+    return DrawChoicesOf(x, y, labels, chosen, highlighted);
+}
+
+float DrawChoices(float x, float y, std::initializer_list<std::string_view> labels, int chosen, int highlighted)
+{
+    return DrawChoicesOf(x, y, std::span<const std::string_view>(labels.begin(), labels.size()), chosen, highlighted);
+}
+
 // --- Buttons and bars
 
-void DrawBoxButton(const Rect &button, const std::string &label, bool lit, const BoxButtonOptions &options)
+void DrawBoxButton(const Rect &button, std::string_view label, bool lit, const BoxButtonOptions &options)
 {
     const Theme &theme = GetTheme();
     // The label as large as asked, smaller where the button is too narrow for it, shortened past scale 1 (FitText).
@@ -156,9 +184,10 @@ void DrawBoxButton(const Rect &button, const std::string &label, bool lit, const
     bool chevron = options.shine || options.chevron;
     float room = button.w - 16 - (chevron ? 36 : 0);
     float wanted = options.textScale > 0 ? options.textScale : 2.0f;
-    FittedText fitted = FitText(label, room, wanted, 1);
-    float scale = fitted.scale;
-    const std::string &shown = fitted.lines.front();
+    float scale = FitScale(label, room, wanted, 1);
+    static std::string shortened;
+    std::string_view shown = scale > 0 ? label : ShortenInto(label, room, 1, shortened);
+    scale = std::max(scale, 1.0f);
     float labelX = button.x + (button.w - MeasureText(shown, scale)) / 2;
     float labelY = button.y + (button.h - GetTextHeight(scale)) / 2;
     float radius = theme.buttonRadius + 2;
@@ -208,12 +237,12 @@ void DrawProgressBar(const Rect &bar, float fraction, bool warning)
     }
 }
 
-float MeasureBadge(const std::string &text)
+float MeasureBadge(std::string_view text)
 {
     return MeasureText(text) + 12;
 }
 
-float DrawBadge(float x, float y, const std::string &text, Colour colour)
+float DrawBadge(float x, float y, std::string_view text, Colour colour)
 {
     float height = GetTextHeight() + 6;
     float width = MeasureBadge(text);
@@ -224,7 +253,7 @@ float DrawBadge(float x, float y, const std::string &text, Colour colour)
     return width;
 }
 
-float DrawCheckBox(float x, float y, const std::string &label, bool checked, bool highlighted, bool usable, std::optional<Colour> labelColour)
+float DrawCheckBox(float x, float y, std::string_view label, bool checked, bool highlighted, bool usable, std::optional<Colour> labelColour)
 {
     const Theme &theme = GetTheme();
     float size = 12;
@@ -311,7 +340,7 @@ void DrawSlider(const Rect &track, float fraction, bool highlighted, bool usable
     FillCircle(knobX, knobY, knobRadius - 2, FadeColour(usable ? theme.accentPale : theme.dimText, fade));
 }
 
-float MeasureSelector(const std::string &text)
+float MeasureSelector(std::string_view text)
 {
     // An arrow and a gap on each side of the badge.
     return MeasureBadge(text) + 2 * 12;
@@ -322,7 +351,7 @@ float GetSelectorHeight()
     return GetTextHeight() + 6;
 }
 
-float DrawSelector(float x, float y, const std::string &text, bool previous, bool next, std::optional<Colour> colour)
+float DrawSelector(float x, float y, std::string_view text, bool previous, bool next, std::optional<Colour> colour)
 {
     const Theme &theme = GetTheme();
     float height = GetSelectorHeight();
@@ -339,7 +368,7 @@ float DrawSelector(float x, float y, const std::string &text, bool previous, boo
     return MeasureSelector(text);
 }
 
-void DrawCentredText(float centreX, float y, const std::string &text, Colour colour, float scale)
+void DrawCentredText(float centreX, float y, std::string_view text, Colour colour, float scale)
 {
     DrawText(centreX - MeasureText(text, scale) / 2, y, text, colour, scale);
 }

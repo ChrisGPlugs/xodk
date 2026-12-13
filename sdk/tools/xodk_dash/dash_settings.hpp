@@ -47,6 +47,9 @@ struct DashSettings {
 // folder as SetDeployFolder last set it. A copy: any thread may ask.
 [[nodiscard]] DashSettings Get();
 
+// A number that changes each time the settings do (SetDeployFolder): a screen keeps what it made from them until it changes.
+[[nodiscard]] uint32_t GetRevision();
+
 // Makes folder (one of the title folders) the deploy folder, in the settings file (deploy_folder = title_folderN, every
 // other line kept) and at once. Empty when done, else why not.
 [[nodiscard]] std::string SetDeployFolder(const std::string &folder);

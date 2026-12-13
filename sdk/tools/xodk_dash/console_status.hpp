@@ -71,6 +71,9 @@ void RefreshExtensions();
 
 [[nodiscard]] ConsoleStatus Get();
 
+// A number that changes each time the status does: a screen keeps its copy of Get until it changes.
+[[nodiscard]] uint32_t GetRevision();
+
 // The OXOS kernel exports SITE FORMAT-EXFAT and SITE DELETE-ALL-PARTITIONS call: null on
 // other kernels.
 inline constexpr uint32_t OXOS_FORMAT_DISK_ORDINAL = 400;

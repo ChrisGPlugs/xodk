@@ -41,31 +41,80 @@ Direction GetDirection(Button button)
 
 // --- Directional focus
 
+// How a target lies from the focused rectangle for a move: whether its centre is that way, past the focused one's edge
+// (a control a little higher in the same row is not above it), the gap from the focused
+// one's leading edge to its near edge (0 when they overlap), the gap between their spans across the move (0 when they
+// overlap: it is in line) and how far apart their centres are across it.
+struct FocusPlacement {
+    bool ahead;
+    float gapAlong;
+    float gapAcross;
+    float centresAcross;
+};
+
+FocusPlacement PlaceTarget(const Rect &from, const Rect &target, Direction direction)
+{
+    bool vertical = direction == Direction::UP || direction == Direction::DOWN;
+    bool forward = direction == Direction::DOWN || direction == Direction::RIGHT;
+    // Along and across in the move's own terms: start and size on each axis.
+    float fromStart = vertical ? from.y : from.x;
+    float fromSize = vertical ? from.h : from.w;
+    float targetStart = vertical ? target.y : target.x;
+    float targetSize = vertical ? target.h : target.w;
+    float fromAcross = vertical ? from.x : from.y;
+    float fromAcrossSize = vertical ? from.w : from.h;
+    float targetAcross = vertical ? target.x : target.y;
+    float targetAcrossSize = vertical ? target.w : target.h;
+    float targetCentre = targetStart + targetSize / 2;
+    bool ahead = forward ? targetCentre > fromStart + fromSize : targetCentre < fromStart;
+    float gapAlong = forward ? targetStart - (fromStart + fromSize) : fromStart - (targetStart + targetSize);
+    float gapAcross = std::max(targetAcross - (fromAcross + fromAcrossSize), fromAcross - (targetAcross + targetAcrossSize));
+    float centresAcross = targetAcross + targetAcrossSize / 2 - (fromAcross + fromAcrossSize / 2);
+    return FocusPlacement{ahead, std::max(gapAlong, 0.0f), std::max(gapAcross, 0.0f), std::fabs(centresAcross)};
+}
+
 int FindFocus(std::span<const Rect> targets, int focused, Direction direction)
 {
     if (focused < 0 || focused >= static_cast<int>(targets.size()) || direction == Direction::NONE)
         return focused;
     const Rect &from = targets[static_cast<size_t>(focused)];
-    float fromX = from.x + from.w / 2;
-    float fromY = from.y + from.h / 2;
-    int best = focused;
-    float bestScore = 0;
+    bool vertical = direction == Direction::UP || direction == Direction::DOWN;
+    // Up and down go to the nearest row that way (targets whose near edges lie within half the focused one's height of
+    // the nearest), never past it to a control better in line further on; left and right stay in the focused one's row.
+    float nearestGap = -1;
     for (size_t index = 0; index < targets.size(); index++) {
         if (static_cast<int>(index) == focused)
             continue;
-        const Rect &target = targets[index];
-        float dx = target.x + target.w / 2 - fromX;
-        float dy = target.y + target.h / 2 - fromY;
-        // How far it lies along the direction, and how far off to the side.
-        bool across = direction == Direction::LEFT || direction == Direction::RIGHT;
-        float along = direction == Direction::RIGHT ? dx : direction == Direction::LEFT ? -dx : direction == Direction::DOWN ? dy : -dy;
-        float aside = across ? std::fabs(dy) : std::fabs(dx);
-        if (along <= 0.5f)
+        FocusPlacement placed = PlaceTarget(from, targets[index], direction);
+        bool counts = placed.ahead && (vertical || placed.gapAcross == 0);
+        if (counts && (nearestGap < 0 || placed.gapAlong < nearestGap))
+            nearestGap = placed.gapAlong;
+    }
+    float rowReach = nearestGap + (vertical ? from.h : from.w) / 2;
+    int best = focused;
+    FocusPlacement bestPlaced{};
+    for (size_t index = 0; index < targets.size(); index++) {
+        if (static_cast<int>(index) == focused)
             continue;
-        float score = along + 2 * aside;
-        if (best == focused || score < bestScore) {
+        FocusPlacement placed = PlaceTarget(from, targets[index], direction);
+        if (!placed.ahead)
+            continue;
+        bool better;
+        if (nearestGap >= 0) {
+            // In the row (vertical) or in line (across): the most in line, then the nearest.
+            bool inRow = vertical ? placed.gapAlong <= rowReach : placed.gapAcross == 0;
+            if (!inRow)
+                continue;
+            float distance = placed.gapAlong + placed.centresAcross;
+            float bestDistance = bestPlaced.gapAlong + bestPlaced.centresAcross;
+            better = best == focused || placed.gapAcross < bestPlaced.gapAcross || (placed.gapAcross == bestPlaced.gapAcross && distance < bestDistance);
+        } else {
+            // Nothing in line across: the nearest that way, along first, across at twice the cost.
+            better = best == focused || placed.gapAlong + 2 * placed.centresAcross < bestPlaced.gapAlong + 2 * bestPlaced.centresAcross;
+        }
+        if (better) {
             best = static_cast<int>(index);
-            bestScore = score;
+            bestPlaced = placed;
         }
     }
     return best;
@@ -125,7 +174,11 @@ MenuResult PressMenu(MenuState &menu, int count, Button button, bool repeat)
     return button == Button::B ? MenuResult::CANCELLED : MenuResult::NONE;
 }
 
-void DrawMenu(const Rect &area, const std::vector<std::string> &items, const MenuState &menu, float buttonHeight)
+namespace {
+
+// The body of DrawMenu for a vector of strings and a list of words alike.
+template <typename Words>
+void DrawMenuOf(const Rect &area, const Words &items, const MenuState &menu, float buttonHeight)
 {
     float gap = buttonHeight / 2;
     auto count = static_cast<float>(items.size());
@@ -140,7 +193,7 @@ void DrawMenu(const Rect &area, const std::vector<std::string> &items, const Men
     float scale = std::clamp((buttonHeight - 16) / GetTextHeight(), 1.0f, wanted);
     // One size for every label: the largest the widest label fits at (DrawBoxButton's room for a menu button).
     float room = width - 16 - 36;
-    for (const std::string &item : items) {
+    for (std::string_view item : items) {
         float itemWidth = MeasureText(item);
         if (itemWidth > 0)
             scale = std::max(1.0f, std::min(scale, room / itemWidth));
@@ -151,6 +204,18 @@ void DrawMenu(const Rect &area, const std::vector<std::string> &items, const Men
     }
 }
 
+}  // namespace
+
+void DrawMenu(const Rect &area, const std::vector<std::string> &items, const MenuState &menu, float buttonHeight)
+{
+    return DrawMenuOf(area, items, menu, buttonHeight);
+}
+
+void DrawMenu(const Rect &area, std::initializer_list<std::string_view> items, const MenuState &menu, float buttonHeight)
+{
+    return DrawMenuOf(area, std::span<const std::string_view>(items.begin(), items.size()), menu, buttonHeight);
+}
+
 void PlayLaunch(const std::string &text, const DrawBehind &behind, float seconds)
 {
     PlayLaunch(text, std::string(), behind, seconds);
@@ -159,6 +224,8 @@ void PlayLaunch(const std::string &text, const DrawBehind &behind, float seconds
 void PlayLaunch(const std::string &text, const std::string &detail, const DrawBehind &behind, float seconds)
 {
     const Theme &theme = GetTheme();
+    // The detail wrapped once, not every frame of the animation.
+    const std::vector<std::string> detailLines = WrapToWidth(detail, GetScreenArea().w - 40);
     float start = -1;
     for (;;) {
         BeginFrame();
@@ -177,7 +244,7 @@ void PlayLaunch(const std::string &text, const std::string &detail, const DrawBe
         DrawShadowedText((screen.w - MeasureText(text, scale)) / 2, screen.h / 2 - 8, text, FadeColour(theme.accentLight, shown), scale);
         // The detail under it, wrapped, as long as the text stands.
         float y = screen.h / 2 - 8 + GetTextHeight(scale) + 10;
-        for (const std::string &line : WrapToWidth(detail, screen.w - 40)) {
+        for (const std::string &line : detailLines) {
             DrawShadowedText((screen.w - MeasureText(line)) / 2, y, line, FadeColour(theme.dimText, shown));
             y += GetTextHeight() + 4;
         }

@@ -8,6 +8,7 @@
 // Drawn on the canvas, read with gamepad button events; no SDL and no OpenGL.
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -69,6 +70,7 @@ struct Drive {
     char letter;
     bool mounted;
     std::optional<storage::DriveSpace> space;
+    std::string freeText;  // "12.3 GB FREE", made once with the space
 };
 
 enum class Dialog : uint8_t {
@@ -82,6 +84,7 @@ struct Browser {
     std::vector<Drive> drives;
     std::vector<Item> roots;
     std::vector<Row> rows;
+    std::vector<ui::TreeNode> nodes;  // the rows as the tree draws them, made again when the rows change
     int selected = 0;
     Dialog dialog = Dialog::NONE;
     std::string launchPath;
@@ -165,7 +168,9 @@ void FindDrives(Browser &browser)
     for (char letter : letters) {
         std::string path = std::string(1, letter) + ":\\";
         bool isMounted = mounted.find(letter) != std::string::npos;
-        browser.drives.push_back(Drive{letter, isMounted, isMounted ? storage::GetDriveSpace(path.c_str()) : std::nullopt});
+        browser.drives.push_back(Drive{letter, isMounted, isMounted ? storage::GetDriveSpace(path.c_str()) : std::nullopt, ""});
+        if (browser.drives.back().space)
+            browser.drives.back().freeText = FormatSize(browser.drives.back().space->freeBytes) + " FREE";
         if (!isMounted)
             continue;
         Item drive;
@@ -188,12 +193,17 @@ void AddRows(std::vector<Row> &rows, std::vector<Item> &items, int depth)
     }
 }
 
-// Lists the rows shown (a closed folder's children left out) and keeps the selection inside them.
+bool IsFolder(const Item &item);
+void MakeTreeNodes(Browser &browser);
+
+// Lists the rows shown (a closed folder's children left out) and keeps the selection inside them; the tree's nodes are
+// made from them here, once, rather than every frame.
 void UpdateRows(Browser &browser)
 {
     browser.rows.clear();
     AddRows(browser.rows, browser.roots, 0);
     browser.selected = std::clamp(browser.selected, 0, std::max(0, static_cast<int>(browser.rows.size()) - 1));
+    MakeTreeNodes(browser);
 }
 
 bool IsFolder(const Item &item)
@@ -321,11 +331,12 @@ void DrawDrivesPanel(const Browser &browser)
     ui::DrawPanelHeading(panel, "DRIVES");
     for (const Drive &drive : browser.drives) {
         ui::DrawLamp(panel.x + 5, panel.y + 4, drive.mounted ? ui::Lamp::ON : ui::Lamp::OFF);
-        ui::DrawText(panel.x + 16, panel.y, std::string(1, drive.letter) + ":", drive.mounted ? theme.text : theme.dimText);
+        std::array<char, 3> name{drive.letter, ':', '\0'};
+        ui::DrawText(panel.x + 16, panel.y, name.data(), drive.mounted ? theme.text : theme.dimText);
         if (drive.space && drive.space->totalBytes > 0) {
             float used = 1.0f - static_cast<float>(drive.space->freeBytes) / static_cast<float>(drive.space->totalBytes);
             ui::DrawProgressBar(ui::Rect{panel.x + 38, panel.y, 70, 7}, used, used > 0.9f);
-            ui::DrawText(panel.x + 116, panel.y, FormatSize(drive.space->freeBytes) + " FREE", theme.dimText);
+            ui::DrawText(panel.x + 116, panel.y, drive.freeText, theme.dimText);
         } else if (drive.mounted) {
             ui::DrawText(panel.x + 38, panel.y, "NO SIZE", theme.warning);
         }
@@ -344,25 +355,19 @@ void DrawDrivesPanel(const Browser &browser)
     ui::DrawText(panel.x, panel.y, "NAME", theme.dimText);
     ui::DrawTextAsWritten(panel.x + 48, panel.y, ui::ShortenText(item.name, room), theme.text);
     panel.y += 14;
-    std::vector<std::pair<std::string, std::string>> lines{{"KIND", DescribeKind(item.kind)}};
-    if (item.kind != Kind::FOLDER)
-        lines.push_back({"SIZE", FormatSize(item.size)});
-    for (const auto &[label, value] : lines) {
-        ui::DrawText(panel.x, panel.y, label, theme.dimText);
-        ui::DrawText(panel.x + 48, panel.y, value, theme.text);
-        panel.y += 14;
+    ui::DrawText(panel.x, panel.y, "KIND", theme.dimText);
+    ui::DrawText(panel.x + 48, panel.y, DescribeKind(item.kind), theme.text);
+    panel.y += 14;
+    if (item.kind != Kind::FOLDER) {
+        ui::DrawText(panel.x, panel.y, "SIZE", theme.dimText);
+        ui::DrawText(panel.x + 48, panel.y, FormatSize(item.size), theme.text);
     }
 }
 
-void DrawTreePanel(Browser &browser)
+void MakeTreeNodes(Browser &browser)
 {
-    const ui::Theme &theme = ui::GetTheme();
-    ui::Panel panel = ui::DrawPanel(TREE_PANEL);
-    if (browser.roots.empty()) {
-        ui::DrawText(panel.x, panel.y, "NO DRIVES ARE MOUNTED", theme.error);
-        return;
-    }
-    std::vector<ui::TreeNode> nodes;
+    std::vector<ui::TreeNode> &nodes = browser.nodes;
+    nodes.clear();
     for (const Row &row : browser.rows) {
         const Item &item = *row.item;
         ui::TreeNode node;
@@ -388,14 +393,27 @@ void DrawTreePanel(Browser &browser)
         }
         nodes.push_back(node);
     }
-    // Names from the drives show as written; the tree's other text (sizes, EMPTY, failures) is already in capitals.
-    ui::AsWrittenScope asWritten;
-    ui::DrawTree(ui::Rect{panel.x + 8, panel.y, panel.width - 4, panel.bottom - panel.y}, nodes, browser.selected, browser.tree);
 }
 
-std::vector<ui::Hint> FindHints(const Browser &browser)
+void DrawTreePanel(Browser &browser)
 {
-    std::vector<ui::Hint> hints{{ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "MOVE"}};
+    const ui::Theme &theme = ui::GetTheme();
+    ui::Panel panel = ui::DrawPanel(TREE_PANEL);
+    if (browser.roots.empty()) {
+        ui::DrawText(panel.x, panel.y, "NO DRIVES ARE MOUNTED", theme.error);
+        return;
+    }
+    // Names from the drives show as written; the tree's other text (sizes, EMPTY, failures) is already in capitals.
+    ui::AsWrittenScope asWritten;
+    ui::DrawTree(ui::Rect{panel.x + 8, panel.y, panel.width - 4, panel.bottom - panel.y}, browser.nodes, browser.selected, browser.tree);
+}
+
+// The hints for the selected row, in a list kept between frames (it allocates nothing once grown).
+const std::vector<ui::Hint> &FindHints(const Browser &browser)
+{
+    static std::vector<ui::Hint> hints;
+    hints.clear();
+    hints.push_back({ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "MOVE"});
     if (!browser.rows.empty()) {
         const Item &item = *browser.rows[static_cast<size_t>(browser.selected)].item;
         if (IsFolder(item))

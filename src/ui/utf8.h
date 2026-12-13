@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <string>
+#include <string_view>
 
 namespace xodk::ui {
 
@@ -19,7 +20,7 @@ namespace xodk::ui {
 }
 
 // Where the character after the one at index starts (text.size() at the end).
-[[nodiscard]] inline size_t NextCharacter(const std::string &text, size_t index)
+[[nodiscard]] inline size_t NextCharacter(std::string_view text, size_t index)
 {
     if (index >= text.size())
         return text.size();
@@ -30,7 +31,7 @@ namespace xodk::ui {
 }
 
 // Where the character before index starts (0 at the start).
-[[nodiscard]] inline size_t PreviousCharacter(const std::string &text, size_t index)
+[[nodiscard]] inline size_t PreviousCharacter(std::string_view text, size_t index)
 {
     if (index == 0)
         return 0;

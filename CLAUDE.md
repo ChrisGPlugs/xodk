@@ -103,8 +103,12 @@ on a console (what changed, the numbers, which title), so title developers and l
 
 ## The canvas, XODK UI and the GPU's other clients
 XODK UI (`src/ui`) draws on the canvas (`src/graphics/canvas`); XODK Dash and many samples are built on both, so a change
-there is checked with `tests/xodk_dash/run_in_xemu.py` (every suite), `samples/ui/ui_stress` and `ui_gallery` at both
-screen widths, and its cost on a console.
+there is checked with `make -C tests/ui_host` (the widgets' logic on this PC: layout, fitting, forms, focus, the
+keyboard, transitions), `tests/xodk_dash/run_in_xemu.py` (every suite), `samples/ui/ui_stress` and `ui_gallery` at both
+screen widths, and its cost on a console. A steady frame of widgets makes no heap allocation: keep scratch buffers
+between frames, take text as `std::string_view`, and check a screen with a probe whose `operator new` counts calls
+(and records `__builtin_return_address(0)`, symbolized with `llvm-symbolizer` on `build/bin/main.exe`) for a few
+seconds after it settles.
 - **The canvas batches: keep it so.** A draw waits (`pendingDraw`) and the next one in the same state, whose vertices
   follow in the arena, extends it; anything that pushes state (blend, shading, texture, pixel-art table or matrices,
   vertex arrays, scissor) calls `FlushPendingDraw` first, and a string's glyphs go in one pass (`AddGlyph`,

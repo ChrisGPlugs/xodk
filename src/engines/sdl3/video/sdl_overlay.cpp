@@ -151,15 +151,31 @@ const Uint8 *GlyphOf(Uint32 character)
 
 }  // namespace
 
+// The characters of UTF-8 text (malformed bytes and characters past Latin-1 as '?', which the debug font draws).
+template <typename Visit>
+void ForEachCharacter(std::string_view text, Visit visit)
+{
+    const char *cursor = text.data();
+    size_t left = text.size();
+    while (left > 0) {
+        Uint32 character = SDL_StepUTF8(&cursor, &left);
+        visit(character <= 0xFF ? character : static_cast<Uint32>('?'));
+    }
+}
+
 int TextWidth(std::string_view text, int scale)
 {
-    return static_cast<int>(text.size()) * GLYPH_SIZE * scale;
+    int characters = 0;
+    ForEachCharacter(text, [&characters](Uint32) {
+        characters++;
+    });
+    return characters * GLYPH_SIZE * scale;
 }
 
 void DrawText(SDL_Surface *surface, int x, int y, std::string_view text, int scale, Uint32 color)
 {
-    for (char character : text) {
-        const Uint8 *glyph = GlyphOf(static_cast<unsigned char>(character));
+    ForEachCharacter(text, [&](Uint32 character) {
+        const Uint8 *glyph = GlyphOf(character);
         if (glyph != nullptr) {
             for (int row = 0; row < GLYPH_SIZE; row++) {
                 for (int column = 0; column < GLYPH_SIZE; column++) {
@@ -171,7 +187,7 @@ void DrawText(SDL_Surface *surface, int x, int y, std::string_view text, int sca
             }
         }
         x += GLYPH_SIZE * scale;
-    }
+    });
 }
 
 void DrawFrame(SDL_Surface *surface, const SDL_Rect &rectangle, Uint32 fill, Uint32 border, int borderWidth)

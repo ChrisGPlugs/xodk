@@ -198,14 +198,18 @@ void DrawButtons(const Screen &screen, const ui::Panel &panel)
 }
 
 // The legend: the keyboard's while typing, else what the selected row takes.
-std::vector<ui::Hint> FindHints(const Screen &screen)
+// The hints in a list kept between frames: it allocates nothing once grown.
+const std::vector<ui::Hint> &FindHints(const Screen &screen)
 {
+    static std::vector<ui::Hint> hints;
     if (screen.typing) {
-        std::vector<ui::Hint> hints = ui::GetKeyboardHints(screen.keyboard);
+        ui::GetKeyboardHints(screen.keyboard, hints);
         hints.push_back({ui::PillGlyph("LT RT"), "CARET"});
         return hints;
     }
-    std::vector<ui::Hint> hints{{ui::PillGlyph("LT RT"), "TABS"}, {ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "MOVE"}};
+    hints.clear();
+    hints.push_back({ui::PillGlyph("LT RT"), "TABS"});
+    hints.push_back({ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "MOVE"});
     if (screen.onButtons)
         hints.push_back({ui::GamepadGlyph(Button::A), "SELECT"});
     else if (screen.tab == Tab::PROFILE)

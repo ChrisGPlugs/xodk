@@ -6,7 +6,10 @@
 
 #include <xodk/ui/ui.hpp>
 
+#include "ui/scratch_text.h"
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 
@@ -48,6 +51,37 @@ float TitleScale()
     return graphics::canvas::GetOutputHeight() > 480 ? 2.0f : 1.5f;
 }
 
+// What a dialog's layout depends on, kept with the last layout made (LayOutOnce), so a dialog that stays up is laid out
+// once rather than every frame.
+struct LayoutKey {
+    float areaWidth = -1;
+    float titleScale = 0;
+    Font font{};
+    bool capitals = false;
+    DialogKind kind = DialogKind::QUESTION;
+    std::string title;
+    std::string detail;
+    std::vector<TextRun> detailRuns;
+    std::string alert;
+    std::string body;
+    bool bar = false;
+    bool cancellable = false;
+};
+
+bool SameRuns(const std::vector<TextRun> &first, const std::vector<TextRun> &second)
+{
+    if (first.size() != second.size())
+        return false;
+    for (size_t index = 0; index < first.size(); index++) {
+        const TextRun &a = first[index];
+        const TextRun &b = second[index];
+        if (a.text != b.text || a.scale != b.scale || a.font != b.font || a.colour.r != b.colour.r || a.colour.g != b.colour.g || a.colour.b != b.colour.b
+            || a.colour.a != b.colour.a)
+            return false;
+    }
+    return true;
+}
+
 DialogLayout LayOut(const Rect &area, const Dialog &dialog)
 {
     DialogLayout layout{};
@@ -56,14 +90,14 @@ DialogLayout LayOut(const Rect &area, const Dialog &dialog)
     float signRoom = dialog.kind == DialogKind::WARNING ? SIGN_WIDTH + 10 : 0;
     // Large, smaller when a long title needs it, down to scale 1; past that over several lines, never cut (FitText).
     constexpr int NEVER_CUT = 1000;
-    FittedText title = FitText(dialog.title, inner - signRoom, TitleScale(), 1, NEVER_CUT);
+    const FittedText &title = FitText(dialog.title, inner - signRoom, TitleScale(), 1, NEVER_CUT);
     layout.titleScale = title.scale;
     layout.titleLines = dialog.title.empty() ? std::vector<std::string>{} : title.lines;
     layout.detailLines = dialog.detailRuns.empty() ? WrapToWidth(dialog.detail, inner) : std::vector<std::string>{};
     layout.detailRunLines = WrapRuns(dialog.detailRuns, inner);
     layout.alertLines = WrapToWidth(dialog.alert, inner);
     // A wait's body as large as the title, smaller to fit, over more lines past scale 1.
-    FittedText body = FitText(dialog.body, inner, layout.titleScale, 1, NEVER_CUT);
+    const FittedText &body = FitText(dialog.body, inner, layout.titleScale, 1, NEVER_CUT);
     layout.bodyScale = body.scale;
     layout.bodyLines = dialog.kind == DialogKind::WAIT && !dialog.body.empty() ? body.lines : std::vector<std::string>{};
     float lineHeight = GetTextHeight() + 3;
@@ -86,30 +120,85 @@ DialogLayout LayOut(const Rect &area, const Dialog &dialog)
     return layout;
 }
 
-// The hint of an answer, with the seconds left beside it when the dialog's time runs to that answer.
-Hint MakeHint(const Dialog &dialog, Button button, const std::string &label, DialogAnswer answer)
+// A layout kept with what it depends on, and when it was last used.
+struct KeptLayout {
+    LayoutKey key;
+    DialogLayout layout{};
+    uint32_t lastUse = 0;
+};
+
+// The layouts of the last few dialogs drawn (a screen may show more than one), the least lately used replaced first.
+constexpr size_t KEPT_LAYOUTS = 4;
+
+// The layout for dialog in area: one made before when nothing it depends on changed.
+const DialogLayout &LayOutOnce(const Rect &area, const Dialog &dialog)
 {
-    std::string text = Translate(label);
-    if (dialog.showCountdown && dialog.secondsLeft >= 0 && dialog.timeoutAnswer == answer)
-        text += " " + std::to_string(static_cast<int>(std::ceil(dialog.secondsLeft)));
-    return Hint{GamepadGlyph(button), text};
+    static std::array<KeptLayout, KEPT_LAYOUTS> kept;
+    static uint32_t uses = 0;
+    const Theme &theme = GetTheme();
+    uses++;
+    KeptLayout *oldest = &kept[0];
+    for (KeptLayout &entry : kept) {
+        const LayoutKey &key = entry.key;
+        bool same = entry.lastUse != 0 && key.areaWidth == area.w && key.titleScale == TitleScale() && key.font == theme.font
+                    && key.capitals == theme.capitals && key.kind == dialog.kind && key.title == dialog.title && key.detail == dialog.detail
+                    && SameRuns(key.detailRuns, dialog.detailRuns) && key.alert == dialog.alert && key.body == dialog.body
+                    && key.bar == (dialog.progress >= 0 || dialog.sweep) && key.cancellable == dialog.cancellable;
+        if (same) {
+            entry.lastUse = uses;
+            return entry.layout;
+        }
+        if (entry.lastUse < oldest->lastUse)
+            oldest = &entry;
+    }
+    oldest->key = LayoutKey{area.w,       TitleScale(),        theme.font,   theme.capitals, dialog.kind, dialog.title, dialog.detail, dialog.detailRuns,
+                            dialog.alert, dialog.body, dialog.progress >= 0 || dialog.sweep, dialog.cancellable};
+    oldest->layout = LayOut(area, dialog);
+    oldest->lastUse = uses;
+    return oldest->layout;
+}
+
+// The hint of an answer written into hint, reusing its strings: the label, with the seconds left beside it when the
+// dialog's time runs to that answer.
+void SetHint(Hint &hint, const Dialog &dialog, Button button, const std::string &label, DialogAnswer answer)
+{
+    AssignHint(hint, button, Translate(label));
+    if (dialog.showCountdown && dialog.secondsLeft >= 0 && dialog.timeoutAnswer == answer) {
+        std::array<char, 16> seconds{};
+        int written = std::snprintf(seconds.data(), seconds.size(), " %d", static_cast<int>(std::ceil(dialog.secondsLeft)));
+        hint.label.append(seconds.data(), static_cast<size_t>(std::max(written, 0)));
+    }
 }
 
 }  // namespace
 
+namespace {
+
+// dialog's hints into hints, reusing the hints already there and their strings: a dialog's legend drawn every frame
+// allocates nothing once its words have been seen.
+void FindDialogHints(const Dialog &dialog, std::vector<Hint> &hints)
+{
+    bool confirm = dialog.kind == DialogKind::NOTICE || (dialog.kind != DialogKind::WAIT && dialog.canConfirm);
+    bool cancel = dialog.kind == DialogKind::WAIT ? dialog.cancellable : dialog.kind != DialogKind::NOTICE;
+    hints.resize((confirm ? 1 : 0) + (cancel ? 1 : 0));
+    size_t next = 0;
+    if (confirm)
+        SetHint(hints[next++], dialog, Button::A, dialog.kind == DialogKind::NOTICE ? dialog.ok : dialog.confirm, DialogAnswer::CONFIRM);
+    if (cancel)
+        SetHint(hints[next], dialog, Button::B, dialog.cancel, DialogAnswer::CANCEL);
+}
+
+}  // namespace
+
+void GetDialogHints(const Dialog &dialog, std::vector<Hint> &hints)
+{
+    FindDialogHints(dialog, hints);
+}
+
 std::vector<Hint> GetDialogHints(const Dialog &dialog)
 {
     std::vector<Hint> hints;
-    if (dialog.kind == DialogKind::WAIT) {
-        if (dialog.cancellable)
-            hints.push_back(MakeHint(dialog, Button::B, dialog.cancel, DialogAnswer::CANCEL));
-    } else if (dialog.kind == DialogKind::NOTICE) {
-        hints.push_back(MakeHint(dialog, Button::A, dialog.ok, DialogAnswer::CONFIRM));
-    } else {
-        if (dialog.canConfirm)
-            hints.push_back(MakeHint(dialog, Button::A, dialog.confirm, DialogAnswer::CONFIRM));
-        hints.push_back(MakeHint(dialog, Button::B, dialog.cancel, DialogAnswer::CANCEL));
-    }
+    FindDialogHints(dialog, hints);
     return hints;
 }
 
@@ -146,8 +235,11 @@ DialogAnswer RunDialog(Dialog dialog, const DrawBehind &behind, std::optional<Re
         if (answer(dialog, taken))
             return taken;
         DrawDialog(area ? *area : GetScreenArea(), dialog);
-        if (dialog.legend)
-            DrawHints(dialog.legend->x, dialog.legend->y, GetDialogHints(dialog));
+        if (dialog.legend) {
+            static std::vector<Hint> hints;
+            FindDialogHints(dialog, hints);
+            DrawHints(dialog.legend->x, dialog.legend->y, hints);
+        }
         EndFrame();
     }
 }
@@ -157,7 +249,7 @@ DialogAnswer RunDialog(Dialog dialog, const DrawBehind &behind, std::optional<Re
 void DrawDialog(const Rect &area, const Dialog &dialog)
 {
     const Theme &theme = GetTheme();
-    DialogLayout layout = LayOut(area, dialog);
+    const DialogLayout &layout = LayOutOnce(area, dialog);
     Rect box{area.x + (area.w - layout.width) / 2, area.y + std::max(0.0f, (area.h - layout.height) / 2), layout.width, layout.height};
     // A veil dark enough that a lit button or a glow behind does not read through, at the box's edges either; while the
     // dialog comes in, the veil darkens and the box rises into place.
@@ -213,8 +305,9 @@ void DrawDialog(const Rect &area, const Dialog &dialog)
             y += GetTextHeight(layout.bodyScale) + 4;
         }
         if (dialog.cancellable) {
-            Hint hint = MakeHint(dialog, Button::B, dialog.cancel, DialogAnswer::CANCEL);
-            DrawHint(box.x + (box.w - MeasureHints({hint})) / 2, box.y + box.h - HINTS_ROW, hint);
+            static Hint hint;
+            SetHint(hint, dialog, Button::B, dialog.cancel, DialogAnswer::CANCEL);
+            DrawHint(box.x + (box.w - MeasureHints(std::span<const Hint>(&hint, 1))) / 2, box.y + box.h - HINTS_ROW, hint);
         }
         float barBottom = dialog.cancellable ? box.y + box.h - HINTS_ROW - PART_GAP : box.y + box.h - DIALOG_MARGIN;
         Rect bar{box.x + DIALOG_MARGIN * 2, barBottom - 10, box.w - DIALOG_MARGIN * 4, 8};
@@ -232,7 +325,9 @@ void DrawDialog(const Rect &area, const Dialog &dialog)
         }
         return;
     }
-    std::vector<Hint> hints = GetDialogHints(dialog);
+    // Kept from frame to frame, so a dialog that stays up allocates nothing for its hints.
+    static std::vector<Hint> hints;
+    FindDialogHints(dialog, hints);
     DrawHints(box.x + (box.w - MeasureHints(hints)) / 2, box.y + box.h - HINTS_ROW, hints);
 }
 

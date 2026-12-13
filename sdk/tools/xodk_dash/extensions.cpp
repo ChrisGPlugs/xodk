@@ -56,9 +56,10 @@ const Exports &FindExports()
     return exports;
 }
 
-std::string Text(const char *field, size_t size)
+// A field of the kernel's report (ended by a NUL or by its size) into text, reusing its room.
+void AssignText(std::string &text, const char *field, size_t size)
 {
-    return std::string(field, strnlen(field, size));
+    text.assign(field, strnlen(field, size));
 }
 
 std::string LowerCase(std::string text)
@@ -106,20 +107,36 @@ bool IsReported()
 std::vector<Extension> ListReported()
 {
     std::vector<Extension> list;
-    if (!IsReported())
-        return list;
-    const Exports &exports = FindExports();
-    unsigned long count = exports.count();
-    for (unsigned long index = 0; index < count && index < MAX_EXTENSIONS; index++) {
-        ExtensionInfo info{};  // zeroed: a kernel older than interface 1.2 leaves statusText empty
-        info.size = sizeof(info);
-        if (exports.info(index, &info) == 0)
-            break;
-        list.push_back(Extension{Text(info.name, sizeof(info.name)), Text(info.file, sizeof(info.file)), Text(info.version, sizeof(info.version)),
-                                 info.state, info.reason, info.status, info.base, info.imageSize,
-                                 Text(info.statusText, sizeof(info.statusText))});
-    }
+    ReadReported(list);
     return list;
+}
+
+void ReadReported(std::vector<Extension> &list)
+{
+    size_t used = 0;
+    if (IsReported()) {
+        const Exports &exports = FindExports();
+        unsigned long count = exports.count();
+        for (unsigned long index = 0; index < count && index < MAX_EXTENSIONS; index++) {
+            ExtensionInfo info{};  // zeroed: a kernel older than interface 1.2 leaves statusText empty
+            info.size = sizeof(info);
+            if (exports.info(index, &info) == 0)
+                break;
+            if (used == list.size())
+                list.emplace_back();
+            Extension &extension = list[used++];
+            AssignText(extension.name, info.name, sizeof(info.name));
+            AssignText(extension.file, info.file, sizeof(info.file));
+            AssignText(extension.version, info.version, sizeof(info.version));
+            extension.state = info.state;
+            extension.reason = info.reason;
+            extension.status = info.status;
+            extension.base = info.base;
+            extension.imageSize = info.imageSize;
+            AssignText(extension.statusText, info.statusText, sizeof(info.statusText));
+        }
+    }
+    list.resize(used);
 }
 
 std::vector<Extension> ListFromFiles()

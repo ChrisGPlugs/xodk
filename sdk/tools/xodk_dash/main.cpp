@@ -205,6 +205,7 @@ void RefreshTitles(screen::View &view)
     view.titleList = titles::FindTitles([&view](const std::string &location, const std::string &path) {
         return view.openFolders.contains(screen::TitleNodeKey(location, path));
     });
+    view.treeRevision++;
     titles::Publish(view.titleList.titles);
     std::vector<screen::TitleNode> nodes = screen::ListTitleNodes(view);
     auto shown = [&nodes](const std::string &key) {
@@ -286,6 +287,7 @@ void DeleteSelectedBuild(screen::View &view)
 void OpenFolder(screen::View &view, const screen::TitleNode &node)
 {
     view.openFolders.insert(node.key);
+    view.treeRevision++;
     if (node.kind != screen::TitleNodeKind::SUBFOLDER || titles::IsListed(view.titleList, node.location, node.path))
         return;
     for (const titles::Subfolder &subfolder : view.titleList.subfolders) {
@@ -324,14 +326,17 @@ void PressOnTitles(screen::View &view, Button button)
         index = index + 1 < nodes.size() && nodes[index + 1].depth > node.depth ? index + 1 : index;
     } else if (button == Button::DPAD_LEFT && folder && node.open) {
         view.openFolders.erase(node.key);
+        view.treeRevision++;
     } else if (button == Button::DPAD_LEFT) {
         while (index > 0 && nodes[index].depth >= node.depth)
             index--;
     } else if (button == Button::A && folder) {
-        if (node.open)
+        if (node.open) {
             view.openFolders.erase(node.key);
-        else
+            view.treeRevision++;
+        } else {
             OpenFolder(view, node);
+        }
     } else if (button == Button::A) {
         // A copy: the list may be read again while the question is up.
         const titles::InstalledTitle title = view.titleList.titles[static_cast<size_t>(node.title)];

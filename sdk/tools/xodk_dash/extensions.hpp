@@ -42,6 +42,8 @@ struct Extension {
     uint32_t base;        // LOADED: where its image is
     uint32_t imageSize;   // LOADED: its size in bytes
     std::string statusText;  // the extension's own status line, empty when it sets none or the kernel is older than 1.2
+
+    bool operator==(const Extension &other) const = default;
 };
 
 // Whether the EXTENSIONS tab can turn it on or off: its file is there.
@@ -62,6 +64,9 @@ struct Extension {
 // The kernel's list for this launch, in its order; empty when it reports none (safe mode, no oxos_extensions.ini) or
 // cannot report them. Cheap: the main thread reads it every frame.
 [[nodiscard]] std::vector<Extension> ListReported();
+
+// The same into list, reusing its entries and their strings: read every frame, it allocates nothing once grown.
+void ReadReported(std::vector<Extension> &list);
 
 // What C: says, for a kernel that reports nothing: each section of oxos_extensions.ini (LISTED, ENABLED as it says,
 // INSTALLED when its file is there), then each .xos in the folder no section names (INSTALLED only).

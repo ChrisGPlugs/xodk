@@ -55,6 +55,21 @@ constexpr Key TextKey(std::string_view text, int columns)
     return Key{KeyAction::TYPE, text, text, columns, ""};
 }
 
+constexpr Key PageKey(std::string_view label, LayoutKind page, int columns)
+{
+    return Key{KeyAction::PAGE, "", "", columns, label, page};
+}
+
+// A row of one-column keys typing letters (UTF-8, one a key), and capitals at the same place with shift.
+template <size_t COUNT>
+consteval std::array<Key, COUNT> LetterKeys(const std::array<std::string_view, COUNT> &letters, const std::array<std::string_view, COUNT> &capitals)
+{
+    std::array<Key, COUNT> keys{};
+    for (size_t index = 0; index < COUNT; index++)
+        keys[index] = Key{KeyAction::TYPE, letters[index], capitals[index], 1, ""};
+    return keys;
+}
+
 // Whether every row of a layout spans exactly its columns.
 consteval bool RowsFill(std::span<const std::span<const Key>> rows, int columns)
 {
@@ -73,10 +88,23 @@ constexpr auto TEXT_DIGITS = CharacterKeys("1234567890", "!@#$%&*()'");
 constexpr auto TEXT_LETTERS_1 = CharacterKeys("abcdefghij", "ABCDEFGHIJ");
 constexpr auto TEXT_LETTERS_2 = CharacterKeys("klmnopqrst", "KLMNOPQRST");
 constexpr auto TEXT_LETTERS_3 = CharacterKeys("uvwxyz.,-/", "UVWXYZ:;_?");
-constexpr std::array<Key, 4> TEXT_BOTTOM = {ShiftKey(2), SpaceKey(4), BackspaceKey(2), EnterKey(2)};
+constexpr std::array<Key, 5> TEXT_BOTTOM = {ShiftKey(2), PageKey("\u00C0\u00C9", LayoutKind::ACCENTS, 2), SpaceKey(2), BackspaceKey(2), EnterKey(2)};
 constexpr std::array<std::span<const Key>, 5> TEXT_ROWS = {TEXT_DIGITS, TEXT_LETTERS_1, TEXT_LETTERS_2, TEXT_LETTERS_3, TEXT_BOTTOM};
 constexpr std::array<std::string_view, 1> TEXT_CONTROLS = {"A type  B delete  X space  Y shift  START enter  BACK close"};
 static_assert(RowsFill(TEXT_ROWS, 10));
+
+// TEXT's accented letters: Western European (Latin-1) in the first three rows, Central European (Latin Extended-A) in
+// the next two; the page key goes back to TEXT.
+using Letters = std::array<std::string_view, 10>;
+constexpr auto ACCENTS_1 = LetterKeys(Letters{"à", "á", "â", "ã", "ä", "å", "æ", "ç", "è", "é"}, Letters{"À", "Á", "Â", "Ã", "Ä", "Å", "Æ", "Ç", "È", "É"});
+constexpr auto ACCENTS_2 = LetterKeys(Letters{"ê", "ë", "ì", "í", "î", "ï", "ñ", "ò", "ó", "ô"}, Letters{"Ê", "Ë", "Ì", "Í", "Î", "Ï", "Ñ", "Ò", "Ó", "Ô"});
+constexpr auto ACCENTS_3 = LetterKeys(Letters{"õ", "ö", "ø", "ù", "ú", "û", "ü", "ý", "ÿ", "ß"}, Letters{"Õ", "Ö", "Ø", "Ù", "Ú", "Û", "Ü", "Ý", "Ÿ", "ß"});
+constexpr auto ACCENTS_4 = LetterKeys(Letters{"ą", "ć", "ę", "ł", "ń", "ś", "ź", "ż", "č", "ř"}, Letters{"Ą", "Ć", "Ę", "Ł", "Ń", "Ś", "Ź", "Ż", "Č", "Ř"});
+constexpr auto ACCENTS_5 = LetterKeys(Letters{"ď", "ě", "ň", "š", "ť", "ž", "ů", "ő", "ű", "ş"}, Letters{"Ď", "Ě", "Ň", "Š", "Ť", "Ž", "Ů", "Ő", "Ű", "Ş"});
+constexpr std::array<Key, 5> ACCENTS_BOTTOM = {ShiftKey(2), PageKey("ABC", LayoutKind::TEXT, 2), SpaceKey(2), BackspaceKey(2), EnterKey(2)};
+constexpr std::array<std::span<const Key>, 6> ACCENTS_ROWS = {ACCENTS_1, ACCENTS_2, ACCENTS_3, ACCENTS_4, ACCENTS_5, ACCENTS_BOTTOM};
+static_assert(RowsFill(ACCENTS_ROWS, 10));
+constexpr std::array<std::span<const Key>, 4> LATIN1_ACCENTS_ROWS = {ACCENTS_1, ACCENTS_2, ACCENTS_3, ACCENTS_BOTTOM};
 
 // E-mail addresses and user names: @ . _ - beside the letters, the other characters an address may hold with shift.
 constexpr auto EMAIL_DIGITS = CharacterKeys("1234567890", "!#$%&'*+=?");
@@ -113,6 +141,8 @@ constexpr Layout EMAIL_LAYOUT{EMAIL_ROWS, 10, 620, 1, ".", true, ADDRESS_CONTROL
 constexpr Layout URL_LAYOUT{URL_ROWS, 10, 620, 1, ".", true, ADDRESS_CONTROLS};
 constexpr Layout NUMBER_LAYOUT{NUMBER_ROWS, 3, 280, 0, "", false, NUMBER_CONTROLS};
 constexpr Layout IPV4_LAYOUT{IPV4_ROWS, 3, 280, 0, ".", false, IPV4_CONTROLS};
+constexpr Layout ACCENTS_LAYOUT{ACCENTS_ROWS, 10, 620, 0, " ", true, TEXT_CONTROLS};
+constexpr Layout LATIN1_ACCENTS_LAYOUT{LATIN1_ACCENTS_ROWS, 10, 620, 0, " ", true, TEXT_CONTROLS};
 
 }  // namespace
 
@@ -127,6 +157,10 @@ const Layout &GetLayout(LayoutKind kind)
         return NUMBER_LAYOUT;
     case LayoutKind::IPV4:
         return IPV4_LAYOUT;
+    case LayoutKind::ACCENTS:
+        return ACCENTS_LAYOUT;
+    case LayoutKind::LATIN1_ACCENTS:
+        return LATIN1_ACCENTS_LAYOUT;
     case LayoutKind::TEXT:
         break;
     }

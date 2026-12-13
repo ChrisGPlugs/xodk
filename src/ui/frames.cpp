@@ -13,6 +13,7 @@
 #include <random>
 #include <vector>
 #include <xodk/debug/output.hpp>
+#include <xodk/graphics/video.hpp>
 
 namespace xodk::ui {
 
@@ -41,6 +42,16 @@ FrameTime frameTime;
 Clock::time_point frameBegan;
 FrameStatistics lastFrame{};
 bool opened = false;
+
+// The logical width: 854 on a wide screen (720p, 1080i, 720 x 480, or 480 lines with the console set to widescreen,
+// which the TV stretches to 16:9), else 640.
+float ChooseScreenWidth()
+{
+    bool wideOutput = canvas::GetOutputWidth() > static_cast<int>(NARROW_SCREEN_WIDTH);
+    bool wideSetting = (graphics::video::GetEncoderSettings() & graphics::video::ENCODER_WIDESCREEN) != 0;
+    bool wide = wideOutput || wideSetting;
+    return wide ? WIDE_SCREEN_WIDTH : NARROW_SCREEN_WIDTH;
+}
 
 // --- The grid and the sparks
 
@@ -118,7 +129,9 @@ void DrawOverlay()
     const Theme &theme = GetTheme();
     Rect screen = GetScreenArea();
     if (theme.scanlines) {
-        std::vector<Rect> lines;
+        // Kept from frame to frame, so the scanlines allocate nothing once made.
+        static std::vector<Rect> lines;
+        lines.clear();
         for (float y = screen.y; y < screen.y + screen.h; y += 3)
             lines.push_back(Rect{screen.x, y, screen.w, 1});
         canvas::FillRects(lines.data(), static_cast<int>(lines.size()), Colour{0, 0, 0, 0.18f}, Blend::BLEND);
@@ -133,21 +146,20 @@ void DrawOverlay()
 
 // --- The screen
 
-bool Open(const Theme &theme)
+bool Open(const Theme &theme, bool waitForPads)
 {
     if (opened)
         return true;
     if (!canvas::Open()) {
         // The controllers still run, so the title can still be left (BACK, a reboot).
         debug::output::Print("ui: the screen did not open\n");
-        input::gamepad::Start();
+        input::gamepad::Start(waitForPads);
         input::gamepad::SetRepeat(400, 60);
         return false;
     }
-    float width = canvas::GetOutputWidth() > static_cast<int>(NARROW_SCREEN_WIDTH) ? WIDE_SCREEN_WIDTH : NARROW_SCREEN_WIDTH;
-    canvas::SetLogicalSize(static_cast<int>(width), static_cast<int>(SCREEN_HEIGHT));
+    canvas::SetLogicalSize(static_cast<int>(ChooseScreenWidth()), static_cast<int>(SCREEN_HEIGHT));
     SetTheme(theme);
-    input::gamepad::Start();
+    input::gamepad::Start(waitForPads);
     // A held direction repeats, so lists and menus scroll while it is held.
     input::gamepad::SetRepeat(400, 60);
     opened = true;
@@ -162,8 +174,7 @@ bool OpenOverlay(const Theme &theme)
         debug::output::Print("ui: the overlay did not open\n");
         return false;
     }
-    float width = canvas::GetOutputWidth() > static_cast<int>(NARROW_SCREEN_WIDTH) ? WIDE_SCREEN_WIDTH : NARROW_SCREEN_WIDTH;
-    canvas::SetLogicalSize(static_cast<int>(width), static_cast<int>(SCREEN_HEIGHT));
+    canvas::SetLogicalSize(static_cast<int>(ChooseScreenWidth()), static_cast<int>(SCREEN_HEIGHT));
     SetTheme(theme);
     opened = true;
     return true;

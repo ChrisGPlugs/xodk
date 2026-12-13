@@ -7,6 +7,8 @@
 #include <xodk/ui/ui.hpp>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <string>
 
 namespace xodk::ui {
@@ -20,9 +22,15 @@ constexpr float LABEL_INDENT = 28;
 constexpr float TEXT_BOX_WIDTH = 260;
 constexpr float TEXT_BOX_HEIGHT = 22;
 
-std::string DescribeSliderValue(const Field &field)
+// A slider's value as shown, written into a buffer kept between frames.
+const std::string &DescribeSliderValue(const Field &field)
 {
-    return std::to_string(*field.value * field.shownStep) + field.suffix;
+    static std::string described;
+    std::array<char, 16> digits{};
+    auto written = std::to_chars(digits.data(), digits.data() + digits.size(), *field.value * field.shownStep);
+    described.assign(digits.data(), written.ptr);
+    described.append(field.suffix);
+    return described;
 }
 
 bool IsSelectable(const Field &field)
@@ -51,7 +59,8 @@ void DrawFieldControl(const Field &field, const Rect &row, const Rect &control, 
         if (field.value == nullptr)
             break;
         const float weights[] = {3, 1};
-        std::vector<Rect> parts = SplitColumns(control, weights, 16);
+        Rect parts[2];
+        SplitColumns(control, weights, 16, parts);
         constexpr float TRACK_HEIGHT = 12;
         float range = static_cast<float>(std::max(field.maximum - field.minimum, 1));
         float fraction = static_cast<float>(*field.value - field.minimum) / range;
@@ -85,7 +94,9 @@ void DrawForm(const Rect &area, std::span<const Field> fields, FormState &state,
         Rect row = ListRow(view, index);
         bool isSelected = index == selected;
         const float weights[] = {1, 2};
-        Rect control = SplitColumns(row, weights)[1];
+        Rect columns[2];
+        SplitColumns(row, weights, 0, columns);
+        const Rect &control = columns[1];
         if (field.kind == FieldKind::BUTTON) {
             DrawBoxButton(Rect{control.x, row.y + 4, control.w, row.h - 8}, field.label, isSelected);
             continue;

@@ -416,6 +416,12 @@ void PressSelectedKey()
     case KeyAction::ENTER:
         PressKey(SDL_SCANCODE_RETURN);
         break;
+    case KeyAction::PAGE:
+        // The other page, its page key under the selection; the accents its font draws (Latin-1's).
+        keyboard.layout = &input::screen_keyboard::GetLayout(key.page == LayoutKind::ACCENTS ? LayoutKind::LATIN1_ACCENTS : key.page);
+        keyboard.row = static_cast<int>(keyboard.layout->rows.size()) - 1;
+        keyboard.imageCurrent = false;
+        break;
     }
 }
 
@@ -424,7 +430,8 @@ void Move(uint32_t pressed)
 {
     using input::screen_keyboard::Move;
     input::screen_keyboard::Selection selection{keyboard.row, keyboard.column};
-    for (auto [bit, move] : {std::pair{PAD_UP, Move::UP}, std::pair{PAD_DOWN, Move::DOWN}, std::pair{PAD_LEFT, Move::LEFT}, std::pair{PAD_RIGHT, Move::RIGHT}}) {
+    const std::pair<uint32_t, Move> moves[] = {{PAD_UP, Move::UP}, {PAD_DOWN, Move::DOWN}, {PAD_LEFT, Move::LEFT}, {PAD_RIGHT, Move::RIGHT}};
+    for (auto [bit, move] : moves) {
         if ((pressed & bit) != 0)
             selection = input::screen_keyboard::MoveSelection(*keyboard.layout, selection, move);
     }

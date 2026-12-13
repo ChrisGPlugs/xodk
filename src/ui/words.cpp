@@ -5,6 +5,9 @@
 
 #include <xodk/ui/ui.hpp>
 
+#include <array>
+#include <functional>
+#include <map>
 #include <utility>
 
 namespace xodk::ui {
@@ -14,18 +17,41 @@ namespace {
 // The title's translator (SetTranslator); empty: English.
 Translator translator;
 
+// How many words are kept, and how many words past them are answered from reused buffers.
+constexpr size_t KEPT_WORDS = 512;
+constexpr size_t PASSING_WORDS = 64;
+
+// The words asked for so far and what they were translated to, until the translator changes.
+std::map<std::string, std::string, std::less<>> translated;
+
+// Words asked for once KEPT_WORDS are kept (text that changes, such as numbers), each answered in the next of these.
+std::array<std::string, PASSING_WORDS> passing;
+size_t nextPassing = 0;
+
 }  // namespace
 
 void SetTranslator(Translator newTranslator)
 {
     translator = std::move(newTranslator);
+    translated.clear();
 }
 
-std::string Translate(std::string_view english)
+const std::string &Translate(std::string_view english)
 {
-    if (!translator)
-        return std::string(english);
-    return translator(english);
+    auto found = translated.find(english);
+    if (found != translated.end())
+        return found->second;
+    if (translated.size() >= KEPT_WORDS) {
+        std::string &word = passing[nextPassing];
+        nextPassing = (nextPassing + 1) % PASSING_WORDS;
+        if (translator)
+            word = translator(english);
+        else
+            word.assign(english);
+        return word;
+    }
+    std::string word = translator ? translator(english) : std::string(english);
+    return translated.emplace(std::string(english), std::move(word)).first->second;
 }
 
 Translator MakeIniTranslator(const runtime::files::ini::Document &document, std::string_view section)

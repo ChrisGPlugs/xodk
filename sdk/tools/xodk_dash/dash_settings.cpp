@@ -5,6 +5,7 @@
 
 #include "dash_settings.hpp"
 
+#include <atomic>
 #include <mutex>
 #include <xodk/runtime/files/ini.hpp>
 #include "activity.hpp"
@@ -26,6 +27,7 @@ constexpr const char *DEFAULT_FILE =
 std::once_flag readOnce;
 std::mutex settingsLock;
 DashSettings settings;
+std::atomic<uint32_t> revision{0};  // counts the changes to settings after the first read
 
 void Read()
 {
@@ -48,6 +50,11 @@ DashSettings Get()
     std::call_once(readOnce, Read);
     std::lock_guard lock(settingsLock);
     return settings;
+}
+
+uint32_t GetRevision()
+{
+    return revision.load();
 }
 
 std::string SetDeployFolder(const std::string &folder)
@@ -73,6 +80,7 @@ std::string SetDeployFolder(const std::string &folder)
     std::lock_guard lock(settingsLock);
     settings.deployIndex = index;
     settings.devFolder = settings.titleFolders[index];
+    revision++;
     return "";
 }
 

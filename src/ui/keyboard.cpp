@@ -5,9 +5,11 @@
 // on-screen keyboard's (src/input/screen_keyboard), so a title gets the same keyboard with SDL or without it.
 
 #include <xodk/ui/ui.hpp>
+#include "ui/scratch_text.h"
 #include "ui/utf8.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include "input/screen_keyboard/screen_keyboard.h"
 
@@ -30,6 +32,8 @@ constexpr float TOAST_FADE = 0.25f;
 
 static_assert(static_cast<int>(KeyboardLayout::IPV4) == static_cast<int>(layouts::LayoutKind::IPV4));
 static_assert(static_cast<int>(KeyboardLayout::URL) == static_cast<int>(layouts::LayoutKind::URL));
+static_assert(static_cast<int>(KeyboardLayout::ACCENTS) == static_cast<int>(layouts::LayoutKind::ACCENTS));
+static_assert(static_cast<int>(KeyboardLayout::LATIN1_ACCENTS) == static_cast<int>(layouts::LayoutKind::LATIN1_ACCENTS));
 
 const layouts::Layout &LayoutOf(const KeyboardState &keyboard)
 {
@@ -37,12 +41,12 @@ const layouts::Layout &LayoutOf(const KeyboardState &keyboard)
 }
 
 // What a key shows: its label, else what it types (with shift, when the keyboard is shifted).
-std::string LabelOf(const layouts::Key &key, bool shifted)
+std::string_view LabelOf(const layouts::Key &key, bool shifted)
 {
     // A key's own label (SHIFT, SPACE, DEL, ENTER) is a word, through the translator; what a key types is not.
     if (!key.label.empty())
         return Translate(key.label);
-    return std::string(shifted ? key.shiftedText : key.text);
+    return shifted ? key.shiftedText : key.text;
 }
 
 // hints in rows of at most width each (a hint wider than width on a row of its own).
@@ -85,7 +89,7 @@ void Backspace(TextBoxState &box)
 
 // --- Text boxes
 
-void DrawTextBox(const Rect &box, const TextBoxState &state, bool focused, const std::string &placeholder, bool password)
+void DrawTextBox(const Rect &box, const TextBoxState &state, bool focused, std::string_view placeholder, bool password)
 {
     const Theme &theme = GetTheme();
     float radius = theme.buttonRadius;
@@ -103,24 +107,36 @@ void DrawTextBox(const Rect &box, const TextBoxState &state, bool focused, const
     float room = box.w - 16;
     // A password shows a star a character; the caret counts characters there.
     size_t textCaret = std::min(state.caret, state.text.size());
-    std::string shown = password ? std::string(CountCharacters(state.text), '*') : state.text;
+    static std::string stars;
+    if (password)
+        stars.assign(CountCharacters(state.text), '*');
+    const std::string &shown = password ? stars : state.text;
     if (shown.empty() && !placeholder.empty()) {
-        DrawText(textX, textY, ShortenToWidth(placeholder, room), FadeColour(theme.dimText, 0.7f));
+        static std::string shortenedPlaceholder;
+        DrawText(textX, textY, ShortenInto(placeholder, room, 1, shortenedPlaceholder), FadeColour(theme.dimText, 0.7f));
     }
-    // Scrolled so the caret stays inside the box; what was typed is drawn as it is, never in the theme's capitals.
-    auto width = [&theme](const std::string &text) {
-        return graphics::canvas::MeasureText(text.c_str(), theme.font);
+    // Scrolled so the caret stays inside the box; what was typed is drawn as it is, never in the theme's capitals. Parts
+    // of it are measured in a buffer kept from call to call, so the box allocates nothing once it has grown.
+    static std::string part;
+    auto width = [&theme, &shown](size_t from, size_t to) {
+        part.assign(shown, from, to - from);
+        return graphics::canvas::MeasureText(part.c_str(), theme.font);
     };
-    size_t caret = password ? CountCharacters(state.text.substr(0, textCaret)) : textCaret;
+    size_t caret = textCaret;
+    if (password)
+        caret = static_cast<size_t>(std::count_if(state.text.begin(), state.text.begin() + static_cast<std::ptrdiff_t>(textCaret), [](char byte) {
+            return !ContinuesCharacter(byte);
+        }));
     size_t first = 0;
-    while (first < caret && width(shown.substr(first, caret - first)) > room - 4)
+    while (first < caret && width(first, caret) > room - 4)
         first = NextCharacter(shown, first);
     size_t last = caret;
-    while (last < shown.size() && width(shown.substr(first, NextCharacter(shown, last) - first)) <= room)
+    while (last < shown.size() && width(first, NextCharacter(shown, last)) <= room)
         last = NextCharacter(shown, last);
-    DrawTextInFont(textX, textY, shown.substr(first, last - first), theme.text, 1, theme.font);
+    part.assign(shown, first, last - first);
+    DrawTextInFont(textX, textY, part, theme.text, 1, theme.font);
     if (focused && std::fmod(GetTime(), 1.0f) < 0.6f)
-        FillDown(Rect{textX + width(shown.substr(first, caret - first)), textY - 2, 2, textHeight + 4}, theme.accentPale, theme.accent);
+        FillDown(Rect{textX + width(first, caret), textY - 2, 2, textHeight + 4}, theme.accentPale, theme.accent);
 }
 
 // --- The on-screen keyboard
@@ -173,6 +189,14 @@ KeyboardResult PressKeyboard(KeyboardState &keyboard, TextBoxState &box, Button 
             break;
         case layouts::KeyAction::ENTER:
             return KeyboardResult::ENTER;
+        case layouts::KeyAction::PAGE: {
+            // The other page, its page key under the selection; the accents a built-in font can draw (Latin-1's).
+            bool builtIn = GetTheme().font == Font::MODERN_DOS_8X8 || GetTheme().font == Font::MODERN_DOS_8X16;
+            bool latin1 = key.page == layouts::LayoutKind::ACCENTS && builtIn;
+            keyboard.layout = latin1 ? KeyboardLayout::LATIN1_ACCENTS : static_cast<KeyboardLayout>(key.page);
+            keyboard.row = static_cast<int>(LayoutOf(keyboard).rows.size()) - 1;
+            break;
+        }
         }
         break;
     }
@@ -203,25 +227,61 @@ KeyboardResult PressKeyboard(KeyboardState &keyboard, TextBoxState &box, Button 
     return KeyboardResult::NONE;
 }
 
-std::vector<Hint> GetKeyboardHints(const KeyboardState &keyboard)
+void GetKeyboardHints(const KeyboardState &keyboard, std::vector<Hint> &hints)
 {
     const layouts::Layout &keys = LayoutOf(keyboard);
-    std::vector<Hint> hints{{GamepadGlyph(Button::A), Translate("TYPE")}, {GamepadGlyph(Button::B), Translate("DELETE")}};
+    // The buttons and their words, then written into the hints already there.
+    std::array<std::pair<Button, std::string_view>, 6> shown{};
+    size_t count = 0;
+    shown[count++] = {Button::A, Translate("TYPE")};
+    shown[count++] = {Button::B, Translate("DELETE")};
     if (!keys.spaceText.empty())
-        hints.push_back({GamepadGlyph(Button::X), Translate(keys.spaceText == " " ? "SPACE" : "DOT")});
+        shown[count++] = {Button::X, Translate(keys.spaceText == " " ? "SPACE" : "DOT")};
     if (keys.shifts)
-        hints.push_back({GamepadGlyph(Button::Y), Translate("SHIFT")});
-    hints.push_back({GamepadGlyph(Button::START), Translate("ENTER")});
-    hints.push_back({GamepadGlyph(Button::BACK), Translate("CANCEL")});
+        shown[count++] = {Button::Y, Translate("SHIFT")};
+    shown[count++] = {Button::START, Translate("ENTER")};
+    shown[count++] = {Button::BACK, Translate("CANCEL")};
+    hints.resize(count);
+    for (size_t index = 0; index < count; index++)
+        AssignHint(hints[index], shown[index].first, shown[index].second);
+}
+
+std::vector<Hint> GetKeyboardHints(const KeyboardState &keyboard)
+{
+    std::vector<Hint> hints;
+    GetKeyboardHints(keyboard, hints);
     return hints;
 }
+
+namespace {
+
+// The keyboard's hints in rows of at most width, made again only when the layout, the width or the words change, so
+// drawing the keyboard allocates nothing while it stays up.
+const std::vector<std::vector<Hint>> &FindHintRows(const KeyboardState &keyboard, float width)
+{
+    static std::vector<std::vector<Hint>> rows;
+    static int madeLayout = -1;
+    static float madeWidth = -1;
+    static std::string madeWord;
+    int layout = static_cast<int>(keyboard.layout);
+    const std::string &word = Translate("TYPE");
+    if (layout != madeLayout || width != madeWidth || word != madeWord) {
+        rows = WrapHints(GetKeyboardHints(keyboard), width);
+        madeLayout = layout;
+        madeWidth = width;
+        madeWord = word;
+    }
+    return rows;
+}
+
+}  // namespace
 
 Rect PlaceKeyboard(const KeyboardState &keyboard, const Rect &within, float y, bool hints)
 {
     const layouts::Layout &keys = LayoutOf(keyboard);
     float width = std::min(keys.columns > 3 ? LETTERS_WIDTH : KEYPAD_WIDTH, within.w);
     float keysHeight = static_cast<float>(keys.rows.size()) * (KEY_HEIGHT + KEY_GAP) - KEY_GAP;
-    float hintRows = hints ? static_cast<float>(WrapHints(GetKeyboardHints(keyboard), width - 2 * KEYBOARD_PADDING).size()) : 0;
+    float hintRows = hints ? static_cast<float>(FindHintRows(keyboard, width - 2 * KEYBOARD_PADDING).size()) : 0;
     float height = 2 * KEYBOARD_PADDING + keysHeight + (hints ? 8 + hintRows * HINTS_HEIGHT : 0);
     return Rect{within.x + (within.w - width) / 2, y, width, height};
 }
@@ -243,7 +303,9 @@ void DrawKeyboard(const Rect &area, const KeyboardState &keyboard, bool hints)
             Rect rect{keyX, keyY, static_cast<float>(key.columns) * keyWidth + static_cast<float>(key.columns - 1) * KEY_GAP, KEY_HEIGHT};
             bool isSelected = row == keyboard.row && selected.key == &key;
             bool lit = key.action == layouts::KeyAction::SHIFT && keyboard.shifted;
-            std::string label = LabelOf(key, keyboard.shifted);
+            // The label in a buffer kept between keys and frames, ended by a NUL for the canvas.
+            static std::string label;
+            label.assign(LabelOf(key, keyboard.shifted));
             // Measured as drawn: a key's label is never put in the theme's capitals.
             float labelWidth = graphics::canvas::MeasureText(label.c_str(), theme.font);
             float scale = labelWidth * 2 <= rect.w - 6 && GetTextHeight(2) <= rect.h - 4 ? 2.0f : 1.0f;
@@ -265,7 +327,7 @@ void DrawKeyboard(const Rect &area, const KeyboardState &keyboard, bool hints)
         return;
     // The hints under the keys, in as many centred rows as the width needs.
     float hintsY = area.y + KEYBOARD_PADDING + static_cast<float>(keys.rows.size()) * (KEY_HEIGHT + KEY_GAP) - KEY_GAP + 8;
-    for (const std::vector<Hint> &row : WrapHints(GetKeyboardHints(keyboard), inner)) {
+    for (const std::vector<Hint> &row : FindHintRows(keyboard, inner)) {
         DrawHints(area.x + (area.w - MeasureHints(row)) / 2, hintsY + 3, row);
         hintsY += HINTS_HEIGHT;
     }

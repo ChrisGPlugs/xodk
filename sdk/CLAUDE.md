@@ -356,7 +356,9 @@ and 720p, in any theme. Writing a menu, a scrolling list or a keyboard again cos
 
 **Building solid UIs with `xodk::ui`: best practices** (each was learned on a console or in a screenshot):
 1. **Pick the mode.** A screen of its own (a tool, a launcher, a start screen): `ui::Open(theme)`, input from the
-   gamepad events (`gamepad::NextButtonEvent`). Menus, options, a pause screen or a HUD over a 3D scene:
+   gamepad events (`gamepad::NextButtonEvent`); it waits up to 2 s for the pads plugged in, and `ui::Open(theme, false)`
+   shows the first frame at once, the pads set up during the next frames (stalls of about 0.4 s a pad, PERFORMANCE.md
+   section 3). Menus, options, a pause screen or a HUD over a 3D scene:
    `ui::OpenOverlay(theme)` after the window; the title keeps SDL's input, draws its whole scene first, then
    `ui::BeginFrame()`, the widgets, `ui::EndFrame()`, then its own swap (SDL's renderer: `SDL_FlushRenderer` before
    `BeginFrame`). Over a multisampled window it works the same. `ui::Ask`, `Notify`, `Wait` and `Screen` run frames of
@@ -379,12 +381,12 @@ and 720p, in any theme. Writing a menu, a scrolling list or a keyboard again cos
    `TextBoxState`, `KeyboardState`, `Transition`) live between frames, never as locals of the frame. One part of the
    screen has the focus at a time (a form, its buttons, a list); the title says which and passes the others no
    selection.
-5. **Lay out from areas, in logical units.** `ui::GetScreenArea()` is 854 x 480 at 720p and 640 x 480 at 480p: lay
-   out from it and from the panels' insides, never from pixels or fixed positions. Rows with `ui::Stack`, columns with
-   `ui::SplitColumns` (`{1, 2}` for a label and its control), a control centred on its row with `ui::CentreIn` and
-   `ui::GetTextHeight`, `GetSwitchHeight`, `GetSelectorHeight`, `MeasureSwitch`, `MeasureSelector`. Content that slides
-   or scrolls stays in its panel (`ui::ClipScope`) and is drawn at its own coordinates (`ui::OffsetScope`,
-   `ui::BeginScroll`).
+5. **Lay out from areas, in logical units.** `ui::GetScreenArea()` is 854 x 480 on a wide screen (720p, or 480p set to
+   widescreen) and 640 x 480 on a 4:3 one: lay out from it and from the panels' insides, never from pixels or fixed
+   positions. Rows with `ui::Stack`, columns with `ui::SplitColumns` (`{1, 2}` for a label and its control), a control
+   centred on its row with `ui::CentreIn` and `ui::GetTextHeight`, `GetSwitchHeight`, `GetSelectorHeight`,
+   `MeasureSwitch`, `MeasureSelector`. Content that slides or scrolls stays in its panel (`ui::ClipScope`) and is drawn
+   at its own coordinates (`ui::OffsetScope`, `ui::BeginScroll`).
 6. **Fit every piece of text one way.** `ui::FitText` tries the scale, then wraps, then shortens with "..", as the
    widgets fit their own labels; never cut strings by hand (text is UTF-8: a byte cut breaks a letter). Keep words on
    screen short and plain, in the theme's capitals; names from the drives or the player go in a `ui::AsWrittenScope`.
@@ -409,8 +411,14 @@ and 720p, in any theme. Writing a menu, a scrolling list or a keyboard again cos
     `ui::DrawDebugOverlay()` shows it while working (PERFORMANCE.md section 8 has the costs of whole screens on a
     console: a menu about 1.3 ms of CPU and 0.9 ms of GPU, 1 400 glyphs of text 1.6 ms of CPU, a near full-screen
     panel 1.5 ms of GPU fill). Over a 3D scene keep in-game widgets small (hints, a short menu), open full-screen
-    panels when the scene can afford them, and build no new vectors of fields or strings every frame in a title's hot
-    path when they do not change.
+    panels when the scene can afford them. The widgets allocate nothing in a steady frame, so keep the title's part so
+    too: `ui::Hint`, `StatusLine`, `TreeNode` and `Dialog` hold their words as strings, and one with a text over 10
+    characters allocates each time it is made, so make the ones that do not change once (`static const`, tree rows
+    made again only when a folder opens); a braced list straight into `DrawHints`, `DrawStatus`, `DrawTabs`,
+    `DrawChoices` or `DrawMenu` builds no vector; numbers go into a `char` buffer with `snprintf`, not joined
+    strings; `ui::FitText` returns a kept result, so bind it to a `const &`; a legend from the keyboard's or a dialog's
+    hints fills a kept list (`ui::GetKeyboardHints(keyboard, hints)`, `GetDialogHints(dialog, hints)`). Check with an allocation count over a
+    few seconds after the screen settles (docs/ui.md, "Costs").
 12. **Test it like a player.** Screenshot every screen at 480p and 720p (`bin/xodk screenshot`), drive it with
     `bin/xodk pad` (space presses about a second apart in xemu, where presses get lost), and check long names, 0 and
     999, narrow panels and many tabs as `ui_stress` does; `ui::DrawDebugBounds(rects)` outlines the layout's

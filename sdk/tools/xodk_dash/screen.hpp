@@ -98,6 +98,7 @@ struct View {
     Tab tab = Tab::TITLES;
     titles::TitleList titleList;        // the title folders' titles and subfolders, as far as they were read
     std::set<std::string> openFolders;  // the TITLES tab's open folders (TitleNode keys)
+    uint32_t treeRevision = 0;          // counts the changes to titleList and openFolders: the tree is made again after one
     std::string selectedNode;           // the TITLES tab's selected node (its key), the first when none
     int deleteTitle = -1;               // the title (in titles) whose folder the delete box is about
     AddressEditor address;

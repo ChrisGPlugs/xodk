@@ -9,6 +9,7 @@
 // the 640 unit layout, so both screen widths are seen on one console.
 
 #include <array>
+#include <cstdio>
 #include <string>
 #include <vector>
 #include <xodk.hpp>
@@ -24,6 +25,8 @@ constexpr int TAB_COUNT = 30;
 constexpr int LIST_ROWS = 200;
 constexpr float LIST_ROW_HEIGHT = 20;
 const std::string LONG_NAME = "A SAVE NAME FAR LONGER THAN ANY ROW HAS ROOM FOR, WITH MORE WORDS AFTER IT";
+const std::string WRAPPED_TEXT = LONG_NAME + " AND STILL MORE TEXT TO WRAP OVER THREE LINES";
+const std::string DIALOG_DETAIL = LONG_NAME + ", " + LONG_NAME;
 
 // What the screen shows: the tab, the list's selection, the dialog, the outlines, the layout's width.
 struct Stress {
@@ -33,16 +36,20 @@ struct Stress {
     ui::ListState list;
     bool dialog = false;
     bool bounds = false;
-    bool narrow = false;
+    bool switchWidth = false;  // X was pressed: the other layout width
     bool running = true;
     std::vector<ui::Rect> outlined;  // the rectangles laid out this frame, for the outlines
 };
 
-std::vector<std::string> TabLabels()
+// The tabs' labels, made once: a list the screen draws every frame is kept, not built each time.
+const std::vector<std::string> &TabLabels()
 {
-    std::vector<std::string> labels{"LONG TEXT", "VALUES", "NARROW", "LIST"};
-    for (int tab = static_cast<int>(labels.size()) + 1; tab <= TAB_COUNT; tab++)
-        labels.push_back("TAB " + std::to_string(tab));
+    static const std::vector<std::string> labels = [] {
+        std::vector<std::string> made{"LONG TEXT", "VALUES", "NARROW", "LIST"};
+        for (int tab = static_cast<int>(made.size()) + 1; tab <= TAB_COUNT; tab++)
+            made.push_back("TAB " + std::to_string(tab));
+        return made;
+    }();
     return labels;
 }
 
@@ -58,7 +65,7 @@ void Press(Stress &stress, Button button)
     else if (button == Button::Y)
         stress.bounds = !stress.bounds;
     else if (button == Button::X)
-        stress.narrow = !stress.narrow;
+        stress.switchWidth = true;
     else if (button == Button::A && stress.tab == 0)
         stress.dialog = true;
     else if (stress.tab == 3 && ui::GetDirection(button) == ui::Direction::UP)
@@ -74,7 +81,8 @@ void DrawLongText(Stress &stress, const ui::Panel &panel)
     const ui::Theme &theme = ui::GetTheme();
     ui::Stack rows(ui::Rect{panel.x, panel.y, panel.width, panel.bottom - panel.y}, 10);
     ui::Rect buttons = rows.Row(32);
-    std::vector<ui::Rect> columns = ui::SplitColumns(buttons, 4, 8);
+    std::array<ui::Rect, 4> columns{};
+    ui::SplitColumns(buttons, columns, 8);
     const char *labels[] = {"APPLY ALL CHANGES NOW", "OK", "RESET EVERY SETTING TO ITS DEFAULT", "CANCEL"};
     for (size_t index = 0; index < columns.size(); index++) {
         ui::DrawBoxButton(columns[index], labels[index], index == 1, ui::BoxButtonOptions{.chevron = index == 2});
@@ -82,14 +90,16 @@ void DrawLongText(Stress &stress, const ui::Panel &panel)
     }
     ui::Rect fitted = rows.Row(60);
     stress.outlined.push_back(fitted);
-    ui::DrawFittedText(fitted.x, fitted.y, ui::FitText(LONG_NAME + " AND STILL MORE TEXT TO WRAP OVER THREE LINES", fitted.w / 2, 2, 1, 3),
+    ui::DrawFittedText(fitted.x, fitted.y, ui::FitText(WRAPPED_TEXT, fitted.w / 2, 2, 1, 3),
                        theme.text);
     ui::Rect shortened = rows.Row(ui::GetTextHeight());
     stress.outlined.push_back(shortened);
-    ui::DrawText(shortened.x, shortened.y, ui::ShortenToWidth(LONG_NAME, shortened.w / 2), theme.accentPale);
+    ui::DrawText(shortened.x, shortened.y, ui::FitText(LONG_NAME, shortened.w / 2).lines[0], theme.accentPale);
     ui::Rect hints = rows.Row(20);
-    ui::DrawHints(hints.x, hints.y,
-                  {{ui::GamepadGlyph(Button::A), "A HINT WITH A LONG LABEL"}, {ui::PillGlyph("START"), "ANOTHER ONE"}, {ui::GamepadGlyph(Button::B), "B"}});
+    // Hints, status lines and dialogs hold their words as strings: ones that do not change are made once.
+    static const std::vector<ui::Hint> longHints{
+        {ui::GamepadGlyph(Button::A), "A HINT WITH A LONG LABEL"}, {ui::PillGlyph("START"), "ANOTHER ONE"}, {ui::GamepadGlyph(Button::B), "B"}};
+    ui::DrawHints(hints.x, hints.y, longHints);
 }
 
 void DrawValues(Stress &stress, const ui::Panel &panel)
@@ -98,7 +108,8 @@ void DrawValues(Stress &stress, const ui::Panel &panel)
     for (float fraction : {0.0f, 1.0f}) {
         ui::Rect row = rows.Row(24);
         stress.outlined.push_back(row);
-        std::vector<ui::Rect> parts = ui::SplitColumns(row, 4, 12);
+        std::array<ui::Rect, 4> parts{};
+        ui::SplitColumns(row, parts, 12);
         ui::DrawSelector(parts[0].x, ui::CentreIn(row, ui::GetSelectorHeight()), fraction > 0 ? "999 OF 999" : "0", fraction > 0, fraction == 0);
         ui::DrawBadge(parts[1].x, ui::CentreIn(row, ui::GetSelectorHeight()), fraction > 0 ? "999" : "0", ui::GetTheme().accent);
         ui::DrawProgressBar(ui::Rect{parts[2].x, ui::CentreIn(row, 10), parts[2].w, 10}, fraction, fraction > 0);
@@ -119,8 +130,8 @@ void DrawNarrow(Stress &stress, const ui::Panel &panel)
         ui::Panel narrow = ui::DrawPanel(area);
         ui::DrawPanelHeading(narrow, "A HEADING TOO LONG FOR THE PANEL");
         ui::DrawPanelSection(narrow, "SECTION", "A NOTE", "999");
-        narrow.y = ui::DrawStatus(narrow.x, narrow.y, narrow.width, "STATUS", ui::Lamp::WAITING,
-                                  {{"A STATUS LINE LONGER THAN THE PANEL", ui::GetTheme().warning}});
+        static const std::vector<ui::StatusLine> longLine{{"A STATUS LINE LONGER THAN THE PANEL", ui::GetTheme().warning}};
+        narrow.y = ui::DrawStatus(narrow.x, narrow.y, narrow.width, "STATUS", ui::Lamp::WAITING, longLine);
         ui::DrawBoxButton(ui::Rect{narrow.x, narrow.y + 8, narrow.width, 28}, "A LONG BUTTON LABEL", true);
         x += width + 16;
     }
@@ -136,11 +147,15 @@ void DrawList(Stress &stress, const ui::Panel &panel)
         if (!ui::IsRowVisible(view, row))
             continue;
         ui::Rect rect = ui::ListRow(view, row);
-        std::string size = std::to_string(row * 37 % 1000) + " KB";
-        float sizeWidth = ui::MeasureText(size);
-        ui::DrawText(rect.x + 16, rect.y + 6, ui::ShortenToWidth(std::to_string(row + 1) + " " + LONG_NAME, rect.w - sizeWidth - 40),
-                     row == stress.listSelected ? theme.accentPale : theme.text);
-        ui::DrawText(rect.x + rect.w - sizeWidth - 8, rect.y + 6, size, theme.dimText);
+        // Numbers written into buffers on the stack: a row drawn every frame builds no strings.
+        std::array<char, 16> size{};
+        std::snprintf(size.data(), size.size(), "%d KB", row * 37 % 1000);
+        float sizeWidth = ui::MeasureText(size.data());
+        std::array<char, 128> name{};
+        std::snprintf(name.data(), name.size(), "%d %s", row + 1, LONG_NAME.c_str());
+        const ui::FittedText &fitted = ui::FitText(name.data(), rect.w - sizeWidth - 40);
+        ui::DrawText(rect.x + 16, rect.y + 6, fitted.lines[0], row == stress.listSelected ? theme.accentPale : theme.text);
+        ui::DrawText(rect.x + rect.w - sizeWidth - 8, rect.y + 6, size.data(), theme.dimText);
     }
     ui::EndList(view);
 }
@@ -170,16 +185,19 @@ void Draw(Stress &stress)
     if (stress.bounds)
         ui::DrawDebugBounds(stress.outlined);
     if (stress.dialog) {
-        ui::Dialog dialog;
-        dialog.kind = ui::DialogKind::QUESTION;
-        dialog.title = "A DIALOG TITLE THAT IS FAR TOO LONG TO FIT ON ONE LINE AT ANY SCALE";
-        dialog.detail = LONG_NAME + ", " + LONG_NAME;
-        dialog.alert = "AND AN ALERT LINE AFTER IT.";
+        static const ui::Dialog dialog = [] {
+            ui::Dialog made;
+            made.kind = ui::DialogKind::QUESTION;
+            made.title = "A DIALOG TITLE THAT IS FAR TOO LONG TO FIT ON ONE LINE AT ANY SCALE";
+            made.detail = DIALOG_DETAIL;
+            made.alert = "AND AN ALERT LINE AFTER IT.";
+            return made;
+        }();
         ui::DrawDialog(screen, dialog);
     } else {
         ui::DrawHints(20, screen.h - 34,
                       {ui::GetTabsHint(), {ui::GamepadGlyph(Button::A), "DIALOG"}, {ui::GamepadGlyph(Button::Y), "BOUNDS"},
-                       {ui::GamepadGlyph(Button::X), stress.narrow ? "854 WIDE" : "640 WIDE"}, {ui::GamepadGlyph(Button::BACK), "QUIT"}});
+                       {ui::GamepadGlyph(Button::X), screen.w > 640 ? "640 WIDE" : "854 WIDE"}, {ui::GamepadGlyph(Button::BACK), "QUIT"}});
     }
     ui::DrawDebugOverlay();
     ui::EndFrame();
@@ -192,17 +210,17 @@ int main()
     if (!ui::Open())
         return 1;
     Stress stress;
-    bool narrowShown = false;
     while (stress.running) {
         gamepad::ButtonEvent event;
         while (gamepad::NextButtonEvent(&event)) {
             if (event.pressed)
                 Press(stress, event.button);
         }
-        // X lays the screen out 640 units wide, as at 480p, on any screen.
-        if (stress.narrow != narrowShown) {
-            narrowShown = stress.narrow;
-            canvas::SetLogicalSize(stress.narrow ? 640 : (canvas::GetOutputWidth() > 640 ? 854 : 640), 480);
+        // X switches between the 854 and the 640 unit layout, whatever the screen (854 is squeezed into a 480-line one,
+        // as on a TV set to widescreen).
+        if (stress.switchWidth) {
+            stress.switchWidth = false;
+            canvas::SetLogicalSize(ui::GetScreenArea().w > 640 ? 640 : 854, 480);
         }
         Draw(stress);
     }

@@ -117,6 +117,27 @@ struct Texture {
 
 namespace {
 
+// A built-in font drawn at a pixel scale: each glyph's cell cellWidth x cellHeight pixels, its coverage worked out from
+// the font's bits, so text at that scale is one texel a pixel through one texture stage instead of the two-stage
+// pixel-art filter.
+struct ScaledAtlas {
+    Font font = Font::MODERN_DOS_8X8;
+    float scaleX = 0;
+    float scaleY = 0;
+    int cellWidth = 0;
+    int cellHeight = 0;
+    Texture *texture = nullptr;
+    uint32_t lastUse = 0;
+    uint32_t frame = 0;  // the frame (State::frames) it last drew in
+};
+
+// The largest pixel scale drawn from a scaled atlas: an atlas is 32-bit and grows with the scale's square (about 0.3 MB
+// at 1.5, 1 MB at 3), and larger text is few glyphs, drawn through the pixel-art filter instead.
+constexpr float LARGEST_ATLAS_SCALE = 2.0f;
+
+// How many scaled atlases are kept: text at scale 1 and 2 in one font, and a third.
+constexpr size_t SCALED_ATLASES = 3;
+
 struct State {
     bool open = false;
     bool overlay = false;        // drawn over OpenGL or SDL's renderer (OpenOverlay)
@@ -152,6 +173,13 @@ struct State {
     // The textures drawn with this frame, which take its fence.
     std::vector<GpuBlock *> frameBlocks;
     Texture *fontAtlases[FONT_COUNT] = {};  // by Font
+    // The built-in fonts' glyphs drawn at the pixel scales text is drawn at (ScaledAtlasFor), the least recently used
+    // replaced; an empty one has no texture.
+    std::array<ScaledAtlas, SCALED_ATLASES> scaledAtlases{};
+    uint32_t scaledAtlasUses = 0;
+    uint32_t frames = 0;  // frames presented, so an atlas drawn with this frame is never replaced in it
+    // Scaled atlases replaced this frame, freed once the frame's fence covers what drew with them (Present).
+    std::vector<Texture *> retiredTextures;
     // The draws and vertices sent this frame, and those of the last finished frame (GetFrameStatistics).
     FrameStatistics thisFrame{};
     FrameStatistics lastFrame{};
@@ -929,6 +957,81 @@ Texture *MakeFontAtlas(const uint8_t *rows, int glyphs, int height)
     return MakeTexture(width, atlasHeight, pixels.data(), Filter::PIXEL_ART);
 }
 
+// A built-in font's glyphs at scaleX x scaleY pixels a unit: each target pixel's alpha is how much of it the glyph's set
+// bits cover, so a 1.5 or 3 times glyph keeps its hard edges without a two-stage filter.
+ScaledAtlas MakeScaledAtlas(Font font, float scaleX, float scaleY)
+{
+    bool tall = font == Font::MODERN_DOS_8X16;
+    const uint8_t *rows = tall ? MODERN_DOS_8X16 : MODERN_DOS_8X8;
+    int glyphs = tall ? MODERN_DOS_8X16_GLYPHS : MODERN_DOS_8X8_GLYPHS;
+    int height = tall ? MODERN_DOS_8X16_HEIGHT : MODERN_DOS_8X8_HEIGHT;
+    ScaledAtlas scaled{font, scaleX, scaleY};
+    scaled.cellWidth = std::max(1, static_cast<int>(std::lround(GLYPH_WIDTH * scaleX)));
+    scaled.cellHeight = std::max(1, static_cast<int>(std::lround(static_cast<float>(height) * scaleY)));
+    const int atlasRows = glyphs / GLYPHS_PER_ROW + 1;
+    const int width = (scaled.cellWidth + 2) * GLYPHS_PER_ROW;
+    const int atlasHeight = atlasRows * (scaled.cellHeight + 2);
+    std::vector<uint32_t> pixels(static_cast<size_t>(width) * atlasHeight, 0);
+    // A target pixel spans sourceX by sourceY of the font's bits.
+    float sourceX = static_cast<float>(GLYPH_WIDTH) / static_cast<float>(scaled.cellWidth);
+    float sourceY = static_cast<float>(height) / static_cast<float>(scaled.cellHeight);
+    auto overlap = [](float start, float end, int bit) {
+        return std::max(0.0f, std::min(end, static_cast<float>(bit + 1)) - std::max(start, static_cast<float>(bit)));
+    };
+    for (int glyph = 0; glyph < glyphs; glyph++) {
+        int left = (glyph % GLYPHS_PER_ROW) * (scaled.cellWidth + 2) + 1;
+        int top = (glyph / GLYPHS_PER_ROW) * (scaled.cellHeight + 2) + 1;
+        for (int y = 0; y < scaled.cellHeight; y++) {
+            float y0 = static_cast<float>(y) * sourceY;
+            float y1 = y0 + sourceY;
+            for (int x = 0; x < scaled.cellWidth; x++) {
+                float x0 = static_cast<float>(x) * sourceX;
+                float x1 = x0 + sourceX;
+                float covered = 0;
+                for (int bitY = static_cast<int>(y0); bitY < height && static_cast<float>(bitY) < y1; bitY++) {
+                    float alongY = overlap(y0, y1, bitY);
+                    for (int bitX = static_cast<int>(x0); bitX < GLYPH_WIDTH && static_cast<float>(bitX) < x1; bitX++) {
+                        if ((rows[glyph * height + bitY] & (1 << bitX)) != 0)
+                            covered += alongY * overlap(x0, x1, bitX);
+                    }
+                }
+                auto alpha = static_cast<uint32_t>(std::lround(std::clamp(covered / (sourceX * sourceY), 0.0f, 1.0f) * 255.0f));
+                pixels[static_cast<size_t>((top + y) * width + left + x)] = (alpha << 24) | 0x00FFFFFF;
+            }
+        }
+    }
+    scaled.texture = MakeTexture(width, atlasHeight, pixels.data(), Filter::LINEAR);
+    return scaled;
+}
+
+// The scaled atlas for font at scaleX x scaleY pixels a unit: one made before, else made now in place of the least
+// recently used; null without GPU memory for it.
+const ScaledAtlas *ScaledAtlasFor(Font font, float scaleX, float scaleY)
+{
+    state.scaledAtlasUses++;
+    ScaledAtlas *oldest = &state.scaledAtlases[0];
+    for (ScaledAtlas &scaled : state.scaledAtlases) {
+        if (scaled.texture != nullptr && scaled.font == font && std::fabs(scaled.scaleX - scaleX) < 0.001f && std::fabs(scaled.scaleY - scaleY) < 0.001f) {
+            scaled.lastUse = state.scaledAtlasUses;
+            scaled.frame = state.frames;
+            return &scaled;
+        }
+        if (scaled.lastUse < oldest->lastUse)
+            oldest = &scaled;
+    }
+    // Every atlas drew in this frame already: this text takes the pixel-art filter, rather than an atlas made (and another
+    // dropped) every frame.
+    if (oldest->texture != nullptr && oldest->frame == state.frames)
+        return nullptr;
+    // The atlas replaced may have drawn this frame: it is freed once the frame's fence covers it (Present).
+    if (oldest->texture != nullptr)
+        state.retiredTextures.push_back(oldest->texture);
+    *oldest = MakeScaledAtlas(font, scaleX, scaleY);
+    oldest->lastUse = state.scaledAtlasUses;
+    oldest->frame = state.frames;
+    return oldest->texture != nullptr ? oldest : nullptr;
+}
+
 // The next character of UTF-8 text (as SDL_StepUTF8 reads it; a malformed sequence is U+FFFD), and moves text past it.
 uint32_t StepUTF8(const char **text)
 {
@@ -1097,6 +1200,10 @@ void Close()
     static_cast<void>(gpu::WaitForFence(gpu::InsertFence(), FENCE_WAIT_MILLISECONDS));
     for (Texture *atlas : state.fontAtlases)
         DestroyTexture(atlas);
+    for (ScaledAtlas &scaled : state.scaledAtlases)
+        DestroyTexture(scaled.texture);
+    for (Texture *retired : state.retiredTextures)
+        DestroyTexture(retired);
     for (std::optional<LoadedFont> &loaded : loadedFonts) {
         if (loaded)
             DestroyTexture(loaded->atlas);
@@ -1187,10 +1294,11 @@ void FillRects(const Rect *rects, int count, Colour colour, Blend blend)
 {
     float scaleX = state.renderScale * state.logicalScaleX;
     float scaleY = state.renderScale * state.logicalScaleY;
-    std::vector<float> positions;
-    std::vector<int> indexes;
-    positions.reserve(static_cast<size_t>(count) * 8);
-    indexes.reserve(static_cast<size_t>(count) * 6);
+    // Reused from call to call, so filling rectangles allocates nothing once they have grown.
+    static std::vector<float> positions;
+    static std::vector<int> indexes;
+    positions.clear();
+    indexes.clear();
     for (int index = 0; index < count; index++) {
         // As SDL_RenderFillRects: the rectangle scaled first, then its corners.
         float x = rects[index].x * scaleX;
@@ -1214,8 +1322,9 @@ void DrawLine(float x1, float y1, float x2, float y2, Colour colour, Blend blend
     const float positions[16] = {p.x, p.y, p.x + scaleX, p.y, p.x + scaleX, p.y + scaleY, p.x, p.y + scaleY,
                                  q.x, q.y, q.x + scaleX, q.y, q.x + scaleX, q.y + scaleY, q.x, q.y + scaleY};
     // SDL's order: the first point's quad, the second's, then the segment.
-    std::vector<int> indexes = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
-    auto triangle = [&indexes](int first, int second, int third) {
+    static std::vector<int> indexes;
+    indexes.assign({0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7});
+    auto triangle = [](int first, int second, int third) {
         indexes.insert(indexes.end(), {first, second, third});
     };
     if (p.y == q.y) {
@@ -1351,6 +1460,30 @@ void DrawText(float x, float y, Colour colour, const char *text, Font font)
         return;
     const int glyphs = font == Font::MODERN_DOS_8X16 ? MODERN_DOS_8X16_GLYPHS : MODERN_DOS_8X8_GLYPHS;
     const float height = GetFontHeight(font);
+    // Magnified text comes from an atlas drawn at its pixel scale, each glyph on whole pixels, one texel a pixel.
+    float scaleX = state.renderScale * state.logicalScaleX;
+    float scaleY = state.renderScale * state.logicalScaleY;
+    bool magnified = (std::fabs(scaleX - 1) > 0.01f || std::fabs(scaleY - 1) > 0.01f) && std::max(scaleX, scaleY) <= LARGEST_ATLAS_SCALE;
+    const ScaledAtlas *scaled = magnified ? ScaledAtlasFor(font, std::round(scaleX * 1000) / 1000, std::round(scaleY * 1000) / 1000) : nullptr;
+    if (scaled != nullptr) {
+        auto cellWidth = static_cast<float>(scaled->cellWidth);
+        auto cellHeight = static_cast<float>(scaled->cellHeight);
+        float top = std::round(y * scaleY) / scaleY;
+        float cursor = x;
+        for (uint32_t character = StepUTF8(&text); character != 0; character = StepUTF8(&text)) {
+            uint32_t glyph = character;
+            if (!(glyph <= 32 || (glyph >= 127 && glyph <= 160))) {
+                glyph = glyph > 255 ? static_cast<uint32_t>(glyphs - 1) : glyph < 127 ? glyph - 33 : glyph - 67;
+                float sourceX = static_cast<float>((glyph % GLYPHS_PER_ROW) * (scaled->cellWidth + 2) + 1);
+                float sourceY = static_cast<float>(glyph / GLYPHS_PER_ROW) * (cellHeight + 2) + 1;
+                float left = std::round(cursor * scaleX) / scaleX;
+                AddGlyph(scaled->texture, Rect{sourceX, sourceY, cellWidth, cellHeight}, Rect{left, top, cellWidth / scaleX, cellHeight / scaleY});
+            }
+            cursor += GLYPH_WIDTH;
+        }
+        DrawGlyphs(scaled->texture, modulation);
+        return;
+    }
     float cursor = x;
     for (uint32_t character = StepUTF8(&text); character != 0; character = StepUTF8(&text)) {
         uint32_t glyph = character;
@@ -1385,8 +1518,12 @@ void Present()
         return;
     ClosePush();
     FenceFrame();
+    for (Texture *retired : state.retiredTextures)
+        DestroyTexture(retired);
+    state.retiredTextures.clear();
     state.lastFrame = state.thisFrame;
     state.thisFrame = FrameStatistics{};
+    state.frames++;
     if (state.overlay) {
         // The title's swap moves the back buffer: every client sends its state again, the canvas its target too.
         state.frameResolved = false;

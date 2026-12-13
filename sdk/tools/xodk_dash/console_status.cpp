@@ -10,6 +10,7 @@
 
 #include "debugger_line.hpp"
 
+#include <atomic>
 #include <cstring>
 #include <optional>
 #include <sys/stat.h>
@@ -27,6 +28,9 @@ constexpr uint32_t FRAME_INTERFACE_SIGNATURE = 0x58424436;
 constexpr const char *SPACE_DRIVES = "CEFG";
 
 std::mutex statusLock;
+
+// Counts the changes to status, so a reader can keep its copy until it changes.
+std::atomic<uint32_t> revision{0};
 ConsoleStatus status;  // the last Refresh's
 
 // --- The debugger
@@ -155,18 +159,24 @@ void Refresh()
     fresh.drives = FindDriveSpace();
     std::lock_guard lock(statusLock);
     status = std::move(fresh);
+    revision++;
 }
 
 void RefreshExtensions()
 {
     if (!extensions::IsReported())
         return;
-    std::vector<extensions::Extension> list = extensions::ListReported();
+    // Read every frame into a list kept between frames; the status changes (and allocates) only when the list does.
+    static std::vector<extensions::Extension> list;
+    extensions::ReadReported(list);
     std::lock_guard lock(statusLock);
+    if (list == status.extensions)
+        return;
     status.debugger.state = DescribeDebugger(list, true, &status.debugger.failure, &status.debugger.waitForGdb);
     ReadEntry(list, &status.debugger);
     status.consoleName = NameOf(status.debugger);
-    status.extensions = std::move(list);
+    status.extensions = list;
+    revision++;
 }
 
 const char *NameDebuggerState(DebuggerState state)
@@ -191,6 +201,11 @@ ConsoleStatus Get()
 {
     std::lock_guard lock(statusLock);
     return status;
+}
+
+uint32_t GetRevision()
+{
+    return revision.load();
 }
 
 }  // namespace dash::console_status

@@ -6,7 +6,10 @@
 
 #include <xodk/ui/ui.hpp>
 
+#include "ui/scratch_text.h"
+
 #include <algorithm>
+#include <array>
 #include <numeric>
 
 namespace xodk::ui {
@@ -37,24 +40,40 @@ Rect Stack::Rest() const
 
 std::vector<Rect> SplitColumns(const Rect &area, int count, float gap)
 {
-    std::vector<float> weights(static_cast<size_t>(std::max(count, 0)), 1.0f);
-    return SplitColumns(area, weights, gap);
+    std::vector<Rect> columns(static_cast<size_t>(std::max(count, 0)));
+    SplitColumns(area, columns, gap);
+    return columns;
+}
+
+void SplitColumns(const Rect &area, std::span<Rect> columns, float gap)
+{
+    if (columns.empty())
+        return;
+    float count = static_cast<float>(columns.size());
+    float width = std::max(0.0f, area.w - gap * (count - 1)) / count;
+    for (size_t index = 0; index < columns.size(); index++)
+        columns[index] = Rect{area.x + static_cast<float>(index) * (width + gap), area.y, width, area.h};
 }
 
 std::vector<Rect> SplitColumns(const Rect &area, std::span<const float> weights, float gap)
 {
-    std::vector<Rect> columns;
+    std::vector<Rect> columns(weights.size());
+    SplitColumns(area, weights, gap, columns);
+    return columns;
+}
+
+void SplitColumns(const Rect &area, std::span<const float> weights, float gap, std::span<Rect> columns)
+{
     if (weights.empty())
-        return columns;
+        return;
     float total = std::accumulate(weights.begin(), weights.end(), 0.0f);
     float room = std::max(0.0f, area.w - gap * static_cast<float>(weights.size() - 1));
     float x = area.x;
-    for (float weight : weights) {
-        float width = total > 0 ? room * weight / total : 0;
-        columns.push_back(Rect{x, area.y, width, area.h});
+    for (size_t index = 0; index < weights.size() && index < columns.size(); index++) {
+        float width = total > 0 ? room * weights[index] / total : 0;
+        columns[index] = Rect{x, area.y, width, area.h};
         x += width + gap;
     }
-    return columns;
 }
 
 float CentreIn(const Rect &row, float height)
@@ -97,12 +116,42 @@ bool IsTransitionDone(const Transition &transition)
 
 // --- Fitted text
 
-FittedText FitText(const std::string &text, float width, float largest, float smallest, int maxLines)
+float FitScale(std::string_view text, float width, float largest, float smallest)
+{
+    smallest = std::min(smallest, largest);
+    for (float scale = largest; scale >= smallest; scale -= 1) {
+        if (MeasureText(text, scale) <= width + 0.01f)
+            return scale;
+    }
+    return 0;
+}
+
+namespace {
+
+// A text fitted once, kept so fitting it again (each frame) costs nothing: what it was fitted for, and the result.
+struct KeptFit {
+    std::string text;
+    float width = 0;
+    float largest = 0;
+    float smallest = 0;
+    int maxLines = 0;
+    Font font = Font::MODERN_DOS_8X8;
+    bool capitals = false;
+    uint32_t lastUse = 0;
+    FittedText fitted;
+};
+
+// The texts fitted lately, the least lately used replaced first.
+constexpr size_t KEPT_FITS = 32;
+std::array<KeptFit, KEPT_FITS> keptFits;
+uint32_t fitUses = 0;
+
+FittedText Fit(std::string_view text, float width, float largest, float smallest, int maxLines)
 {
     smallest = std::min(smallest, largest);
     for (float scale = largest; scale > smallest; scale -= 1) {
         if (MeasureText(text, scale) <= width + 0.01f)
-            return FittedText{scale, {text}};
+            return FittedText{scale, {std::string(text)}};
     }
     FittedText fitted{smallest, WrapToWidth(text, width, smallest)};
     size_t most = static_cast<size_t>(std::max(maxLines, 1));
@@ -117,6 +166,35 @@ FittedText FitText(const std::string &text, float width, float largest, float sm
     if (fitted.lines.empty())
         fitted.lines.push_back({});
     return fitted;
+}
+
+}  // namespace
+
+const FittedText &FitText(std::string_view text, float width, float largest, float smallest, int maxLines)
+{
+    Font font = GetTheme().font;
+    bool capitals = InCapitals();
+    fitUses++;
+    KeptFit *oldest = &keptFits[0];
+    for (KeptFit &kept : keptFits) {
+        if (kept.lastUse != 0 && kept.text == text && kept.width == width && kept.largest == largest && kept.smallest == smallest
+            && kept.maxLines == maxLines && kept.font == font && kept.capitals == capitals) {
+            kept.lastUse = fitUses;
+            return kept.fitted;
+        }
+        if (kept.lastUse < oldest->lastUse)
+            oldest = &kept;
+    }
+    oldest->text.assign(text);
+    oldest->width = width;
+    oldest->largest = largest;
+    oldest->smallest = smallest;
+    oldest->maxLines = maxLines;
+    oldest->font = font;
+    oldest->capitals = capitals;
+    oldest->lastUse = fitUses;
+    oldest->fitted = Fit(text, width, largest, smallest, maxLines);
+    return oldest->fitted;
 }
 
 float MeasureFittedHeight(const FittedText &text, float lineGap)

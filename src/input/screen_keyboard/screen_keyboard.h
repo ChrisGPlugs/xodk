@@ -13,11 +13,22 @@
 
 namespace xodk::input::screen_keyboard {
 
+enum class LayoutKind : uint8_t {
+    TEXT,    // letters and digits, punctuation with shift
+    EMAIL,   // @ . _ - beside the letters, ".com" (e-mail addresses and user names)
+    URL,     // : / . - beside the letters, "https://" and ".com"
+    NUMBER,  // a keypad of digits
+    IPV4,    // a keypad of digits with a dot
+    ACCENTS, // TEXT's page of accented letters (Latin-1, then Central European), reached from TEXT's page key
+    LATIN1_ACCENTS,  // the same with Latin-1's letters only, for a font that has no others (the built-in ones, SDL's)
+};
+
 enum class KeyAction : uint8_t {
     TYPE,
     SHIFT,
     BACKSPACE,
     ENTER,
+    PAGE,  // shows the layout page names (TEXT's accented letters and back)
 };
 
 // A key: what it types without and with shift, how many columns it spans, and its label when that is not what it
@@ -28,6 +39,7 @@ struct Key {
     std::string_view shiftedText;
     int columns = 1;
     std::string_view label;
+    LayoutKind page = LayoutKind::TEXT;
 };
 
 // A layout: its rows (each spanning every column), its width in pixels on SDL's keyboard, the row the selection starts
@@ -43,13 +55,6 @@ struct Layout {
     std::span<const std::string_view> controls;
 };
 
-enum class LayoutKind : uint8_t {
-    TEXT,    // letters and digits, punctuation with shift
-    EMAIL,   // @ . _ - beside the letters, ".com" (e-mail addresses and user names)
-    URL,     // : / . - beside the letters, "https://" and ".com"
-    NUMBER,  // a keypad of digits
-    IPV4,    // a keypad of digits with a dot
-};
 
 [[nodiscard]] const Layout &GetLayout(LayoutKind kind);
 

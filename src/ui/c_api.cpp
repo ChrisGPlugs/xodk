@@ -178,6 +178,11 @@ extern "C" bool xodk_ui_open_overlay(const xodk_ui_theme *theme)
     return ui::OpenOverlay(theme != nullptr ? *reinterpret_cast<const ui::Theme *>(theme) : ui::PlainTheme());
 }
 
+extern "C" bool xodk_ui_open_waiting(const xodk_ui_theme *theme, bool wait_for_pads)
+{
+    return ui::Open(theme != nullptr ? *reinterpret_cast<const ui::Theme *>(theme) : ui::PlainTheme(), wait_for_pads);
+}
+
 extern "C" void xodk_ui_close(void)
 {
     ui::Close();

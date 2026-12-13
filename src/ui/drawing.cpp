@@ -6,6 +6,7 @@
 // github.com/kooscode/oxos), relicensed under MIT by its author for XODK.
 
 #include <xodk/ui/ui.hpp>
+#include "ui/scratch_text.h"
 #include "ui/utf8.h"
 
 #include <algorithm>
@@ -27,11 +28,50 @@ Theme theme = PlainTheme();
 // How many AsWrittenScopes live: while any does, text is drawn as written whatever the theme's capitals.
 int asWrittenScopes = 0;
 
-// Whether text is put in capitals now: the theme says so and no AsWrittenScope lives.
+}  // namespace
+
 bool InCapitals()
 {
     return theme.capitals && asWrittenScopes == 0;
 }
+
+namespace {
+
+// text ended by a NUL for the canvas, in a buffer kept from call to call (so it allocates nothing once it has grown).
+const char *Terminated(std::string_view text)
+{
+    static std::string terminated;
+    terminated.assign(text);
+    return terminated.c_str();
+}
+
+// The text as drawn: in capitals while the theme says so, made in a buffer kept from call to call (so drawing text
+// allocates nothing once it has grown); text itself when it has no small letter to change.
+std::string_view InShownCase(std::string_view text)
+{
+    if (!InCapitals())
+        return text;
+    bool ascii = true;
+    bool small = false;
+    for (char character : text) {
+        small = small || (character >= 'a' && character <= 'z');
+        ascii = ascii && static_cast<unsigned char>(character) < 0x80;
+    }
+    if (ascii && !small)
+        return text;
+    static std::string capitals;
+    if (!ascii) {
+        UpperCaseInto(text, capitals);
+        return capitals;
+    }
+    capitals.assign(text);
+    for (char &character : capitals) {
+        if (character >= 'a' && character <= 'z')
+            character = static_cast<char>(character - 'a' + 'A');
+    }
+    return capitals;
+}
+
 
 // --- Shapes' helpers
 
@@ -90,11 +130,6 @@ void DrawScratch(Blend blend)
                          static_cast<int>(scratchIndexes.size()), blend);
     scratchVertices.clear();
     scratchIndexes.clear();
-}
-
-void DrawTriangles(const std::vector<canvas::Vertex> &vertices, const std::vector<int> &indexes, Blend blend)
-{
-    canvas::DrawGeometry(nullptr, vertices.data(), static_cast<int>(vertices.size()), indexes.data(), static_cast<int>(indexes.size()), blend);
 }
 
 // The outline of a rectangle with corners of radius (only the top two when bottomSquare), clockwise from the top left.
@@ -246,16 +281,25 @@ float SmoothStep(float t)
 
 float Approach(float value, float target, float step)
 {
-    return value < 0 ? target : value + (target - value) * step;
+    if (value < 0)
+        return target;
+    // step is the share of the way taken in a 60th of a second; a frame that took longer takes as much more, so the
+    // movement lasts the same at 30 and 60 frames a second.
+    float frames = GetFrameSeconds() * 60.0f;
+    float taken = 1.0f - std::pow(1.0f - std::clamp(step, 0.0f, 1.0f), frames);
+    return value + (target - value) * taken;
 }
 
 // --- Shapes
 
 void FillCorners(const Rect &rect, Colour topLeft, Colour topRight, Colour bottomRight, Colour bottomLeft, Blend blend)
 {
-    DrawTriangles({{{rect.x, rect.y}, topLeft, {}}, {{rect.x + rect.w, rect.y}, topRight, {}}, {{rect.x + rect.w, rect.y + rect.h}, bottomRight, {}},
-                   {{rect.x, rect.y + rect.h}, bottomLeft, {}}},
-                  {0, 1, 2, 0, 2, 3}, blend);
+    const canvas::Vertex vertices[4] = {{{rect.x, rect.y}, topLeft, {}},
+                                        {{rect.x + rect.w, rect.y}, topRight, {}},
+                                        {{rect.x + rect.w, rect.y + rect.h}, bottomRight, {}},
+                                        {{rect.x, rect.y + rect.h}, bottomLeft, {}}};
+    static constexpr int INDEXES[6] = {0, 1, 2, 0, 2, 3};
+    canvas::DrawGeometry(nullptr, vertices, 4, INDEXES, 6, blend);
 }
 
 void FillDown(const Rect &rect, Colour top, Colour bottom, Blend blend)
@@ -268,12 +312,17 @@ void FillAcross(const Rect &rect, Colour left, Colour right, Blend blend)
     FillCorners(rect, left, right, right, left, blend);
 }
 
-void FillPolygon(const std::vector<Point> &points, Colour top, Colour bottom, Blend blend)
+void FillPolygon(std::span<const Point> points, Colour top, Colour bottom, Blend blend)
 {
     FillPoints(points, top, bottom, blend);
 }
 
-void FillBand(const std::vector<Point> &outer, const std::vector<Point> &inner, Colour colour, Blend blend)
+void FillPolygon(std::initializer_list<Point> points, Colour top, Colour bottom, Blend blend)
+{
+    FillPoints(std::span<const Point>(points.begin(), points.size()), top, bottom, blend);
+}
+
+void FillBand(std::span<const Point> outer, std::span<const Point> inner, Colour colour, Blend blend)
 {
     AddBand(outer, inner, colour);
     DrawScratch(blend);
@@ -377,15 +426,15 @@ ClipScope::~ClipScope()
 
 // --- Text
 
-float MeasureText(const std::string &text, float scale)
+float MeasureText(std::string_view text, float scale)
 {
     return MeasureText(text, scale, theme.font);
 }
 
-float MeasureText(const std::string &text, float scale, Font font)
+float MeasureText(std::string_view text, float scale, Font font)
 {
     // In capitals when the theme draws them so (capitals are wider in most fonts).
-    return canvas::MeasureText(InCapitals() ? UpperCase(text).c_str() : text.c_str(), font) * scale;
+    return canvas::MeasureText(Terminated(InShownCase(text)), font) * scale;
 }
 
 float GetTextHeight(float scale)
@@ -393,10 +442,10 @@ float GetTextHeight(float scale)
     return canvas::GetFontHeight(theme.font) * scale;
 }
 
-void DrawTextInFont(float x, float y, const std::string &text, Colour colour, float scale, Font font)
+void DrawTextInFont(float x, float y, std::string_view text, Colour colour, float scale, Font font)
 {
     if (scale == 1) {
-        canvas::DrawText(x, y, colour, text.c_str(), font);
+        canvas::DrawText(x, y, colour, Terminated(text), font);
         return;
     }
     // The render scale scales the clip rectangle too: it is set again in the scaled coordinates, and put back.
@@ -408,15 +457,15 @@ void DrawTextInFont(float x, float y, const std::string &text, Colour colour, fl
                                 static_cast<int>(static_cast<float>(clip.w) / scale), static_cast<int>(static_cast<float>(clip.h) / scale)};
         canvas::SetClip(&scaled);
     }
-    canvas::DrawText(x / scale, y / scale, colour, text.c_str(), font);
+    canvas::DrawText(x / scale, y / scale, colour, Terminated(text), font);
     canvas::SetScale(1);
     if (clipped)
         canvas::SetClip(&clip);
 }
 
-void DrawText(float x, float y, const std::string &text, Colour colour, float scale)
+void DrawText(float x, float y, std::string_view text, Colour colour, float scale)
 {
-    DrawTextInFont(x, y, InCapitals() ? UpperCase(text) : text, colour, scale, theme.font);
+    DrawTextInFont(x, y, InShownCase(text), colour, scale, theme.font);
 }
 
 AsWrittenScope::AsWrittenScope()
@@ -429,18 +478,18 @@ AsWrittenScope::~AsWrittenScope()
     asWrittenScopes--;
 }
 
-void DrawTextAsWritten(float x, float y, const std::string &text, Colour colour, float scale)
+void DrawTextAsWritten(float x, float y, std::string_view text, Colour colour, float scale)
 {
     DrawTextInFont(x, y, text, colour, scale, theme.font);
 }
 
-void DrawShadowedText(float x, float y, const std::string &text, Colour colour, float scale)
+void DrawShadowedText(float x, float y, std::string_view text, Colour colour, float scale)
 {
     DrawText(x + scale, y + scale, text, MakeColour(0x000000, 0.8f * colour.a), scale);
     DrawText(x, y, text, colour, scale);
 }
 
-void DrawGlowingText(float x, float y, const std::string &text, Colour colour, Colour halo, float scale)
+void DrawGlowingText(float x, float y, std::string_view text, Colour colour, Colour halo, float scale)
 {
     // The text drawn faintly around itself, one character pixel away (at most two units for large text), then over it.
     float spread = std::min(scale, 2.0f);
@@ -452,7 +501,7 @@ void DrawGlowingText(float x, float y, const std::string &text, Colour colour, C
     DrawText(x, y, text, colour, scale);
 }
 
-void DrawSlantedText(float x, float y, const std::string &text, Colour colour)
+void DrawSlantedText(float x, float y, std::string_view text, Colour colour)
 {
     // Each of the font's rows drawn on its own, the upper ones further right.
     int rows = static_cast<int>(canvas::GetFontHeight(theme.font));
@@ -501,17 +550,29 @@ std::vector<std::string> WrapText(const std::string &text, size_t characters)
     return lines;
 }
 
-std::string ShortenToWidth(const std::string &text, float width, float scale)
+std::string_view ShortenInto(std::string_view text, float width, float scale, std::string &scratch)
 {
     if (MeasureText(text, scale) <= width + 0.01f)
         return text;
-    std::string shortened = text;
-    while (!shortened.empty() && MeasureText(shortened + "..", scale) > width + 0.01f)
-        shortened.resize(PreviousCharacter(shortened, shortened.size()));
-    return shortened + "..";
+    // The text with ".." after it, a character at a time taken from before the dots until it fits, in place.
+    scratch.assign(text);
+    scratch.append("..");
+    size_t kept = text.size();
+    while (kept > 0 && MeasureText(scratch, scale) > width + 0.01f) {
+        size_t previous = PreviousCharacter(scratch, kept);
+        scratch.erase(previous, kept - previous);
+        kept = previous;
+    }
+    return scratch;
 }
 
-std::vector<std::string> WrapToWidth(const std::string &text, float width, float scale)
+std::string ShortenToWidth(std::string_view text, float width, float scale)
+{
+    std::string scratch;
+    return std::string(ShortenInto(text, width, scale, scratch));
+}
+
+std::vector<std::string> WrapToWidth(std::string_view text, float width, float scale)
 {
     std::vector<std::string> lines;
     size_t newline = text.find('\n');
@@ -527,21 +588,22 @@ std::vector<std::string> WrapToWidth(const std::string &text, float width, float
     }
     // The longest start of the rest that fits, ended after a space or a backslash where there is one; a little slack
     // keeps text that fits exactly whole.
-    std::string rest = text;
+    // Measured through views of the text: only the lines made are allocated.
+    std::string_view rest = text;
     while (!rest.empty() && MeasureText(rest, scale) > width + 0.01f) {
         size_t fits = NextCharacter(rest, 0);
         while (fits < rest.size() && MeasureText(rest.substr(0, NextCharacter(rest, fits)), scale) <= width + 0.01f)
             fits = NextCharacter(rest, fits);
         size_t cut = rest.find_last_of(" \\", fits - 1);
-        cut = cut == std::string::npos || cut == 0 ? fits : cut + 1;
-        std::string line = rest.substr(0, cut);
+        cut = cut == std::string_view::npos || cut == 0 ? fits : cut + 1;
+        std::string_view line = rest.substr(0, cut);
         while (!line.empty() && line.back() == ' ')
-            line.pop_back();
-        lines.push_back(line);
-        rest = rest.substr(cut);
+            line.remove_suffix(1);
+        lines.emplace_back(line);
+        rest.remove_prefix(cut);
     }
     if (!rest.empty())
-        lines.push_back(rest);
+        lines.emplace_back(rest);
     return lines;
 }
 
@@ -584,7 +646,7 @@ uint32_t CapitalOf(uint32_t character)
 }
 
 // Reads the character at index (moving index past it) and writes it to out; malformed bytes are copied as they are.
-uint32_t ReadCharacter(const std::string &text, size_t &index)
+uint32_t ReadCharacter(std::string_view text, size_t &index)
 {
     auto byte = [&text](size_t at) {
         return static_cast<uint32_t>(static_cast<unsigned char>(text[at]));
@@ -636,10 +698,15 @@ std::string UpperCase(std::string text)
     if (ascii)
         return text;
     std::string capitals;
-    capitals.reserve(text.size());
+    UpperCaseInto(text, capitals);
+    return capitals;
+}
+
+void UpperCaseInto(std::string_view text, std::string &capitals)
+{
+    capitals.clear();
     for (size_t index = 0; index < text.size();)
         WriteCharacter(capitals, CapitalOf(ReadCharacter(text, index)));
-    return capitals;
 }
 
 // --- Text runs
@@ -651,9 +718,15 @@ Font RunFont(const TextRun &run)
     return run.font.value_or(theme.font);
 }
 
-std::string RunText(const std::string &text)
+// A run's text as drawn: in the theme's capitals in a buffer of its own, kept between calls. Its own, not InShownCase's:
+// the text it returns is measured (MeasureText puts text in capitals into that one), which would clear its own input.
+std::string_view RunText(std::string_view text)
 {
-    return InCapitals() ? UpperCase(text) : text;
+    if (!InCapitals())
+        return text;
+    static std::string capitals;
+    UpperCaseInto(text, capitals);
+    return capitals;
 }
 
 float RunHeight(const TextRun &run)
@@ -661,7 +734,7 @@ float RunHeight(const TextRun &run)
     return canvas::GetFontHeight(RunFont(run)) * run.scale;
 }
 
-float RunWidth(const TextRun &run, const std::string &text)
+float RunWidth(const TextRun &run, std::string_view text)
 {
     return MeasureText(RunText(text), run.scale, RunFont(run));
 }
@@ -695,7 +768,7 @@ float DrawRuns(float x, float y, std::span<const TextRun> runs)
     float bottom = y + MeasureRunsHeight(runs);
     float pen = x;
     for (const TextRun &run : runs) {
-        std::string text = RunText(run.text);
+        std::string_view text = RunText(run.text);
         DrawTextInFont(pen, bottom - RunHeight(run), text, run.colour, run.scale, RunFont(run));
         pen += MeasureText(text, run.scale, RunFont(run));
     }

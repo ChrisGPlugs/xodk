@@ -29,6 +29,13 @@ SCREENSHOT_TOOL = OXOS / "tools" / "xemu_screenshot.py"
 BLACK_ON_PURPOSE = {
     "led": "it only drives the front panel LED",
 }
+# Samples photographed again after more steps (OXOS's screenshot tool's syntax), and the name the second picture takes:
+# ui_stress in its other layout width (X switches between 854 and 640 units), so a fitting bug at either width shows on
+# the contact sheet.
+MORE_SHOTS = {
+    "ui_stress": ("X,wait:3,shot", "other_width"),
+}
+
 # The brightest pixel's luma (0-255) below which a screenshot counts as black; video black is 16.
 BLACK_LUMA = 24
 # The rows of xemu's menu bar at the top of each screenshot, left out of the brightness check.
@@ -56,18 +63,23 @@ def build_iso(folder):
     return isos[-1] if isos else None
 
 
-def take_screenshot(bios, iso, wait, picture):
-    """Boots the ISO and saves the screenshot taken after wait seconds as picture; False when there is none."""
+def take_screenshot(bios, iso, wait, picture, more=None):
+    """Boots the ISO and saves the screenshot taken after wait seconds as picture, and with more (steps, suffix) a second
+    one after those steps as picture's name and _suffix; False when the first is missing."""
     stem = picture.with_suffix("")
-    command = [sys.executable, "-I", str(SCREENSHOT_TOOL), str(bios), str(stem), "--iso", str(iso), "--steps", f"wait:{wait},shot"]
+    steps = f"wait:{wait},shot" + (f",{more[0]}" if more else "")
+    command = [sys.executable, "-I", str(SCREENSHOT_TOOL), str(bios), str(stem), "--iso", str(iso), "--steps", steps]
     try:
-        subprocess.run(command, capture_output=True, text=True, timeout=wait + 180, cwd=str(picture.parent))
+        subprocess.run(command, capture_output=True, text=True, timeout=wait + 240, cwd=str(picture.parent))
     except subprocess.TimeoutExpired:
         return False
     taken = stem.parent / (stem.name + "_1.png")
     if not taken.exists():
         return False
     taken.replace(picture)
+    second = stem.parent / (stem.name + "_2.png")
+    if more and second.exists():
+        second.replace(stem.parent / f"{stem.name}_{more[1]}.png")
     return True
 
 
@@ -86,6 +98,8 @@ def write_contact_sheet(out, results):
     rows = []
     for section, name, verdict, note in sorted(results, key=lambda result: (result[2] == "PASS", result[0], result[1])):
         image = f'<img src="{html.escape(section)}_{html.escape(name)}.png" width="320">' if (out / f"{section}_{name}.png").exists() else ""
+        if name in MORE_SHOTS and (out / f"{section}_{name}_{MORE_SHOTS[name][1]}.png").exists():
+            image += f' <img src="{html.escape(section)}_{html.escape(name)}_{MORE_SHOTS[name][1]}.png" width="320">'
         rows.append(f"<tr><td>{image}</td><td><b>{html.escape(name)}</b><br>{html.escape(section)}<br>"
                     f"<b>{html.escape(verdict)}</b><br>{html.escape(note)}</td></tr>")
     page = ("<!doctype html><meta charset=utf-8><title>XODK sample screenshots</title>"
@@ -121,7 +135,7 @@ def main():
         iso = build_iso(folder)
         if iso is None:
             verdict, note = "FAIL", "the build failed"
-        elif not take_screenshot(arguments.bios.resolve(), iso, arguments.wait, picture):
+        elif not take_screenshot(arguments.bios.resolve(), iso, arguments.wait, picture, MORE_SHOTS.get(name)):
             verdict, note = "FAIL", "no screenshot (xemu did not start or timed out)"
         else:
             luma = brightest_luma(picture)

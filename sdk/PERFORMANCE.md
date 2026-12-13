@@ -81,6 +81,9 @@ reflections, multisampling) wait on it more than on anything else.
     `SDL_InitSubSystem(SDL_INIT_GAMEPAD)` and audio. The gamepad start-up waits for USB to settle so the pads plugged in
     are there when it returns: 0.7 s with nothing plugged in, about 1.6 s with a pad (on a 1.6 the ports report it 0.5 s
     after USB starts, setting up the console's hub takes 485 ms and the pad 344 ms). Called first, that is black screen.
+  - **`ui::Open` waits for the pads too** (on a 1.6 with a pad: the first frame after 1.8 s). `ui::Open(theme,
+    false)` draws its first frame after 0.1 s instead, and the pads are set up in the frames after it (here frames 38
+    and 45 stalled 0.5 and 0.36 s): a launcher that must show something at once opens that way behind a splash.
   - **A pad found after start-up stalls the frames** while it is set up (the hub's 485 ms, the pad's 344 ms, in the
     frame that polls SDL's events or the gamepad events): a pad plugged in mid-play costs those frames. Start-up waits
     for the pads already plugged in, so a title's first frames, and a transition played from the previous title, do not
@@ -230,7 +233,20 @@ source tree: 8.7 to 26 microseconds a draw on a 1.6.
   | tabs with 20 buttons, switches, sliders, selectors, bars | 5.1 → 2.6 ms | 4.6 → 2.6 ms | 298 → 43 |
   | a full-screen gradient, scanlines and dark sides | 0.7 ms | 2.4 ms | 2 |
 
-  A large panel costs about 1.5 ms of GPU fill (glass over 1 200 x 630 pixels); text about 1 µs of CPU a glyph. Keep
+  A large panel costs about 1.5 ms of GPU fill (glass over 1 200 x 630 pixels); text about 1 µs of CPU a glyph. The
+  built-in fonts magnified up to 2 times (scale-1 text at 720p is 1.5) come from atlases drawn at that scale, one texel
+  a pixel through one texture stage rather than the two-stage pixel-art filter: 1 400 glyphs alone went from 2.5 to
+  2.1 ms of GPU, as sharp. Three are kept (32-bit, about 0.3 MB at 1.5, growing with the scale's square, so larger
+  text keeps the filter), and one that drew in a frame is never replaced in it: a screen with a fourth scale made and
+  dropped one every frame, a GPU allocation a frame. On a 1.6 at 720p, text at four scales (1.5 to 4.5 pixels a unit)
+  costs 1.7 ms of GPU and 0.9 ms of CPU with no atlas made after the first frame; six lines of scale-3 text (4.5 pixels
+  a unit) cost 1.34 ms of GPU through the filter and 0.46 ms from an atlas, which would take 2.1 MB for the 8x16 font
+  (0.97 MB at 3 pixels, 0.46 MB at 2). Large built-in text is a GPU cost of about 0.15 ms a line; a title with screens
+  of it can draw headings in a loaded font instead. A steady
+  frame of widgets makes no heap allocation: a screen of tabs, a form, a keyboard and a dialog made 221, `ui_stress`'s
+  long text tab 106 (a wrap measured a new string for each character) and XODK Dash's main screen 616 (its title tree
+  and console card made again every frame); text passed as views, fits kept, and lists made when they change brought
+  the samples to 0 and the Dash to about 96 a second (its console card, remade four times a second). Keep
   a 3D title's in-game widgets small (hints, a short menu), and open full-screen panels where the scene can afford it.
 - **Stack:** the main thread has 256 KB, every other thread 128 KB (`XODK_THREAD_STACK_SIZE`); ports with large stack
   buffers need more ([`docs/porting.md`](docs/porting.md)).

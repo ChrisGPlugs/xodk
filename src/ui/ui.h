@@ -76,6 +76,8 @@ xodk_ui_theme xodk_ui_get_theme(void);
 
 // theme: null for the plain theme.
 bool xodk_ui_open(const xodk_ui_theme *theme);
+// As xodk_ui_open; wait_for_pads false returns before the pads are set up (ui.hpp, Open).
+bool xodk_ui_open_waiting(const xodk_ui_theme *theme, bool wait_for_pads);
 // Over an OpenGL or SDL frame (ui.hpp, OpenOverlay); theme: null for the plain theme.
 bool xodk_ui_open_overlay(const xodk_ui_theme *theme);
 void xodk_ui_close(void);
@@ -503,6 +505,8 @@ typedef enum xodk_ui_keyboard_layout {
     XODK_UI_KEYBOARD_URL = 2,
     XODK_UI_KEYBOARD_NUMBER = 3,
     XODK_UI_KEYBOARD_IPV4 = 4,
+    XODK_UI_KEYBOARD_ACCENTS = 5,
+    XODK_UI_KEYBOARD_LATIN1_ACCENTS = 6,
 } xodk_ui_keyboard_layout;
 
 typedef struct xodk_ui_keyboard_state {

@@ -227,7 +227,9 @@ void Draw(SDL_Renderer *renderer, const std::vector<std::string> &lines, const u
     }
     if (dialog != nullptr) {
         ui::DrawDialog(screen, *dialog);
-        ui::DrawHints(PANEL_LEFT, screen.h - HINTS_FROM_BOTTOM, ui::GetDialogHints(*dialog));
+        static std::vector<ui::Hint> dialogHints;
+        ui::GetDialogHints(*dialog, dialogHints);
+        ui::DrawHints(PANEL_LEFT, screen.h - HINTS_FROM_BOTTOM, dialogHints);
     } else {
         ui::DrawHints(PANEL_LEFT, screen.h - HINTS_FROM_BOTTOM,
                       {{ui::GamepadGlyph(Button::X), "START NETWORK"},

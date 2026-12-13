@@ -26,6 +26,7 @@ namespace ui = xodk::ui;
 using gamepad::Button;
 
 // The logical screen: 854 x 480 units, stretched over 720p or 480p.
+constexpr ui::Rect STORAGE_PANEL{20, 96, 240, 340};  // where the storage panel is drawn
 constexpr float WIDTH = 854;
 constexpr float HEIGHT = 480;
 constexpr float HINTS_Y = HEIGHT - 32;
@@ -136,6 +137,8 @@ struct Manager {
     std::vector<SaveEntry> entries;
     std::string listFailure;                   // why the saves could not be listed, empty when they were
     std::optional<storage::DriveSpace> space;  // E:'s space, empty when it could not be read
+    std::vector<ui::StatusLine> driveLines;    // the storage panel's lines, made when the saves are listed again
+    std::vector<ui::StatusLine> savesLines;
     int selected = 0;
     ui::ListState list;
     Mode mode = Mode::LIST;
@@ -157,6 +160,32 @@ void ShowNotice(Manager &manager, const std::string &title, const std::string &d
     manager.mode = Mode::NOTICE;
 }
 
+// The storage panel's lines from E:'s space and the saves, made when they are read rather than every frame.
+void MakeStatusLines(Manager &manager)
+{
+    const ui::Theme &theme = ui::GetTheme();
+    manager.driveLines.clear();
+    if (manager.space) {
+        manager.driveLines.push_back({"FREE: " + FormatSize(manager.space->freeBytes), theme.text});
+        manager.driveLines.push_back({"SIZE: " + FormatSize(manager.space->totalBytes), theme.dimText});
+    } else {
+        manager.driveLines.push_back({"NOT READABLE", theme.error});
+    }
+    manager.savesLines.clear();
+    if (manager.listFailure.empty()) {
+        uint64_t bytes = 0;
+        for (const SaveEntry &entry : manager.entries)
+            bytes += entry.bytes;
+        std::string count = manager.entries.size() == 1 ? "1 SAVE" : std::to_string(manager.entries.size()) + " SAVES";
+        manager.savesLines.push_back({count + ", " + FormatSize(bytes), theme.text});
+    } else {
+        // As many characters a line as the panel's inside holds beside a status's lamp (its default padding is 12).
+        auto characters = static_cast<size_t>((STORAGE_PANEL.w - 24 - 20) / 8);
+        for (const std::string &line : ui::WrapText(manager.listFailure, characters))
+            manager.savesLines.push_back({line, theme.error});
+    }
+}
+
 // Lists the saves and reads E:'s space again, keeping the save called selectName selected when given.
 void Refresh(Manager &manager, const std::string &selectName = {})
 {
@@ -172,6 +201,7 @@ void Refresh(Manager &manager, const std::string &selectName = {})
     }
     manager.selected = std::clamp(manager.selected, 0, std::max(0, static_cast<int>(manager.entries.size()) - 1));
     manager.space = storage::GetDriveSpace("E:\\");
+    MakeStatusLines(manager);
 }
 
 // Whether a save other than the selected one is called name (FATX ignores case).
@@ -256,7 +286,7 @@ void DeleteSelected(Manager &manager)
 
 // The dialog the mode shows over the saves panel, if any. The screen runs its own dialog loop: Press answers it with
 // ui::PressDialog and Draw draws it with its answers in the legend, so every dialog takes the same buttons.
-std::optional<ui::Dialog> FindDialog(const Manager &manager)
+std::optional<ui::Dialog> MakeDialog(const Manager &manager)
 {
     ui::Dialog dialog;
     if (manager.mode == Mode::DELETING) {
@@ -282,6 +312,29 @@ std::optional<ui::Dialog> FindDialog(const Manager &manager)
         return std::nullopt;
     }
     return dialog;
+}
+
+// The dialog shown, made again only when what it shows changes (a dialog holds its words as strings, so one made every
+// frame would allocate every frame).
+const std::optional<ui::Dialog> &FindDialog(const Manager &manager)
+{
+    static std::optional<ui::Dialog> made;
+    static bool madeOnce = false;
+    static Mode madeMode = Mode::LIST;
+    static Work madeWork = Work::COPY;
+    static std::string madeName;
+    static std::string madeNotice;
+    const std::string &name = manager.entries.empty() ? manager.noticeDetail : manager.entries[static_cast<size_t>(manager.selected)].name;
+    bool same = madeOnce && madeMode == manager.mode && madeWork == manager.work && madeName == name && madeNotice == manager.noticeTitle;
+    if (!same) {
+        madeOnce = true;
+        madeMode = manager.mode;
+        madeWork = manager.work;
+        madeName = name;
+        madeNotice = manager.noticeTitle;
+        made = MakeDialog(manager);
+    }
+    return made;
 }
 
 // --- Input
@@ -360,27 +413,10 @@ void Press(Manager &manager, Button button)
 void DrawStoragePanel(const Manager &manager)
 {
     const ui::Theme &theme = ui::GetTheme();
-    ui::Panel panel = ui::DrawPanel(ui::Rect{20, 96, 240, 340});
+    ui::Panel panel = ui::DrawPanel(STORAGE_PANEL);
     ui::DrawPanelHeading(panel, "STORAGE");
-    if (manager.space) {
-        panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "DRIVE E:", ui::Lamp::ON,
-                                 {{"FREE: " + FormatSize(manager.space->freeBytes), theme.text},
-                                  {"SIZE: " + FormatSize(manager.space->totalBytes), theme.dimText}});
-    } else {
-        panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "DRIVE E:", ui::Lamp::FAILED, {{"NOT READABLE", theme.error}});
-    }
-    if (manager.listFailure.empty()) {
-        uint64_t bytes = 0;
-        for (const SaveEntry &entry : manager.entries)
-            bytes += entry.bytes;
-        std::string count = manager.entries.size() == 1 ? "1 SAVE" : std::to_string(manager.entries.size()) + " SAVES";
-        panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "SAVES", ui::Lamp::ON, {{count + ", " + FormatSize(bytes), theme.text}});
-    } else {
-        std::vector<ui::StatusLine> lines;
-        for (const std::string &line : ui::WrapText(manager.listFailure, static_cast<size_t>((panel.width - 20) / 8)))
-            lines.push_back({line, theme.error});
-        panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "SAVES", ui::Lamp::FAILED, lines);
-    }
+    panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "DRIVE E:", manager.space ? ui::Lamp::ON : ui::Lamp::FAILED, manager.driveLines);
+    panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "SAVES", manager.listFailure.empty() ? ui::Lamp::ON : ui::Lamp::FAILED, manager.savesLines);
     if (!manager.space || manager.space->totalBytes == 0)
         return;
     ui::DrawPanelDivider(panel);
@@ -441,7 +477,10 @@ void Draw(Manager &manager)
     DrawSavesPanel(manager, panel);
     ui::DrawToast(manager.toast, panel.rect.x + panel.rect.w / 2, panel.rect.y + panel.rect.h - 34);
     if (manager.mode == Mode::LIST) {
-        std::vector<ui::Hint> hints{{ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "MOVE"}};
+        // The hints in a list kept between frames: it allocates nothing once grown.
+        static std::vector<ui::Hint> hints;
+        hints.clear();
+        hints.push_back({ui::ArrowGlyph(ui::ButtonShape::UP_DOWN), "MOVE"});
         if (!manager.entries.empty()) {
             hints.push_back({ui::GamepadGlyph(Button::A), "RENAME"});
             hints.push_back({ui::GamepadGlyph(Button::X), "COPY"});
@@ -454,10 +493,12 @@ void Draw(Manager &manager)
         DrawRenameBox(manager);
         ui::DrawHints(30, HINTS_Y, {{ui::PillGlyph("LT RT"), "CARET"}});
     }
-    std::optional<ui::Dialog> dialog = FindDialog(manager);
+    const std::optional<ui::Dialog> &dialog = FindDialog(manager);
     if (dialog) {
         ui::DrawDialog(panel.rect, *dialog);
-        ui::DrawHints(30, HINTS_Y, ui::GetDialogHints(*dialog));
+        static std::vector<ui::Hint> dialogHints;
+        ui::GetDialogHints(*dialog, dialogHints);
+        ui::DrawHints(30, HINTS_Y, dialogHints);
     }
     ui::EndFrame();
 }

@@ -378,16 +378,19 @@ void DrawStatusBlock(const Screen &screen, const ui::Panel &panel)
     ui::DrawProgressBar(ui::Rect{x, y + 6, width, 8}, std::clamp(progress, 0.0f, 1.0f));
 }
 
-std::vector<ui::Hint> FindHints(const Screen &screen)
+// The hints in a list kept between frames: it allocates nothing once grown.
+const std::vector<ui::Hint> &FindHints(const Screen &screen)
 {
+    static std::vector<ui::Hint> hints;
     if (screen.typing) {
-        std::vector<ui::Hint> hints = ui::GetKeyboardHints(screen.keyboard);
+        ui::GetKeyboardHints(screen.keyboard, hints);
         hints.push_back({ui::PillGlyph("LT RT"), "CARET"});
         return hints;
     }
+    hints.clear();
     if (screen.connecting || screen.dialog != Dialog::NONE)
-        return {};
-    std::vector<ui::Hint> hints{{ui::PillGlyph("UP DOWN"), "MOVE"}};
+        return hints;
+    hints.push_back({ui::PillGlyph("UP DOWN"), "MOVE"});
     Field field = SelectedField(screen);
     if (field == Field::MODE)
         hints.push_back({ui::PillGlyph("LEFT RIGHT"), "CHANGE"});

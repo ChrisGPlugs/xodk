@@ -6,7 +6,10 @@
 
 #include <xodk/ui/ui.hpp>
 
+#include "ui/scratch_text.h"
+
 #include <algorithm>
+#include <array>
 
 namespace xodk::ui {
 
@@ -37,19 +40,19 @@ void DrawArrow(ButtonShape direction, float x, float y, float size, Colour colou
 {
     float half = size / 2;
     float depth = size * 0.45f;
-    std::vector<Point> points;
+    std::array<Point, 3> points{};
     switch (direction) {
     case ButtonShape::LEFT:
-        points = {{x - depth, y}, {x + depth, y - half}, {x + depth, y + half}};
+        points = {{{x - depth, y}, {x + depth, y - half}, {x + depth, y + half}}};
         break;
     case ButtonShape::RIGHT:
-        points = {{x + depth, y}, {x - depth, y + half}, {x - depth, y - half}};
+        points = {{{x + depth, y}, {x - depth, y + half}, {x - depth, y - half}}};
         break;
     case ButtonShape::UP:
-        points = {{x, y - depth}, {x + half, y + depth}, {x - half, y + depth}};
+        points = {{{x, y - depth}, {x + half, y + depth}, {x - half, y + depth}}};
         break;
     default:
-        points = {{x, y + depth}, {x - half, y - depth}, {x + half, y - depth}};
+        points = {{{x, y + depth}, {x - half, y - depth}, {x + half, y - depth}}};
         break;
     }
     FillPolygon(points, colour, colour);
@@ -90,9 +93,9 @@ void DrawShape(ButtonShape shape, float x, float y, float size, Colour colour)
     switch (shape) {
     case ButtonShape::TRIANGLE: {
         float height = size * 0.87f;
-        std::vector<Point> outer{{x, y - height * 0.6f}, {x + half, y + height * 0.4f}, {x - half, y + height * 0.4f}};
-        std::vector<Point> inner{{x, y - height * 0.6f + line * 1.9f}, {x + half - line * 1.7f, y + height * 0.4f - line},
-                                 {x - half + line * 1.7f, y + height * 0.4f - line}};
+        std::array<Point, 3> outer{{{x, y - height * 0.6f}, {x + half, y + height * 0.4f}, {x - half, y + height * 0.4f}}};
+        std::array<Point, 3> inner{{{x, y - height * 0.6f + line * 1.9f}, {x + half - line * 1.7f, y + height * 0.4f - line},
+                                    {x - half + line * 1.7f, y + height * 0.4f - line}}};
         FillBand(outer, inner, colour);
         break;
     }
@@ -190,6 +193,16 @@ float DrawButtonGlyph(float x, float y, const ButtonGlyph &glyph, float size)
     return size;
 }
 
+void AssignHint(Hint &hint, input::gamepad::Button button, std::string_view label)
+{
+    ButtonGlyph glyph = GamepadGlyph(button);
+    hint.glyph.round = glyph.round;
+    hint.glyph.label.assign(glyph.label);
+    hint.glyph.shape = glyph.shape;
+    hint.glyph.colour = glyph.colour;
+    hint.label.assign(label);
+}
+
 float DrawHint(float x, float y, const Hint &hint)
 {
     float used = DrawButtonGlyph(x, y, hint.glyph);
@@ -197,14 +210,14 @@ float DrawHint(float x, float y, const Hint &hint)
     return x + used + GLYPH_GAP + MeasureText(hint.label) + HINT_GAP;
 }
 
-float DrawHints(float x, float y, const std::vector<Hint> &hints)
+float DrawHints(float x, float y, std::span<const Hint> hints)
 {
     for (const Hint &hint : hints)
         x = DrawHint(x, y, hint);
     return x;
 }
 
-float MeasureHints(const std::vector<Hint> &hints)
+float MeasureHints(std::span<const Hint> hints)
 {
     float width = 0;
     for (const Hint &hint : hints) {
@@ -212,6 +225,16 @@ float MeasureHints(const std::vector<Hint> &hints)
         width += glyph + GLYPH_GAP + MeasureText(hint.label) + HINT_GAP;
     }
     return hints.empty() ? 0 : width - HINT_GAP;
+}
+
+float DrawHints(float x, float y, std::initializer_list<Hint> hints)
+{
+    return DrawHints(x, y, std::span<const Hint>(hints.begin(), hints.size()));
+}
+
+float MeasureHints(std::initializer_list<Hint> hints)
+{
+    return MeasureHints(std::span<const Hint>(hints.begin(), hints.size()));
 }
 
 }  // namespace xodk::ui

@@ -5,6 +5,8 @@
 
 #include <xodk/ui/ui.hpp>
 
+#include "ui/scratch_text.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -47,17 +49,25 @@ void DrawTreeNode(const TreeNode &node, const Rect &row, bool selected, float se
             DrawShadowedText(textX - FindMarqueeOffset(labelWidth - room, GetTime() - selectedSince), labelY, node.label, theme.accentPale,
                              node.labelScale);
         } else {
-            DrawShadowedText(textX, labelY, ShortenToWidth(node.label, room, node.labelScale), selected ? theme.accentPale : theme.text, node.labelScale);
+            static std::string shortened;
+            DrawShadowedText(textX, labelY, ShortenInto(node.label, room, node.labelScale, shortened), selected ? theme.accentPale : theme.text,
+                             node.labelScale);
         }
     } else {
         // The label, then its detail (dim) and its note (in the warning colour), as far as they fit.
         Colour labelColour = selected ? theme.accentPale : node.icon == TreeIcon::FILE ? theme.text : theme.accentLight;
-        float after = MeasureText(node.note.empty() ? std::string() : " " + node.note);
-        std::string label = ShortenToWidth(node.label, room - after);
+        // The pieces, kept between frames so a steady tree allocates nothing.
+        static std::string labelScratch;
+        static std::string detailText;
+        static std::string detailScratch;
+        float after = node.note.empty() ? 0 : MeasureText(" ") + MeasureText(node.note);
+        std::string_view label = ShortenInto(node.label, room - after, 1, labelScratch);
         DrawText(textX, labelY, label, labelColour);
         float x = textX + MeasureText(label);
         if (!node.detail.empty() && x < row.x + row.w - infoWidth - 40) {
-            std::string detail = ShortenToWidth(" " + node.detail, row.x + row.w - infoWidth - 12 - x - after);
+            detailText.assign(" ");
+            detailText.append(node.detail);
+            std::string_view detail = ShortenInto(detailText, row.x + row.w - infoWidth - 12 - x - after, 1, detailScratch);
             DrawText(x, labelY, detail, selected ? theme.accentLight : theme.dimText);
             x += MeasureText(detail);
         }
@@ -126,7 +136,7 @@ ListView StartList(ListView list, int selected, ListState &state, bool selection
     if (selected >= 0 && selected < list.rowCount) {
         float selectedTop = RowOffset(list, selected);
         float wanted = std::clamp(selectedTop - area.h / 2 + RowHeight(list, selected), 0.0f, std::max(0.0f, list.contentHeight - area.h));
-        state.scroll += (wanted - state.scroll) * 0.25f;
+        state.scroll = Approach(state.scroll, wanted, 0.25f);
     } else {
         state.scroll = std::clamp(state.scroll, 0.0f, std::max(0.0f, list.contentHeight - area.h));
     }

@@ -5,6 +5,8 @@
 
 #include <xodk/ui/ui.hpp>
 
+#include "ui/scratch_text.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -44,38 +46,47 @@ Panel DrawPanel(const Rect &rect, float padding)
     return Panel{rect, rect.x + padding, rect.y + padding / 3, rect.w - 2 * padding, rect.y + rect.h - padding / 2};
 }
 
-void DrawHeading(float x, float y, float width, const std::string &heading)
+void DrawHeading(float x, float y, float width, std::string_view heading)
 {
     const Theme &theme = GetTheme();
     float ruleY = y + HEADING_HEIGHT / 2;
     FillAcross(Rect{x, ruleY, width / 2, 1}, FadeColour(theme.accent, 0), FadeColour(theme.accent, 0.6f));
     FillAcross(Rect{x + width / 2, ruleY, width / 2, 1}, FadeColour(theme.accent, 0.6f), FadeColour(theme.accent, 0));
-    // Shortened to the width (FitText), so a narrow panel's heading stays inside it.
-    std::string text = " " + FitText(heading, std::max(0.0f, width - 8 - MeasureText("  "))).lines.front() + " ";
-    float textWidth = MeasureText(text);
+    // A space's width each side, and shortened to the width when it does not fit (FitScale, then ShortenToWidth), so a
+    // narrow panel's heading stays inside it.
+    float space = MeasureText(" ");
+    float room = std::max(0.0f, width - 8 - 2 * space);
+    static std::string shortened;
+    std::string_view shown = FitScale(heading, room) > 0 ? heading : ShortenInto(heading, room, 1, shortened);
+    float textWidth = MeasureText(shown) + 2 * space;
     float textHeight = GetTextHeight();
     FillRounded(Rect{x + (width - textWidth) / 2 - 4, ruleY - textHeight / 2 - 2, textWidth + 8, textHeight + 4}, 3, theme.headingPlate,
                 theme.headingPlate);
-    DrawText(x + (width - textWidth) / 2, ruleY - textHeight / 2 + 1, text, theme.accentLight);
+    DrawText(x + (width - textWidth) / 2 + space, ruleY - textHeight / 2 + 1, shown, theme.accentLight);
 }
 
-void DrawSectionHeading(float x, float y, float width, const std::string &heading, const std::string &note, const std::string &right)
+void DrawSectionHeading(float x, float y, float width, std::string_view heading, std::string_view note, std::string_view right)
 {
     const Theme &theme = GetTheme();
     y += SECTION_TEXT_OFFSET;
     // The right-hand text keeps its room; the heading, then the note, are shortened into what is left.
     float rightWidth = right.empty() ? 0 : MeasureText(right) + 8;
     float room = std::max(0.0f, width - rightWidth);
-    std::string shownHeading = ShortenToWidth(heading, room);
+    static std::string headingScratch;
+    static std::string noteScratch;
+    std::string_view shownHeading = ShortenInto(heading, room, 1, headingScratch);
     float headingWidth = MeasureText(shownHeading);
     DrawText(x, y, shownHeading, theme.accentLight);
-    std::string shownNote;
+    float space = MeasureText(" ");
+    float textWidth = headingWidth;
     if (!note.empty()) {
-        float noteRoom = room - headingWidth - MeasureText(" ");
-        shownNote = noteRoom > MeasureText("..") ? ShortenToWidth(note, noteRoom) : std::string{};
-        DrawText(x + headingWidth + MeasureText(" "), y, shownNote, theme.warning);
+        float noteRoom = room - headingWidth - space;
+        if (noteRoom > MeasureText("..")) {
+            std::string_view shownNote = ShortenInto(note, noteRoom, 1, noteScratch);
+            DrawText(x + headingWidth + space, y, shownNote, theme.warning);
+            textWidth = headingWidth + space + MeasureText(shownNote);
+        }
     }
-    float textWidth = shownNote.empty() ? headingWidth : headingWidth + MeasureText(" " + shownNote);
     if (!right.empty())
         DrawText(x + width - MeasureText(right), y, right, theme.dimText);
     float ruleY = y + GetTextHeight() / 2;
@@ -90,13 +101,13 @@ void DrawDivider(float x, float y, float width)
     FillAcross(Rect{x, y + DIVIDER_RULE_OFFSET, width, 1}, FadeColour(theme.accent, 0.4f), FadeColour(theme.accent, 0));
 }
 
-void DrawPanelHeading(Panel &panel, const std::string &heading)
+void DrawPanelHeading(Panel &panel, std::string_view heading)
 {
     DrawHeading(panel.x, panel.y, panel.width, heading);
     panel.y += HEADING_HEIGHT + 6;
 }
 
-void DrawPanelSection(Panel &panel, const std::string &heading, const std::string &note, const std::string &right)
+void DrawPanelSection(Panel &panel, std::string_view heading, std::string_view note, std::string_view right)
 {
     DrawSectionHeading(panel.x, panel.y, panel.width, heading, note, right);
     panel.y += std::max(SECTION_HEIGHT, GetTextHeight() + 6);
@@ -120,7 +131,11 @@ float GetTabSlide(const TabsState &state)
     return GetTransitionValue(state.slide);
 }
 
-Panel DrawTabs(const Rect &area, const std::vector<std::string> &labels, int selected, TabsState &state)
+namespace {
+
+// The body of DrawTabs for a vector of strings and a list of words alike.
+template <typename Words>
+Panel DrawTabsOf(const Rect &area, const Words &labels, int selected, TabsState &state)
 {
     const Theme &theme = GetTheme();
     float left = area.x + theme.panelRadius;
@@ -134,7 +149,7 @@ Panel DrawTabs(const Rect &area, const std::vector<std::string> &labels, int sel
     state.shown = selected;
     float gaps = TAB_GAP * static_cast<float>(std::max(count - 1, 0));
     float labelsWidth = 0;
-    for (const std::string &label : labels)
+    for (std::string_view label : labels)
         labelsWidth += MeasureText(label);
     float natural = labelsWidth + 2 * TAB_PADDING * static_cast<float>(count) + gaps;
 
@@ -144,9 +159,11 @@ Panel DrawTabs(const Rect &area, const std::vector<std::string> &labels, int sel
     float viewLeft = scrolls ? left + ARROW_ROOM : left;
     float viewRight = scrolls ? right - ARROW_ROOM : right;
     float extra = !scrolls && count > 0 ? (right - left - gaps - labelsWidth) / static_cast<float>(count) : 2 * TAB_PADDING;
-    std::vector<Rect> tabs;
+    // Kept from call to call, so drawing tabs allocates nothing once made.
+    static std::vector<Rect> tabs;
+    tabs.clear();
     float x = viewLeft;
-    for (const std::string &label : labels) {
+    for (std::string_view label : labels) {
         float width = MeasureText(label) + extra;
         tabs.push_back(Rect{x, area.y, width, TAB_HEIGHT});
         x += width + TAB_GAP;
@@ -157,7 +174,7 @@ Panel DrawTabs(const Rect &area, const std::vector<std::string> &labels, int sel
     int last = count - 1;
     if (scrolls) {
         first = std::clamp(static_cast<int>(state.scroll < 0 ? 0 : state.scroll), 0, std::max(count - 1, 0));
-        auto spanWidth = [&tabs](int from, int to) {
+        auto spanWidth = [](int from, int to) {
             return tabs[static_cast<size_t>(to)].x + tabs[static_cast<size_t>(to)].w - tabs[static_cast<size_t>(from)].x;
         };
         if (selected >= 0 && selected < first)
@@ -209,7 +226,7 @@ Panel DrawTabs(const Rect &area, const std::vector<std::string> &labels, int sel
             DrawClipped(Rect{plate.x - 1, plate.y - 1, plate.w + 2, plate.h + 1}, [&] {
                 StrokeRounded(Rect{plate.x, plate.y, plate.w, plate.h + radius}, radius, 1, FadeColour(theme.accent, 0.35f));
             });
-            const std::string &label = labels[static_cast<size_t>(index)];
+            std::string_view label = labels[static_cast<size_t>(index)];
             DrawText(tab.x + (tab.w - MeasureText(label)) / 2, tab.y + UNSELECTED_DROP / 2 + textY + 1, label, theme.tabText);
         }
     });
@@ -239,7 +256,7 @@ Panel DrawTabs(const Rect &area, const std::vector<std::string> &labels, int sel
                 StrokeRounded(Rect{tab.x, tab.y, tab.w, TAB_HEIGHT + radius}, radius, 1, edge);
             });
             // The selected tab's label in the theme's selectedTabText, brighter than the others.
-            const std::string &label = labels[static_cast<size_t>(selected)];
+            std::string_view label = labels[static_cast<size_t>(selected)];
             DrawShadowedText(tab.x + (tab.w - MeasureText(label)) / 2, tab.y + textY + 1, label, theme.selectedTabText);
         });
     }
@@ -258,6 +275,18 @@ Panel DrawTabs(const Rect &area, const std::vector<std::string> &labels, int sel
     }
     float padding = 12;
     return Panel{body, body.x + padding, body.y + padding / 2, body.w - 2 * padding, body.y + body.h - padding / 2};
+}
+
+}  // namespace
+
+Panel DrawTabs(const Rect &area, const std::vector<std::string> &labels, int selected, TabsState &state)
+{
+    return DrawTabsOf(area, labels, selected, state);
+}
+
+Panel DrawTabs(const Rect &area, std::initializer_list<std::string_view> labels, int selected, TabsState &state)
+{
+    return DrawTabsOf(area, std::span<const std::string_view>(labels.begin(), labels.size()), selected, state);
 }
 
 }  // namespace xodk::ui

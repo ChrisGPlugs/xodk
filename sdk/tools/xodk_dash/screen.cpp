@@ -309,22 +309,18 @@ void DrawTransfer(float x, float *y, float width, const char *label, const Trans
     *y += 16;
 }
 
-void DrawCard(const View &view, const console_status::ConsoleStatus &console, float slide)
+// The console card's two statuses from the live state: the FTP server (green: working; amber: waiting; red: an error,
+// with its reason, as the network retries) and the debugger (its address on the LAN and its serial port, and whether gdb
+// is attached and over which; greyed out when disabled).
+void MakeCard(const console_status::ConsoleStatus &console, Lamp &ftpLamp, std::vector<ui::StatusLine> &ftpLines, std::string &debuggerName,
+              Lamp &debuggerLamp, std::vector<ui::StatusLine> &debuggerLines)
 {
-    float width = CardWidth();
-    // The card slides in from the left at the start.
-    ui::OffsetScope slideIn(-(1 - slide) * (width + 40), 0);
-    ui::Panel panel = ui::DrawPanel(Rect{CARD_X, CARD_Y, width, CARD_H});
-    ui::DrawPanelHeading(panel, "CONSOLE");
-
-    // The FTP server, which runs while the network does. Green: working; amber: waiting; red: an error, with its reason
-    // (it goes back as the network retries).
     ftp::NetworkStatus network = ftp::GetNetworkStatus();
     bool up = network.state == ftp::NetworkState::RUNNING || network.state == ftp::NetworkState::SERVER_FAILED;
     bool linkUp = !IsCableOut();
     size_t clients = GetClients().size();
-    Lamp ftpLamp = Lamp::WAITING;
-    std::vector<ui::StatusLine> ftpLines;
+    ftpLamp = Lamp::WAITING;
+    ftpLines.clear();
     if (up)
         ftpLines.push_back(ui::StatusLine{"IP: " + CurrentAddress(), TEXT});
     if (up && !linkUp) {
@@ -349,17 +345,16 @@ void DrawCard(const View &view, const console_status::ConsoleStatus &console, fl
     } else {
         ftpLines.push_back(ui::StatusLine{network.manualAddress ? "APPLYING STATIC ADDRESS" : "WAITING FOR DHCP", AMBER});
     }
-    float y = ui::DrawStatus(panel.x, panel.y, panel.width, "FTP SERVER", ftpLamp, ftpLines);
 
-    // The debugger: its address on the LAN (white, as the FTP server's, while it has one) and its serial port (green while gdb is attached over
-    // it), and whether gdb is attached and over which (green lamp; amber while it waits for gdb); greyed out when disabled.
+    // The debugger's lines: white address while it has one, green serial while gdb is attached over it.
     const console_status::Debugger &debugger = console.debugger;
     debugger_line::Transports transports = debugger_line::DescribeTransports(DebuggerFacts(debugger, true));
     bool cableOut = IsCableOut();
     // The serial port is connected while a PC talks on it (VS Code's serial bridge, gdb); with the serial transport on but
     // nothing talking, not connected.
     bool serialInUse = transports.serialHost;
-    std::vector<ui::StatusLine> debuggerLines{
+    debuggerName = "DEBUGGER";
+    debuggerLines = {
         ui::StatusLine{"IP: " + (cableOut ? std::string("NO CABLE") : transports.address.empty() ? std::string("NOT CONNECTED") : transports.address),
                        cableOut || transports.address.empty() ? DIM_TEXT : TEXT},
         ui::StatusLine{std::string("SERIAL: ") + (serialInUse ? "CONNECTED" : transports.serial ? "NOT CONNECTED" : "OFF"),
@@ -367,28 +362,83 @@ void DrawCard(const View &view, const console_status::ConsoleStatus &console, fl
     };
     switch (debugger.state) {
     case console_status::DebuggerState::NONE:
-        y = ui::DrawStatus(panel.x, y, panel.width, "DEBUGGER", Lamp::OFF, {ui::StatusLine{"NOT INSTALLED", DIM_TEXT}});
+        debuggerLamp = Lamp::OFF;
+        debuggerLines = {ui::StatusLine{"NOT INSTALLED", DIM_TEXT}};
         break;
     case console_status::DebuggerState::DISABLED:
-        y = ui::DrawStatus(panel.x, y, panel.width, "DEBUGGER (DISABLED)", Lamp::OFF, {});
+        debuggerName = "DEBUGGER (DISABLED)";
+        debuggerLamp = Lamp::OFF;
+        debuggerLines.clear();
         break;
     case console_status::DebuggerState::FAILED:
-        y = ui::DrawStatus(panel.x, y, panel.width, "DEBUGGER", Lamp::FAILED, {ui::StatusLine{"FAILED TO LOAD", RED}});
+        debuggerLamp = Lamp::FAILED;
+        debuggerLines = {ui::StatusLine{"FAILED TO LOAD", RED}};
         break;
     case console_status::DebuggerState::INSTALLED:
         debuggerLines.push_back(ui::StatusLine{"INSTALLED", LIGHT_GREEN});
-        y = ui::DrawStatus(panel.x, y, panel.width, "DEBUGGER", Lamp::ON, debuggerLines);
+        debuggerLamp = Lamp::ON;
         break;
     case console_status::DebuggerState::WAITING:
         debuggerLines.push_back(ui::StatusLine{"GDB NOT ATTACHED", DIM_TEXT});
-        y = ui::DrawStatus(panel.x, y, panel.width, "DEBUGGER", Lamp::WAITING, debuggerLines);
+        debuggerLamp = Lamp::WAITING;
         break;
     case console_status::DebuggerState::CONNECTED:
         debuggerLines.push_back(
             ui::StatusLine{transports.attachedOver.empty() ? "GDB ATTACHED" : "GDB ATTACHED: " + transports.attachedOver, LIGHT_GREEN});
-        y = ui::DrawStatus(panel.x, y, panel.width, "DEBUGGER", Lamp::ON, debuggerLines);
+        debuggerLamp = Lamp::ON;
         break;
     }
+}
+
+// When text made from the console's live state (its address, the FTP server's clients, the debugger) is made again: a
+// few times a second, and at once when the console's status changes, so a steady frame builds no strings.
+struct RefreshClock {
+    float next = -1;
+    uint32_t revision = 0;
+
+    bool Due()
+    {
+        float now = ui::GetTime();
+        uint32_t current = console_status::GetRevision();
+        if (next >= 0 && now < next && current == revision)
+            return false;
+        next = now + 0.25f;
+        revision = current;
+        return true;
+    }
+};
+
+void DrawCard(const View &view, const console_status::ConsoleStatus &console, float slide)
+{
+    float width = CardWidth();
+    // The card slides in from the left at the start.
+    ui::OffsetScope slideIn(-(1 - slide) * (width + 40), 0);
+    ui::Panel panel = ui::DrawPanel(Rect{CARD_X, CARD_Y, width, CARD_H});
+    ui::DrawPanelHeading(panel, "CONSOLE");
+
+    // The card's lines, made again a few times a second (RefreshClock) and drawn from these in between.
+    struct Card {
+        Lamp ftpLamp = Lamp::WAITING;
+        std::vector<ui::StatusLine> ftpLines;
+        std::string debuggerName;
+        Lamp debuggerLamp = Lamp::OFF;
+        std::vector<ui::StatusLine> debuggerLines;
+        std::string kernel;
+        std::string mac;
+        std::vector<std::string> driveSpaces;
+    };
+    static Card card;
+    static RefreshClock clock;
+    if (clock.Due()) {
+        MakeCard(console, card.ftpLamp, card.ftpLines, card.debuggerName, card.debuggerLamp, card.debuggerLines);
+        card.kernel = ui::ShortenText("KERNEL " + console.kernel, static_cast<size_t>(panel.width / 8));
+        card.mac = "MAC " + FormatMac(NetworkAddresses().macAddress);
+        card.driveSpaces.clear();
+        for (const console_status::DriveSpace &drive : console.drives)
+            card.driveSpaces.push_back(FormatBytes(static_cast<double>(drive.freeBytes)) + " FREE");
+    }
+    float y = ui::DrawStatus(panel.x, panel.y, panel.width, "FTP SERVER", card.ftpLamp, card.ftpLines);
+    y = ui::DrawStatus(panel.x, y, panel.width, card.debuggerName, card.debuggerLamp, card.debuggerLines);
 
     // Under a divider: the transfers while files move, else the kernel, the MAC address and the drives' free space.
     ui::DrawDivider(panel.x, y - 7, panel.width);
@@ -400,15 +450,16 @@ void DrawCard(const View &view, const console_status::ConsoleStatus &console, fl
             DrawTransfer(panel.x, &y, panel.width, "DOWNLOAD", view.download);
         return;
     }
-    ui::DrawText(panel.x, y, ui::ShortenText("KERNEL " + console.kernel, static_cast<size_t>(panel.width / 8)), DIM_TEXT);
+    ui::DrawText(panel.x, y, card.kernel, DIM_TEXT);
     y += 12;
-    ui::DrawText(panel.x, y, "MAC " + FormatMac(NetworkAddresses().macAddress), DIM_TEXT);
+    ui::DrawText(panel.x, y, card.mac, DIM_TEXT);
     y += 18;
-    for (const console_status::DriveSpace &drive : console.drives) {
+    for (size_t index = 0; index < console.drives.size() && index < card.driveSpaces.size(); index++) {
+        const console_status::DriveSpace &drive = console.drives[index];
         if (y > CARD_Y + CARD_H - 16)
             break;
-        std::string space = FormatBytes(static_cast<double>(drive.freeBytes)) + " FREE";
-        ui::DrawText(panel.x, y, std::string(1, drive.letter), TEXT);
+        const std::string &space = card.driveSpaces[index];
+        ui::DrawText(panel.x, y, std::string_view(&drive.letter, 1), TEXT);
         float barX = panel.x + 14;
         float barWidth = panel.width - 14 - ui::MeasureText(space) - 8;
         double used = drive.totalBytes > 0 ? 1.0 - static_cast<double>(drive.freeBytes) / static_cast<double>(drive.totalBytes) : 0;
@@ -488,17 +539,46 @@ size_t FindSelectedNode(const View &view, const std::vector<TitleNode> &nodes)
     return 0;
 }
 
+// The TITLES tab's nodes and the rows the tree draws for them, made again only when the titles, the open folders or the
+// settings change, and once a minute (a deploy time shows the time of day, or the date once the day has passed, and the
+// clock may be set after the start): a steady frame builds no strings.
+struct TitleTree {
+    bool made = false;
+    uint32_t treeRevision = 0;
+    uint32_t settingsRevision = 0;
+    int64_t minute = 0;
+    std::vector<TitleNode> nodes;
+    std::vector<ui::TreeNode> rows;
+};
+
+const TitleTree &CurrentTitleTree(const View &view)
+{
+    static TitleTree tree;
+    SDL_Time now = 0;
+    int64_t minute = SDL_GetCurrentTime(&now) ? static_cast<int64_t>(now / (SDL_NS_PER_SECOND * 60)) : 0;
+    uint32_t settingsRevision = settings::GetRevision();
+    if (tree.made && tree.treeRevision == view.treeRevision && tree.settingsRevision == settingsRevision && tree.minute == minute)
+        return tree;
+    tree.made = true;
+    tree.treeRevision = view.treeRevision;
+    tree.settingsRevision = settingsRevision;
+    tree.minute = minute;
+    tree.nodes = ListTitleNodes(view);
+    tree.rows.clear();
+    for (const TitleNode &node : tree.nodes)
+        tree.rows.push_back(MakeTreeNode(view, node));
+    return tree;
+}
+
 // The TITLES tab: the title folders as a tree, as VS Code's XODK view shows them, sliding in when the tab opens.
 void DrawBuilds(const View &view, const Rect &panel, float slide)
 {
-    std::vector<TitleNode> nodes = ListTitleNodes(view);
-    if (nodes.empty())
+    const TitleTree &tree = CurrentTitleTree(view);
+    if (tree.nodes.empty())
         return;
-    std::vector<ui::TreeNode> tree;
-    for (const TitleNode &node : nodes)
-        tree.push_back(MakeTreeNode(view, node));
     ui::OffsetScope slideIn((1 - slide) * 30, 0);
-    ui::DrawTree(Rect{panel.x + 14, panel.y + 8, panel.w - 19, panel.h - 16}, tree, static_cast<int>(FindSelectedNode(view, nodes)), state.titles);
+    ui::DrawTree(Rect{panel.x + 14, panel.y + 8, panel.w - 19, panel.h - 16}, tree.rows, static_cast<int>(FindSelectedNode(view, tree.nodes)),
+                 state.titles);
 }
 
 // The question before a build is deleted, or why it cannot be.
@@ -536,26 +616,42 @@ void DrawQuestion(const View &view)
 void DrawSubtitle(const console_status::ConsoleStatus &console, float t)
 {
     float appear = ui::SmoothStep((t - 0.2f) / 0.5f);
-    std::string address = CurrentAddress();
-    ftp::NetworkStatus network = ftp::GetNetworkStatus();
+    // The lines are made again a few times a second (and when the console's status changes), not every frame.
+    struct Subtitle {
+        bool noAddress = false;
+        bool failed = false;
+        bool manualAddress = false;
+        bool loaded = false;
+        std::string lines[2];
+    };
+    static Subtitle shown;
+    static RefreshClock clock;
+    if (clock.Due()) {
+        std::string address = CurrentAddress();
+        ftp::NetworkStatus network = ftp::GetNetworkStatus();
+        const console_status::Debugger &debugger = console.debugger;
+        shown.noAddress = address.empty();
+        shown.failed = address.empty() && (!network.detail.empty() || IsCableOut());
+        shown.manualAddress = network.manualAddress;
+        shown.loaded = debugger.state == console_status::DebuggerState::WAITING || debugger.state == console_status::DebuggerState::CONNECTED
+                       || debugger.state == console_status::DebuggerState::INSTALLED;
+        shown.lines[0] = "FTP: " + (!shown.failed ? address : IsCableOut() ? std::string("NO CABLE") : network.detail);
+        shown.lines[1] = debugger_line::Describe(DebuggerFacts(debugger, shown.loaded));
+    }
     // No address: why, steady, when a start failed (it goes on retrying), else what it waits for, flashing.
-    bool failed = address.empty() && (!network.detail.empty() || IsCableOut());
-    if (address.empty() && !failed) {
+    bool failed = shown.failed;
+    bool loaded = shown.loaded;
+    if (shown.noAddress && !failed) {
         float blink = 0.55f + 0.45f * std::sin(t * 5);
-        const char *text = network.manualAddress ? "APPLYING STATIC ADDRESS..." : "WAITING FOR DHCP...";
+        const char *text = shown.manualAddress ? "APPLYING STATIC ADDRESS..." : "WAITING FOR DHCP...";
         ui::DrawGlowingText((state.width - ui::MeasureText(text, 2)) / 2, LOGO_HEIGHT + 6, text, ui::FadeColour(AMBER, appear * blink),
                             ui::FadeColour(AMBER, 0.12f * appear * blink), 2);
         return;
     }
     constexpr float SCALE = 1.5f;
-    const console_status::Debugger &debugger = console.debugger;
-    bool loaded = debugger.state == console_status::DebuggerState::WAITING || debugger.state == console_status::DebuggerState::CONNECTED
-                  || debugger.state == console_status::DebuggerState::INSTALLED;
-    std::string ftpLine = "FTP: " + (!failed ? address : IsCableOut() ? std::string("NO CABLE") : network.detail);
-    std::string lines[] = {ftpLine, debugger_line::Describe(DebuggerFacts(debugger, loaded))};
     float y = LOGO_HEIGHT + 3;
-    for (const std::string &line : lines) {
-        bool first = &line == &lines[0];
+    for (const std::string &line : shown.lines) {
+        bool first = &line == &shown.lines[0];
         Colour colour = first && failed ? AMBER : loaded || first ? PALE_GREEN : DIM_TEXT;
         ui::DrawGlowingText((state.width - ui::MeasureText(line, SCALE)) / 2, y, line, ui::FadeColour(colour, appear), ui::FadeColour(GREEN, 0.12f * appear),
                             SCALE);
@@ -585,9 +681,15 @@ std::string TabName(Tab tab)
 // The tabs joined to the panel each one fills, LT and RT at their ends; returns the panel.
 ui::Panel DrawTabs(const View &view)
 {
-    std::vector<std::string> labels;
-    for (int index = 0; index < TAB_COUNT; index++)
-        labels.push_back(TabName(static_cast<Tab>(index)));
+    // The names, kept between frames and made again when the width (480p's shorter names) changes.
+    static std::vector<std::string> labels;
+    static float labelsWidth = -1;
+    if (labelsWidth != state.width) {
+        labelsWidth = state.width;
+        labels.clear();
+        for (int index = 0; index < TAB_COUNT; index++)
+            labels.push_back(TabName(static_cast<Tab>(index)));
+    }
     return ui::DrawTabs(TabsArea(), labels, static_cast<int>(view.tab), state.tabs);
 }
 
@@ -605,12 +707,14 @@ ui::Hint MakeHint(const std::string &buttons, const std::string &label)
 // version at the right, under the tabs' panel.
 void DrawLegend(const View &view)
 {
-    std::string version = std::string("XODK DASH ") + VERSION;
+    static const std::string version = std::string("XODK DASH ") + VERSION;
     Rect area = TabsArea();
     ui::DrawText(area.x + area.w - ui::MeasureText(version), HINTS_Y + 5, version, ui::FadeColour(GREEN, 0.6f));
-    std::vector<ui::Hint> hints;
+    // The hints in a list kept between frames: it allocates nothing once grown.
+    static std::vector<ui::Hint> hints;
+    hints.clear();
     if (view.tab == Tab::ADDRESS && view.address.editing) {
-        hints = ui::GetKeyboardHints(view.address.keyboard);
+        ui::GetKeyboardHints(view.address.keyboard, hints);
         hints.push_back(MakeHint("LT RT", "CARET"));
     } else if (!view.question.empty() && view.questionIsWait) {
         return;
@@ -625,7 +729,7 @@ void DrawLegend(const View &view)
     } else {
         hints.push_back(MakeHint("LT RT", "TABS"));
         if (view.tab == Tab::TITLES) {
-            std::vector<TitleNode> nodes = ListTitleNodes(view);
+            const std::vector<TitleNode> &nodes = CurrentTitleTree(view).nodes;
             if (!nodes.empty()) {
                 const TitleNode &node = nodes[FindSelectedNode(view, nodes)];
                 hints.push_back(MakeHint(Button::A, node.kind == TitleNodeKind::XBE ? "LAUNCH" : node.open ? "CLOSE" : "OPEN"));
@@ -1105,7 +1209,16 @@ void Draw(const View &view)
         state.launchingSince = t;
     state.wasLaunching = view.launching;
     DrawLogo(t);
-    console_status::ConsoleStatus console = console_status::Get();
+    // The console's status, copied again only when it changed.
+    static console_status::ConsoleStatus console;
+    static uint32_t consoleRevision = 0;
+    static bool consoleRead = false;
+    uint32_t revision = console_status::GetRevision();
+    if (!consoleRead || revision != consoleRevision) {
+        console = console_status::Get();
+        consoleRevision = revision;
+        consoleRead = true;
+    }
     DrawSubtitle(console, t);
     Rect panel = DrawTabs(view).rect;
     DrawCard(view, console, ui::SmoothStep((t - 0.15f) / 0.45f));

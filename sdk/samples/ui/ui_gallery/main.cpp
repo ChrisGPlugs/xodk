@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 #include <xodk.hpp>
@@ -83,6 +84,8 @@ struct Gallery {
     bool running = true;
     ui::TabsState tabs;
     ui::ListState tree;
+    std::vector<ui::TreeNode> treeNodes; // the tree's rows, made again only when a folder opens or closes
+    bool treeChanged = true;
 };
 
 // The tree's rows as shown: an entry is shown while every folder above it is open.
@@ -147,8 +150,10 @@ void Press(Gallery &gallery, Button button)
             gallery.treeSelected = std::min(static_cast<int>(visible.size()) - 1, gallery.treeSelected + 1);
         else if (button == Button::A) {
             int entry = visible[static_cast<size_t>(gallery.treeSelected)];
-            if (ENTRIES[static_cast<size_t>(entry)].folder)
+            if (ENTRIES[static_cast<size_t>(entry)].folder) {
                 gallery.open[static_cast<size_t>(entry)] = !gallery.open[static_cast<size_t>(entry)];
+                gallery.treeChanged = true;
+            }
         }
     } else if (gallery.tab == Tab::DIALOGS && (button == Button::A || button == Button::B)) {
         gallery.dialog = (gallery.dialog + 1) % 4;
@@ -164,9 +169,13 @@ void DrawStatusPanel()
     const ui::Theme &theme = ui::GetTheme();
     ui::Panel panel = ui::DrawPanel(ui::Rect{20, 96, 240, 340});
     ui::DrawPanelHeading(panel, "STATUS");
-    panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "NETWORK", ui::Lamp::ON, {{"IP: 192.0.2.10", theme.text}});
-    panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "DOWNLOAD", ui::Lamp::WAITING, {{"WAITING FOR SERVER", theme.warning}});
-    panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "SAVE", ui::Lamp::FAILED, {{"MEMORY UNIT FULL", theme.error}});
+    // Status lines hold their words as strings: lines that do not change are made once, not every frame.
+    static const std::vector<ui::StatusLine> network{{"IP: 192.0.2.10", theme.text}};
+    static const std::vector<ui::StatusLine> download{{"WAITING FOR SERVER", theme.warning}};
+    static const std::vector<ui::StatusLine> save{{"MEMORY UNIT FULL", theme.error}};
+    panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "NETWORK", ui::Lamp::ON, network);
+    panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "DOWNLOAD", ui::Lamp::WAITING, download);
+    panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "SAVE", ui::Lamp::FAILED, save);
     panel.y = ui::DrawStatus(panel.x, panel.y, panel.width, "VOICE", ui::Lamp::OFF, {{"OFF", theme.dimText}});
     ui::DrawPanelDivider(panel);
     ui::DrawPanelSection(panel, "STORAGE");
@@ -237,7 +246,9 @@ void DrawWidgetsTab(Gallery &gallery, ui::Panel panel)
     ui::DrawPanelSection(panel, "PROGRESS");
     float progress = std::fmod(ui::GetTime() * 0.15f, 1.0f);
     ui::DrawProgressBar(ui::Rect{panel.x, panel.y, panel.width, 10}, progress);
-    ui::DrawText(panel.x, panel.y + 16, "COPYING SAVE " + std::to_string(static_cast<int>(progress * 100)) + "%", theme.dimText);
+    std::array<char, 32> copying{};
+    std::snprintf(copying.data(), copying.size(), "COPYING SAVE %d%%", static_cast<int>(progress * 100));
+    ui::DrawText(panel.x, panel.y + 16, copying.data(), theme.dimText);
     panel.y += 34;
     ui::DrawPanelSection(panel, "SLIDERS");
     target(WidgetFocus::SLIDER) = ui::Rect{panel.x, panel.y, panel.width - 60, 12};
@@ -252,9 +263,11 @@ void DrawWidgetsTab(Gallery &gallery, ui::Panel panel)
     ui::ScrollToShow(gallery.widgetsScroll, shown.y - view.content.y - SECTION_ROOM, SECTION_ROOM + shown.h, area.h);
 }
 
-void DrawTreeTab(Gallery &gallery, ui::Panel panel)
+// The tree's rows from the entries shown, made when they change rather than every frame.
+void MakeTreeNodes(Gallery &gallery)
 {
-    std::vector<ui::TreeNode> nodes;
+    std::vector<ui::TreeNode> &nodes = gallery.treeNodes;
+    nodes.clear();
     for (int index : VisibleEntries(gallery)) {
         const Entry &entry = ENTRIES[static_cast<size_t>(index)];
         ui::TreeNode node;
@@ -270,13 +283,22 @@ void DrawTreeTab(Gallery &gallery, ui::Panel panel)
         node.infoInAccent = !entry.folder;
         nodes.push_back(node);
     }
-    ui::DrawTree(ui::Rect{panel.x + 8, panel.y + 4, panel.width - 4, panel.bottom - panel.y - 8}, nodes, gallery.treeSelected, gallery.tree);
 }
 
-void DrawDialogsTab(const Gallery &gallery, ui::Panel panel)
+void DrawTreeTab(Gallery &gallery, ui::Panel panel)
+{
+    if (gallery.treeChanged) {
+        MakeTreeNodes(gallery);
+        gallery.treeChanged = false;
+    }
+    ui::DrawTree(ui::Rect{panel.x + 8, panel.y + 4, panel.width - 4, panel.bottom - panel.y - 8}, gallery.treeNodes, gallery.treeSelected, gallery.tree);
+}
+
+// The four dialogs the tab steps through, made once: a dialog holds its words as strings.
+ui::Dialog MakeGalleryDialog(int kind)
 {
     ui::Dialog dialog;
-    switch (gallery.dialog) {
+    switch (kind) {
     case 0:
         dialog.kind = ui::DialogKind::QUESTION;
         dialog.title = "SAVE YOUR PROGRESS?";
@@ -297,7 +319,13 @@ void DrawDialogsTab(const Gallery &gallery, ui::Panel panel)
         dialog.alert = "THIS CANNOT BE UNDONE.";
         break;
     }
-    ui::DrawDialog(panel.rect, dialog);
+    return dialog;
+}
+
+void DrawDialogsTab(const Gallery &gallery, ui::Panel panel)
+{
+    static const std::array<ui::Dialog, 4> dialogs{MakeGalleryDialog(0), MakeGalleryDialog(1), MakeGalleryDialog(2), MakeGalleryDialog(3)};
+    ui::DrawDialog(panel.rect, dialogs[static_cast<size_t>(gallery.dialog)]);
 }
 
 void DrawTextTab(const Gallery &gallery, ui::Panel panel)
@@ -333,13 +361,15 @@ void Draw(Gallery &gallery)
         else
             DrawTextTab(gallery, panel);
     }
-    std::vector<ui::Hint> hints{{ui::PillGlyph("LT RT"), "TABS"}, {ui::PillGlyph("UP DOWN"), "MOVE"}, {ui::GamepadGlyph(Button::A), "SELECT"},
-                                {ui::GamepadGlyph(Button::BACK), "QUIT"}};
     if (gallery.typing) {
-        hints = ui::GetKeyboardHints(gallery.keyboard);
+        static std::vector<ui::Hint> hints;
+        ui::GetKeyboardHints(gallery.keyboard, hints);
         hints.push_back({ui::PillGlyph("LT RT"), "CARET"});
+        ui::DrawHints(30, HINTS_Y, hints);
+    } else {
+        ui::DrawHints(30, HINTS_Y, {{ui::PillGlyph("LT RT"), "TABS"}, {ui::PillGlyph("UP DOWN"), "MOVE"}, {ui::GamepadGlyph(Button::A), "SELECT"},
+                                    {ui::GamepadGlyph(Button::BACK), "QUIT"}});
     }
-    ui::DrawHints(30, HINTS_Y, hints);
     ui::EndFrame();
 }
 
