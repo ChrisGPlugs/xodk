@@ -333,7 +333,7 @@ void Start(const char *testName, int groupCount, Display display)
 {
     shownOn = display;
     if (display != Display::SDL_RENDERER && video::GetMode().width == 0)
-        (void)video::SetMode(640, 480, 32, video::DEFAULT_REFRESH_HZ);
+        static_cast<void>(video::SetMode(640, 480, 32, video::DEFAULT_REFRESH_HZ));
     {
         std::lock_guard locked(progressLock);
         progress.testName = testName;
@@ -470,36 +470,36 @@ void RenderOverFrame(SDL_Renderer *renderer)
     float scaleX = 1.0f;
     float scaleY = 1.0f;
     SDL_BlendMode blendMode = SDL_BLENDMODE_NONE;
-    (void)SDL_GetRenderDrawColor(renderer, &red, &green, &blue, &alpha);
-    (void)SDL_GetRenderScale(renderer, &scaleX, &scaleY);
-    (void)SDL_GetRenderDrawBlendMode(renderer, &blendMode);
+    static_cast<void>(SDL_GetRenderDrawColor(renderer, &red, &green, &blue, &alpha));
+    static_cast<void>(SDL_GetRenderScale(renderer, &scaleX, &scaleY));
+    static_cast<void>(SDL_GetRenderDrawBlendMode(renderer, &blendMode));
     int width = 0;
     int height = 0;
-    (void)SDL_GetCurrentRenderOutputSize(renderer, &width, &height);
+    static_cast<void>(SDL_GetCurrentRenderOutputSize(renderer, &width, &height));
 
-    (void)SDL_SetRenderScale(renderer, 1.0f, 1.0f);
-    (void)SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
-    (void)SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    static_cast<void>(SDL_SetRenderScale(renderer, 1.0f, 1.0f));
+    static_cast<void>(SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE));
+    static_cast<void>(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
     SDL_FRect strip{0.0f, 0.0f, static_cast<float>(width), STRIP_HEIGHT};
-    (void)SDL_RenderFillRect(renderer, &strip);
+    static_cast<void>(SDL_RenderFillRect(renderer, &strip));
     // The name and the counts (rows 0 and 3 of the screen), then the verdict (row 4), larger.
     const Row *lines[] = {&rows[0], &rows[3]};
     float y = 4.0f;
     for (const Row *row : lines) {
-        (void)SDL_SetRenderDrawColor(renderer, static_cast<Uint8>(row->color >> 16), static_cast<Uint8>(row->color >> 8),
-                                     static_cast<Uint8>(row->color), 255);
-        (void)SDL_RenderDebugText(renderer, 8.0f, y, row->text.c_str());
+        static_cast<void>(SDL_SetRenderDrawColor(renderer, static_cast<Uint8>(row->color >> 16), static_cast<Uint8>(row->color >> 8),
+                                                 static_cast<Uint8>(row->color), 255));
+        static_cast<void>(SDL_RenderDebugText(renderer, 8.0f, y, row->text.c_str()));
         y += LINE_HEIGHT;
     }
     const Row &verdict = rows[4];
-    (void)SDL_SetRenderDrawColor(renderer, static_cast<Uint8>(verdict.color >> 16), static_cast<Uint8>(verdict.color >> 8),
-                                 static_cast<Uint8>(verdict.color), 255);
-    (void)SDL_SetRenderScale(renderer, VERDICT_SCALE_FACTOR, VERDICT_SCALE_FACTOR);
-    (void)SDL_RenderDebugText(renderer, 8.0f / VERDICT_SCALE_FACTOR, (y + 2.0f) / VERDICT_SCALE_FACTOR, verdict.text.c_str());
+    static_cast<void>(SDL_SetRenderDrawColor(renderer, static_cast<Uint8>(verdict.color >> 16), static_cast<Uint8>(verdict.color >> 8),
+                                             static_cast<Uint8>(verdict.color), 255));
+    static_cast<void>(SDL_SetRenderScale(renderer, VERDICT_SCALE_FACTOR, VERDICT_SCALE_FACTOR));
+    static_cast<void>(SDL_RenderDebugText(renderer, 8.0f / VERDICT_SCALE_FACTOR, (y + 2.0f) / VERDICT_SCALE_FACTOR, verdict.text.c_str()));
 
-    (void)SDL_SetRenderScale(renderer, scaleX, scaleY);
-    (void)SDL_SetRenderDrawBlendMode(renderer, blendMode);
-    (void)SDL_SetRenderDrawColor(renderer, red, green, blue, alpha);
+    static_cast<void>(SDL_SetRenderScale(renderer, scaleX, scaleY));
+    static_cast<void>(SDL_SetRenderDrawBlendMode(renderer, blendMode));
+    static_cast<void>(SDL_SetRenderDrawColor(renderer, red, green, blue, alpha));
 }
 
 }  // namespace tests::status

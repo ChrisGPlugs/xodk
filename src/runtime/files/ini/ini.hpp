@@ -21,7 +21,7 @@
 //     if (ini::Document::LoadFile("E:\\settings.ini", &settings) == ini::Result::SUCCESS) {
 //         bool music = settings.GetBoolValue("audio", "music", true);
 //         if (settings.SetBoolValue("audio", "music", !music) == ini::Result::SUCCESS)
-//             (void)settings.SaveFile("E:\\settings.ini");
+//             static_cast<void>(settings.SaveFile("E:\\settings.ini"));
 //     }
 //
 // A Document is not shared between threads without a lock. Built for the PC as well, for the host tests.

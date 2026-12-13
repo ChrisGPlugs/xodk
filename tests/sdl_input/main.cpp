@@ -205,8 +205,8 @@ void TestVirtualJoystick()
     SDL_Joystick *joystick = id != 0 ? SDL_OpenJoystick(id) : nullptr;
     bool moved = false;
     if (joystick != nullptr) {
-        (void)SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX, 12345);
-        (void)SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true);
+        static_cast<void>(SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX, 12345));
+        static_cast<void>(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
         SDL_UpdateJoysticks();
         moved = SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX) == 12345 && SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH);
         SDL_CloseJoystick(joystick);
@@ -361,7 +361,7 @@ void TestMessageBoxInput()
 
 int main(int, char **)
 {
-    (void)xodk::graphics::video::SetMode(640, 480, 32, xodk::graphics::video::DEFAULT_REFRESH_HZ);
+    static_cast<void>(xodk::graphics::video::SetMode(640, 480, 32, xodk::graphics::video::DEFAULT_REFRESH_HZ));
     status::Start("sdl_input", 5);
     status::Begin("start-up");
     Uint64 start = SDL_GetTicks();

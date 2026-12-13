@@ -149,7 +149,7 @@ void CheckPoolFailing()
     result = apu::PlaySound(pool, shortSound, {.pitch = 0.0f}, &number);
     Report(result == apu::Result::INVALID_PARAMETER, "a pitch of 0 is refused", apu::DescribeResult(result));
     for (int sound = 0; sound < 3; sound++)
-        (void)apu::PlaySound(pool, longSound);
+        static_cast<void>(apu::PlaySound(pool, longSound));
     Report(apu::CountBusyPoolVoices(pool) == 4, "four sounds keep four voices busy", Format("%u busy", apu::CountBusyPoolVoices(pool)));
     result = apu::PlaySound(pool, shortSound, {}, &number);
     Report(result == apu::Result::OUT_OF_VOICES && number == apu::NO_POOL_VOICE, "a fifth sound: OUT_OF_VOICES", apu::DescribeResult(result));
@@ -181,8 +181,8 @@ void CheckPoolStealing()
     uint32_t first = 0;
     uint32_t second = 0;
     uint32_t third = 0;
-    (void)apu::PlaySound(pool, longSound, {}, &first);
-    (void)apu::PlaySound(pool, longSound, {}, &second);
+    static_cast<void>(apu::PlaySound(pool, longSound, {}, &first));
+    static_cast<void>(apu::PlaySound(pool, longSound, {}, &second));
     Clock::time_point start = Clock::now();
     apu::Result result = apu::PlaySound(pool, shortSound, {}, &third);
     double microseconds = MicrosecondsSince(start);
@@ -232,9 +232,9 @@ void CheckStopAndRestart()
     int stops = 0;
     bool allStopped = true;
     for (int round = 0; round < 20; round++) {
-        (void)apu::SubmitBuffer(voice, longSound.buffer);
-        (void)apu::SetLooping(voice, true);
-        (void)apu::StartVoice(voice);
+        static_cast<void>(apu::SubmitBuffer(voice, longSound.buffer));
+        static_cast<void>(apu::SetLooping(voice, true));
+        static_cast<void>(apu::StartVoice(voice));
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
         Clock::time_point start = Clock::now();
         apu::Result result = apu::StopVoiceAndWait(voice);
@@ -249,9 +249,9 @@ void CheckStopAndRestart()
     Report(allStopped && longest < apu::STOP_WAIT_MICROSECONDS, "StopVoiceAndWait stops a playing voice within its wait",
            Format("%.0f us on average, %.0f at most", total / stops, longest));
 
-    (void)apu::SubmitBuffer(voice, longSound.buffer);
-    (void)apu::SetLooping(voice, true);
-    (void)apu::StartVoice(voice);
+    static_cast<void>(apu::SubmitBuffer(voice, longSound.buffer));
+    static_cast<void>(apu::SetLooping(voice, true));
+    static_cast<void>(apu::StartVoice(voice));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     uint32_t before = apu::GetPlaybackOffset(voice);
     apu::Result result = apu::RestartVoice(voice);
@@ -259,7 +259,7 @@ void CheckStopAndRestart()
     uint32_t after = apu::GetPlaybackOffset(voice);
     Report(result == apu::Result::SUCCESS && apu::GetVoiceState(voice) == apu::VoiceState::PLAYING && after < before && voice.looping,
            "RestartVoice plays a looping voice again from the start", Format("%s, offset %u, then %u 20 ms after", apu::DescribeResult(result), before, after));
-    (void)apu::StopVoiceAndWait(voice);
+    static_cast<void>(apu::StopVoiceAndWait(voice));
     result = apu::RestartVoice(voice);
     Report(result == apu::Result::SUCCESS && apu::GetVoiceState(voice) == apu::VoiceState::PLAYING, "RestartVoice starts a stopped voice",
            apu::DescribeResult(result));
@@ -689,7 +689,7 @@ void CheckFramePasses(gl::TextFont *font)
                     glClear(GL_COLOR_BUFFER_BIT);
                 }
             }
-            (void)gl::EndFrame(names);
+            static_cast<void>(gl::EndFrame(names));
             gl::SwapBuffers();
         }
         gl::FrameReport named8 = gl::GetLastFrameReport(names);
@@ -708,7 +708,7 @@ void CheckFramePasses(gl::TextFont *font)
     gl::BeginPass(statistics, nullptr);
     gl::EndPass(statistics);
     gl::EndPass(statistics);
-    (void)gl::EndFrame(statistics);
+    static_cast<void>(gl::EndFrame(statistics));
     gl::SwapBuffers();
     error = glGetError();
     Report(error == GL_NO_ERROR, "more BeginPass calls than MAX_PASS_CALLS in a frame: no GL error", Format("0x%04X", error));

@@ -44,10 +44,10 @@ int main()
         return 1;
     // The buffer must stay alive while the voice plays it.
     static const apu::Buffer buffer{sound, soundBytes};
-    (void)apu::SubmitBuffer(voice, buffer);
-    (void)apu::StartVoice(voice);
+    static_cast<void>(apu::SubmitBuffer(voice, buffer));
+    static_cast<void>(apu::StartVoice(voice));
     // ...
-    (void)apu::StopVoice(voice);
+    static_cast<void>(apu::StopVoice(voice));
     apu::DestroyVoice(voice);
     apu::Shutdown();
     return 0;

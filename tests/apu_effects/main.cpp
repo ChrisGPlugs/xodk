@@ -159,7 +159,7 @@ constexpr design::Placement ANY_PLACEMENT{gp::LIVE + gp::CONFIGURATION_BLOCKS, g
 Encoded Encode(const apu::EffectParameters &parameters)
 {
     Encoded encoded;
-    (void)design::LayoutOf(parameters, &encoded.layout);
+    static_cast<void>(design::LayoutOf(parameters, &encoded.layout));
     encoded.parameters.assign(encoded.layout.parameterWords, 0);
     encoded.state.assign(encoded.layout.stateWords, 0);
     design::EncodeParameters(parameters, encoded.layout, ANY_PLACEMENT, encoded.parameters.data());
@@ -220,7 +220,7 @@ bool CheckEffect(const char *name, const apu::EffectParameters &parameters, Mode
     Report(result == apu::Result::SUCCESS && difference.words == 0, "effect",
            "%s: %s, %d words differ from the model (largest %ld, first at frame %d word %d; %d silent frames before)", name, apu::DescribeResult(result),
            difference.words, static_cast<long>(difference.largest), difference.firstFrame, difference.firstSample, silentFrames);
-    (void)apu::RemoveEffect(effect);
+    static_cast<void>(apu::RemoveEffect(effect));
     return difference.words == 0;
 }
 
@@ -230,11 +230,11 @@ void TestRunning()
 {
     status::Begin("the program runs");
     apu::EffectStatistics before{};
-    (void)apu::GetEffectStatistics(&before);
+    static_cast<void>(apu::GetEffectStatistics(&before));
     auto start = std::chrono::steady_clock::now();
     std::this_thread::sleep_for(std::chrono::seconds(2));
     apu::EffectStatistics after{};
-    (void)apu::GetEffectStatistics(&after);
+    static_cast<void>(apu::GetEffectStatistics(&after));
     double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     double rate = static_cast<double>(after.framesProcessed - before.framesProcessed) / seconds;
     Report(after.running && std::fabs(rate - 1500.0) < 30.0, "frame rate", "running %d, %.1f frames a second (1500)", after.running ? 1 : 0, rate);
@@ -290,7 +290,7 @@ void TestFolds()
         Report(set == apu::Result::SUCCESS && result == apu::Result::SUCCESS && difference.words == 0, "fold", "%s: %d words differ (largest %ld)",
                apu::DescribeSpeakerMode(modes[index]), difference.words, static_cast<long>(difference.largest));
     }
-    (void)apu::SetSpeakerMode(console);
+    static_cast<void>(apu::SetSpeakerMode(console));
 }
 
 // The output gain: +6 dB by default; at that gain the stereo fold comes out doubled (saturated). The checks after it
@@ -300,7 +300,7 @@ void TestOutputGain()
     status::Begin("output gain");
     float initial = apu::GetOutputGain();
     Report(initial == apu::DEFAULT_OUTPUT_GAIN_DECIBELS, "default", "%.1f dB (%.1f)", initial, apu::DEFAULT_OUTPUT_GAIN_DECIBELS);
-    (void)apu::SetSpeakerMode(apu::SpeakerMode::STEREO);
+    static_cast<void>(apu::SetSpeakerMode(apu::SpeakerMode::STEREO));
     Input input = Noise(10, 60, 21, 0x100000, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
     apu::Result result;
     std::vector<models::StereoFrame> program = Run(input, &result);
@@ -355,7 +355,7 @@ void TestReverb()
         apu::Result result;
         std::vector<models::StereoFrame> program = Run(input, &result);
         design::Layout layout{};
-        (void)design::LayoutOfReverb(&layout);
+        static_cast<void>(design::LayoutOfReverb(&layout));
         std::vector<uint32_t> parameters(layout.parameterWords);
         std::vector<uint32_t> state(layout.stateWords);
         design::EncodeReverbParameters(apu::GetReverbPreset(preset), ANY_PLACEMENT, parameters.data());
@@ -380,11 +380,11 @@ void TestReverb()
                    apu::DescribeReverbPreset(preset));
         }
         apu::EffectStatistics statistics{};
-        (void)apu::GetEffectStatistics(&statistics);
+        static_cast<void>(apu::GetEffectStatistics(&statistics));
         Information("reverb %s: estimated %lu cycles a frame", apu::DescribeReverbPreset(preset), static_cast<unsigned long>(statistics.estimatedCycles));
     }
     // A fresh reverb, an impulse, its decay.
-    (void)apu::DisableReverb();
+    static_cast<void>(apu::DisableReverb());
     apu::I3DL2Reverb reverb = apu::GetReverbPreset(apu::ReverbPreset::GENERIC);
     reverb.decayTime = 1.0f;
     reverb.decayHfRatio = 1.0f;
@@ -398,7 +398,7 @@ void TestReverb()
     float decay = DecayTime(program);
     Report(set == apu::Result::SUCCESS && result == apu::Result::SUCCESS && std::fabs(decay - 1.0f) < 0.2f, "reverb decay time",
            "asked 1.00 s, measured %.2f s (%s, %s)", decay, apu::DescribeResult(set), apu::DescribeResult(result));
-    (void)apu::DisableReverb();
+    static_cast<void>(apu::DisableReverb());
 }
 
 void TestEffects()
@@ -438,23 +438,23 @@ void TestEffects()
             status::SetDetail("%s", name);
             switch (parameters.type) {
             case apu::EffectType::ECHO:
-                (void)CheckEffect(name, parameters, models::Echo(encoded.parameters.data(), encoded.state.data()));
+                static_cast<void>(CheckEffect(name, parameters, models::Echo(encoded.parameters.data(), encoded.state.data())));
                 break;
             case apu::EffectType::CHORUS:
             case apu::EffectType::FLANGER:
-                (void)CheckEffect(name, parameters, models::ModulatedDelay(encoded.parameters.data(), encoded.layout.ringWords));
+                static_cast<void>(CheckEffect(name, parameters, models::ModulatedDelay(encoded.parameters.data(), encoded.layout.ringWords)));
                 break;
             case apu::EffectType::COMPRESSOR:
-                (void)CheckEffect(name, parameters, models::Compressor(encoded.parameters.data(), encoded.state.data()));
+                static_cast<void>(CheckEffect(name, parameters, models::Compressor(encoded.parameters.data(), encoded.state.data())));
                 break;
             case apu::EffectType::DISTORTION:
-                (void)CheckEffect(name, parameters, models::Distortion(encoded.parameters.data()));
+                static_cast<void>(CheckEffect(name, parameters, models::Distortion(encoded.parameters.data())));
                 break;
             case apu::EffectType::PARAMETRIC_EQUALIZER:
-                (void)CheckEffect(name, parameters, models::Equalizer(encoded.parameters.data()));
+                static_cast<void>(CheckEffect(name, parameters, models::Equalizer(encoded.parameters.data())));
                 break;
             case apu::EffectType::GARGLE:
-                (void)CheckEffect(name, parameters, models::Gargle(encoded.parameters.data()));
+                static_cast<void>(CheckEffect(name, parameters, models::Gargle(encoded.parameters.data())));
                 break;
             }
         }
@@ -469,7 +469,7 @@ void TestParameterChanges()
     status::Begin("parameter changes");
     apu::EffectParameters parameters = apu::DefaultEffectParameters(apu::EffectType::GARGLE);
     apu::Effect effect{};
-    (void)apu::AddEffect(apu::EffectChain::SUBMIX_1, parameters, &effect);
+    static_cast<void>(apu::AddEffect(apu::EffectChain::SUBMIX_1, parameters, &effect));
     auto start = std::chrono::steady_clock::now();
     int taken = 0;
     for (int change = 0; change < 100; change++) {
@@ -497,7 +497,7 @@ void TestParameterChanges()
     // 3200 samples at 300 Hz: 20 periods, so 20 silent half periods (one more or less at the ends).
     Report(set == apu::Result::SUCCESS && result == apu::Result::SUCCESS && runs >= 19 && runs <= 21, "parameter change",
            "gargle 300 Hz square after the change: %d silent runs in 3200 samples (20 expected)", runs);
-    (void)apu::RemoveEffect(effect);
+    static_cast<void>(apu::RemoveEffect(effect));
 }
 
 // Stops and starts the APU with the reverb and an echo on, five times: the program runs each time.
@@ -506,14 +506,14 @@ void TestStartAndStop()
     status::Begin("start and stop with effects");
     int good = 0;
     for (int round = 0; round < 5; round++) {
-        (void)apu::SetReverbPreset(apu::ReverbPreset::HALLWAY);
+        static_cast<void>(apu::SetReverbPreset(apu::ReverbPreset::HALLWAY));
         apu::Effect echo{};
-        (void)apu::AddEffect(apu::EffectChain::MASTER, apu::DefaultEffectParameters(apu::EffectType::ECHO), &echo);
+        static_cast<void>(apu::AddEffect(apu::EffectChain::MASTER, apu::DefaultEffectParameters(apu::EffectType::ECHO), &echo));
         apu::Shutdown();
         if (apu::Initialize() != apu::Result::SUCCESS)
             continue;
         apu::EffectStatistics statistics{};
-        (void)apu::GetEffectStatistics(&statistics);
+        static_cast<void>(apu::GetEffectStatistics(&statistics));
         Input input = Noise(10, 20, 5, 0x100000, {0, 1});
         apu::Result result;
         std::vector<models::StereoFrame> program = Run(input, &result);
@@ -532,19 +532,19 @@ uint32_t MeasureHeadroom()
     uint32_t high = 120000;
     while (high - low > 500) {
         uint32_t middle = (low + high) / 2;
-        (void)apu::SetEffectLoadTest(middle);
+        static_cast<void>(apu::SetEffectLoadTest(middle));
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         apu::EffectStatistics before{};
-        (void)apu::GetEffectStatistics(&before);
+        static_cast<void>(apu::GetEffectStatistics(&before));
         std::this_thread::sleep_for(std::chrono::milliseconds(600));
         apu::EffectStatistics after{};
-        (void)apu::GetEffectStatistics(&after);
+        static_cast<void>(apu::GetEffectStatistics(&after));
         if (after.framesSkipped > before.framesSkipped)
             high = middle;
         else
             low = middle;
     }
-    (void)apu::SetEffectLoadTest(0);
+    static_cast<void>(apu::SetEffectLoadTest(0));
     return low;
 }
 
@@ -555,56 +555,56 @@ void TestCosts()
     status::Begin("costs");
     uint32_t bare = MeasureHeadroom();
     apu::EffectStatistics statistics{};
-    (void)apu::GetEffectStatistics(&statistics);
+    static_cast<void>(apu::GetEffectStatistics(&statistics));
     Information("cost: the program alone %lu cycles a frame (budget - headroom %lu; estimated %lu)",
                 static_cast<unsigned long>(statistics.cycleBudget > bare ? statistics.cycleBudget - bare : 0), static_cast<unsigned long>(bare),
                 static_cast<unsigned long>(statistics.estimatedCycles));
-    (void)apu::SetReverbPreset(apu::ReverbPreset::CONCERT_HALL);
+    static_cast<void>(apu::SetReverbPreset(apu::ReverbPreset::CONCERT_HALL));
     uint32_t headroom = MeasureHeadroom();
-    (void)apu::GetEffectStatistics(&statistics);
+    static_cast<void>(apu::GetEffectStatistics(&statistics));
     Information("cost: reverb %ld cycles a frame (estimated with the program %lu)", static_cast<long>(bare) - static_cast<long>(headroom),
                 static_cast<unsigned long>(statistics.estimatedCycles));
-    (void)apu::DisableReverb();
+    static_cast<void>(apu::DisableReverb());
     const apu::EffectType types[] = {apu::EffectType::CHORUS, apu::EffectType::ECHO, apu::EffectType::COMPRESSOR, apu::EffectType::DISTORTION,
                                      apu::EffectType::PARAMETRIC_EQUALIZER, apu::EffectType::GARGLE};
     for (apu::EffectType type : types) {
         apu::Effect effect{};
-        (void)apu::AddEffect(apu::EffectChain::MASTER, apu::DefaultEffectParameters(type), &effect);
+        static_cast<void>(apu::AddEffect(apu::EffectChain::MASTER, apu::DefaultEffectParameters(type), &effect));
         headroom = MeasureHeadroom();
-        (void)apu::GetEffectStatistics(&statistics);
+        static_cast<void>(apu::GetEffectStatistics(&statistics));
         Information("cost: %s on the master chain %ld cycles a frame (estimated with the program %lu)", apu::DescribeEffectType(type),
                     static_cast<long>(bare) - static_cast<long>(headroom), static_cast<unsigned long>(statistics.estimatedCycles));
-        (void)apu::RemoveEffect(effect);
+        static_cast<void>(apu::RemoveEffect(effect));
     }
 }
 
 void TestHeadroom()
 {
     status::Begin("cycle budget");
-    (void)apu::SetReverbPreset(apu::ReverbPreset::CONCERT_HALL);
+    static_cast<void>(apu::SetReverbPreset(apu::ReverbPreset::CONCERT_HALL));
     apu::Effect effects[3]{};
-    (void)apu::AddEffect(apu::EffectChain::MASTER, apu::DefaultEffectParameters(apu::EffectType::ECHO), &effects[0]);
-    (void)apu::AddEffect(apu::EffectChain::SUBMIX_1, apu::DefaultEffectParameters(apu::EffectType::CHORUS), &effects[1]);
-    (void)apu::AddEffect(apu::EffectChain::MASTER, apu::DefaultEffectParameters(apu::EffectType::COMPRESSOR), &effects[2]);
+    static_cast<void>(apu::AddEffect(apu::EffectChain::MASTER, apu::DefaultEffectParameters(apu::EffectType::ECHO), &effects[0]));
+    static_cast<void>(apu::AddEffect(apu::EffectChain::SUBMIX_1, apu::DefaultEffectParameters(apu::EffectType::CHORUS), &effects[1]));
+    static_cast<void>(apu::AddEffect(apu::EffectChain::MASTER, apu::DefaultEffectParameters(apu::EffectType::COMPRESSOR), &effects[2]));
     apu::EffectStatistics statistics{};
-    (void)apu::GetEffectStatistics(&statistics);
+    static_cast<void>(apu::GetEffectStatistics(&statistics));
     uint32_t low = 0;
     uint32_t high = 120000;
     while (high - low > 500) {
         uint32_t middle = (low + high) / 2;
-        (void)apu::SetEffectLoadTest(middle);
+        static_cast<void>(apu::SetEffectLoadTest(middle));
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         apu::EffectStatistics before{};
-        (void)apu::GetEffectStatistics(&before);
+        static_cast<void>(apu::GetEffectStatistics(&before));
         std::this_thread::sleep_for(std::chrono::milliseconds(600));
         apu::EffectStatistics after{};
-        (void)apu::GetEffectStatistics(&after);
+        static_cast<void>(apu::GetEffectStatistics(&after));
         if (after.framesSkipped > before.framesSkipped)
             high = middle;
         else
             low = middle;
     }
-    (void)apu::SetEffectLoadTest(0);
+    static_cast<void>(apu::SetEffectLoadTest(0));
     Information("headroom with reverb, echo, chorus and compressor: %lu extra cycles a frame without skipping (estimated work %lu of %lu; work = budget - "
                 "headroom on a console)",
                 static_cast<unsigned long>(low), static_cast<unsigned long>(statistics.estimatedCycles), static_cast<unsigned long>(statistics.cycleBudget));
@@ -615,8 +615,8 @@ void TestHeadroom()
                "headroom %lu + estimated work %lu = %lu (about 88 800 expected)", static_cast<unsigned long>(low),
                static_cast<unsigned long>(statistics.estimatedCycles), static_cast<unsigned long>(low + statistics.estimatedCycles));
     for (apu::Effect &effect : effects)
-        (void)apu::RemoveEffect(effect);
-    (void)apu::DisableReverb();
+        static_cast<void>(apu::RemoveEffect(effect));
+    static_cast<void>(apu::DisableReverb());
 }
 
 // The HRTF outputs with a left-only filter: which of mixbins 6-9 carry the left ear (still an open question).
@@ -635,7 +635,7 @@ void TestHrtfEars()
     static const apu::Buffer buffer{noise.data(), static_cast<uint32_t>(noise.size() * sizeof(int16_t))};
     apu::HrtfFilter filter{};
     filter.left[0] = 100;
-    (void)apu::SetHrtfFilter(0, filter);
+    static_cast<void>(apu::SetHrtfFilter(0, filter));
     bool playing = apu::SubmitBuffer(voice, buffer) == apu::Result::SUCCESS && apu::SetLooping(voice, true) == apu::Result::SUCCESS
                    && apu::SetHrtfTarget(voice, 0) == apu::Result::SUCCESS && apu::StartVoice(voice) == apu::Result::SUCCESS;
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -651,7 +651,7 @@ void TestHrtfEars()
         }
         std::this_thread::sleep_for(std::chrono::microseconds(700));
     }
-    (void)apu::StopVoice(voice);
+    static_cast<void>(apu::StopVoice(voice));
     apu::DestroyVoice(voice);
     double rms[4];
     for (int bin = 0; bin < 4; bin++)

@@ -98,9 +98,9 @@ void Play(Sound &sound, float send)
     for (apu::Voice &voice : sound.voices) {
         if (apu::GetVoiceState(voice) != apu::VoiceState::STOPPED)
             continue;
-        (void)apu::SubmitBuffer(voice, sound.buffer);
-        (void)apu::SetVoiceSend(voice, apu::Send::REVERB, send);
-        (void)apu::StartVoice(voice);
+        static_cast<void>(apu::SubmitBuffer(voice, sound.buffer));
+        static_cast<void>(apu::SetVoiceSend(voice, apu::Send::REVERB, send));
+        static_cast<void>(apu::StartVoice(voice));
         return;
     }
 }
@@ -245,7 +245,7 @@ void Draw(const std::array<Sound, 4> &sounds, const Settings &settings, const st
     // The DSP.
     ui::DrawPanelSection(panel, "GP DSP");
     apu::EffectStatistics statistics{};
-    (void)apu::GetEffectStatistics(&statistics);
+    static_cast<void>(apu::GetEffectStatistics(&statistics));
     if (!statistics.running) {
         ui::DrawText(panel.x, panel.y, "The DSP program does not run: no effects", theme.error);
         panel.y += LINE_HEIGHT;
@@ -368,8 +368,8 @@ int main()
             apu::DestroyVoice(voice);
     }
     if (settings.master.identifier != 0)
-        (void)apu::RemoveEffect(settings.master);
-    (void)apu::DisableReverb();
+        static_cast<void>(apu::RemoveEffect(settings.master));
+    static_cast<void>(apu::DisableReverb());
     apu::Release();
     MIX_DestroyMixer(mixer);
     MIX_Quit();

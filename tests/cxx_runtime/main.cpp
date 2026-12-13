@@ -66,7 +66,7 @@ void CheckExceptions()
 
     try {
         std::string text = "short";
-        (void)text.at(100);
+        static_cast<void>(text.at(100));
         Report("std::out_of_range", false);
     } catch (const std::out_of_range &) {
         Report("std::out_of_range", true);

@@ -609,7 +609,7 @@ void TestReportsWhileHidden()
         std::array<uint8_t, xodk::input::xid::MAX_REPORT_BYTES> report{};
         for (int round = 0; round < ROUNDS; round++) {
             // The take starts the pad's next read.
-            (void)xodk::input::xid::TakeReport(pad, report.data(), report.size());
+            static_cast<void>(xodk::input::xid::TakeReport(pad, report.data(), report.size()));
             SDL_Delay(20);
             SDL_PumpEvents();
             if (xodk::input::xid::TakeReport(pad, report.data(), report.size()) > 0)

@@ -194,7 +194,7 @@ void PictureRenderer::Free()
 {
     for (TextureSet &set : sets) {
         if (set.fence != 0)
-            (void)gpu::WaitForFence(set.fence, FENCE_TIMEOUT_MILLISECONDS);
+            static_cast<void>(gpu::WaitForFence(set.fence, FENCE_TIMEOUT_MILLISECONDS));
         for (uint8_t *&plane : set.planes) {
             gpu::FreeMemory(plane);
             plane = nullptr;
@@ -219,7 +219,7 @@ int PictureRenderer::TakeSet(int excluded, int alsoExcluded)
         return -1;
     TextureSet &set = sets[static_cast<size_t>(chosen)];
     if (set.fence != 0)
-        (void)gpu::WaitForFence(set.fence, FENCE_TIMEOUT_MILLISECONDS);
+        static_cast<void>(gpu::WaitForFence(set.fence, FENCE_TIMEOUT_MILLISECONDS));
     set.fence = 0;
     set.lastUse = ++useCount;
     return chosen;
@@ -299,7 +299,7 @@ void PictureRenderer::Draw(const PictureArea &source, const Rectangle &target, u
     if (lastUploaded < 0 || targetWidth == 0 || targetHeight == 0)
         return;
     TextureSet &set = sets[static_cast<size_t>(lastUploaded)];
-    (void)gpu::ClaimState(STATE_OWNER);
+    static_cast<void>(gpu::ClaimState(STATE_OWNER));
 
     // The vertex program goes at the end of program memory, out of the way of other clients' programs at its start.
     gpu::SetViewport(0, 0, static_cast<int>(targetWidth), static_cast<int>(targetHeight), 0.0f, 1.0f);

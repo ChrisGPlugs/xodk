@@ -214,7 +214,7 @@ void OnBufferPlayed(apu::Voice *, void *)
     stream.lastTicks = SDL_GetTicksNS();
     stream.callbacks++;
     LeaveFloatStateChanged();
-    (void)apu::QueueBuffer(stream.voice, stream.buffers[stream.nextBuffer]);
+    static_cast<void>(apu::QueueBuffer(stream.voice, stream.buffers[stream.nextBuffer]));
     stream.nextBuffer ^= 1;
 }
 

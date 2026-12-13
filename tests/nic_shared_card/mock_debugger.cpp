@@ -229,7 +229,7 @@ bool SlotWasEmpty()
 
 void Install(MockKind kind, int32_t openResult)
 {
-    (void)SlotWasEmpty();
+    static_cast<void>(SlotWasEmpty());
     mock.methods = METHODS;
     mock.signature = kind == MockKind::WRONG_SIGNATURE ? 0x12345678 : FRAME_INTERFACE_SIGNATURE;
     // A debug monitor of XDK 4400 keeps its MAC address where the version mark would be.

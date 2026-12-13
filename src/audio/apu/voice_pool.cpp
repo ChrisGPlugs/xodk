@@ -209,7 +209,7 @@ void StopPoolVoices(VoicePool *pool)
     if (pool == nullptr)
         return;
     for (uint32_t number = 0; number < pool->count; number++)
-        (void)StopVoice(pool->voices[number].voice);
+        static_cast<void>(StopVoice(pool->voices[number].voice));
 }
 
 }  // namespace xodk::audio::apu

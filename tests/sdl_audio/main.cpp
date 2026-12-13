@@ -86,13 +86,13 @@ int PlayTone(SDL_AudioFormat format, int channels, uint32_t channelMask, int mil
         return -1;
     SDL_AudioSpec deviceSpec{};
     int sampleFrames = 0;
-    (void)SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream), &deviceSpec, &sampleFrames);
+    static_cast<void>(SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream), &deviceSpec, &sampleFrames));
     if (deviceChannels != nullptr)
         *deviceChannels = deviceSpec.channels;
     std::vector<uint8_t> bytes = Convert(Tone(channels, channelMask, milliseconds), format, channels);
-    (void)SDL_PutAudioStreamData(stream, bytes.data(), static_cast<int>(bytes.size()));
-    (void)SDL_FlushAudioStream(stream);
-    (void)SDL_ResumeAudioStreamDevice(stream);
+    static_cast<void>(SDL_PutAudioStreamData(stream, bytes.data(), static_cast<int>(bytes.size())));
+    static_cast<void>(SDL_FlushAudioStream(stream));
+    static_cast<void>(SDL_ResumeAudioStreamDevice(stream));
     int elapsed = WaitForDrain(stream, milliseconds * 3 + 500);
     SDL_DestroyAudioStream(stream);
     return elapsed;
@@ -181,8 +181,8 @@ Energy MeasureChannel(int channel)
     if (stream == nullptr)
         return {0.0, 0.0};
     std::vector<float> tone = Tone(6, 1u << channel, 1000);
-    (void)SDL_PutAudioStreamData(stream, tone.data(), static_cast<int>(tone.size() * sizeof(float)));
-    (void)SDL_ResumeAudioStreamDevice(stream);
+    static_cast<void>(SDL_PutAudioStreamData(stream, tone.data(), static_cast<int>(tone.size() * sizeof(float))));
+    static_cast<void>(SDL_ResumeAudioStreamDevice(stream));
     SDL_Delay(300);
     Energy energy = MeasureOutput();
     SDL_DestroyAudioStream(stream);
@@ -208,7 +208,7 @@ void TestSurroundRouting()
         return;
     }
     apu::SpeakerMode consoleMode = apu::GetSpeakerMode();
-    (void)apu::SetSpeakerMode(apu::SpeakerMode::STEREO);
+    static_cast<void>(apu::SetSpeakerMode(apu::SpeakerMode::STEREO));
     Energy silence = MeasureOutput();
     for (const Case &test : CASES) {
         Energy energy = MeasureChannel(test.channel);
@@ -221,7 +221,7 @@ void TestSurroundRouting()
                       silence.right);
         Report(leftOn == test.left && rightOn == test.right, "surround routing", detail);
     }
-    (void)apu::SetSpeakerMode(consoleMode);
+    static_cast<void>(apu::SetSpeakerMode(consoleMode));
     apu::Release();
 }
 
@@ -234,14 +234,14 @@ void TestTwoStreams()
     SDL_AudioStream *streams[2] = {SDL_CreateAudioStream(&spec, nullptr), SDL_CreateAudioStream(&spec, nullptr)};
     bool bound = device != 0 && streams[0] != nullptr && streams[1] != nullptr && SDL_BindAudioStreams(device, streams, 2);
     if (bound)
-        (void)SDL_ResumeAudioDevice(device);
+        static_cast<void>(SDL_ResumeAudioDevice(device));
     std::vector<float> tone = Tone(2, 0x3, 300);
     for (SDL_AudioStream *stream : streams) {
         if (stream == nullptr)
             continue;
         // Flushed: a stream holds back its last frames for resampling until then.
-        (void)SDL_PutAudioStreamData(stream, tone.data(), static_cast<int>(tone.size() * sizeof(float)));
-        (void)SDL_FlushAudioStream(stream);
+        static_cast<void>(SDL_PutAudioStreamData(stream, tone.data(), static_cast<int>(tone.size() * sizeof(float))));
+        static_cast<void>(SDL_FlushAudioStream(stream));
     }
     int first = bound ? WaitForDrain(streams[0], 1500) : -1;
     int second = bound ? WaitForDrain(streams[1], 1500) : -1;
@@ -288,13 +288,13 @@ void TestSharedApu()
         // Every tenth round restarts SDL's audio subsystem as well.
         if (round % 10 == 9) {
             SDL_QuitSubSystem(SDL_INIT_AUDIO);
-            (void)SDL_InitSubSystem(SDL_INIT_AUDIO);
+            static_cast<void>(SDL_InitSubSystem(SDL_INIT_AUDIO));
         }
         SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
         if (stream != nullptr) {
             opened++;
-            (void)SDL_PutAudioStreamData(stream, tone.data(), static_cast<int>(tone.size() * sizeof(float)));
-            (void)SDL_ResumeAudioStreamDevice(stream);
+            static_cast<void>(SDL_PutAudioStreamData(stream, tone.data(), static_cast<int>(tone.size() * sizeof(float))));
+            static_cast<void>(SDL_ResumeAudioStreamDevice(stream));
             SDL_Delay(5);
             SDL_DestroyAudioStream(stream);
         }
@@ -308,7 +308,7 @@ void TestSharedApu()
     std::snprintf(detail, sizeof(detail), "%d of 50 opened; title voice %s, position %lu -> %lu", opened, stillPlaying ? "kept playing" : "stopped",
                   static_cast<unsigned long>(before), static_cast<unsigned long>(after));
     Report(opened == 50 && stillPlaying && before != after, "open and close 50x beside a title voice", detail);
-    (void)apu::StopVoice(voice);
+    static_cast<void>(apu::StopVoice(voice));
     apu::DestroyVoice(voice);
     apu::Shutdown();
 }
@@ -317,7 +317,7 @@ void TestSharedApu()
 
 int main(int, char **)
 {
-    (void)xodk::graphics::video::SetMode(640, 480, 32, xodk::graphics::video::DEFAULT_REFRESH_HZ);
+    static_cast<void>(xodk::graphics::video::SetMode(640, 480, 32, xodk::graphics::video::DEFAULT_REFRESH_HZ));
     status::Start("sdl_audio", 5);
     if (!SDL_Init(SDL_INIT_AUDIO)) {
         status::Report(status::Verdict::FAIL, "sdl_audio: FAIL SDL_Init %s\n", SDL_GetError());

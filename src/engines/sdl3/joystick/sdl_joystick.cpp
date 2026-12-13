@@ -265,7 +265,7 @@ void Detect()
     uint32_t interval = usb::GetHubPollInterval();
     Uint64 now = SDL_GetTicks();
     if (interval != 0 && now - lastHubPoll >= interval) {
-        (void)usb::PollHubs();
+        static_cast<void>(usb::PollHubs());
         lastHubPoll = now;
     }
     xid::ConnectionEvent event;

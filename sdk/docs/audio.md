@@ -13,7 +13,7 @@ namespace apu = xodk::audio::apu;
 
 apu::VoicePool *effects = apu::CreateVoicePool(16, apu::WhenPoolFull::STOP_OLDEST);
 static const apu::Sound jump{{samples, bytes}, {22050, 1, 2, apu::Codec::PCM, apu::VoiceType::STATIC_2D}};
-(void)apu::PlaySound(effects, jump, {.gain = 0.8f, .pitch = 1.1f, .pan = -0.5f});
+static_cast<void>(apu::PlaySound(effects, jump, {.gain = 0.8f, .pitch = 1.1f, .pan = -0.5f}));
 ```
 
 - `PlayParameters`: gain, pitch, pan (-1 left to 1 right), reverb send, looping. Each sound may have its own 2D format.

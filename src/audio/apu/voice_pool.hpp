@@ -7,7 +7,7 @@
 //
 //     apu::VoicePool *effects = apu::CreateVoicePool(16, apu::WhenPoolFull::STOP_OLDEST);
 //     static const apu::Sound jump{{samples, bytes}, {22050, 1, 2, apu::Codec::PCM, apu::VoiceType::STATIC_2D}};
-//     (void)apu::PlaySound(effects, jump, {.gain = 0.8f, .pitch = 1.1f});
+//     static_cast<void>(apu::PlaySound(effects, jump, {.gain = 0.8f, .pitch = 1.1f}));
 //
 // A pool is for one thread at a time (a title's main loop), after apu::Initialize or apu::Acquire. A sound's Buffer and
 // samples stay alive and unchanged while a voice plays them, as with SubmitBuffer: keep Sounds static or with the assets.

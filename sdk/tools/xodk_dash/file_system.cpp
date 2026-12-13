@@ -277,7 +277,7 @@ std::error_code MoveEntry(const PathParts &from, const PathParts &to, bool *copi
     // Another drive is another volume, which a rename cannot reach: copy, then delete what was copied.
     std::error_code error = CopyTree(source, target);
     if (error) {
-        (void)xodk::console::storage::DeleteTree(target.c_str());
+        static_cast<void>(xodk::console::storage::DeleteTree(target.c_str()));
         return error;
     }
     *copiedAcrossDrives = true;

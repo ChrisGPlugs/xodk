@@ -301,7 +301,7 @@ void CheckOperations()
     Check(!fs::is_empty(file) && fs::is_empty(folder / "a" / "b" / "c"), "is_empty for a file and a folder");
 
     try {
-        (void)fs::file_size(folder / "missing");
+        static_cast<void>(fs::file_size(folder / "missing"));
         Check(false, "file_size of a missing file throws");
     } catch (const fs::filesystem_error &thrown) {
         Check(thrown.code() == std::errc::no_such_file_or_directory, "file_size of a missing file throws filesystem_error", thrown.what());

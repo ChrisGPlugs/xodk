@@ -103,11 +103,11 @@ void SetUpCopy()
         return;
     }
     const std::string folder = CopyFolder();
-    (void)mkdir(folder.c_str(), 0777);
-    (void)mkdir((folder + "\\sub").c_str(), 0777);
+    static_cast<void>(mkdir(folder.c_str(), 0777));
+    static_cast<void>(mkdir((folder + "\\sub").c_str(), 0777));
     bool written = WriteText(folder + "\\probe.txt", PROBE_TEXT) && WriteText(folder + "\\sub\\probe.txt", PROBE_TEXT)
                    && CopyFile("D:\\default.xbe", folder + "\\default.xbe");
-    (void)storage::UnmountDrive('T');
+    static_cast<void>(storage::UnmountDrive('T'));
     Report(written, "copy written", folder);
     if (!written)
         return;
@@ -131,7 +131,7 @@ bool ReadsThroughLink(char letter, const std::string &target, std::string &detai
     bool inFolder = ReadsLine(drive + "probe.txt", PROBE_TEXT);
     bool inSubfolder = ReadsLine(drive + "sub\\probe.txt", PROBE_TEXT);
     detail = target + ": probe " + (inFolder ? "read" : "not read") + ", sub\\probe " + (inSubfolder ? "read" : "not read");
-    (void)storage::UnmountDrive(letter);
+    static_cast<void>(storage::UnmountDrive(letter));
     return inFolder && inSubfolder;
 }
 
@@ -153,10 +153,10 @@ void CheckFromHardDisk()
     // The probes and their folders go; the running image stays (it may not be deleted while it runs).
     if (storage::MountDrive('T', PARTITION)) {
         const std::string folder = CopyFolder();
-        (void)unlink((folder + "\\sub\\probe.txt").c_str());
-        (void)rmdir((folder + "\\sub").c_str());
-        (void)unlink((folder + "\\probe.txt").c_str());
-        (void)storage::UnmountDrive('T');
+        static_cast<void>(unlink((folder + "\\sub\\probe.txt").c_str()));
+        static_cast<void>(rmdir((folder + "\\sub").c_str()));
+        static_cast<void>(unlink((folder + "\\probe.txt").c_str()));
+        static_cast<void>(storage::UnmountDrive('T'));
     }
 }
 

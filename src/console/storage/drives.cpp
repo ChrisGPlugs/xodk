@@ -133,7 +133,7 @@ void MountTitleDrive()
     // A D: left by whatever started the title is replaced: it may be another folder's, or a link whose folder is gone
     // (IsDriveMounted only sees that the link exists). A title the kernel starts as the dashboard finds none.
     if (found)
-        (void)UnmountDrive('D');
+        static_cast<void>(UnmountDrive('D'));
     if (MountDrive('D', folder)) {
         snprintf(titleDriveReport, sizeof(titleDriveReport), "D: is %s%s", folder, found ? " (replaced the D: found)" : "");
     } else {

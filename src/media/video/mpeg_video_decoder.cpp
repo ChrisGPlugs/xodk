@@ -428,7 +428,7 @@ bool MPEGVideoDecoder::Decode(Frame *frame, int *storageIdentifier)
         }
         if (code == SEQUENCE_HEADER_CODE) {
             GatherUnit(false);
-            (void)ReadSequenceHeader(false);
+            static_cast<void>(ReadSequenceHeader(false));
             continue;
         }
         if (code == EXTENSION_START_CODE) {

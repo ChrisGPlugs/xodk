@@ -15,7 +15,7 @@
 //         json::Value video = settings.GetRoot().GetMember("video");
 //         int64_t width = video.GetMember("width").GetIntegerValue(640);
 //         if (video.SetIntegerMember("width", width * 2) == json::Result::SUCCESS)
-//             (void)settings.SaveFile("E:\\settings.json", json::Formatting::INDENTED);
+//             static_cast<void>(settings.SaveFile("E:\\settings.json", json::Formatting::INDENTED));
 //     }
 //
 // A Value is a handle into its document: it stays valid while the document lives and the value is not removed or

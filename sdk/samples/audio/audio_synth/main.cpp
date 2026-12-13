@@ -574,7 +574,7 @@ int main()
         synthVoice.created = apu::CreateVoice(synthVoice.voice, {VOICE_RATE, 1, 2, apu::Codec::PCM, apu::VoiceType::STATIC_2D}) == apu::Result::SUCCESS;
         // Eight notes at full scale fit in the mix without clipping.
         if (synthVoice.created)
-            (void)apu::SetMasterGain(synthVoice.voice, 0.3f);
+            static_cast<void>(apu::SetMasterGain(synthVoice.voice, 0.3f));
     }
     Settings settings;
     apu::EffectParameters echo = apu::DefaultEffectParameters(apu::EffectType::ECHO);
@@ -660,8 +660,8 @@ int main()
             apu::DestroyVoice(synthVoice.voice);
     }
     if (settings.echo.identifier != 0)
-        (void)apu::RemoveEffect(settings.echo);
-    (void)apu::DisableReverb();
+        static_cast<void>(apu::RemoveEffect(settings.echo));
+    static_cast<void>(apu::DisableReverb());
     apu::Shutdown();
     ui::Close();
     SDL_Quit();

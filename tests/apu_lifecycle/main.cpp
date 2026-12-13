@@ -92,7 +92,7 @@ bool PlayOnce(char *detail, size_t size)
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
     uint32_t after = apu::GetPlaybackOffset(voice);
     bool ready = CodecReady();
-    (void)apu::StopVoice(voice);
+    static_cast<void>(apu::StopVoice(voice));
     apu::DestroyVoice(voice);
     apu::Shutdown();
     std::snprintf(detail, size, "codec %s, position %lu -> %lu", ready ? "ready" : "not ready", static_cast<unsigned long>(before),
@@ -130,7 +130,7 @@ void TestStartAndStop()
     std::snprintf(summary, sizeof(summary), "%d of 20 played, %d of 20 idle after stop%s%s", played, idle, firstFailure[0] != '\0' ? "; " : "",
                   firstFailure);
     Report(played == 20 && idle == 20, "start and stop 20x", summary);
-    (void)BusMastersIdle(detail, sizeof(detail));
+    static_cast<void>(BusMastersIdle(detail, sizeof(detail)));
     Report(idle == 20, "bus masters after stop", detail);
 }
 

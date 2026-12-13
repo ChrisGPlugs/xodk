@@ -123,7 +123,7 @@ extern "C" void SDL_SYS_HapticClose(SDL_Haptic *haptic)
 {
     if (haptic->hwdata == nullptr)
         return;
-    (void)SDL_RumbleJoystick(haptic->hwdata->joystick, 0, 0, 0);
+    static_cast<void>(SDL_RumbleJoystick(haptic->hwdata->joystick, 0, 0, 0));
     SDL_CloseJoystick(haptic->hwdata->joystick);
     SDL_free(haptic->hwdata);
     haptic->hwdata = nullptr;
@@ -174,7 +174,7 @@ extern "C" bool SDL_SYS_HapticStopEffect(SDL_Haptic *haptic, struct haptic_effec
 extern "C" void SDL_SYS_HapticDestroyEffect(SDL_Haptic *haptic, struct haptic_effect *effect)
 {
     if (effect->hweffect->playing)
-        (void)SDL_RumbleJoystick(haptic->hwdata->joystick, 0, 0, 0);
+        static_cast<void>(SDL_RumbleJoystick(haptic->hwdata->joystick, 0, 0, 0));
     SDL_free(effect->hweffect);
     effect->hweffect = nullptr;
 }

@@ -498,7 +498,7 @@ std::chrono::steady_clock::duration ProgramStream::GetReadingTime() const
 
 void ProgramStream::Rewind()
 {
-    (void)MoveFileTo(0);
+    static_cast<void>(MoveFileTo(0));
     video.Clear();
     audio.Clear();
     videoTimes.clear();
@@ -647,7 +647,7 @@ void ProgramStream::AppendSound(const Packet &packet)
 bool ProgramStream::FindSoundResumeTime(double *seconds)
 {
     size_t available = 0;
-    (void)PeekAudio(1, &available);
+    static_cast<void>(PeekAudio(1, &available));
     *seconds = soundResumeTime;
     return available > 0;
 }

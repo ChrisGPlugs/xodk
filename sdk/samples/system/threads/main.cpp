@@ -82,7 +82,7 @@ LoadedImage MakeImage(int index)
 void LoadImages(Loading &loading)
 {
     // Below the main thread, so a frame never waits for the loading.
-    (void)xodk::runtime::threads::SetCurrentThreadPriority(xodk::runtime::threads::Priority::BELOW_NORMAL);
+    static_cast<void>(xodk::runtime::threads::SetCurrentThreadPriority(xodk::runtime::threads::Priority::BELOW_NORMAL));
     for (int index = 0; index < IMAGE_COUNT && !loading.stopAsked.load(); index++) {
         LoadedImage image = MakeImage(index);
         {

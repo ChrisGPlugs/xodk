@@ -175,7 +175,7 @@ void FreeDeviceData(PrivateAudioData *data)
 {
     for (int group = 0; group < MAX_GROUPS; group++) {
         if (data->voiceCreated[group]) {
-            (void)apu::StopVoice(data->voices[group]);
+            static_cast<void>(apu::StopVoice(data->voices[group]));
             apu::DestroyVoice(data->voices[group]);
         }
         if (data->ringMemory[group] != nullptr)
@@ -197,8 +197,8 @@ bool CreateVoices(SDL_AudioDevice *device, PrivateAudioData &data)
             return SDL_SetError("APU voice: %s", apu::DescribeResult(result));
         data.voiceCreated[group] = true;
         const std::array<float, 6> &gains = channelGroup.gains;
-        (void)apu::SetMasterGain(data.voices[group], 1.0f);
-        (void)apu::SetChannelGains(data.voices[group], gains[0], gains[1], gains[2], gains[3], gains[4], gains[5]);
+        static_cast<void>(apu::SetMasterGain(data.voices[group], 1.0f));
+        static_cast<void>(apu::SetChannelGains(data.voices[group], gains[0], gains[1], gains[2], gains[3], gains[4], gains[5]));
         data.chunkBytes[group] = static_cast<uint32_t>(data.chunkFrames * channelGroup.channels * data.bytesPerSample);
         const uint32_t ringBytes = data.chunkBytes[group] * RING_CHUNKS;
         void *memory = MmAllocateContiguousMemoryEx(ringBytes, 0, 0xFFFFFFFF, 0, PAGE_READWRITE | PAGE_WRITECOMBINE);
@@ -257,7 +257,7 @@ bool OpenDevice(SDL_AudioDevice *device)
     // The voices start together on their silent rings; SDL's first buffer goes into the chunk after the first.
     KIRQL previous = KeRaiseIrqlToDpcLevel();
     for (int group = 0; group < data->layout->groupCount; group++)
-        (void)apu::StartVoice(data->voices[group]);
+        static_cast<void>(apu::StartVoice(data->voices[group]));
     KfLowerIrql(previous);
     data->nextChunk = 1;
     DbgPrint("SDL audio: device opened at %lu ms\n", static_cast<unsigned long>(SDL_GetTicks()));

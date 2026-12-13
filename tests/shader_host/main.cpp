@@ -402,8 +402,8 @@ void TestErrors()
     ExpectResult("137 do not", (slots135 + "mov oPos, v0\nmov oPos, v0\n").c_str(), AssembleResult::TOO_MANY_INSTRUCTIONS);
 
     shader::VertexProgram failed;
-    (void)failed.Assemble("vs.1.1\nmov oPos, v0\n", PLAIN);
-    (void)failed.Assemble("vs.1.1\nbad\n", PLAIN);
+    static_cast<void>(failed.Assemble("vs.1.1\nmov oPos, v0\n", PLAIN));
+    static_cast<void>(failed.Assemble("vs.1.1\nbad\n", PLAIN));
     Check(failed.GetSlotCount() == 0 && !failed.FindConstant("x").has_value(), "a failed assembly leaves the program empty");
 }
 
@@ -566,7 +566,7 @@ void TestPixelSetups()
     ExpectPixelResult("writing a constant", "ps.1.1\nmov c0, v0\n", AssembleResult::INVALID_REGISTER, 2);
 
     shader::PixelSetup kept = PixelAssembled("ps.1.1\nmov r0, v1\n");
-    (void)kept.Assemble("ps.1.1\nbad r0\n");
+    static_cast<void>(kept.Assemble("ps.1.1\nbad r0\n"));
     Check(kept.stages[0].rgb.a.source == shader::CombinerRegister::SPECULAR, "a failed assembly keeps the setup");
 
     // Setups built in code.

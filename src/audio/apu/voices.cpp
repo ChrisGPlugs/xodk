@@ -217,17 +217,17 @@ Result CreateVoice(Voice &voice, const Format &format)
         return result;
     }
     // A cleared voice has HRTF target 0; turning HRTF off sets up the 2D mixbins.
-    (void)SetHrtfTarget(voice, NO_HRTF);
-    (void)SetMasterGain(voice, 1.0f);
-    (void)SetChannelGains(voice, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-    (void)SetHrtfGains(voice, 1.0f, 1.0f);
-    (void)SetPitch(voice, 1.0f);
+    static_cast<void>(SetHrtfTarget(voice, NO_HRTF));
+    static_cast<void>(SetMasterGain(voice, 1.0f));
+    static_cast<void>(SetChannelGains(voice, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f));
+    static_cast<void>(SetHrtfGains(voice, 1.0f, 1.0f));
+    static_cast<void>(SetPitch(voice, 1.0f));
     return Result::SUCCESS;
 }
 
 void DestroyVoice(Voice &voice)
 {
-    (void)StopVoice(voice);
+    static_cast<void>(StopVoice(voice));
     // Waits up to 100 ms for the voice processor to report it idle.
     for (int32_t remaining = 100000; GetVoiceState(voice) != VoiceState::STOPPED && remaining > 0; remaining -= 100)
         KeStallExecutionProcessor(100);

@@ -65,7 +65,7 @@ double PlayUntilStopped(apu::Voice &voice, double timeoutMilliseconds)
         return -1.0;
     while (apu::GetVoiceState(voice) != apu::VoiceState::STOPPED) {
         if (MillisecondsSince(start) > timeoutMilliseconds) {
-            (void)apu::StopVoice(voice);
+            static_cast<void>(apu::StopVoice(voice));
             return -1.0;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));

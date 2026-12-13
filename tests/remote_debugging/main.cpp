@@ -116,7 +116,7 @@ int main()
     static char launchData[title::LAUNCH_DATA_BYTES];
     std::memcpy(launchData, SECOND_LAUNCH_MARK, sizeof(SECOND_LAUNCH_MARK));
     if (title::GetImagePath(path, sizeof(path)))
-        (void)title::LaunchTitle(path, launchData);
+        static_cast<void>(title::LaunchTitle(path, launchData));
     output::Print("remote_debugging: the second launch did not start\n");
     return 1;
 }

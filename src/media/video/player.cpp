@@ -533,7 +533,7 @@ double Playback::TakeReadingMilliseconds()
 
 bool Playback::DecodePicture(Frame *frame, int *storage)
 {
-    (void)TakeReadingMilliseconds();
+    static_cast<void>(TakeReadingMilliseconds());
     auto started = Clock::now();
     bool decoded = false;
     try {
@@ -592,7 +592,7 @@ void Playback::FeedSound()
 {
     if (!withSound)
         return;
-    (void)TakeReadingMilliseconds();
+    static_cast<void>(TakeReadingMilliseconds());
     auto started = Clock::now();
     track.Feed();
     const double read = TakeReadingMilliseconds();

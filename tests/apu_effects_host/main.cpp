@@ -391,7 +391,7 @@ struct PlacedEffect {
 PlacedEffect PlaceReverb(const xodk::audio::apu::I3DL2Reverb &reverb)
 {
     design::Layout layout{};
-    (void)design::LayoutOfReverb(&layout);
+    static_cast<void>(design::LayoutOfReverb(&layout));
     PlacedEffect effect;
     effect.routine = layout.routine;
     effect.cycles = layout.cycles;
@@ -557,7 +557,7 @@ namespace apu = xodk::audio::apu;
 
 PlacedEffect PlaceEffect(const apu::EffectParameters &parameters, design::Layout *layout)
 {
-    (void)design::LayoutOf(parameters, layout);
+    static_cast<void>(design::LayoutOf(parameters, layout));
     PlacedEffect effect;
     effect.routine = layout->routine;
     effect.cycles = layout->cycles;
@@ -741,7 +741,8 @@ void TestEffects()
             std::vector<models::StereoFrame> program;
             std::vector<models::StereoFrame> model;
             uint32_t cycles = 0;
-            (void)RunEffect("equalizer_sine_" + std::to_string(index), parameters, SubmixSine(300, frequencies[index], 0.1f), &program, &model, &cycles);
+            static_cast<void>(RunEffect("equalizer_sine_" + std::to_string(index), parameters, SubmixSine(300, frequencies[index], 0.1f), &program,
+                                        &model, &cycles));
             gains[index] = 20.0f * std::log10(std::max(Peak(program, 100), 1e-6f) / 0.1f);
         }
         Report(std::fabs(gains[0] - 12.0f) < 0.5f && std::fabs(gains[1]) < 1.0f, "equalizer response", "+12 dB at 1 kHz: %.2f dB there, %.2f dB at 125 Hz",
@@ -754,7 +755,7 @@ void TestEffects()
         std::vector<models::StereoFrame> program;
         std::vector<models::StereoFrame> model;
         uint32_t cycles = 0;
-        (void)RunEffect("compressor_sine", parameters, SubmixSine(1500, 440.0f, 0.5f), &program, &model, &cycles);
+        static_cast<void>(RunEffect("compressor_sine", parameters, SubmixSine(1500, 440.0f, 0.5f), &program, &model, &cycles));
         float level = 20.0f * std::log10(std::max(Peak(program, 200), 1e-6f));
         Report(std::fabs(level + 16.5f) < 1.0f, "compressor curve", "-6 dB in, threshold -20 dB, ratio 4: %.2f dB out (-16.5 expected)", level);
     }
@@ -770,11 +771,11 @@ void TestCombination()
     apu::EffectParameters chorus = apu::DefaultEffectParameters(apu::EffectType::CHORUS);
     // The memory: one after the other.
     design::Layout reverbLayout{};
-    (void)design::LayoutOfReverb(&reverbLayout);
+    static_cast<void>(design::LayoutOfReverb(&reverbLayout));
     design::Layout echoLayout{};
-    (void)design::LayoutOf(echo, &echoLayout);
+    static_cast<void>(design::LayoutOf(echo, &echoLayout));
     design::Layout chorusLayout{};
-    (void)design::LayoutOf(chorus, &chorusLayout);
+    static_cast<void>(design::LayoutOf(chorus, &chorusLayout));
     design::Placement reverbPlace{gp::LIVE + gp::CONFIGURATION_BLOCKS, gp::X_POOL, 0, 0x2000};
     design::Placement echoPlace{reverbPlace.parameters + reverbLayout.parameterWords, reverbPlace.state + reverbLayout.stateWords, 0,
                                 (reverbPlace.scratch + reverbLayout.scratchBytes + 4095) / 4096 * 4096};

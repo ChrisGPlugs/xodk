@@ -92,7 +92,7 @@ bool SoundOutput::Restart()
 void SoundOutput::Close()
 {
     if (voiceCreated) {
-        (void)apu::StopVoice(voice);
+        static_cast<void>(apu::StopVoice(voice));
         apu::DestroyVoice(voice);
         voiceCreated = false;
     }
@@ -115,13 +115,13 @@ void SoundOutput::Start()
 void SoundOutput::Pause()
 {
     if (started)
-        (void)apu::PauseVoice(voice);
+        static_cast<void>(apu::PauseVoice(voice));
 }
 
 void SoundOutput::Resume()
 {
     if (started)
-        (void)apu::StartVoice(voice);
+        static_cast<void>(apu::StartVoice(voice));
 }
 
 // --- Writing ahead of the voice
