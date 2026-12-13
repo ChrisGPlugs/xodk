@@ -45,6 +45,13 @@ public:
         return note;
     }
 
+    // How many slots the last ListDirectory or ReadFile skipped in the folders it read because they hold no FATX entry
+    // (bytes an earlier use of the device left there).
+    [[nodiscard]] uint32_t SkippedEntries() const
+    {
+        return skippedEntries;
+    }
+
     // The folder at path ("\" or "" for the top, "\Saves\Title", "/" also separates), as storage::ListDirectory does.
     [[nodiscard]] storage::ListResult ListDirectory(const char *path, std::vector<storage::DirectoryEntry> *entries);
 
@@ -75,6 +82,12 @@ private:
     uint32_t PickClusterSize(uint32_t rootSector, uint32_t superblockSectors);
     // The cluster table entry of cluster, or 0 when it cannot be read.
     uint32_t NextCluster(uint32_t cluster);
+    // Whether the 64-byte folder slot at entry holds a FATX entry whose first cluster is in the volume (or none, for an
+    // empty file).
+    bool IsLiveEntry(const uint8_t *entry) const;
+    // Whether folder (a folder's first sectors) holds a live entry before its end marker; slots that hold no entry are
+    // passed over.
+    bool HoldsEntries(const std::vector<uint8_t> &folder) const;
     // Whether cluster is a cluster of the volume's data area.
     bool IsDataCluster(uint32_t cluster) const;
     // Reads count whole clusters from cluster on into buffer.
@@ -99,6 +112,7 @@ private:
     std::string problem;             // Problem()
     std::string note;                // Note()
     bool foundBySearch = false;      // Layout::foundBySearch
+    uint32_t skippedEntries = 0;     // SkippedEntries()
     uint32_t consoleTopSector = 0;   // where the console's layout puts the top folder, and the first byte there
     unsigned consoleTopByte = 0;
 };

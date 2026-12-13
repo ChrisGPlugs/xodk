@@ -90,7 +90,8 @@ void Start();
 [[nodiscard]] const char *LastFailure();
 
 // Anything unusual the last ListDirectory or ReadFile found on the unit, for a log or a screen: a FATX volume laid out
-// otherwise than the console's formatter does it ("FATX layout found by search, read only: ..."). Empty when nothing was.
+// otherwise than the console's formatter does it ("FATX layout found by search, read only: ..."), or folder slots that
+// hold no FATX entry, which are skipped ("3 folder slots hold no FATX entry ..."). Empty when nothing was.
 [[nodiscard]] const char *LastNote();
 
 // Whether the unit's FATX layout was found by search when its volume was last opened (by ListDirectory or ReadFile):

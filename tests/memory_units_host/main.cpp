@@ -131,6 +131,15 @@ public:
         return first;
     }
 
+    // Raw bytes in the folder at folderCluster where its next entries go, a whole number of 64-byte slots: what an
+    // earlier use of the device left there.
+    void Leave(uint32_t folderCluster, const std::vector<uint8_t> &bytes)
+    {
+        uint32_t &used = usedEntries[folderCluster];
+        device->Write(ClusterOffset(folderCluster) + used * 64, bytes.data(), bytes.size());
+        used += static_cast<uint32_t>(bytes.size() / 64);
+    }
+
     uint32_t nextCluster = 2;  // the next cluster Add allocates
 
 private:
@@ -256,8 +265,39 @@ void CheckDamagedFolder()
     FATXVolume volume;
     std::vector<storage::DirectoryEntry> entries;
     Check("a damaged folder opens", volume.Open(ReadDevice, &device, device.sectorCount));
-    Check("a folder with a name no FATX name has fails to list", volume.ListDirectory("\\", &entries) == storage::ListResult::FAILED);
-    Check("the problem names the entry", volume.Problem().starts_with("folder cluster 1 (sector 16) entry 1 is not a FATX entry"), volume.Problem());
+    Check("a slot with a name no FATX name has is skipped", volume.ListDirectory("\\", &entries) == storage::ListResult::SUCCESS
+          && Names(entries) == "good.bin", Names(entries));
+    Check("and counted", volume.SkippedEntries() == 1, std::to_string(volume.SkippedEntries()));
+}
+
+// A unit the console formatted over a device that held another file system: the top folder's cluster still holds that
+// file system's bytes (33 slots of a 16-bit table), and the console put its entries after them. A 960 MiB device: a
+// 16-bit table, the top folder at sector 256.
+void CheckLeftoverSlots()
+{
+    Device device{1006632960 / SECTOR_BYTES, {}};
+    VolumeBuilder builder(&device, 16384);
+    std::vector<uint8_t> leftover(33 * 64);
+    for (size_t index = 0; index < leftover.size(); index += 2) {
+        auto value = static_cast<uint16_t>(0x0801 + index / 2);
+        memcpy(leftover.data() + index, &value, 2);
+    }
+    builder.Leave(1, leftover);
+    std::vector<uint8_t> first = Pattern(256 * 1024, 5);
+    builder.Add(1, "first.bin", false, first);
+    builder.Add(1, "second.bin", false, Pattern(256 * 1024, 6));
+    builder.Add(1, "empty.txt", false, {});
+    FATXVolume volume;
+    std::vector<storage::DirectoryEntry> entries;
+    std::vector<uint8_t> contents;
+    Check("a unit with leftover slots opens", volume.Open(ReadDevice, &device, device.sectorCount));
+    Check("at the console's layout, without looking", volume.Note().empty() && volume.GetLayout().dataSector == 256 && !volume.GetLayout().wideTable,
+          volume.Note() + " data at " + std::to_string(volume.GetLayout().dataSector));
+    Check("its entries list", volume.ListDirectory("\\", &entries) == storage::ListResult::SUCCESS && Names(entries) == "first.bin,second.bin,empty.txt",
+          Names(entries));
+    Check("the leftover slots are skipped", volume.SkippedEntries() == 33, std::to_string(volume.SkippedEntries()));
+    Check("a file reads back", volume.ReadFile("\\first.bin", 1 << 20, &contents) == ReadFileResult::SUCCESS && contents == first);
+    Check("an empty file reads as empty", volume.ReadFile("\\empty.txt", 1 << 20, &contents) == ReadFileResult::SUCCESS && contents.empty());
 }
 
 // A volume another formatter laid out for less than the whole device (a unit built from a larger flash chip): the top
@@ -338,6 +378,7 @@ int main()
     CheckMemoryUnitVolume();
     CheckWideTable();
     CheckDamagedFolder();
+    CheckLeftoverSlots();
     CheckOtherFormatter();
     CheckFiveTwelveByteSectors();
     CheckConsoleUnit();

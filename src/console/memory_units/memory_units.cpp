@@ -349,6 +349,17 @@ bool OpenVolume(Unit &unit, uint32_t &unitId, FATXVolume *volume)
     return true;
 }
 
+// Adds to LastNote() the folder slots the volume's last call skipped.
+void NoteSkippedEntries(const FATXVolume &volume)
+{
+    if (volume.SkippedEntries() == 0)
+        return;
+    char text[120];
+    std::snprintf(text, sizeof(text), "%lu folder slots hold no FATX entry (left by an earlier use) and are not shown",
+                  static_cast<unsigned long>(volume.SkippedEntries()));
+    lastNote += lastNote.empty() ? text : std::string("; ") + text;
+}
+
 }  // namespace
 
 // --- The API
@@ -446,6 +457,7 @@ storage::ListResult ListDirectory(uint32_t unitId, const char *path, std::vector
     lastFailure.clear();
     FATXVolume volume;
     storage::ListResult result = OpenVolume(*unit, unitId, &volume) ? volume.ListDirectory(path, entries) : storage::ListResult::FAILED;
+    NoteSkippedEntries(volume);
     if (result != storage::ListResult::SUCCESS && lastFailure.empty())
         lastFailure = volume.Problem();
     return result;
@@ -460,6 +472,7 @@ ReadFileResult ReadFile(uint32_t unitId, const char *path, size_t maxBytes, std:
     lastFailure.clear();
     FATXVolume volume;
     ReadFileResult result = OpenVolume(*unit, unitId, &volume) ? volume.ReadFile(path, maxBytes, contents) : ReadFileResult::NOT_FATX;
+    NoteSkippedEntries(volume);
     if (result != ReadFileResult::SUCCESS && lastFailure.empty())
         lastFailure = volume.Problem();
     return result;

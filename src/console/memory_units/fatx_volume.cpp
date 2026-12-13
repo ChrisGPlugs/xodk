@@ -30,6 +30,8 @@ constexpr uint32_t TABLE_ALIGNMENT = 4096;
 constexpr uint32_t UNIT_SECTOR_SECTORS = 8;
 // The longest folder chain followed, in clusters: a damaged table must not loop for ever.
 constexpr uint32_t MAX_FOLDER_CLUSTERS = 4096;
+// How much of the top folder is read to tell whether a layout puts it in the right place: 16 KiB, a memory unit's cluster.
+constexpr uint32_t TOP_CHECK_SECTORS = 32;
 
 // A folder entry as a cluster stores it.
 struct [[gnu::packed]] FATXDirectoryEntry {
@@ -76,14 +78,7 @@ bool IsEntry(const FATXDirectoryEntry &stored)
 {
     return stored.nameLength != END_OF_FOLDER && stored.nameLength != END_OF_FOLDER_ERASED && stored.nameLength != DELETED_ENTRY
            && stored.nameLength <= MAX_NAME_LENGTH && IsValidName(stored.name, stored.nameLength) && (stored.attributes & ~KNOWN_ATTRIBUTES) == 0
-           && stored.firstCluster != 0;
-}
-
-bool StartsWithEntry(const uint8_t *sector)
-{
-    FATXDirectoryEntry stored;
-    memcpy(&stored, sector, sizeof(stored));
-    return IsEntry(stored);
+           && (stored.firstCluster != 0 || (stored.size == 0 && (stored.attributes & ATTRIBUTE_DIRECTORY) == 0));  // an empty file has no cluster
 }
 
 // Whether sector starts a folder: up to its end marker, every entry is a FATX entry (a name of FATX text, known
@@ -200,15 +195,17 @@ bool FATXVolume::Open(SectorReader sectorReader, void *readerContext, uint32_t d
         if (!SetLayout(deviceSectors, clusterSectors))
             continue;
         fits = true;
-        if (!reader(context, dataSector + (rootCluster - 1) * sectorsPerCluster, 1, sector.data()))
+        uint32_t topSectors = std::min(sectorsPerCluster, TOP_CHECK_SECTORS);
+        std::vector<uint8_t> top(static_cast<size_t>(topSectors) * SECTOR_BYTES);
+        if (!reader(context, dataSector + (rootCluster - 1) * sectorsPerCluster, topSectors, top.data()))
             return false;
-        if (StartsWithEntry(sector.data()))
+        if (HoldsEntries(top))
             return true;
         if (consoleLayout) {
             consoleTopSector = dataSector + (rootCluster - 1) * sectorsPerCluster;
-            consoleTopByte = sector[0];
+            consoleTopByte = top[0];
         }
-        if (consoleLayout && (sector[0] == END_OF_FOLDER || sector[0] == END_OF_FOLDER_ERASED))
+        if (consoleLayout && (top[0] == END_OF_FOLDER || top[0] == END_OF_FOLDER_ERASED))
             emptyTop = GetLayout();
         consoleLayout = false;
     }
@@ -340,6 +337,26 @@ FATXVolume::Layout FATXVolume::GetLayout() const
 
 // --- Clusters
 
+bool FATXVolume::IsLiveEntry(const uint8_t *entry) const
+{
+    FATXDirectoryEntry stored;
+    memcpy(&stored, entry, sizeof(stored));
+    return IsEntry(stored) && (stored.firstCluster == 0 || IsDataCluster(stored.firstCluster));
+}
+
+bool FATXVolume::HoldsEntries(const std::vector<uint8_t> &folder) const
+{
+    for (size_t offset = 0; offset + sizeof(FATXDirectoryEntry) <= folder.size(); offset += sizeof(FATXDirectoryEntry)) {
+        FATXDirectoryEntry stored;
+        memcpy(&stored, folder.data() + offset, sizeof(stored));
+        if (stored.nameLength == END_OF_FOLDER || stored.nameLength == END_OF_FOLDER_ERASED)
+            return false;
+        if (IsLiveEntry(folder.data() + offset))
+            return true;
+    }
+    return false;
+}
+
 bool FATXVolume::IsDataCluster(uint32_t cluster) const
 {
     if (cluster == 0 || cluster >= clusterCount)
@@ -396,13 +413,11 @@ bool FATXVolume::ReadDirectory(uint32_t firstCluster, std::vector<Entry> *entrie
                 return true;
             if (stored.nameLength == DELETED_ENTRY)
                 continue;
-            if (stored.nameLength > MAX_NAME_LENGTH || !IsValidName(stored.name, stored.nameLength)) {
-                Describe("folder cluster %lu (sector %lu) entry %u is not a FATX entry (name length %u); %lu sectors a cluster, table at sector %lu, "
-                         "data at sector %lu, %lu clusters", static_cast<unsigned long>(current),
-                         static_cast<unsigned long>(dataSector + (current - 1) * sectorsPerCluster), static_cast<unsigned>(offset / sizeof(FATXDirectoryEntry)),
-                         static_cast<unsigned>(stored.nameLength), static_cast<unsigned long>(sectorsPerCluster), static_cast<unsigned long>(tableSector),
-                         static_cast<unsigned long>(dataSector), static_cast<unsigned long>(clusterCount));
-                return false;
+            // Bytes that are no entry (left in the folder's cluster by an earlier use of the device) are skipped: the
+            // console's file system keeps them and puts new entries after them.
+            if (!IsLiveEntry(cluster.data() + offset)) {
+                skippedEntries++;
+                continue;
             }
             Entry entry;
             entry.entry.name.assign(stored.name, stored.nameLength);
@@ -454,6 +469,7 @@ bool FATXVolume::Find(const char *path, Entry *found, storage::ListResult *failu
 storage::ListResult FATXVolume::ListDirectory(const char *path, std::vector<storage::DirectoryEntry> *entries)
 {
     entries->clear();
+    skippedEntries = 0;
     Entry folder;
     storage::ListResult failure = storage::ListResult::FAILED;
     if (!Find(path, &folder, &failure))
@@ -473,6 +489,7 @@ storage::ListResult FATXVolume::ListDirectory(const char *path, std::vector<stor
 ReadFileResult FATXVolume::ReadFile(const char *path, size_t maxBytes, std::vector<uint8_t> *contents)
 {
     contents->clear();
+    skippedEntries = 0;
     Entry file;
     storage::ListResult failure = storage::ListResult::FAILED;
     if (!Find(path, &file, &failure))
