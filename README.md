@@ -106,8 +106,6 @@ Set-up: [`sdk/docs/debugging.md`](sdk/docs/debugging.md)
 4. `make` builds `build/xbox/default.xbe`; `make iso` builds a disc image (`build/My_Title/`).
 5. Read [`sdk/README.md`](sdk/README.md) for the API and debugging, [`sdk/PERFORMANCE.md`](sdk/PERFORMANCE.md) for speed.
 
-Each XODK release names the OXOS it was tested with (debugging needs OXOS). They are related, not dependent: titles run on any kernel.
-
 ## On a real Xbox
 
 Two titles built on XODK, with full source code to both!
