@@ -300,6 +300,41 @@ void CheckLeftoverSlots()
     Check("an empty file reads as empty", volume.ReadFile("\\empty.txt", 1 << 20, &contents) == ReadFileResult::SUCCESS && contents.empty());
 }
 
+// A folder whose slots mix leftover bytes, a deleted entry and an end-of-folder marker: leftover slots are skipped and
+// never end the folder, a deleted entry is not listed, and nothing after the end marker is, whatever it holds.
+void CheckFolderMarkers()
+{
+    for (uint8_t endMarker : {uint8_t{0x00}, uint8_t{0xFF}}) {
+        Device device{1006632960 / SECTOR_BYTES, {}};
+        VolumeBuilder builder(&device, 16384);
+        std::vector<uint8_t> leftover(4 * 64);
+        for (size_t index = 0; index < leftover.size(); index += 2) {
+            auto value = static_cast<uint16_t>(0x0801 + index / 2);
+            memcpy(leftover.data() + index, &value, 2);
+        }
+        builder.Leave(1, leftover);
+        builder.Add(1, "gone.bin", false, Pattern(1000, 1), {}, 0xE5);
+        std::vector<uint8_t> kept = Pattern(20000, 2);
+        builder.Add(1, "kept.bin", false, kept);
+        std::vector<uint8_t> end(64, 0);
+        end[0] = endMarker;
+        builder.Leave(1, end);
+        builder.Add(1, "after.bin", false, Pattern(1000, 3));
+        FATXVolume volume;
+        std::vector<storage::DirectoryEntry> entries;
+        std::vector<uint8_t> contents;
+        std::string marker = endMarker == 0 ? " (end marker 0x00)" : " (end marker 0xFF)";
+        Check("a folder with mixed slots opens" + marker, volume.Open(ReadDevice, &device, device.sectorCount), volume.Problem());
+        Check("only the live entry before the end marker lists" + marker,
+              volume.ListDirectory("\\", &entries) == storage::ListResult::SUCCESS && Names(entries) == "kept.bin", Names(entries));
+        Check("the leftover slots are skipped, the deleted one is not counted" + marker, volume.SkippedEntries() == 4,
+              std::to_string(volume.SkippedEntries()));
+        Check("the deleted entry does not read" + marker, volume.ReadFile("\\gone.bin", 1 << 20, &contents) != ReadFileResult::SUCCESS);
+        Check("an entry after the end marker does not read" + marker, volume.ReadFile("\\after.bin", 1 << 20, &contents) != ReadFileResult::SUCCESS);
+        Check("the live entry reads back" + marker, volume.ReadFile("\\kept.bin", 1 << 20, &contents) == ReadFileResult::SUCCESS && contents == kept);
+    }
+}
+
 // A volume another formatter laid out for less than the whole device (a unit built from a larger flash chip): the top
 // folder is not where the usual layout for the device's size puts it, and is found by looking for it.
 void CheckOtherFormatter()
@@ -379,6 +414,7 @@ int main()
     CheckWideTable();
     CheckDamagedFolder();
     CheckLeftoverSlots();
+    CheckFolderMarkers();
     CheckOtherFormatter();
     CheckFiveTwelveByteSectors();
     CheckConsoleUnit();
