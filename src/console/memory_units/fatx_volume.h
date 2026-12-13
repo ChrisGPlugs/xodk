@@ -96,6 +96,8 @@ private:
     uint32_t cachedSector = UINT32_MAX; // which sector tableCache holds
     std::string problem;             // Problem()
     std::string note;                // Note()
+    uint32_t consoleTopSector = 0;   // where the console's layout puts the top folder, and the first byte there
+    unsigned consoleTopByte = 0;
 };
 
 }  // namespace xodk::console::memory_units

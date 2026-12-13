@@ -202,6 +202,10 @@ bool FATXVolume::Open(SectorReader sectorReader, void *readerContext, uint32_t d
             return false;
         if (StartsWithEntry(sector.data()))
             return true;
+        if (consoleLayout) {
+            consoleTopSector = dataSector + (rootCluster - 1) * sectorsPerCluster;
+            consoleTopByte = sector[0];
+        }
         if (consoleLayout && (sector[0] == END_OF_FOLDER || sector[0] == END_OF_FOLDER_ERASED))
             emptyTop = GetLayout();
         consoleLayout = false;
@@ -264,10 +268,9 @@ bool FATXVolume::FindLayout(uint32_t deviceSectors)
             found = candidate;
     }
     if (found == 0) {
-        unsigned firstByte = reader(context, computedData, 1, sector.data()) ? sector[0] : 0x100;
-        Describe("the top folder (sector %lu) is not a FATX folder (first entry name length %u), and none is before it in the cluster table's area; "
-                 "%lu sectors a cluster, %s table, %lu clusters", static_cast<unsigned long>(computedData), firstByte,
-                 static_cast<unsigned long>(sectorsPerCluster), wideTable ? "32-bit" : "16-bit", static_cast<unsigned long>(clusterCount));
+        Describe("the top folder (sector %lu) is not a FATX folder (first entry name length %u), and none is in the cluster table's area before "
+                 "sector %lu; the superblock says %lu sectors a cluster", static_cast<unsigned long>(consoleTopSector), consoleTopByte,
+                 static_cast<unsigned long>(computedData), static_cast<unsigned long>(sectorsPerCluster));
         return false;
     }
     uint64_t foundData = found - static_cast<uint64_t>(rootCluster - 1) * sectorsPerCluster;
