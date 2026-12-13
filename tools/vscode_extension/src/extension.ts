@@ -618,8 +618,8 @@ class ConsoleItem extends vscode.TreeItem {
         const seen = entry.stale ? (entry.secondsSinceSeen === undefined ? 'not seen' : `not seen for ${entry.secondsSinceSeen} s`) : '';
         const serial = serialDeviceOf(entry) !== undefined;
         this.description = [selected ? 'active console' : '', serial ? 'serial' : '', serial ? '' : seen].filter((part) => part).join(', ');
-        const ftpLine = entry.ftpAddress && `FTP: ${entry.ftpAddress}${entry.ftpActiveAddress ? ` (active, back to ${entry.ftpActiveAddress})` : ''}`;
-        this.tooltip = [...entry.details, ftpLine]
+        const activeFtpLine = entry.ftpAddress && entry.ftpActiveAddress && `FTP: active mode, back to ${entry.ftpActiveAddress}`;
+        this.tooltip = [...entry.details, activeFtpLine]
             .filter((line) => line).join('\n');
         // A console whose XODK Dash answers but whose debugger is turned off (OXOS ships it off): Enable Debugger.
         const debuggerOff = entry.ftpAddress !== undefined && entry.debuggerState === 'disabled';
