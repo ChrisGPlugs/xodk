@@ -30,6 +30,7 @@ extern "C" {
 }
 
 #include <cstdint>
+#include <xodk/graphics/gpu.hpp>
 #include <xodk/graphics/video.hpp>
 #include <xodk/debug/output.hpp>
 #include "runtime/kernel/kernel.h"
@@ -231,6 +232,14 @@ void UpdateModeSettings()
         SDL_SetBooleanProperty(SDL_GetDisplayProperties(theDisplay), INTERLACED_PROPERTY, IsInterlaced(current.height));
 }
 
+// Whether the GPU's framebuffers are made for the current mode: while a client holds the GPU (SDL's renderer, OpenGL, the
+// canvas), from the start and not only once its first frame is on screen (until then the previous title's picture
+// stays up), or while the GPU shows its frames for a title that started it itself.
+bool IsGpuHoldingMode()
+{
+    return gpu::IsAcquired() || IsGpuShowingFrames();
+}
+
 // Sets mode on the video output, unless it is set already (a title may have set it itself). False when the console does
 // not allow it or the GPU shows frames in another mode.
 bool SetVideoMode(const SDL_DisplayMode &mode)
@@ -238,7 +247,7 @@ bool SetVideoMode(const SDL_DisplayMode &mode)
     video::VideoMode current = video::GetMode();
     if (IsSameMode(mode, current))
         return true;
-    if (IsGpuShowingFrames())
+    if (IsGpuHoldingMode())
         return SDL_SetError("The video mode cannot change while the GPU shows frames: destroy the renderer first");
     // The picture on screen (the previous title's last frame) stays until the title's first frame, when the layout allows.
     if (!video::SetMode(mode.w, mode.h, DepthOfFormat(mode.format), RefreshHzOf(mode), video::StartPicture::KEEP)) {
@@ -338,7 +347,7 @@ SDL_DisplayMode ModeForNewWindow(const SDL_VideoDisplay *display, const SDL_Wind
 {
     const SDL_DisplayMode &desktop = display->desktop_mode;
     video::VideoMode current = video::GetMode();
-    if (IsGpuShowingFrames() && current.width != 0)
+    if (IsGpuHoldingMode() && current.width != 0)
         return DisplayModeOf(current);
     if (hintedMode.w != 0)
         return hintedMode;
