@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// Reading FATX volumes (src/console/memory_units/fatx_volume.cpp) on the build machine: volumes laid out as
+// src/console/storage/format_volume.cpp formats them are built in memory, sector by sector, with folders, files in
+// clusters that follow each other and in scattered ones, deleted entries, and both cluster table widths (16-bit for a
+// memory unit's 8 MB, 32-bit for a large volume); the reader must list and read them back exactly, find names whatever
+// their case, and refuse what is not a FATX volume, a file larger than allowed, and a missing path. Each check prints
+// "memory_units_host: PASS name" or "memory_units_host: FAIL name" with what it got; the exit status is the number of
+// failures.
+
+#include "console/memory_units/fatx_volume.h"
+#include "console/storage/fatx.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace xodk::console;
+using namespace xodk::console::memory_units;
+
+namespace {
+
+int failures = 0;
+
+void Check(const std::string &name, bool passed, const std::string &detail = "")
+{
+    std::printf("memory_units_host: %s %s%s%s\n", passed ? "PASS" : "FAIL", name.c_str(), detail.empty() ? "" : ": ", detail.c_str());
+    failures += passed ? 0 : 1;
+}
+
+// --- A volume in memory
+
+// A device of sectorCount sectors, stored sparsely: sectors never written read as zeros.
+struct Device {
+    uint32_t sectorCount;
+    std::map<uint32_t, std::vector<uint8_t>> sectors;
+    uint32_t reads = 0;  // sector reads asked for
+
+    void Write(uint64_t offset, const void *data, size_t size)
+    {
+        auto *bytes = static_cast<const uint8_t *>(data);
+        for (size_t done = 0; done < size; done++) {
+            uint64_t at = offset + done;
+            std::vector<uint8_t> &sector = sectors[static_cast<uint32_t>(at / SECTOR_BYTES)];
+            sector.resize(SECTOR_BYTES);
+            sector[at % SECTOR_BYTES] = bytes[done];
+        }
+    }
+};
+
+bool ReadDevice(void *context, uint32_t firstSector, uint32_t sectorCount, void *buffer)
+{
+    auto *device = static_cast<Device *>(context);
+    if (firstSector >= device->sectorCount || sectorCount > device->sectorCount - firstSector)
+        return false;
+    auto *out = static_cast<uint8_t *>(buffer);
+    for (uint32_t index = 0; index < sectorCount; index++) {
+        auto found = device->sectors.find(firstSector + index);
+        if (found == device->sectors.end())
+            memset(out + index * SECTOR_BYTES, 0, SECTOR_BYTES);
+        else
+            memcpy(out + index * SECTOR_BYTES, found->second.data(), SECTOR_BYTES);
+    }
+    device->reads += sectorCount;
+    return true;
+}
+
+// Builds a FATX volume over a device as the formatter lays it out, and puts folders and files on it.
+class VolumeBuilder {
+public:
+    VolumeBuilder(Device *target, uint32_t clusterBytes) : device(target), clusterSize(clusterBytes)
+    {
+        uint64_t deviceBytes = static_cast<uint64_t>(device->sectorCount) * SECTOR_BYTES;
+        clusterCount = static_cast<uint32_t>(deviceBytes / clusterSize) + 1;
+        wide = clusterCount >= storage::FATX32_FIRST_CLUSTER_COUNT;
+        uint64_t tableBytes = static_cast<uint64_t>(clusterCount) * (wide ? 4 : 2);
+        tableBytes = (tableBytes + 4095) & ~uint64_t{4095};
+        dataStart = 4096 + tableBytes;
+        std::vector<uint8_t> superblock(4096, 0xFF);
+        storage::FatxSuperblock header{storage::FATX_SIGNATURE, 0x12345678, clusterSize / SECTOR_BYTES, 1, 0};
+        memcpy(superblock.data(), &header, sizeof(header));
+        device->Write(0, superblock.data(), superblock.size());
+        SetEntry(0, 0xFFFFFFF8);
+        SetEntry(1, 0xFFFFFFFF);
+        EmptyFolder(1);
+    }
+
+    // A folder entry in the folder at folderCluster; returns the new entry's first cluster (a new empty folder for
+    // isFolder). clusters gives the file's clusters in order (allocated from nextCluster when empty).
+    uint32_t Add(uint32_t folderCluster, const std::string &name, bool isFolder, const std::vector<uint8_t> &data,
+                 std::vector<uint32_t> clusters = {}, uint8_t nameLength = 0)
+    {
+        size_t needed = isFolder ? 1 : (data.size() + clusterSize - 1) / clusterSize;
+        if (clusters.empty()) {
+            for (size_t index = 0; index < needed; index++)
+                clusters.push_back(nextCluster++);
+        }
+        for (size_t index = 0; index < clusters.size(); index++)
+            SetEntry(clusters[index], index + 1 < clusters.size() ? clusters[index + 1] : 0xFFFFFFFF);
+        if (isFolder) {
+            EmptyFolder(clusters[0]);
+        } else {
+            for (size_t index = 0; index < clusters.size(); index++) {
+                size_t start = index * clusterSize;
+                size_t length = std::min<size_t>(clusterSize, data.size() - start);
+                device->Write(ClusterOffset(clusters[index]), data.data() + start, length);
+            }
+        }
+        uint8_t entry[64];
+        memset(entry, 0, sizeof(entry));
+        entry[0] = nameLength != 0 ? nameLength : static_cast<uint8_t>(name.size());
+        entry[1] = isFolder ? 0x10 : 0x00;
+        memcpy(entry + 2, name.data(), name.size());
+        uint32_t first = clusters.empty() ? 0 : clusters[0];
+        uint32_t size = isFolder ? 0 : static_cast<uint32_t>(data.size());
+        memcpy(entry + 44, &first, 4);
+        memcpy(entry + 48, &size, 4);
+        uint16_t date = static_cast<uint16_t>(((2026 - 2000) << 9) | (12 << 5) | 13);  // 2026-12-13
+        uint16_t time = static_cast<uint16_t>((10 << 11) | (30 << 5) | 5);              // 10:30:10
+        memcpy(entry + 52, &time, 2);
+        memcpy(entry + 54, &date, 2);
+        uint32_t &used = usedEntries[folderCluster];
+        device->Write(ClusterOffset(folderCluster) + used * 64, entry, sizeof(entry));
+        used++;
+        return first;
+    }
+
+    uint32_t nextCluster = 2;  // the next cluster Add allocates
+
+private:
+    uint64_t ClusterOffset(uint32_t cluster) const
+    {
+        return dataStart + static_cast<uint64_t>(cluster - 1) * clusterSize;
+    }
+
+    void SetEntry(uint32_t cluster, uint32_t value)
+    {
+        if (wide) {
+            device->Write(4096 + uint64_t{cluster} * 4, &value, 4);
+            return;
+        }
+        auto narrow = static_cast<uint16_t>(value);
+        device->Write(4096 + uint64_t{cluster} * 2, &narrow, 2);
+    }
+
+    void EmptyFolder(uint32_t cluster)
+    {
+        std::vector<uint8_t> empty(clusterSize, 0xFF);
+        device->Write(ClusterOffset(cluster), empty.data(), empty.size());
+    }
+
+    Device *device;
+    uint32_t clusterSize;
+    uint32_t clusterCount;
+    bool wide;
+    uint64_t dataStart;
+    std::map<uint32_t, uint32_t> usedEntries;  // entries written so far per folder cluster
+};
+
+std::vector<uint8_t> Pattern(size_t size, uint8_t seed)
+{
+    std::vector<uint8_t> data(size);
+    for (size_t index = 0; index < size; index++)
+        data[index] = static_cast<uint8_t>(seed + index * 7 + (index >> 9));
+    return data;
+}
+
+std::string Names(const std::vector<storage::DirectoryEntry> &entries)
+{
+    std::string names;
+    for (const storage::DirectoryEntry &entry : entries)
+        names += (names.empty() ? "" : ",") + entry.name + (entry.isDirectory ? "/" : "");
+    return names;
+}
+
+// --- The checks
+
+// A memory unit's 8 MB with 16 KB clusters: a 16-bit cluster table.
+void CheckMemoryUnitVolume()
+{
+    Device device{8 * 1024 * 1024 / SECTOR_BYTES, {}};
+    VolumeBuilder builder(&device, 16384);
+    std::vector<uint8_t> bios256 = Pattern(256 * 1024, 3);
+    std::vector<uint8_t> bios1m = Pattern(1024 * 1024, 9);
+    std::vector<uint8_t> small = Pattern(1000, 5);
+    uint32_t omos = builder.Add(1, "OMOS", true, {});
+    uint32_t bios = builder.Add(omos, "BIOS", true, {});
+    builder.Add(bios, "red.bin", false, bios256);
+    // Scattered clusters, out of order: 70, 90, 80, ... (64 clusters for 1 MB).
+    std::vector<uint32_t> scattered;
+    for (uint32_t index = 0; index < 64; index++)
+        scattered.push_back(index % 2 == 0 ? 200 + index : 400 - index);
+    builder.Add(bios, "Big 1M.BIN", false, bios1m, scattered);
+    builder.Add(1, "gone.bin", false, small, {}, 0xE5);
+    builder.Add(1, "notes.txt", false, small);
+
+    FATXVolume volume;
+    Check("an 8 MB unit opens", volume.Open(ReadDevice, &device, device.sectorCount));
+    std::vector<storage::DirectoryEntry> entries;
+    storage::ListResult listed = volume.ListDirectory("\\", &entries);
+    Check("the top folder lists without deleted entries", listed == storage::ListResult::SUCCESS && Names(entries) == "OMOS/,notes.txt", Names(entries));
+    listed = volume.ListDirectory("/omos/bios/", &entries);
+    Check("a nested folder lists, any case and separator", listed == storage::ListResult::SUCCESS && Names(entries) == "red.bin,Big 1M.BIN",
+          Names(entries));
+    bool sizes = entries.size() == 2 && entries[0].size == bios256.size() && entries[1].size == bios1m.size() && !entries[0].isDirectory;
+    Check("file sizes", sizes);
+    // 2026-12-13 10:30:10 UTC.
+    Check("modified time", !entries.empty() && entries[0].lastWriteTime == 1797157810, entries.empty() ? "" : std::to_string(entries[0].lastWriteTime));
+
+    std::vector<uint8_t> contents;
+    ReadFileResult read = volume.ReadFile("\\OMOS\\BIOS\\red.bin", 1024 * 1024, &contents);
+    Check("a file in clusters that follow each other reads back", read == ReadFileResult::SUCCESS && contents == bios256);
+    read = volume.ReadFile("\\omos\\bios\\big 1m.bin", 1024 * 1024, &contents);
+    Check("a file in scattered clusters reads back", read == ReadFileResult::SUCCESS && contents == bios1m);
+    read = volume.ReadFile("\\notes.txt", 1024, &contents);
+    Check("a file smaller than a cluster reads back", read == ReadFileResult::SUCCESS && contents == small);
+    read = volume.ReadFile("\\OMOS\\BIOS\\Big 1M.BIN", 512 * 1024, &contents);
+    Check("a file above the limit is refused", read == ReadFileResult::TOO_LARGE && contents.empty());
+    read = volume.ReadFile("\\gone.bin", 1024, &contents);
+    Check("a deleted file is not found", read == ReadFileResult::NOT_FOUND);
+    read = volume.ReadFile("\\OMOS", 1024, &contents);
+    Check("a folder is not read as a file", read == ReadFileResult::IS_A_FOLDER);
+    Check("a missing folder", volume.ListDirectory("\\nothing", &entries) == storage::ListResult::NOT_FOUND && entries.empty());
+    Check("a file is not listed as a folder", volume.ListDirectory("\\notes.txt", &entries) == storage::ListResult::NOT_A_FOLDER);
+    Check("a path through a file", volume.ReadFile("\\notes.txt\\x", 1024, &contents) == ReadFileResult::NOT_FOUND);
+}
+
+// A large volume: a 32-bit cluster table.
+void CheckWideTable()
+{
+    Device device{static_cast<uint32_t>(2ull * 1024 * 1024 * 1024 / SECTOR_BYTES), {}};
+    VolumeBuilder builder(&device, 16384);
+    std::vector<uint8_t> data = Pattern(100000, 11);
+    // A file whose chain crosses from one cluster table sector into another, far into the volume.
+    builder.Add(1, "far.bin", false, data, {70000, 70001, 70002, 1000, 1001, 90000, 90001});
+    FATXVolume volume;
+    Check("a 2 GB volume opens", volume.Open(ReadDevice, &device, device.sectorCount));
+    std::vector<uint8_t> contents;
+    ReadFileResult read = volume.ReadFile("\\far.bin", 1024 * 1024, &contents);
+    Check("a 32-bit cluster table chain reads back", read == ReadFileResult::SUCCESS && contents == data);
+}
+
+void CheckNotFATX()
+{
+    Device device{16384, {}};
+    std::vector<uint8_t> junk = Pattern(4096, 1);
+    device.Write(0, junk.data(), junk.size());
+    FATXVolume volume;
+    Check("a device without FATX is refused", !volume.Open(ReadDevice, &device, device.sectorCount));
+    Device tiny{8, {}};
+    VolumeBuilder builder(&tiny, 16384);
+    Check("a superblock whose layout does not fit is refused", !volume.Open(ReadDevice, &tiny, tiny.sectorCount));
+}
+
+}  // namespace
+
+int main()
+{
+    CheckMemoryUnitVolume();
+    CheckWideTable();
+    CheckNotFATX();
+    std::printf("memory_units_host: done, %d failed\n", failures);
+    return failures;
+}

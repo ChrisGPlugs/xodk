@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// The memory unit driver and its API. A memory unit is a USB mass-storage device (interface class 8) that speaks the
+// bulk-only transport of the USB Mass Storage Class Bulk-Only Transport specification, revision 1.0: a 31-byte command
+// block on the bulk OUT endpoint, the data on bulk IN or OUT, a 13-byte status on bulk IN. As the dashboard's driver
+// does, every class-8 interface is taken whatever its subclass, and only READ CAPACITY(10), READ(10) and WRITE(10) are
+// sent (no INQUIRY or TEST UNIT READY, which memory units need not answer); a failed command is followed by the
+// specification's reset recovery (Bulk-Only Mass Storage Reset, then clearing both endpoints' halts). Transfers run in
+// the USB host's DPC; the calls here wait for them on the title's thread.
+
+#include <xodk/console/memory_units.hpp>
+
+#include "console/memory_units/fatx_volume.h"
+#include "input/usb/front_port.h"
+#include "input/usb/usb_host.h"
+#include "runtime/kernel/kernel.h"
+
+#include <algorithm>
+#include <cstring>
+#include <windows.h>
+
+namespace xodk::console::memory_units {
+
+namespace {
+
+// --- Units
+
+constexpr uint8_t MASS_STORAGE_CLASS = 0x08;
+constexpr uint8_t BULK_ONLY_PROTOCOL = 0x50;
+
+// A connected unit: its interface, its bulk endpoints, and what READ CAPACITY gave.
+struct Unit {
+    IFACE_T *interface;      // null for a free record
+    EP_INFO_T *bulkIn;
+    EP_INFO_T *bulkOut;
+    uint32_t id;             // MemoryUnit::id
+    uint32_t sectorCount;    // 0 until READ CAPACITY answered
+    uint32_t nextTag;        // the next command block's tag
+    uint32_t capacityTries;  // READ CAPACITY attempts so far, while it fails
+};
+
+Unit units[MAX_UNITS];
+uint32_t lastId = 0;     // the id the last unit got
+
+Unit *FindUnit(uint32_t id)
+{
+    for (Unit &unit : units) {
+        if (unit.interface != nullptr && unit.id == id)
+            return &unit;
+    }
+    return nullptr;
+}
+
+// The library's probe: takes class-8 interfaces with a bulk endpoint each way.
+int Probe(IFACE_T *interface)
+{
+    const DESC_IF_T *descriptor = interface->aif->ifd;
+    if (descriptor->bInterfaceClass != MASS_STORAGE_CLASS)
+        return USBH_ERR_NOT_MATCHED;
+    if (descriptor->bInterfaceProtocol != BULK_ONLY_PROTOCOL && descriptor->bInterfaceProtocol != 0)
+        return USBH_ERR_NOT_MATCHED;
+    EP_INFO_T *bulkIn = usbh_iface_find_ep(interface, 0, EP_ADDR_DIR_IN | EP_ATTR_TT_BULK);
+    EP_INFO_T *bulkOut = usbh_iface_find_ep(interface, 0, EP_ADDR_DIR_OUT | EP_ATTR_TT_BULK);
+    if (bulkIn == nullptr || bulkOut == nullptr)
+        return USBH_ERR_NOT_MATCHED;
+    Unit *unit = nullptr;
+    for (Unit &candidate : units) {
+        if (candidate.interface == nullptr) {
+            unit = &candidate;
+            break;
+        }
+    }
+    if (unit == nullptr)
+        return USBH_ERR_MEMORY_OUT;
+    *unit = Unit{interface, bulkIn, bulkOut, ++lastId, 0, 1, 0};
+    interface->context = unit;
+    return USBH_OK;
+}
+
+// The library's disconnection: stops the unit's transfers and frees its record.
+void Disconnect(IFACE_T *interface)
+{
+    auto *unit = static_cast<Unit *>(interface->context);
+    for (int endpoint = 0; endpoint < interface->aif->ifd->bNumEndpoints; endpoint++)
+        interface->udev->hc_driver->quit_xfer(nullptr, &interface->aif->ep[endpoint]);
+    if (unit != nullptr)
+        *unit = Unit{};
+}
+
+UDEV_DRV_T driver = {Probe, Disconnect, nullptr, nullptr};
+
+// --- Transfers
+
+// How long one transfer may take before it is given up.
+constexpr DWORD TRANSFER_TIMEOUT_MS = 5000;
+// The most data one command moves: 32 sectors fit the USB host's transfer memory comfortably.
+constexpr uint32_t MAX_COMMAND_SECTORS = 32;
+// usbh_ctrl_xfer counts in 10 ms ticks.
+constexpr uint32_t CONTROL_TIMEOUT_TICKS = 100;
+
+// A transfer's completion: the library has set bIsTransferDone, which the waiting thread watches.
+void TransferDone(UTR_T *)
+{
+    // Nothing more: the caller polls the flag.
+}
+
+// Runs one bulk transfer of length bytes through the DMA memory buffer on endpoint and waits for it. A stalled
+// endpoint's halt is cleared before returning.
+AccessResult BulkTransfer(Unit &unit, EP_INFO_T *endpoint, uint8_t *buffer, uint32_t length, uint32_t *transferred)
+{
+    *transferred = 0;
+    UTR_T *transfer = alloc_utr(unit.interface->udev);
+    if (transfer == nullptr)
+        return AccessResult::OUT_OF_MEMORY;
+    transfer->ep = endpoint;
+    transfer->buff = buffer;
+    transfer->data_len = length;
+    transfer->xfer_len = 0;
+    transfer->func = TransferDone;
+    if (usbh_bulk_xfer(transfer) != USBH_OK) {
+        free_utr(transfer);
+        return AccessResult::DEVICE_ERROR;
+    }
+    DWORD start = GetTickCount();
+    while (transfer->bIsTransferDone == 0) {
+        if (GetTickCount() - start > TRANSFER_TIMEOUT_MS) {
+            usbh_quit_utr(transfer);
+            free_utr(transfer);
+            return AccessResult::TIMED_OUT;
+        }
+        Sleep(1);
+    }
+    int status = transfer->status;
+    *transferred = transfer->xfer_len;
+    free_utr(transfer);
+    if (status == USBH_ERR_STALL) {
+        usbh_clear_halt(unit.interface->udev, endpoint->bEndpointAddress);
+        return AccessResult::DEVICE_ERROR;
+    }
+    return status < 0 ? AccessResult::DEVICE_ERROR : AccessResult::SUCCESS;
+}
+
+// --- Bulk-only commands
+
+constexpr uint32_t COMMAND_SIGNATURE = 0x43425355; // "USBC"
+constexpr uint32_t STATUS_SIGNATURE = 0x53425355;  // "USBS"
+constexpr uint8_t DIRECTION_IN = 0x80;
+constexpr uint8_t RESET_REQUEST_TYPE = 0x21;       // class request to the interface
+constexpr uint8_t BULK_ONLY_RESET = 0xFF;
+// The SCSI commands' operation codes: READ CAPACITY(10), READ(10), WRITE(10).
+constexpr uint8_t SCSI_READ_CAPACITY = 0x25;
+constexpr uint8_t SCSI_READ = 0x28;
+constexpr uint8_t SCSI_WRITE = 0x2A;
+
+struct [[gnu::packed]] CommandBlockWrapper {
+    uint32_t signature;
+    uint32_t tag;
+    uint32_t dataLength;
+    uint8_t flags;
+    uint8_t lun;
+    uint8_t commandLength;
+    uint8_t command[16];
+};
+
+struct [[gnu::packed]] CommandStatusWrapper {
+    uint32_t signature;
+    uint32_t tag;
+    uint32_t residue;
+    uint8_t status;
+};
+
+static_assert(sizeof(CommandBlockWrapper) == 31);
+static_assert(sizeof(CommandStatusWrapper) == 13);
+
+// The specification's reset recovery: the class reset, then both endpoints' halts cleared.
+void ResetRecovery(Unit &unit)
+{
+    uint32_t transferred;
+    usbh_ctrl_xfer(unit.interface->udev, RESET_REQUEST_TYPE, BULK_ONLY_RESET, 0, unit.interface->if_num, 0, nullptr, &transferred,
+                   CONTROL_TIMEOUT_TICKS);
+    usbh_clear_halt(unit.interface->udev, unit.bulkIn->bEndpointAddress);
+    usbh_clear_halt(unit.interface->udev, unit.bulkOut->bEndpointAddress);
+}
+
+// Sends the command block command (commandLength bytes), moves length bytes of data in or out of data, and reads the
+// status. Data goes through DMA memory the library allocates.
+AccessResult RunCommand(Unit &unit, const uint8_t *command, uint8_t commandLength, bool dataIn, void *data, uint32_t length)
+{
+    auto *block = static_cast<uint8_t *>(usbh_alloc_mem(64));
+    auto *dataBuffer = length > 0 ? static_cast<uint8_t *>(usbh_alloc_mem(static_cast<int>(length))) : nullptr;
+    if (block == nullptr || (length > 0 && dataBuffer == nullptr)) {
+        if (block != nullptr)
+            usbh_free_mem(block, 64);
+        return AccessResult::OUT_OF_MEMORY;
+    }
+    CommandBlockWrapper wrapper{};
+    wrapper.signature = COMMAND_SIGNATURE;
+    wrapper.tag = unit.nextTag++;
+    wrapper.dataLength = length;
+    wrapper.flags = dataIn ? DIRECTION_IN : 0;
+    wrapper.commandLength = commandLength;
+    memcpy(wrapper.command, command, commandLength);
+    memcpy(block, &wrapper, sizeof(wrapper));
+    uint32_t transferred;
+    AccessResult result = BulkTransfer(unit, unit.bulkOut, block, sizeof(wrapper), &transferred);
+    if (result == AccessResult::SUCCESS && length > 0) {
+        if (!dataIn)
+            memcpy(dataBuffer, data, length);
+        // A stalled data stage still ends with a status, which says what went wrong.
+        result = BulkTransfer(unit, dataIn ? unit.bulkIn : unit.bulkOut, dataBuffer, length, &transferred);
+        if (result == AccessResult::DEVICE_ERROR)
+            result = AccessResult::SUCCESS;
+        else if (result == AccessResult::SUCCESS && dataIn)
+            memcpy(data, dataBuffer, std::min(length, transferred));
+    }
+    if (result == AccessResult::SUCCESS) {
+        result = BulkTransfer(unit, unit.bulkIn, block, sizeof(CommandStatusWrapper), &transferred);
+        // A status endpoint that stalled once is read again (the specification's error handling).
+        if (result == AccessResult::DEVICE_ERROR)
+            result = BulkTransfer(unit, unit.bulkIn, block, sizeof(CommandStatusWrapper), &transferred);
+    }
+    if (result == AccessResult::SUCCESS) {
+        CommandStatusWrapper status;
+        memcpy(&status, block, sizeof(status));
+        bool valid = transferred == sizeof(status) && status.signature == STATUS_SIGNATURE && status.tag == wrapper.tag;
+        if (!valid || status.status != 0)
+            result = AccessResult::DEVICE_ERROR;
+        if (!valid || status.status == 2) // a phase error or a status that makes no sense needs the reset
+            ResetRecovery(unit);
+    } else if (result != AccessResult::OUT_OF_MEMORY) {
+        ResetRecovery(unit);
+    }
+    usbh_free_mem(block, 64);
+    if (dataBuffer != nullptr)
+        usbh_free_mem(dataBuffer, static_cast<int>(length));
+    return result;
+}
+
+// READ CAPACITY(10): the unit's sector count, kept when it has 512-byte sectors.
+AccessResult ReadCapacity(Unit &unit)
+{
+    uint8_t command[10] = {SCSI_READ_CAPACITY};
+    uint8_t answer[8] = {};
+    AccessResult result = RunCommand(unit, command, sizeof(command), true, answer, sizeof(answer));
+    if (result != AccessResult::SUCCESS)
+        return result;
+    uint32_t lastSector = (uint32_t{answer[0]} << 24) | (uint32_t{answer[1]} << 16) | (uint32_t{answer[2]} << 8) | answer[3];
+    uint32_t sectorBytes = (uint32_t{answer[4]} << 24) | (uint32_t{answer[5]} << 16) | (uint32_t{answer[6]} << 8) | answer[7];
+    if (sectorBytes != SECTOR_BYTES || lastSector == UINT32_MAX)
+        return AccessResult::DEVICE_ERROR;
+    unit.sectorCount = lastSector + 1;
+    return AccessResult::SUCCESS;
+}
+
+// READ(10) or WRITE(10) of count sectors (at most MAX_COMMAND_SECTORS) from first.
+AccessResult TransferSectors(Unit &unit, bool read, uint32_t first, uint32_t count, void *data)
+{
+    uint8_t operation = read ? SCSI_READ : SCSI_WRITE;
+    uint8_t command[10] = {operation, 0,
+                           static_cast<uint8_t>(first >> 24), static_cast<uint8_t>(first >> 16), static_cast<uint8_t>(first >> 8), static_cast<uint8_t>(first),
+                           0, static_cast<uint8_t>(count >> 8), static_cast<uint8_t>(count), 0};
+    return RunCommand(unit, command, sizeof(command), read, data, count * SECTOR_BYTES);
+}
+
+// A unit whose size is known: READ CAPACITY is asked again (a unit may need a moment after it is configured), a few
+// times at most. Null when the unit is gone or does not answer.
+Unit *ReadyUnit(uint32_t id)
+{
+    constexpr uint32_t MAX_CAPACITY_TRIES = 5;
+    Unit *unit = FindUnit(id);
+    if (unit == nullptr)
+        return nullptr;
+    while (unit->sectorCount == 0 && unit->capacityTries < MAX_CAPACITY_TRIES) {
+        unit->capacityTries++;
+        if (ReadCapacity(*unit) != AccessResult::SUCCESS)
+            Sleep(100);
+    }
+    return unit->sectorCount != 0 ? unit : nullptr;
+}
+
+// Reads or writes sectors in commands of at most MAX_COMMAND_SECTORS.
+AccessResult AccessSectors(uint32_t unitId, bool read, uint32_t firstSector, uint32_t sectorCount, uint8_t *buffer)
+{
+    Unit *unit = ReadyUnit(unitId);
+    if (unit == nullptr)
+        return AccessResult::NOT_CONNECTED;
+    if (firstSector > unit->sectorCount || sectorCount > unit->sectorCount - firstSector)
+        return AccessResult::OUT_OF_RANGE;
+    while (sectorCount > 0) {
+        uint32_t count = std::min(sectorCount, MAX_COMMAND_SECTORS);
+        AccessResult result = TransferSectors(*unit, read, firstSector, count, buffer);
+        if (result != AccessResult::SUCCESS)
+            return result;
+        firstSector += count;
+        sectorCount -= count;
+        buffer += count * SECTOR_BYTES;
+    }
+    return AccessResult::SUCCESS;
+}
+
+// --- FATX
+
+// FATXVolume's sector reader over a unit; context holds the unit's id.
+bool ReadUnitSectors(void *context, uint32_t firstSector, uint32_t sectorCount, void *buffer)
+{
+    uint32_t unitId = *static_cast<uint32_t *>(context);
+    return AccessSectors(unitId, true, firstSector, sectorCount, static_cast<uint8_t *>(buffer)) == AccessResult::SUCCESS;
+}
+
+}  // namespace
+
+// --- The API
+
+const char *DescribeAccessResult(AccessResult result)
+{
+    switch (result) {
+    case AccessResult::SUCCESS:
+        return "done";
+    case AccessResult::NOT_CONNECTED:
+        return "the memory unit is not connected";
+    case AccessResult::OUT_OF_RANGE:
+        return "past the end of the memory unit";
+    case AccessResult::DEVICE_ERROR:
+        return "the memory unit reported an error";
+    case AccessResult::TIMED_OUT:
+        return "the memory unit did not answer";
+    case AccessResult::OUT_OF_MEMORY:
+        return "out of USB memory";
+    }
+    return "unknown result";
+}
+
+const char *DescribeReadFileResult(ReadFileResult result)
+{
+    switch (result) {
+    case ReadFileResult::SUCCESS:
+        return "done";
+    case ReadFileResult::NOT_FOUND:
+        return "no such file";
+    case ReadFileResult::IS_A_FOLDER:
+        return "that is a folder";
+    case ReadFileResult::TOO_LARGE:
+        return "the file is too large";
+    case ReadFileResult::NOT_FATX:
+        return "the memory unit is not formatted";
+    case ReadFileResult::FAILED:
+        return "the memory unit could not be read";
+    }
+    return "unknown result";
+}
+
+void Start()
+{
+    usbh_register_driver(&driver);
+}
+
+std::vector<MemoryUnit> ListMemoryUnits()
+{
+    std::vector<MemoryUnit> list;
+    for (Unit &unit : units) {
+        if (unit.interface == nullptr || ReadyUnit(unit.id) == nullptr)
+            continue;
+        UDEV_T *device = unit.interface->udev;
+        MemoryUnit entry{};
+        entry.id = unit.id;
+        entry.port = input::usb::GetFrontPort(device);
+        // A unit one hub below the device in the front port is in a controller's slot: the controller's hub has the
+        // slots on its ports 2 and 3.
+        UDEV_T *frontDevice = input::usb::GetFrontPortDevice(device);
+        if (frontDevice != nullptr && frontDevice != device && input::usb::GetParentDevice(device) == frontDevice)
+            entry.slot = device->port_num == 2 ? 'A' : device->port_num == 3 ? 'B' : 0;
+        entry.sectorCount = unit.sectorCount;
+        entry.vendorId = device->descriptor.idVendor;
+        entry.productId = device->descriptor.idProduct;
+        list.push_back(entry);
+    }
+    std::sort(list.begin(), list.end(), [](const MemoryUnit &a, const MemoryUnit &b) {
+        return a.id < b.id;
+    });
+    return list;
+}
+
+AccessResult ReadSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorCount, void *buffer)
+{
+    return AccessSectors(unitId, true, firstSector, sectorCount, static_cast<uint8_t *>(buffer));
+}
+
+AccessResult WriteSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorCount, const void *buffer)
+{
+    // The data is only read: it is copied into DMA memory before it is sent.
+    return AccessSectors(unitId, false, firstSector, sectorCount, static_cast<uint8_t *>(const_cast<void *>(buffer)));
+}
+
+storage::ListResult ListDirectory(uint32_t unitId, const char *path, std::vector<storage::DirectoryEntry> *entries)
+{
+    entries->clear();
+    Unit *unit = ReadyUnit(unitId);
+    if (unit == nullptr)
+        return storage::ListResult::NOT_FOUND;
+    FATXVolume volume;
+    if (!volume.Open(ReadUnitSectors, &unitId, unit->sectorCount))
+        return storage::ListResult::FAILED;
+    return volume.ListDirectory(path, entries);
+}
+
+ReadFileResult ReadFile(uint32_t unitId, const char *path, size_t maxBytes, std::vector<uint8_t> *contents)
+{
+    contents->clear();
+    Unit *unit = ReadyUnit(unitId);
+    if (unit == nullptr)
+        return ReadFileResult::NOT_FOUND;
+    FATXVolume volume;
+    if (!volume.Open(ReadUnitSectors, &unitId, unit->sectorCount))
+        return ReadFileResult::NOT_FATX;
+    return volume.ReadFile(path, maxBytes, contents);
+}
+
+}  // namespace xodk::console::memory_units
