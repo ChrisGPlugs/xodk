@@ -61,6 +61,7 @@ xodk_console_list_result xodk_memory_unit_list_directory(uint32_t unit_id, const
 // Reads the whole file at path into buffer (capacity bytes) and sets *size to its length; TOO_LARGE when it does not fit.
 xodk_memory_unit_read_file_result xodk_memory_unit_read_file(uint32_t unit_id, const char *path, void *buffer, size_t capacity, size_t *size);
 const char *xodk_memory_unit_last_failure(void);
+const char *xodk_memory_unit_last_note(void);
 
 #ifdef __cplusplus
 }

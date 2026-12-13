@@ -21,9 +21,27 @@ using SectorReader = bool (*)(void *context, uint32_t firstSector, uint32_t sect
 
 class FATXVolume {
 public:
+    // Where a volume's parts are: Open's result, which a later Open of the same device may be given to skip looking.
+    struct Layout {
+        uint32_t sectorsPerCluster = 0;  // 512-byte sectors; 0 for no layout
+        uint32_t dataSector = 0;         // cluster 1's first sector
+        uint32_t clusterCount = 0;
+        bool wideTable = false;
+        std::string note;                // how the layout was found, when it was not the usual one
+    };
+
     // Reads the superblock at the device's first sector, for a device of deviceSectors sectors. False when there is no
-    // FATX volume there, or its layout does not fit the device.
-    [[nodiscard]] bool Open(SectorReader reader, void *context, uint32_t deviceSectors);
+    // FATX volume there, or its layout does not fit the device. known, when given, is an earlier Open's GetLayout().
+    [[nodiscard]] bool Open(SectorReader reader, void *context, uint32_t deviceSectors, const Layout *known = nullptr);
+
+    // The layout found by Open.
+    [[nodiscard]] Layout GetLayout() const;
+
+    // Set when Open found the layout by looking for the top folder (another formatter's layout); else empty.
+    [[nodiscard]] const std::string &Note() const
+    {
+        return note;
+    }
 
     // The folder at path ("\" or "" for the top, "\Saves\Title", "/" also separates), as storage::ListDirectory does.
     [[nodiscard]] storage::ListResult ListDirectory(const char *path, std::vector<storage::DirectoryEntry> *entries);
@@ -47,6 +65,10 @@ private:
 
     // Sets Problem() from a printf format.
     [[gnu::format(printf, 2, 3)]] void Describe(const char *format, ...);
+    // Looks for the top folder when it is not where the usual layout puts it, and sets the layout from where it is.
+    bool FindLayout(uint32_t deviceSectors);
+    // The cluster size (512-byte sectors) under which the top folder's first subfolder is a folder.
+    uint32_t PickClusterSize(uint32_t rootSector, uint32_t superblockSectors);
     // The cluster table entry of cluster, or 0 when it cannot be read.
     uint32_t NextCluster(uint32_t cluster);
     // Whether cluster is a cluster of the volume's data area.
@@ -71,6 +93,7 @@ private:
     std::vector<uint8_t> tableCache; // one sector of the cluster table, the one last read
     uint32_t cachedSector = UINT32_MAX; // which sector tableCache holds
     std::string problem;             // Problem()
+    std::string note;                // Note()
 };
 
 }  // namespace xodk::console::memory_units

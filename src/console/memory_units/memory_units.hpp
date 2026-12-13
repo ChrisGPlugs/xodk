@@ -88,4 +88,8 @@ void Start();
 // Empty when the last call succeeded or failed for no such reason.
 [[nodiscard]] const char *LastFailure();
 
+// Anything unusual the last ListDirectory or ReadFile found on the unit, for a log or a screen: a FATX volume laid out
+// otherwise than the console's formatter does it ("FATX layout found by search: ..."). Empty when nothing was.
+[[nodiscard]] const char *LastNote();
+
 }  // namespace xodk::console::memory_units

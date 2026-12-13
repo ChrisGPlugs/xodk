@@ -40,11 +40,13 @@ struct Unit {
     uint32_t sectorCount;    // 0 until READ CAPACITY answered
     uint32_t nextTag;        // the next command block's tag
     uint32_t capacityTries;  // READ CAPACITY attempts so far, while it fails
+    FATXVolume::Layout layout; // the FATX layout found on it (sectorsPerCluster 0 until a volume opened)
 };
 
 Unit units[MAX_UNITS];
 uint32_t lastId = 0;     // the id the last unit got
 std::string lastFailure; // LastFailure()
+std::string lastNote;    // LastNote()
 
 Unit *FindUnit(uint32_t id)
 {
@@ -335,6 +337,18 @@ bool ReadUnitSectors(void *context, uint32_t firstSector, uint32_t sectorCount, 
     return AccessSectors(unitId, true, firstSector, sectorCount, static_cast<uint8_t *>(buffer)) == AccessResult::SUCCESS;
 }
 
+// Opens the unit's FATX volume with the layout found the last time, when there was one, and keeps the layout found;
+// LastNote() says when it was not the usual one. unitId must outlive the volume's use (its reader reads through it).
+bool OpenVolume(Unit &unit, uint32_t &unitId, FATXVolume *volume)
+{
+    lastNote.clear();
+    if (!volume->Open(ReadUnitSectors, &unitId, unit.sectorCount, unit.layout.sectorsPerCluster != 0 ? &unit.layout : nullptr))
+        return false;
+    unit.layout = volume->GetLayout();
+    lastNote = unit.layout.note;
+    return true;
+}
+
 }  // namespace
 
 // --- The API
@@ -427,8 +441,7 @@ storage::ListResult ListDirectory(uint32_t unitId, const char *path, std::vector
         return storage::ListResult::NOT_FOUND;
     lastFailure.clear();
     FATXVolume volume;
-    storage::ListResult result = volume.Open(ReadUnitSectors, &unitId, unit->sectorCount) ? volume.ListDirectory(path, entries)
-                                                                                          : storage::ListResult::FAILED;
+    storage::ListResult result = OpenVolume(*unit, unitId, &volume) ? volume.ListDirectory(path, entries) : storage::ListResult::FAILED;
     if (result != storage::ListResult::SUCCESS && lastFailure.empty())
         lastFailure = volume.Problem();
     return result;
@@ -442,8 +455,7 @@ ReadFileResult ReadFile(uint32_t unitId, const char *path, size_t maxBytes, std:
         return ReadFileResult::NOT_FOUND;
     lastFailure.clear();
     FATXVolume volume;
-    ReadFileResult result = volume.Open(ReadUnitSectors, &unitId, unit->sectorCount) ? volume.ReadFile(path, maxBytes, contents)
-                                                                                     : ReadFileResult::NOT_FATX;
+    ReadFileResult result = OpenVolume(*unit, unitId, &volume) ? volume.ReadFile(path, maxBytes, contents) : ReadFileResult::NOT_FATX;
     if (result != ReadFileResult::SUCCESS && lastFailure.empty())
         lastFailure = volume.Problem();
     return result;
@@ -452,6 +464,11 @@ ReadFileResult ReadFile(uint32_t unitId, const char *path, size_t maxBytes, std:
 const char *LastFailure()
 {
     return lastFailure.c_str();
+}
+
+const char *LastNote()
+{
+    return lastNote.c_str();
 }
 
 }  // namespace xodk::console::memory_units

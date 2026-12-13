@@ -211,6 +211,11 @@ extern "C" const char *xodk_memory_unit_last_failure(void)
     return memory_units::LastFailure();
 }
 
+extern "C" const char *xodk_memory_unit_last_note(void)
+{
+    return memory_units::LastNote();
+}
+
 // Console settings.
 
 extern "C" xodk_console_language xodk_console_get_language(void)

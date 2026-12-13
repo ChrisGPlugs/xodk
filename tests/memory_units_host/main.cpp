@@ -258,6 +258,48 @@ void CheckDamagedFolder()
     Check("the problem names the entry", volume.Problem().starts_with("folder cluster 1 (sector 16) entry 1 is not a FATX entry"), volume.Problem());
 }
 
+// A volume another formatter laid out for less than the whole device (a unit built from a larger flash chip): the top
+// folder is not where the usual layout for the device's size puts it, and is found by looking for it.
+void CheckOtherFormatter()
+{
+    constexpr uint32_t VOLUME_SECTORS = 1024 * 1024 * 1024 / SECTOR_BYTES;  // formatted as 1 GB, 2 KB clusters: a 32-bit table
+    Device device{VOLUME_SECTORS, {}};
+    VolumeBuilder builder(&device, 2048);
+    uint32_t folder = builder.Add(1, "OMOS", true, {});
+    std::vector<uint8_t> bios = Pattern(256 * 1024, 4);
+    builder.Add(folder, "chip.bin", false, bios);
+    device.sectorCount = VOLUME_SECTORS * 4;  // the unit reports 4 GB
+    FATXVolume volume;
+    Check("a 1 GB volume on a 4 GB unit opens", volume.Open(ReadDevice, &device, device.sectorCount));
+    Check("its layout was found by search", volume.Note().starts_with("FATX layout found by search: data at sector 4112"), volume.Note());
+    std::vector<storage::DirectoryEntry> entries;
+    std::vector<uint8_t> contents;
+    Check("its top folder lists", volume.ListDirectory("\\", &entries) == storage::ListResult::SUCCESS && Names(entries) == "OMOS/", Names(entries));
+    Check("its file reads back", volume.ReadFile("\\OMOS\\chip.bin", 1 << 20, &contents) == ReadFileResult::SUCCESS && contents == bios);
+    FATXVolume again;
+    uint32_t reads = device.reads;
+    FATXVolume::Layout layout = volume.GetLayout();
+    Check("a known layout opens without looking", again.Open(ReadDevice, &device, device.sectorCount, &layout) && device.reads - reads <= 1,
+          std::to_string(device.reads - reads) + " sector reads");
+}
+
+// A superblock that counts 4 KB sectors (4 for 16 KB clusters): the cluster size is taken from where a subfolder is.
+void CheckFourKilobyteSectors()
+{
+    Device device{64 * 1024 * 1024 / SECTOR_BYTES, {}};
+    VolumeBuilder builder(&device, 16384);
+    uint32_t folder = builder.Add(1, "OMOS", true, {});
+    std::vector<uint8_t> bios = Pattern(256 * 1024, 6);
+    builder.Add(folder, "chip.bin", false, bios);
+    uint32_t fourSectors = 4;
+    device.Write(8, &fourSectors, sizeof(fourSectors));
+    FATXVolume volume;
+    std::vector<uint8_t> contents;
+    Check("a superblock counting 4 KB sectors opens", volume.Open(ReadDevice, &device, device.sectorCount), volume.Problem());
+    Check("its cluster size is found", volume.Note().ends_with("32 sectors a cluster (superblock says 4)"), volume.Note());
+    Check("its file reads back", volume.ReadFile("\\OMOS\\chip.bin", 1 << 20, &contents) == ReadFileResult::SUCCESS && contents == bios);
+}
+
 void CheckNotFATX()
 {
     Device device{16384, {}};
@@ -277,6 +319,8 @@ int main()
     CheckMemoryUnitVolume();
     CheckWideTable();
     CheckDamagedFolder();
+    CheckOtherFormatter();
+    CheckFourKilobyteSectors();
     CheckNotFATX();
     std::printf("memory_units_host: done, %d failed\n", failures);
     return failures;
