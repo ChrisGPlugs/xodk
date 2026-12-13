@@ -159,8 +159,8 @@ seconds after it settles.
   `--delete`) and include `build/sdk/xodk/xodk.mk` by its absolute path. A stall that shows only after a relaunch is a
   start-up cost (the USB hub walks were one); log the slow calls (`SDL_PollEvent`, the swap) to find it.
 - **Driving titles:** `xodk pad` in xemu loses some presses and a held direction repeats after 400 ms: hold 0.25 to 0.3
-  s, space presses about a second, and check with a screenshot. OXOS's remote pad has not reached SDL gamepad titles on
-  a console (being looked into); a person with the controller, or a probe that drives itself, is the fallback.
+  s, space presses about a second, and check with a screenshot. On a console, OXOS 0.6.10's remote pad (`xodk pad --console`)
+  reaches SDL and XODK UI titles alike (`tests/pad_input` passes all 19 checks through it on a 1.6).
 - **Screenshots of samples** (`screenshot.png`, 640 x 480) are taken from offscreen xemu with `xodk screenshot`, resized
   from 720p; a screenshot pauses the title about a second, so motion is checked with frame times, not pictures.
 - **Porting or changing many samples at once:** give each helper agent a written brief (the files it owns, building one

@@ -25,6 +25,7 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 - **One-click xemu:** a full emulated console with the debugger, no Xbox needed.
 - **Virtual Controller:** play any console or xemu over the LAN.
 - **Screenshots:** any running title as a PNG over the LAN, in under 2 s.
+- **User interface:** XODK UI's themed menus, settings, dialogs, lists and on-screen keyboard, on their own or over a 3D scene.
 - **3D:** OpenGL 1.5 with shaders, DXT textures, Z-cull and GPU timers on the NV2A.
 - **Audio:** APU voices, 3D HRTF and DSP effects.
 - **Video:** MPEG-1/2 up to 720p, full screen or on any texture.
@@ -49,7 +50,7 @@ Debugging over the network or serial needs the **[OXOS](https://github.com/koosc
 - **XODK Debug Dash:** the same feel as the XDK's debug dashboard; receives and launches builds
 - **gdb:** plain `gdb-multiarch` over the network or serial (`make debug`), so any gdb front end works: CLion, Emacs, scripts
 - **Screenshots:** VS Code or `xodk screenshot` (OXOS 0.6.8 or later)
-- **Virtual Controller:** VS Code or `xodk pad`, any port, buttons held for chords (a console needs OXOS 0.6.9's remote pad)
+- **Virtual Controller:** VS Code or `xodk pad`, any port, buttons held for chords (a console needs OXOS 0.6.10's remote pad)
 - **Logs and status without stopping the title:** `xodk log`, `xodk status` (OXOS 0.6.9)
 - **Console set-up from the PC:** `xodk doctor` says what is missing, `xodk console setup` installs the dash, and the
   debugger is turned on through XODK Dash
