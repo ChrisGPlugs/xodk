@@ -18,6 +18,7 @@ import sys
 
 UNIT_BYTES = 8 * 1024 * 1024
 SECTOR_BYTES = 512
+UNIT_SECTOR_BYTES = 4096  # the sector FATX counts clusters in on a memory unit
 CLUSTER_BYTES = 16384
 SUPERBLOCK_BYTES = 4096
 CLUSTER_COUNT = UNIT_BYTES // CLUSTER_BYTES + 1  # the table's entries, the reserved first one included
@@ -88,7 +89,8 @@ class Unit:
         self.folders[folder.lower()][1].append((name, 0, clusters[0], len(data)))
 
     def finish(self):
-        superblock = struct.pack("<4sIIIH", b"FATX", 0x0DDC0FFE, CLUSTER_BYTES // SECTOR_BYTES, 1, 0)
+        # As the console formats a memory unit, the superblock counts a cluster in 4 KiB sectors (4 for 16 KiB).
+        superblock = struct.pack("<4sIIIH", b"FATX", 0x0DDC0FFE, CLUSTER_BYTES // UNIT_SECTOR_BYTES, 1, 0)
         self.image[0:SUPERBLOCK_BYTES] = superblock + b"\xff" * (SUPERBLOCK_BYTES - len(superblock))
         self.image[SUPERBLOCK_BYTES:SUPERBLOCK_BYTES + CLUSTER_COUNT * 2] = struct.pack(f"<{CLUSTER_COUNT}H", *self.table)
         for cluster, entries in self.folders.values():

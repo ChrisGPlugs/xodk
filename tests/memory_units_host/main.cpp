@@ -72,7 +72,9 @@ bool ReadDevice(void *context, uint32_t firstSector, uint32_t sectorCount, void 
 // Builds a FATX volume over a device as the formatter lays it out, and puts folders and files on it.
 class VolumeBuilder {
 public:
-    VolumeBuilder(Device *target, uint32_t clusterBytes) : device(target), clusterSize(clusterBytes)
+    // headerSectorBytes: the sector the superblock counts clusters in: 4 KiB as the console formats a memory unit, 512
+    // bytes as other formatters do.
+    VolumeBuilder(Device *target, uint32_t clusterBytes, uint32_t headerSectorBytes = 4096) : device(target), clusterSize(clusterBytes)
     {
         uint64_t deviceBytes = static_cast<uint64_t>(device->sectorCount) * SECTOR_BYTES;
         clusterCount = static_cast<uint32_t>(deviceBytes / clusterSize) + 1;
@@ -81,7 +83,7 @@ public:
         tableBytes = (tableBytes + 4095) & ~uint64_t{4095};
         dataStart = 4096 + tableBytes;
         std::vector<uint8_t> superblock(4096, 0xFF);
-        storage::FatxSuperblock header{storage::FATX_SIGNATURE, 0x12345678, clusterSize / SECTOR_BYTES, 1, 0};
+        storage::FatxSuperblock header{storage::FATX_SIGNATURE, 0x12345678, clusterSize / headerSectorBytes, 1, 0};
         memcpy(superblock.data(), &header, sizeof(header));
         device->Write(0, superblock.data(), superblock.size());
         SetEntry(0, 0xFFFFFFF8);
@@ -264,7 +266,7 @@ void CheckOtherFormatter()
 {
     constexpr uint32_t VOLUME_SECTORS = 1024 * 1024 * 1024 / SECTOR_BYTES;  // formatted as 1 GB, 2 KB clusters: a 32-bit table
     Device device{VOLUME_SECTORS, {}};
-    VolumeBuilder builder(&device, 2048);
+    VolumeBuilder builder(&device, 2048, 512);
     uint32_t folder = builder.Add(1, "OMOS", true, {});
     std::vector<uint8_t> bios = Pattern(256 * 1024, 4);
     builder.Add(folder, "chip.bin", false, bios);
@@ -283,21 +285,35 @@ void CheckOtherFormatter()
           std::to_string(device.reads - reads) + " sector reads");
 }
 
-// A superblock that counts 4 KB sectors (4 for 16 KB clusters): the cluster size is taken from where a subfolder is.
-void CheckFourKilobyteSectors()
+// A superblock that counts 512-byte sectors (32 for 16 KB clusters), as other formatters write it: the volume opens
+// with that count, without looking.
+void CheckFiveTwelveByteSectors()
 {
     Device device{64 * 1024 * 1024 / SECTOR_BYTES, {}};
-    VolumeBuilder builder(&device, 16384);
+    VolumeBuilder builder(&device, 16384, 512);
     uint32_t folder = builder.Add(1, "OMOS", true, {});
     std::vector<uint8_t> bios = Pattern(256 * 1024, 6);
     builder.Add(folder, "chip.bin", false, bios);
-    uint32_t fourSectors = 4;
-    device.Write(8, &fourSectors, sizeof(fourSectors));
     FATXVolume volume;
     std::vector<uint8_t> contents;
-    Check("a superblock counting 4 KB sectors opens", volume.Open(ReadDevice, &device, device.sectorCount), volume.Problem());
-    Check("its cluster size is found", volume.Note().ends_with("32 sectors a cluster (superblock says 4)"), volume.Note());
+    Check("a superblock counting 512-byte sectors opens", volume.Open(ReadDevice, &device, device.sectorCount), volume.Problem());
+    Check("without looking", volume.Note().empty(), volume.Note());
     Check("its file reads back", volume.ReadFile("\\OMOS\\chip.bin", 1 << 20, &contents) == ReadFileResult::SUCCESS && contents == bios);
+}
+
+// A unit as the console formats it, 4 GB as one reported: 4 in the superblock, 16 KB clusters, data at sector 1928.
+void CheckConsoleUnit()
+{
+    Device device{7848032, {}};  // 4,018,192,384 bytes
+    VolumeBuilder builder(&device, 16384);
+    builder.Add(1, "bios.bin", false, Pattern(1000, 8));
+    FATXVolume volume;
+    std::vector<storage::DirectoryEntry> entries;
+    Check("a 4 GB unit as the console formats it opens", volume.Open(ReadDevice, &device, device.sectorCount), volume.Problem());
+    Check("without looking", volume.Note().empty(), volume.Note());
+    Check("at the console's layout", volume.GetLayout().dataSector == 1928 && volume.GetLayout().sectorsPerCluster == 32 && volume.GetLayout().wideTable,
+          std::to_string(volume.GetLayout().dataSector));
+    Check("its top folder lists", volume.ListDirectory("\\", &entries) == storage::ListResult::SUCCESS && Names(entries) == "bios.bin", Names(entries));
 }
 
 void CheckNotFATX()
@@ -320,7 +336,8 @@ int main()
     CheckWideTable();
     CheckDamagedFolder();
     CheckOtherFormatter();
-    CheckFourKilobyteSectors();
+    CheckFiveTwelveByteSectors();
+    CheckConsoleUnit();
     CheckNotFATX();
     std::printf("memory_units_host: done, %d failed\n", failures);
     return failures;

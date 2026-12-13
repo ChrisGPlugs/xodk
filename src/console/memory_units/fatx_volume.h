@@ -65,6 +65,8 @@ private:
 
     // Sets Problem() from a printf format.
     [[gnu::format(printf, 2, 3)]] void Describe(const char *format, ...);
+    // Sets the console formatter's layout for the device with clusters of clusterSectors sectors; false when it does not fit.
+    bool SetLayout(uint32_t deviceSectors, uint32_t clusterSectors);
     // Looks for the top folder when it is not where the usual layout puts it, and sets the layout from where it is.
     bool FindLayout(uint32_t deviceSectors);
     // The cluster size (512-byte sectors) under which the top folder's first subfolder is a folder.

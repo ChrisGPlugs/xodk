@@ -14,6 +14,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <strings.h>
@@ -25,6 +26,8 @@ namespace {
 
 constexpr uint32_t SUPERBLOCK_BYTES = 4096;
 constexpr uint32_t TABLE_ALIGNMENT = 4096;
+// A memory unit's sector as FATX counts it, in 512-byte sectors (4 KiB).
+constexpr uint32_t UNIT_SECTOR_SECTORS = 8;
 // The longest folder chain followed, in clusters: a damaged table must not loop for ever.
 constexpr uint32_t MAX_FOLDER_CLUSTERS = 4096;
 
@@ -181,48 +184,73 @@ bool FATXVolume::Open(SectorReader sectorReader, void *readerContext, uint32_t d
         note = known->note;
         return true;
     }
+    // Memory units count a cluster in 4 KiB sectors: the console formats a unit with 4 in this field for 16 KiB
+    // clusters (https://xboxdevwiki.net/FATX gives 4 as the usual value on memory units). Other formatters count
+    // 512-byte sectors. The layout under each count, for the whole device, is tried in that order: the one whose top
+    // folder starts with an entry is taken.
+    uint32_t superblockSectors = sectorsPerCluster;
+    tableSector = SUPERBLOCK_BYTES / SECTOR_BYTES;
+    // The console's layout when its top folder looks empty: an empty volume, or a free part of a larger table.
+    std::optional<Layout> emptyTop;
+    bool fits = false;
+    bool consoleLayout = true;
+    for (uint32_t clusterSectors : {superblockSectors * UNIT_SECTOR_SECTORS, superblockSectors}) {
+        if (!SetLayout(deviceSectors, clusterSectors))
+            continue;
+        fits = true;
+        if (!reader(context, dataSector + (rootCluster - 1) * sectorsPerCluster, 1, sector.data()))
+            return false;
+        if (StartsWithEntry(sector.data()))
+            return true;
+        if (consoleLayout && (sector[0] == END_OF_FOLDER || sector[0] == END_OF_FOLDER_ERASED))
+            emptyTop = GetLayout();
+        consoleLayout = false;
+    }
+    if (!fits) {
+        Describe("the FATX layout does not fit %lu sectors: %lu sectors a cluster, top folder at cluster %lu", static_cast<unsigned long>(deviceSectors),
+                 static_cast<unsigned long>(superblockSectors), static_cast<unsigned long>(rootCluster));
+        return false;
+    }
+    // Neither: a volume sized otherwise than for the whole device (a unit built from a larger flash chip, PC tools). The
+    // top folder is looked for before the 512-byte count's data area, the furthest of the two; when it is found nowhere,
+    // the console's layout stays if its top folder looked empty.
+    if (!SetLayout(deviceSectors, superblockSectors))
+        SetLayout(deviceSectors, superblockSectors * UNIT_SECTOR_SECTORS);
+    if (FindLayout(deviceSectors))
+        return true;
+    if (!emptyTop)
+        return false;
+    sectorsPerCluster = emptyTop->sectorsPerCluster;
+    dataSector = emptyTop->dataSector;
+    clusterCount = emptyTop->clusterCount;
+    wideTable = emptyTop->wideTable;
+    note.clear();
+    problem.clear();
+    return true;
+}
+
+// The layout the console's formatter writes over the whole device for clusters of clusterSectors 512-byte sectors:
+// a table entry per cluster plus one, 16-bit below 65520 clusters, rounded up to 4 KiB after the superblock, then the
+// clusters. False when the device cannot hold it.
+bool FATXVolume::SetLayout(uint32_t deviceSectors, uint32_t clusterSectors)
+{
     uint64_t deviceBytes = static_cast<uint64_t>(deviceSectors) * SECTOR_BYTES;
-    uint64_t clusterBytes = static_cast<uint64_t>(sectorsPerCluster) * SECTOR_BYTES;
+    uint64_t clusterBytes = static_cast<uint64_t>(clusterSectors) * SECTOR_BYTES;
+    sectorsPerCluster = clusterSectors;
     clusterCount = static_cast<uint32_t>(deviceBytes / clusterBytes) + 1;
     wideTable = clusterCount >= storage::FATX32_FIRST_CLUSTER_COUNT;
     uint64_t tableBytes = static_cast<uint64_t>(clusterCount) * (wideTable ? 4 : 2);
     tableBytes = (tableBytes + TABLE_ALIGNMENT - 1) & ~static_cast<uint64_t>(TABLE_ALIGNMENT - 1);
-    tableSector = SUPERBLOCK_BYTES / SECTOR_BYTES;
     uint64_t data = tableSector + tableBytes / SECTOR_BYTES;
-    dataSector = static_cast<uint32_t>(data);
-    if (data + sectorsPerCluster > deviceSectors || !IsDataCluster(rootCluster)) {
-        Describe("the FATX layout does not fit %lu sectors: %lu sectors a cluster, top folder at cluster %lu", static_cast<unsigned long>(deviceSectors),
-                 static_cast<unsigned long>(sectorsPerCluster), static_cast<unsigned long>(rootCluster));
-        return false;
-    }
-    // The layout above is the one the console's own formatter writes for the whole device. Other formatters (units
-    // built from a larger flash chip, PC tools) may size the volume differently: when the top folder is not where the
-    // layout puts it, it is looked for.
-    // An empty sector there may be the top folder of an empty volume, or a part of a larger cluster table: the search
-    // decides, and the usual layout stays when it finds nothing.
-    if (!reader(context, dataSector + (rootCluster - 1) * sectorsPerCluster, 1, sector.data()))
-        return false;
-    if (StartsWithEntry(sector.data()))
-        return true;
-    if (sector[0] != END_OF_FOLDER && sector[0] != END_OF_FOLDER_ERASED)
-        return FindLayout(deviceSectors);
-    Layout usual = GetLayout();
-    if (FindLayout(deviceSectors))
-        return true;
-    sectorsPerCluster = usual.sectorsPerCluster;
-    dataSector = usual.dataSector;
-    clusterCount = usual.clusterCount;
-    wideTable = usual.wideTable;
-    note.clear();
-    problem.clear();
-    return true;
+    dataSector = static_cast<uint32_t>(std::min<uint64_t>(data, UINT32_MAX));
+    return data + clusterSectors <= deviceSectors && IsDataCluster(rootCluster);
 }
 
 // The top folder is looked for in the cluster table's area, at each 4 KiB boundary (where the table's rounding puts the
 // data), from just after the table's first page up to where the computed layout put it: the first sector that holds
 // FATX folder entries is taken as the top folder. The table's size then gives its width (a 16-bit table holds fewer
 // than 65525 clusters, so at most 128 KiB) and its cluster count. The cluster size is checked against the first
-// subfolder: the superblock's count of 512-byte sectors, else the same count of 4 KiB sectors.
+// subfolder: the superblock's count of 4 KiB sectors, else the same count of 512-byte sectors.
 bool FATXVolume::FindLayout(uint32_t deviceSectors)
 {
     uint32_t computedData = dataSector;
@@ -264,8 +292,8 @@ bool FATXVolume::FindLayout(uint32_t deviceSectors)
     return true;
 }
 
-// The cluster size, in 512-byte sectors, that puts the top folder's first subfolder on a folder: the superblock's value,
-// or eight times it (the superblock counting 4 KiB sectors). The superblock's value when no subfolder tells.
+// The cluster size, in 512-byte sectors, that puts the top folder's first subfolder on a folder: eight times the
+// superblock's value (it counting 4 KiB sectors), or the value itself. The superblock's value when no subfolder tells.
 uint32_t FATXVolume::PickClusterSize(uint32_t rootSector, uint32_t superblockSectors)
 {
     std::vector<uint8_t> sector(SECTOR_BYTES);
@@ -283,7 +311,7 @@ uint32_t FATXVolume::PickClusterSize(uint32_t rootSector, uint32_t superblockSec
     if (subfolder == 0)
         return superblockSectors;
     // A subfolder with entries decides first; an empty-looking sector (erased flash, the rest of a cluster) only after.
-    uint32_t candidates[] = {superblockSectors, superblockSectors * 8};
+    uint32_t candidates[] = {superblockSectors * UNIT_SECTOR_SECTORS, superblockSectors};
     uint32_t emptyAt = 0;
     for (uint32_t candidate : candidates) {
         uint64_t at = dataSector + static_cast<uint64_t>(subfolder - 1) * candidate;
