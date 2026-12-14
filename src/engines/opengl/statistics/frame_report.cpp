@@ -115,6 +115,8 @@ FrameReport MakeFrameReport(const FramePeriod &period, double seconds, uint32_t 
     report.drawsPerFrame = Average(static_cast<double>(period.draws), period.frames);
     report.pushBufferWaitsPerFrame = Average(static_cast<double>(period.pushBufferWaits), period.frames);
     report.pushBufferWaitMilliseconds = Average(static_cast<double>(period.pushBufferWaitCycles) / CPU_CYCLES_PER_MILLISECOND, period.frames);
+    report.stagingWaitsPerFrame = Average(static_cast<double>(period.stagingWaits), period.frames);
+    report.stagingWaitMilliseconds = Average(static_cast<double>(period.stagingWaitCycles) / CPU_CYCLES_PER_MILLISECOND, period.frames);
     report.freeMemoryBytes = freeMemoryBytes;
     report.gpuHeapUsedBytes = gpuHeapUsedBytes;
     report.gpuHeapReservedBytes = gpuHeapReservedBytes;
@@ -155,12 +157,13 @@ size_t FormatFrameReport(const FrameReport &report, const char *name, char *text
     }
     int length = std::snprintf(text, size,
                                "%s: %.1f fps, frame %.2f ms (longest %.2f), cpu %.2f ms (longest %.2f), %s, %.0f draws, push buffer waits %.1f (%.2f ms), "
-                               "free memory %.1f MB, GPU heap %.1f of %.1f MB",
+                               "staging waits %.1f (%.2f ms), free memory %.1f MB, GPU heap %.1f of %.1f MB",
                                name != nullptr ? name : "frames", static_cast<double>(report.framesPerSecond),
                                static_cast<double>(report.averageFrameMilliseconds), static_cast<double>(report.longestFrameMilliseconds),
                                static_cast<double>(report.averageCpuMilliseconds), static_cast<double>(report.longestCpuMilliseconds), gpu,
                                static_cast<double>(report.drawsPerFrame), static_cast<double>(report.pushBufferWaitsPerFrame),
-                               static_cast<double>(report.pushBufferWaitMilliseconds), Megabytes(report.freeMemoryBytes),
+                               static_cast<double>(report.pushBufferWaitMilliseconds), static_cast<double>(report.stagingWaitsPerFrame),
+                               static_cast<double>(report.stagingWaitMilliseconds), Megabytes(report.freeMemoryBytes),
                                Megabytes(report.gpuHeapUsedBytes), Megabytes(report.gpuHeapReservedBytes));
     return length > 0 ? static_cast<size_t>(length) : 0;
 }

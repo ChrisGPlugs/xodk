@@ -435,8 +435,11 @@ struct Staging {
     size_t segment = 0;
     uint32_t leftSegments = 0;
     uint32_t segmentFences[STAGING_SEGMENTS] = {};
-    // The times the head went around to the front.
+    // The times the head went around to the front, and the waits for the GPU to finish with a segment it came back to
+    // (GetStagingStatistics): a ring too small for a frame's client arrays waits inside the draw calls.
     uint32_t laps = 0;
+    uint64_t waits = 0;
+    uint64_t waitCycles = 0;
     LockedCopies locked;
 };
 

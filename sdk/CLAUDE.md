@@ -283,10 +283,12 @@ one title into the next.
   OpenGL title `<xodk/graphics/gl/frame_statistics.hpp>` does all of it: `gl::CreateFrameStatistics` with a log file,
   `gl::BeginFrame` and `gl::EndFrame` around each frame. Put `gl::BeginPass(statistics, "name")` and
   `gl::EndPass(statistics)` around each pass (up to 8 a frame): its GPU time goes on the same line, with the untimed
-  rest, and the title's own timer queries can still run.
+  rest, and the title's own timer queries can still run. Set `slowFrameMilliseconds` (about 21 at 60 fps) so each
+  slow frame gets a line of its own, and log `xodk::GetVersion()` (the SDK the title was built with) at start.
 - **Without stopping it:** `bin/xodk log HOST` prints the title's debug output as it comes (the debugger's log, OXOS's
   OXOS v0.6.9 or later), and `--until "NAME: done" --seconds 120` ends a test run on its last line. It starts from
-  now: add `--all` to get a run's first lines too.
+  now and says how much earlier text the debugger keeps: add `--all` to get a run's first lines too. `--timestamps`
+  stamps each line with the PC's time, and `--file PATH` appends everything to one file across title restarts.
   A title that reports on itself is one an agent can tune; then let the console decide (xemu's timer queries return 0).
   The debugger keeps 16 KB: print a summary line at the end of a load (counts, sizes, free memory at its worst point)
   rather than a stream during it.

@@ -61,6 +61,12 @@ bool xodk_gl_set_depth_culling_enabled(bool enabled);
 bool xodk_gl_upload_compressed_image(const xodk_compressed_image *image);
 // The draws the current context has sent to the GPU since it was made (0 without a context).
 uint64_t xodk_gl_get_draw_count(void);
+// The current context's waits for room in its staging ring (gl::GetStagingStatistics).
+typedef struct xodk_gl_staging_statistics {
+    uint64_t waits;
+    uint64_t wait_cycles;
+} xodk_gl_staging_statistics;
+xodk_gl_staging_statistics xodk_gl_get_staging_statistics(void);
 xodk_gl_procedure xodk_gl_get_proc_address(const char *name);
 
 // XODK's OpenGL extension for vertex programs assembled offline (tools/vertex_program_assembler): loads count words of

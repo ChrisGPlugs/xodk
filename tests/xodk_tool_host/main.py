@@ -8,6 +8,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import socket
 import sys
 import tempfile
@@ -64,12 +65,29 @@ check(xodk.ini_section_values(xodk.with_debugger_section("[other]\r\nx = 1\r\n")
 out = io.BytesIO()
 wrapper = io.TextIOWrapper(out, write_through=True)
 sys.stdout = wrapper
-pending = bytearray()
+output = xodk.LogOutput("title:")
 for piece in (b"kernel: x\ntitle: fr", b"ame 1\nkernel: y\nti", b"tle: frame 2\n"):
-    xodk.write_log_text(piece, "title:", pending)
+    output.write(piece)
 sys.stdout = sys.__stdout__
 printed = out.getvalue()
 check(printed == b"title: frame 1\ntitle: frame 2\n", f"--grep prints whole matching lines ({printed!r})")
+
+# --timestamps puts the PC's time before each whole line; --file gets the same text appended.
+out = io.BytesIO()
+wrapper = io.TextIOWrapper(out, write_through=True)
+sys.stdout = wrapper
+with tempfile.TemporaryDirectory() as folder:
+    path = pathlib.Path(folder) / "log.txt"
+    path.write_bytes(b"earlier\n")
+    with open(path, "ab") as file:
+        output = xodk.LogOutput(None, True, file)
+        for piece in (b"one\ntw", b"o\n"):
+            output.write(piece)
+    kept = path.read_bytes()
+sys.stdout = sys.__stdout__
+printed = out.getvalue()
+stamped = re.fullmatch(rb"(\d\d:\d\d:\d\d\.\d\d\d one\n)(\d\d:\d\d:\d\d\.\d\d\d two\n)", printed)
+check(stamped is not None and kept == b"earlier\n" + printed, f"--timestamps stamps whole lines, --file appends them ({printed!r}, {kept!r})")
 
 # A late answer to an earlier log question, waiting in the socket, is dropped: the answer read is the one to this question.
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as console, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:

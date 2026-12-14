@@ -272,8 +272,6 @@ void MakeTextures()
 
 void MakeObjects()
 {
-    BuildCube();
-    BuildGrid();
     cubeBuffer = MakeBuffer(GL_ARRAY_BUFFER, cubeVertices.data(), cubeVertices.size() * sizeof(Vertex));
     triangleBuffer = MakeBuffer(GL_ARRAY_BUFFER, cubeTriangles.data(), cubeTriangles.size() * sizeof(Vertex));
     gridBuffer = MakeBuffer(GL_ARRAY_BUFFER, gridVertices.data(), gridVertices.size() * sizeof(Vertex));
@@ -899,12 +897,120 @@ void MeasurePattern(const Pattern &pattern, double cyclesPerMicrosecond)
     Report(error == GL_NO_ERROR, check, detail);
 }
 
+// --- The draws' waits for staging room, and the slow-frame line
+
+// A context with the smallest staging ring draws client arrays far larger than it: its draws wait for the GPU, and
+// GetStagingStatistics counts the waits; draws from a buffer object stage nothing and wait for none. One context exists at
+// a time: this runs before the patterns' context is made.
+void CheckStagingWaits()
+{
+    gl::ContextAttributes attributes;
+    attributes.stagingBytes = 64 * 1024;
+    gl::Context *small = gl::CreateContext(attributes);
+    if (small == nullptr || !gl::MakeCurrent(small)) {
+        Report(false, "a context with a 64 KB staging ring");
+        return;
+    }
+    // Each draw covers the whole screen, blended, so the GPU falls far behind the copies (a console's GPU keeps up with
+    // small ones) and the ring's head comes back to segments it still reads.
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(-0.5, 0.5, -0.5, 0.5, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(3, GL_FLOAT, sizeof(Vertex), gridVertices.front().position);
+    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(Vertex), gridVertices.front().color);
+    for (int draw = 0; draw < 200; draw++) {
+        glDrawRangeElements(GL_TRIANGLES, 0, static_cast<GLuint>(gridVertices.size() - 1), static_cast<GLsizei>(gridIndices.size()), GL_UNSIGNED_SHORT,
+                            gridIndices.data());
+    }
+    glFinish();
+    gl::StagingStatistics staged = gl::GetStagingStatistics();
+    GLuint buffer = MakeBuffer(GL_ARRAY_BUFFER, gridVertices.data(), gridVertices.size() * sizeof(Vertex));
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glVertexPointer(3, GL_FLOAT, sizeof(Vertex), reinterpret_cast<const void *>(offsetof(Vertex, position)));
+    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(Vertex), reinterpret_cast<const void *>(offsetof(Vertex, color)));
+    for (int draw = 0; draw < 200; draw++) {
+        glDrawRangeElements(GL_TRIANGLES, 0, static_cast<GLuint>(gridVertices.size() - 1), static_cast<GLsizei>(gridIndices.size()), GL_UNSIGNED_SHORT,
+                            gridIndices.data());
+    }
+    glFinish();
+    gl::StagingStatistics after = gl::GetStagingStatistics();
+    glDeleteBuffers(1, &buffer);
+    char detail[96];
+    std::snprintf(detail, sizeof(detail), "%llu waits, %.2f ms", static_cast<unsigned long long>(staged.waits),
+                  static_cast<double>(staged.waitCycles) / 733333.0);
+    Report(staged.waits > 0, "200 full-screen client-array draws of 39 KB through a 64 KB ring wait for staging room", detail);
+    std::snprintf(detail, sizeof(detail), "%llu waits more", static_cast<unsigned long long>(after.waits - staged.waits));
+    Report(after.waits == staged.waits, "draws from a buffer object wait for no staging room", detail);
+    gl::DestroyContext(small);
+}
+
+// A frame made slower than the statistics' slow-frame time gets a line of its own (and, where the GPU writes time
+// stamps, a line of its GPU time); the frames around it do not.
+void CheckSlowFrameLine()
+{
+    // The lines go into memory, read back once the frames are done.
+    static char text[16384];
+    std::FILE *file = fmemopen(text, sizeof(text), "w+");
+    if (file == nullptr) {
+        Report(false, "the slow-frame lines' memory file opens");
+        return;
+    }
+    gl::FrameStatisticsSettings settings;
+    settings.reportSeconds = 0.5f;
+    settings.file = file;
+    settings.name = "gl_draw_cost frames";
+    settings.slowFrameMilliseconds = 40.0f;
+    gl::FrameStatistics *statistics = gl::CreateFrameStatistics(settings);
+    for (int frame = 0; frame < 60; frame++) {
+        gl::BeginFrame(statistics);
+        gl::BeginPass(statistics, "clear");
+        BeginFrame();
+        gl::EndPass(statistics);
+        if (frame == 20) {
+            Clock::time_point start = Clock::now();
+            while (Clock::now() - start < std::chrono::milliseconds(60)) {
+                // The slow frame's work.
+            }
+        }
+        gl::EndFrame(statistics);
+        gl::SwapBuffers();
+    }
+    bool gpuMeasured = gl::GetLastFrameReport(statistics).gpuFrames > 0;
+    gl::DestroyFrameStatistics(statistics);
+    std::fflush(file);
+    std::rewind(file);
+    char line[512];
+    int slowLines = 0;
+    int gpuLines = 0;
+    while (std::fgets(line, sizeof(line), file) != nullptr) {
+        if (std::strstr(line, ": slow frame ") != nullptr)
+            slowLines++;
+        if (std::strstr(line, ": the slow frame of ") != nullptr && std::strstr(line, "clear ") != nullptr)
+            gpuLines++;
+    }
+    std::fclose(file);
+    char detail[64];
+    std::snprintf(detail, sizeof(detail), "%d slow-frame lines, %d with GPU times", slowLines, gpuLines);
+    Report(slowLines == 1, "one frame over the slow-frame time gets one line", detail);
+    Report(!gpuMeasured || gpuLines == 1, "its GPU time and passes follow once read (where the GPU writes time stamps)", detail);
+}
+
 }  // namespace
 
 int main()
 {
     if (!video::SetMode(WIDTH, HEIGHT, 32, video::DEFAULT_REFRESH_HZ))
         return 1;
+    MakeMatrices();
+    BuildCube();
+    BuildGrid();
+    CheckStagingWaits();
     gl::ContextResult result = gl::ContextResult::SUCCESS;
     gl::Context *context = gl::CreateContext(gl::ContextAttributes{}, &result);
     if (context == nullptr || !gl::MakeCurrent(context)) {
@@ -914,15 +1020,16 @@ int main()
     if (!gl::SetSwapInterval(0))
         std::printf("gl_draw_cost: the swap interval stays as it was\n");
     std::printf("gl_draw_cost: start\n");
-    status::Start("gl_draw_cost", 2, status::Display::OVER_GPU);
+    status::Start("gl_draw_cost", 3, status::Display::OVER_GPU);
     status::Begin("objects");
-    MakeMatrices();
     MakeObjects();
     double cyclesPerMicrosecond = CyclesPerMicrosecond();
     std::printf("gl_draw_cost: the time stamp counter runs at %.1f MHz\n", cyclesPerMicrosecond);
     status::Begin("patterns");
     for (const Pattern &pattern : PATTERNS)
         MeasurePattern(pattern, cyclesPerMicrosecond);
+    status::Begin("slow frames");
+    CheckSlowFrameLine();
     std::printf("gl_draw_cost: done, %d passed, %d failed\n", passed, failed);
     status::Finish();
     for (;;) {

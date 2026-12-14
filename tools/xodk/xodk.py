@@ -9,7 +9,7 @@ usage:
   xodk doctor [--timeout SECONDS]
   xodk discover [--timeout SECONDS] [--save]
   xodk status [HOST[:PORT]]
-  xodk log [HOST] [--all] [--seconds SECONDS] [--until TEXT] [--grep TEXT]
+  xodk log [HOST] [--all] [--seconds SECONDS] [--until TEXT] [--grep TEXT] [--timestamps] [--file PATH]
   xodk wait HOST[:PORT] [--timeout SECONDS]
   xodk monitor HOST[:PORT] COMMAND...
   xodk screenshot [HOST[:PORT]] OUT.png [--wait-for-title NAME] [--timeout SECONDS] [--aspect auto|4:3|16:9]
@@ -61,8 +61,10 @@ xemu address: a running xemu's addresses (XODK_TARGET=xemu uses them).
 discover: the launchers (XODK Dash, OXOS's FTP server) and debuggers (oxos_gdb) that answer a broadcast on UDP 2161, as
 one line of JSON with their addresses.
 log: the console's debug text (titles' printf and debug output) as it comes, read from the debugger's 16 KB log ring over
-UDP 2161 (OXOS-LOG, oxos_gdb 1.2.1 on): the title is never stopped. --all starts from the oldest text kept; --until TEXT
-ends once TEXT came (a test's "NAME: done" line), --seconds bounds the wait.
+UDP 2161 (OXOS-LOG, oxos_gdb 1.2.1 on): the title is never stopped. It starts from now and says how much earlier text
+the debugger keeps; --all starts from the oldest text kept. --until TEXT ends once TEXT came (a test's "NAME: done"
+line), --seconds bounds the wait. --timestamps puts the PC's time before each line; --file PATH appends the text to a
+file too (the debugger's log goes on across title restarts, so one file holds a session).
 status: the debugger's status line as JSON (the title that runs, waiting=1 when titles wait for gdb at their start,
 held=1 while one is held for gdb now, peer the attached gdb's address), and in words. It is asked over UDP (the
 discovery answer), which does not stop the console; `monitor info` only when that has no answer. --wait-for-title watches
@@ -1644,18 +1646,37 @@ def ask_log(probe, address, position, port=DISCOVERY_PORT):
     return None
 
 
-def write_log_text(text, grep, pending):
-    """Prints the log's text: all of it, or with grep only the whole lines that hold it (pending keeps a line's start)."""
-    if not grep:
-        sys.stdout.buffer.write(text)
-    else:
-        pending += text
-        *lines, rest = bytes(pending).split(b"\n")
-        pending[:] = rest
+class LogOutput:
+    """Where the log's text goes: standard output, and with --file a file it is appended to (the debugger's log goes on
+    across title restarts, so one file holds a whole session). With --grep only the whole lines that hold the text, with
+    --timestamps each line after the PC's time it came at; a line cut between two answers waits for its end."""
+
+    def __init__(self, grep=None, timestamps=False, file=None):
+        self.grep = grep.encode() if grep else None
+        self.timestamps = timestamps
+        self.file = file
+        self.pending = bytearray()
+
+    def emit(self, data):
+        sys.stdout.buffer.write(data)
+        sys.stdout.flush()
+        if self.file:
+            self.file.write(data)
+            self.file.flush()
+
+    def write(self, text):
+        if not self.grep and not self.timestamps:
+            self.emit(text)
+            return
+        self.pending += text
+        *lines, rest = bytes(self.pending).split(b"\n")
+        self.pending[:] = rest
+        now = time.time()
+        stamp = (time.strftime("%H:%M:%S", time.localtime(now)) + f".{int(now * 1000) % 1000:03d} ").encode()
         for line in lines:
-            if grep.encode() in line:
-                sys.stdout.buffer.write(line + b"\n")
-    sys.stdout.flush()
+            if self.grep and self.grep not in line:
+                continue
+            self.emit((stamp if self.timestamps else b"") + line + b"\n")
 
 
 def xemu_debugger_discovery_port(console):
@@ -1685,7 +1706,13 @@ def log(arguments):
     log_port = xemu_debugger_discovery_port(console) or DISCOVERY_PORT
     deadline = time.monotonic() + arguments.seconds if arguments.seconds else None
     seen = b""
-    pending = bytearray()  # with --grep: the start of a line whose end has not come
+    file = None
+    if arguments.file:
+        try:
+            file = open(arguments.file, "ab")
+        except OSError as error:
+            fail(f"{arguments.file}: {error}")
+    output = LogOutput(arguments.grep, arguments.timestamps, file)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.settimeout(0.5)
         position = 0 if arguments.all else None
@@ -1697,8 +1724,10 @@ def log(arguments):
             fail(f"the debugger at {address} does not answer OXOS-LOG on UDP {DISCOVERY_PORT} (it needs OXOS v0.6.9 or later, oxos_gdb 1.2.1)")
         start, position, _, text = first
         if arguments.all:
-            write_log_text(text, arguments.grep, pending)
+            output.write(text)
             seen += text
+        elif position > start:
+            say(f"{position - start} bytes of earlier text are kept: --all prints them too")
         try:
             while deadline is None or time.monotonic() < deadline:
                 if arguments.until and arguments.until.encode() in seen:
@@ -1719,7 +1748,7 @@ def log(arguments):
                         say("the console started again; its log goes on from its oldest text")
                 elif dropped:
                     say(f"{dropped} bytes of the log were lost before they were read")
-                write_log_text(text, arguments.grep, pending)
+                output.write(text)
                 seen = (seen + text)[-65536:]
                 if not text:
                     time.sleep(0.2)
@@ -3692,6 +3721,8 @@ def main():
     log_parser.add_argument("--seconds", type=float, help="stop after this many seconds")
     log_parser.add_argument("--until", metavar="TEXT", help="stop once TEXT has been printed (with --seconds: fail if it does not come)")
     log_parser.add_argument("--grep", metavar="TEXT", help="print only the lines that hold TEXT (a title's own prefix, say)")
+    log_parser.add_argument("--timestamps", action="store_true", help="each line after the PC's time it came at (HH:MM:SS.mmm)")
+    log_parser.add_argument("--file", metavar="PATH", help="also append the text to PATH (one file across title restarts and runs)")
     log_parser.set_defaults(run=log)
 
     status_parser = commands.add_parser("status", help="what the debugger says: the title that runs, gdb attached, the wait for gdb")

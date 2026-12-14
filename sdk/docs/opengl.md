@@ -209,7 +209,8 @@ for (;;) {
 
 ```
 mytitle: 60.0 fps, frame 16.67 ms (longest 17.20), cpu 5.12 ms (longest 7.80), gpu 9.40 ms (longest 11.02; floor 3.50,
-glow 1.20, untimed 4.70), 212 draws, push buffer waits 0.0 (0.00 ms), free memory 38.4 MB, GPU heap 9.1 of 11.0 MB
+glow 1.20, untimed 4.70), 212 draws, push buffer waits 0.0 (0.00 ms), staging waits 0.0 (0.00 ms), free memory 38.4 MB,
+GPU heap 9.1 of 11.0 MB
 ```
 
 - One line per report (wrapped here), to the debug output and to the `FILE *` given (a log on E: for runs without gdb).
@@ -221,7 +222,18 @@ glow 1.20, untimed 4.70), 212 draws, push buffer waits 0.0 (0.00 ms), free memor
   more time stamps (a few push buffer words). Each pass's average is over the frames it ran in; **untimed** is the
   frame's GPU time outside every pass (clears, state changes, the HUD). Up to `MAX_FRAME_PASSES` (8) a frame and 8 names
   in all; more are untimed. A name that comes twice in a frame adds up. Names are string literals.
-- **draws:** a frame's draws (`gl::GetDrawCount`); **push buffer waits:** the CPU waiting for room (section above).
+- **draws:** a frame's draws (`gl::GetDrawCount`); **push buffer waits:** the CPU waiting for room (section above);
+  **staging waits:** draws waiting inside the draw call for room in the staging ring their client arrays are copied
+  into (`gl::GetStagingStatistics`): waits every frame mean the ring is small for the frame's client arrays
+  (`XODK_GL_STAGING_BYTES`) or the GPU is far behind.
+- **Slow frames:** `settings.slowFrameMilliseconds` (0, off, by default) gives any frame longer than it a line of its
+  own at the next `BeginFrame` (its time, CPU time, draws and waits), then one with its GPU time and passes once the GPU
+  has written them: a spike every few frames or a stall of seconds, which the averages hide, is named by the frame.
+
+  ```
+  mytitle: slow frame 41.20 ms (cpu 30.10 ms), 140 draws, push buffer waits 0.00 ms, staging waits 4.10 ms
+  mytitle: the slow frame of 41.20 ms: gpu 12.30 ms (floor 3.60, glow 1.20)
+  ```
 - **free memory:** the console's; **GPU heap:** used of reserved (`gpu::GetMemoryStatistics`).
 - `GetLastFrameReport` gives the numbers (`passes[]`, `averageUntimedGpuMilliseconds`), for drawing them on screen.
   `FormatFrameReport` writes the line.

@@ -118,6 +118,17 @@ void SwapBuffers();
 // once, a large client-array draw split into parts once a part. For frame statistics: draws a frame is what costs the CPU.
 [[nodiscard]] uint64_t GetDrawCount();
 
+// The current context's waits for room in its staging ring since it was made (all 0 without a context): client arrays
+// are copied into the ring at each draw, and a draw that comes back to a part of it the GPU still reads waits inside the
+// draw call, which the push buffer's statistics do not show. Waits a frame mean the ring is small for the frame's
+// client arrays (XODK_GL_STAGING_BYTES, ContextAttributes::stagingBytes) or the GPU is far behind. The frame
+// statistics report them beside the push buffer's.
+struct StagingStatistics {
+    uint64_t waits;
+    uint64_t waitCycles;  // the processor's cycles spent waiting (733 a microsecond)
+};
+[[nodiscard]] StagingStatistics GetStagingStatistics();
+
 // The address of a GL or GL ES entry point (glClear, glBindBufferARB, ...) by name, or null when XODK has no such
 // function; what SDL_GL_GetProcAddress returns.
 using Procedure = void (*)();

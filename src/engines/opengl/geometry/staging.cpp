@@ -45,8 +45,11 @@ void EnterSegment(Staging &staging, size_t segment)
     uint32_t fence = staging.segmentFences[segment];
     if (fence == 0 || gpu::HasPassed(fence))
         return;
+    uint64_t started = __builtin_ia32_rdtsc();
     if (!gpu::WaitForFence(fence, STAGING_TIMEOUT_MILLISECONDS))
         debug::output::Print("OpenGL: the GPU did not finish with the staging memory within %u ms\n", STAGING_TIMEOUT_MILLISECONDS);
+    staging.waits++;
+    staging.waitCycles += __builtin_ia32_rdtsc() - started;
 }
 
 }  // namespace

@@ -17,7 +17,6 @@
 #include <chrono>
 #include <xodk/debug/output.hpp>
 #include <xodk/graphics/video.hpp>
-#include <thread>
 
 namespace xodk::graphics::gl {
 
@@ -502,13 +501,16 @@ void SwapBuffers()
     context->frameResolved = false;
     // One fence a frame tells the objects drawn with when the GPU is done with them.
     static_cast<void>(FenceUses(*context));
+    // Every back buffer holds a frame waiting for its vertical blank: the thread sleeps until the next blank shows one and
+    // frees a buffer, so other threads get the time a GPU-bound frame waits (a yield gave it only to threads of the same
+    // priority, and the clock was read at each turn).
     auto deadline = std::chrono::steady_clock::now() + SWAP_TIMEOUT;
     while (!gpu::FinishFrame()) {
         if (std::chrono::steady_clock::now() > deadline) {
             debug::output::Print("OpenGL: no back buffer came free within 2 s; the frame is dropped\n");
             break;
         }
-        std::this_thread::yield();
+        gpu::WaitForVerticalBlank();
     }
     context->lastSwapVerticalBlank = gpu::GetVerticalBlankCount();
     if (context->modeFramebufferHeld)
@@ -543,6 +545,14 @@ uint64_t GetDrawCount()
 {
     Context *context = currentContext;
     return context != nullptr ? context->drawCount : 0;
+}
+
+StagingStatistics GetStagingStatistics()
+{
+    Context *context = currentContext;
+    if (context == nullptr)
+        return StagingStatistics{0, 0};
+    return StagingStatistics{context->staging.waits, context->staging.waitCycles};
 }
 
 int GetSwapInterval()

@@ -5,6 +5,7 @@
 // xodk_<area>_<verb>. A C title includes this one header.
 #pragma once
 
+#include <xodk/version.h>
 #include <xodk/audio/apu.h>
 #include <xodk/audio/effects.h>
 #include <xodk/audio/voice_pool.h>

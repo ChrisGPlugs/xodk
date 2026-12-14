@@ -5,6 +5,7 @@
 // includes this one header; one area alone is <xodk/<area>/...hpp>. The C API is <xodk.h>.
 #pragma once
 
+#include <xodk/version.h>
 #include <xodk/audio/apu.hpp>
 #include <xodk/audio/effects.hpp>
 #include <xodk/audio/voice_pool.hpp>

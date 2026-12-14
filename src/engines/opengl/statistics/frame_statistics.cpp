@@ -18,6 +18,7 @@
 #include <GL/glext.h>
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <new>
 #include <xodk/debug/output.hpp>
 #include <xodk/graphics/gl.hpp>
@@ -44,6 +45,8 @@ struct FrameSlot {
     int passIndex[MAX_PASS_CALLS] = {};  // each ended pass's entry in the period's passes
     int passes = 0;                        // the passes ended in the frame
     bool pending = false;                  // ended, its time stamps not read yet
+    bool slow = false;                     // a slow frame: its GPU times get a line of their own when read
+    double slowMilliseconds = 0.0;
 };
 
 double MillisecondsBetween(Clock::time_point start, Clock::time_point end)
@@ -64,6 +67,15 @@ struct FrameStatistics {
     Clock::time_point lastFrameStart;
     uint64_t drawsAtFrameStart = 0;
     gpu::PushBufferStatistics pushBufferAtPeriodStart{};
+    StagingStatistics stagingAtPeriodStart{};
+    // The frame being measured's waits at its start, and the last ended frame's figures, for the slow-frame line.
+    gpu::PushBufferStatistics pushBufferAtFrameStart{};
+    StagingStatistics stagingAtFrameStart{};
+    double lastCpuMilliseconds = 0.0;
+    uint64_t lastDraws = 0;
+    uint64_t lastPushBufferWaitCycles = 0;
+    uint64_t lastStagingWaitCycles = 0;
+    int lastSlot = -1;              // the slot the last ended frame's time stamps are in (-1: not measured)
     // The context the queries were made in (null: none made), the ring, the slot the frame being measured takes, whether
     // the frame is measured and whether one of its passes is open.
     Context *queryContext = nullptr;
@@ -75,6 +87,46 @@ struct FrameStatistics {
 };
 
 namespace {
+
+// One line to the debug output and the file, as the settings say.
+void Emit(const FrameStatistics &statistics, const char *line)
+{
+    // The debug output's formatter has no floating point: the line is formatted here and printed as text.
+    if (statistics.settings.printToDebugOutput)
+        debug::output::Print("%s\n", line);
+    if (statistics.settings.file != nullptr) {
+        std::fputs(line, statistics.settings.file);
+        std::fputc('\n', statistics.settings.file);
+        std::fflush(statistics.settings.file);
+    }
+}
+
+// A slow frame's GPU time and its passes, once read.
+void EmitSlowFrameGpu(const FrameStatistics &statistics, const FrameSlot &slot, uint64_t frameNanoseconds, const uint64_t *passNanoseconds)
+{
+    char line[debug::output::LINE_BYTES];
+    int length = std::snprintf(line, sizeof(line), "%s: the slow frame of %.2f ms: gpu %.2f ms", statistics.settings.name, slot.slowMilliseconds,
+                               static_cast<double>(frameNanoseconds) / 1000000.0);
+    for (int pass = 0; pass < slot.passes && length > 0 && static_cast<size_t>(length) < sizeof(line); pass++) {
+        const char *name = statistics.period.passes[slot.passIndex[pass]].name;
+        length += std::snprintf(line + length, sizeof(line) - static_cast<size_t>(length), "%s%s %.2f", pass == 0 ? " (" : ", ", name != nullptr ? name : "?",
+                                static_cast<double>(passNanoseconds[pass]) / 1000000.0);
+    }
+    if (slot.passes > 0 && length > 0 && static_cast<size_t>(length) + 1 < sizeof(line))
+        std::snprintf(line + length, sizeof(line) - static_cast<size_t>(length), ")");
+    Emit(statistics, line);
+}
+
+// The line of a frame longer than the settings' slow-frame time, said at the next BeginFrame (its GPU times come later).
+void EmitSlowFrame(const FrameStatistics &statistics, double frameMilliseconds)
+{
+    char line[debug::output::LINE_BYTES];
+    std::snprintf(line, sizeof(line), "%s: slow frame %.2f ms (cpu %.2f ms), %llu draws, push buffer waits %.2f ms, staging waits %.2f ms",
+                  statistics.settings.name, frameMilliseconds, statistics.lastCpuMilliseconds, static_cast<unsigned long long>(statistics.lastDraws),
+                  static_cast<double>(statistics.lastPushBufferWaitCycles) / CPU_CYCLES_PER_MILLISECOND,
+                  static_cast<double>(statistics.lastStagingWaitCycles) / CPU_CYCLES_PER_MILLISECOND);
+    Emit(statistics, line);
+}
 
 // Reads a pending slot's time stamps once the GPU has written them all and adds the frame to the period; 0 (xemu's
 // fixed time stamps) counts as not measured.
@@ -103,6 +155,10 @@ void CollectSlot(FrameStatistics &statistics, FrameSlot &slot)
         passNanoseconds[pass] = end > start ? end - start : 0;
     }
     AddGpuFrame(statistics.period, times[FRAME_END] - times[FRAME_START], slot.passIndex, passNanoseconds, slot.passes);
+    if (slot.slow) {
+        slot.slow = false;
+        EmitSlowFrameGpu(statistics, slot, times[FRAME_END] - times[FRAME_START], passNanoseconds);
+    }
 }
 
 // Whether the statistics' queries can run now: measuring, and a context current (the one they were made in, making
@@ -129,23 +185,20 @@ void Report(FrameStatistics &statistics, Clock::time_point now)
     gpu::PushBufferStatistics pushBuffer = gpu::GetPushBufferStatistics();
     statistics.period.pushBufferWaits = pushBuffer.waits - statistics.pushBufferAtPeriodStart.waits;
     statistics.period.pushBufferWaitCycles = pushBuffer.waitCycles - statistics.pushBufferAtPeriodStart.waitCycles;
+    StagingStatistics staging = GetStagingStatistics();
+    statistics.period.stagingWaits = staging.waits - statistics.stagingAtPeriodStart.waits;
+    statistics.period.stagingWaitCycles = staging.waitCycles - statistics.stagingAtPeriodStart.waitCycles;
     double seconds = MillisecondsBetween(statistics.periodStart, now) / 1000.0;
     statistics.lastReport = MakeFrameReport(statistics.period, seconds, static_cast<uint32_t>(runtime::memory::GetAvailableMemoryBytes()),
                                             static_cast<uint32_t>(heap.usedBytes), static_cast<uint32_t>(heap.reservedBytes));
     char line[debug::output::LINE_BYTES];
     FormatFrameReport(statistics.lastReport, statistics.settings.name, line, sizeof(line));
-    // The debug output's formatter has no floating point: the line is formatted here and printed as text.
-    if (statistics.settings.printToDebugOutput)
-        debug::output::Print("%s\n", line);
-    if (statistics.settings.file != nullptr) {
-        std::fputs(line, statistics.settings.file);
-        std::fputc('\n', statistics.settings.file);
-        std::fflush(statistics.settings.file);
-    }
+    Emit(statistics, line);
     // The pass names keep their entries: the slots still on their way name them by entry.
     statistics.period = KeepPassNames(statistics.period);
     statistics.periodStart = now;
     statistics.pushBufferAtPeriodStart = pushBuffer;
+    statistics.stagingAtPeriodStart = staging;
 }
 
 // Whether the frame being measured can write its time stamps now (its context current).
@@ -185,13 +238,24 @@ void BeginFrame(FrameStatistics *statistics)
         statistics->started = true;
         statistics->periodStart = now;
         statistics->pushBufferAtPeriodStart = gpu::GetPushBufferStatistics();
+        statistics->stagingAtPeriodStart = GetStagingStatistics();
     } else {
         FramePeriod &period = statistics->period;
         double frame = MillisecondsBetween(statistics->lastFrameStart, now);
         period.timedFrames++;
         period.frameMilliseconds += frame;
         period.longestFrameMilliseconds = std::max(period.longestFrameMilliseconds, frame);
+        float slow = statistics->settings.slowFrameMilliseconds;
+        if (slow > 0.0f && frame > static_cast<double>(slow)) {
+            EmitSlowFrame(*statistics, frame);
+            if (statistics->lastSlot >= 0 && statistics->slots[statistics->lastSlot].pending) {
+                statistics->slots[statistics->lastSlot].slow = true;
+                statistics->slots[statistics->lastSlot].slowMilliseconds = frame;
+            }
+        }
     }
+    statistics->pushBufferAtFrameStart = gpu::GetPushBufferStatistics();
+    statistics->stagingAtFrameStart = GetStagingStatistics();
     statistics->lastFrameStart = now;
     statistics->frameStart = now;
     statistics->inFrame = true;
@@ -209,6 +273,7 @@ void BeginFrame(FrameStatistics *statistics)
         return;
     }
     slot.passes = 0;
+    slot.slow = false;
     glQueryCounter(slot.stamps[FRAME_START], GL_TIMESTAMP);
 }
 
@@ -246,9 +311,11 @@ bool EndFrame(FrameStatistics *statistics)
 {
     if (statistics == nullptr || !statistics->inFrame)
         return false;
+    statistics->lastSlot = -1;
     if (CanStamp(*statistics)) {
         EndPass(statistics);
         int ended = statistics->nextSlot;
+        statistics->lastSlot = ended;
         glQueryCounter(statistics->slots[ended].stamps[FRAME_END], GL_TIMESTAMP);
         statistics->slots[ended].pending = true;
         statistics->nextSlot = (ended + 1) % FRAME_SLOTS;
@@ -266,6 +333,10 @@ bool EndFrame(FrameStatistics *statistics)
     period.cpuMilliseconds += cpu;
     period.longestCpuMilliseconds = std::max(period.longestCpuMilliseconds, cpu);
     period.draws += GetDrawCount() - statistics->drawsAtFrameStart;
+    statistics->lastCpuMilliseconds = cpu;
+    statistics->lastDraws = GetDrawCount() - statistics->drawsAtFrameStart;
+    statistics->lastPushBufferWaitCycles = gpu::GetPushBufferStatistics().waitCycles - statistics->pushBufferAtFrameStart.waitCycles;
+    statistics->lastStagingWaitCycles = GetStagingStatistics().waitCycles - statistics->stagingAtFrameStart.waitCycles;
     if (MillisecondsBetween(statistics->periodStart, now) < static_cast<double>(statistics->settings.reportSeconds) * 1000.0)
         return false;
     Report(*statistics, now);

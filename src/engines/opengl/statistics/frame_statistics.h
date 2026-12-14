@@ -37,6 +37,7 @@ typedef struct xodk_gl_frame_statistics_settings {
     FILE *file;
     const char *name;
     bool measure_gpu;
+    float slow_frame_milliseconds;
 } xodk_gl_frame_statistics_settings;
 
 typedef struct xodk_gl_frame_report {
@@ -53,6 +54,8 @@ typedef struct xodk_gl_frame_report {
     float draws_per_frame;
     float push_buffer_waits_per_frame;
     float push_buffer_wait_milliseconds;
+    float staging_waits_per_frame;
+    float staging_wait_milliseconds;
     uint32_t free_memory_bytes;
     uint32_t gpu_heap_used_bytes;
     uint32_t gpu_heap_reserved_bytes;

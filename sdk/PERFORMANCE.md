@@ -25,10 +25,11 @@ port, the video player) taught about speed and memory on the original Xbox: a 73
   - A CPU-bound frame gains nothing from GPU savings (16-bit colour, fewer passes), and the other way round.
 - **Log a line once a second** (frame time, CPU time, GPU time, triangles, draws, push buffer bytes, free memory) and read
   it from the serial or debugger output.
-- **Averages hide the cause: log slow frames on their own.** A line for any frame over 21 ms, with its split, where the
-  camera is and what is in view (lights, models, surfaces), found three things in the Quake3 port that five-second
-  averages had not: one dynamic light costing 4.7 ms of CPU, sound mixed in 5 ms bursts every third frame (mix a little
-  every frame instead), and a 9.3-second freeze each time the music looped (section 8).
+- **Averages hide the cause: log slow frames on their own.** The frame statistics do it with `slowFrameMilliseconds`
+  ([`docs/opengl.md`](docs/opengl.md)); add where the camera is and what is in view. A line for any frame over 21 ms,
+  with its split, the camera and what was in view (lights, models, surfaces), found three things in the Quake3 port
+  that five-second averages had not: one dynamic light costing 4.7 ms of CPU, sound mixed in 5 ms bursts every third
+  frame (mix a little every frame instead), and a 9.3-second freeze each time the music looped (section 8).
 - **Split the CPU by kind of work.** Sum the time stamp counter (`__builtin_ia32_rdtsc`, 733 cycles a microsecond)
   around each kind of draw (world, models, 2D) with their draws and vertices, and log it once a second; the frame
   statistics' passes do the same for the GPU (`gl::BeginPass`). Between them they made every decision in the Quake3
@@ -41,7 +42,11 @@ port, the video player) taught about speed and memory on the original Xbox: a 73
   view, change one thing at a time, and take a screenshot through the debugger (`bin/xodk screenshot`) to prove what was
   on screen: a measurement of a model that was not in view led to a wrong conclusion once.
 - **A wait inside a draw call is not always the push buffer's:** a staging ring too small for a frame's client arrays
-  (section 11) makes the CPU wait for the GPU inside `glDrawRangeElements` while `GetPushBufferStatistics` shows no wait.
+  (section 11) makes the CPU wait for the GPU inside `glDrawRangeElements`. The frame statistics' line shows it as
+  "staging waits" (`gl::GetStagingStatistics`), beside the push buffer's.
+- **When memory runs out**, the GPU heap says so on the debug output: what was asked, what the heap holds (regions, used,
+  waiting for the GPU, its largest free block) and the system's free memory (`gpu::GetMemoryStatistics` gives the same
+  figures at any time).
 
 ## 2. Memory bandwidth: 16-bit colour first
 
