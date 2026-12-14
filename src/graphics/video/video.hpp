@@ -106,9 +106,10 @@ enum class StartPicture : uint8_t {
 // null when that cannot be done, in a DPC, or there is no memory).
 [[nodiscard]] uint8_t *GetFramebuffer();
 
-// Keeps the mode's framebuffer from ReleaseFramebuffer while it lives, for drawing into it from a thread other than the
-// one that swaps (the debug screen does, from a test's status thread, say): Pixels is GetFramebuffer's buffer, null as
-// GetFramebuffer gives it.
+// Keeps the mode's framebuffer from being freed while it lives (by ReleaseFramebuffer, or by SetMode, which waits for it),
+// for drawing into it from a thread other than the one that swaps or sets modes (the debug screen does, from a test's
+// status thread, say): Pixels is GetFramebuffer's buffer (null as GetFramebuffer gives it) and Mode the mode it was made
+// for, read together.
 class FramebufferUse {
 public:
     FramebufferUse();
@@ -121,8 +122,14 @@ public:
         return pixels;
     }
 
+    [[nodiscard]] VideoMode Mode() const
+    {
+        return mode;
+    }
+
 private:
     uint8_t *pixels = nullptr;
+    VideoMode mode{};
 };
 
 // Makes the display scan out framebuffer, which must be in contiguous memory below 2 GB.

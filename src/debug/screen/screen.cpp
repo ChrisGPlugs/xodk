@@ -60,7 +60,7 @@ int textScale = 1;
 // The screen in the mode's framebuffer, which use keeps from being released while the text is drawn.
 Screen CurrentScreen(const graphics::video::FramebufferUse &use)
 {
-    graphics::video::VideoMode mode = graphics::video::GetMode();
+    graphics::video::VideoMode mode = use.Mode();
     return Screen{use.Pixels(), mode.width, mode.height, mode.bitsPerPixel};
 }
 

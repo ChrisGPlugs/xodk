@@ -18,6 +18,8 @@
 #include <atomic>
 #include <cassert>
 #include <cstring>
+#include <thread>
+#include <chrono>
 #include <mutex>
 #include <xodk/graphics/video.hpp>
 #include "graphics/video/video_private.h"
@@ -571,10 +573,16 @@ bool SetMode(int width, int height, int bitsPerPixel, int refreshHz, StartPictur
     while (NextMode(position, bitsPerPixel, refreshHz, &mode)) {
         if (mode.width != width || mode.height != height)
             continue;
+        // The old framebuffer is freed: a FramebufferUse in progress (the debug screen drawing from another thread)
+        // finishes with it first, and new ones wait for the lock, then see the new mode and framebuffer.
+        std::lock_guard locked(releaseLock);
+        while (framebufferUsers > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         StartMode(MODES[position.next - 1].avMode, mode.width, mode.height, mode.bitsPerPixel, picture);
         currentMode = mode;
         return true;
     }
+    std::lock_guard locked(releaseLock);
     currentMode = VideoMode{};
     return false;
 }
@@ -611,8 +619,10 @@ FramebufferUse::FramebufferUse()
     if (KeGetCurrentIrql() < DISPATCH_LEVEL) {
         std::lock_guard locked(releaseLock);
         framebufferUsers++;
+        mode = currentMode;
     } else {
         framebufferUsers++;
+        mode = currentMode;
     }
     pixels = GetFramebuffer();
 }
