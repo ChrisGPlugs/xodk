@@ -106,14 +106,33 @@ enum class StartPicture : uint8_t {
 // null when that cannot be done, in a DPC, or there is no memory).
 [[nodiscard]] uint8_t *GetFramebuffer();
 
+// Keeps the mode's framebuffer from ReleaseFramebuffer while it lives, for drawing into it from a thread other than the
+// one that swaps (the debug screen does, from a test's status thread, say): Pixels is GetFramebuffer's buffer, null as
+// GetFramebuffer gives it.
+class FramebufferUse {
+public:
+    FramebufferUse();
+    ~FramebufferUse();
+    FramebufferUse(const FramebufferUse &) = delete;
+    FramebufferUse &operator=(const FramebufferUse &) = delete;
+
+    [[nodiscard]] uint8_t *Pixels() const
+    {
+        return pixels;
+    }
+
+private:
+    uint8_t *pixels = nullptr;
+};
+
 // Makes the display scan out framebuffer, which must be in contiguous memory below 2 GB.
 void SetFramebuffer(uint8_t *framebuffer);
 
 // Gives the mode's framebuffer back to the system while the display shows other buffers (the GPU's: an OpenGL context
 // releases it, 1.2 MB at 640 x 480, 3.5 MB at 720p and 7.9 MB at 1080i at 32 bits a pixel). GetFramebuffer makes a new,
 // black one when it is next called (by the debug screen, or the GPU's shutdown showing it again). Does nothing while the
-// display scans it out (a picture kept until the GPU's first frame), and returns false then, to be called again later;
-// nothing to do when a title's own framebuffer (SetFramebuffer) is set.
+// display scans it out (a picture kept until the GPU's first frame) or a FramebufferUse holds it, and returns false
+// then, to be called again later; nothing to do when a title's own framebuffer (SetFramebuffer) is set.
 bool ReleaseFramebuffer();
 
 // Makes the processor's writes to the framebuffer (write-combined memory) reach it.

@@ -15,6 +15,7 @@
 // registers: the modes each AV pack and TV standard allow, the framebuffer, the encoder's filters, the gamma ramp, and
 // the vertical blank interrupt.
 
+#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <mutex>
@@ -182,8 +183,10 @@ constexpr size_t MODE_COUNT = sizeof(MODES) / sizeof(MODES[0]);
 uint8_t *framebufferMemory = nullptr;
 uint8_t *framebuffer = nullptr;
 bool framebufferReleased = false;
-// Held while the mode's framebuffer is released or made again (the debug screen may draw from another thread).
+// Held while the mode's framebuffer is released or made again (the debug screen may draw from another thread), and the
+// FramebufferUse objects alive, which keep it from being released.
 std::mutex releaseLock;
+std::atomic<int> framebufferUsers{0};
 uint32_t encoderSettings = 0;
 uint32_t currentAvMode = 0;
 VideoMode currentMode = {};
@@ -601,11 +604,31 @@ uint8_t *GetFramebuffer()
     return framebuffer;
 }
 
+FramebufferUse::FramebufferUse()
+{
+    // Counted under the lock (where the kernel lets it be taken), so that a release cannot free the buffer between
+    // its check and this use.
+    if (KeGetCurrentIrql() < DISPATCH_LEVEL) {
+        std::lock_guard locked(releaseLock);
+        framebufferUsers++;
+    } else {
+        framebufferUsers++;
+    }
+    pixels = GetFramebuffer();
+}
+
+FramebufferUse::~FramebufferUse()
+{
+    framebufferUsers--;
+}
+
 bool ReleaseFramebuffer()
 {
     std::lock_guard locked(releaseLock);
     if (framebufferMemory == nullptr || framebuffer != framebufferMemory)
         return true;
+    if (framebufferUsers > 0)
+        return false;
     if ((Register32(PCRTC_START) & PHYSICAL_ADDRESS_MASK) == (reinterpret_cast<uintptr_t>(framebufferMemory) & PHYSICAL_ADDRESS_MASK))
         return false;
     MmFreeContiguousMemory(framebufferMemory);
