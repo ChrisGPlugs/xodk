@@ -1,8 +1,9 @@
 # Making titles fast on XODK
 
-What XODK's own titles (the samples, the `neon_alley` tech demo, RedBaboon Remastered, the video player) taught about speed
-and memory on the original Xbox: a 733 MHz Pentium III and an NV2A GPU sharing 64 MB. The APIs are in
-[`README.md`](README.md); this is what to do with them.
+What XODK's own titles (the samples, the `neon_alley` tech demo, RedBaboon Remastered, Second Reality Remastered, the Quake3
+port, the video player) taught about speed and memory on the original Xbox: a 733 MHz Pentium III and an NV2A GPU sharing
+64 MB. The APIs are in [`README.md`](README.md); this is what to do with them. Every number here was measured on a console
+(a 1.6 unless another is named), at the resolution given.
 
 ## 1. Measure on a console
 
@@ -22,8 +23,25 @@ and memory on the original Xbox: a 733 MHz Pentium III and an NV2A GPU sharing 6
     ([`docs/opengl.md`](docs/opengl.md), "Measuring GPU time"). In an OpenGL title the frame statistics do it for the
     frame and for each pass (`gl::BeginPass`, `gl::EndPass`), with the untimed rest, on one line a second.
   - A CPU-bound frame gains nothing from GPU savings (16-bit colour, fewer passes), and the other way round.
-- Log a line per frame (frame time, CPU time, GPU wait, triangles, draws, push buffer bytes) and a slow-frame report naming
-  the part that took the time; read them from the serial or debugger output.
+- **Log a line once a second** (frame time, CPU time, GPU time, triangles, draws, push buffer bytes, free memory) and read
+  it from the serial or debugger output.
+- **Averages hide the cause: log slow frames on their own.** A line for any frame over 21 ms, with its split, where the
+  camera is and what is in view (lights, models, surfaces), found three things in the Quake3 port that five-second
+  averages had not: one dynamic light costing 4.7 ms of CPU, sound mixed in 5 ms bursts every third frame (mix a little
+  every frame instead), and a 9.3-second freeze each time the music looped (section 8).
+- **Split the CPU by kind of work.** Sum the time stamp counter (`__builtin_ia32_rdtsc`, 733 cycles a microsecond)
+  around each kind of draw (world, models, 2D) with their draws and vertices, and log it once a second; the frame
+  statistics' passes do the same for the GPU (`gl::BeginPass`). Between them they made every decision in the Quake3
+  port. Inside one draw, section 5 shows where the time goes.
+- **Sample stacks when timers do not say why.** Attach gdb to the console's debugger, take `bt`, detach, about a second
+  apart, 30 to 80 times during play ([`docs/debugging.md`](docs/debugging.md)); count the innermost functions and their
+  callers. It found a 544-byte scratch array cleared on each of thousands of calls a frame (4 samples in 30), and that
+  OpenGL's cost was spread over many calls rather than one slow function.
+- **Measure a controlled scene, not a match.** Freeze what moves on its own (bots, physics), put the thing measured in
+  view, change one thing at a time, and take a screenshot through the debugger (`bin/xodk screenshot`) to prove what was
+  on screen: a measurement of a model that was not in view led to a wrong conclusion once.
+- **A wait inside a draw call is not always the push buffer's:** a staging ring too small for a frame's client arrays
+  (section 11) makes the CPU wait for the GPU inside `glDrawRangeElements` while `GetPushBufferStatistics` shows no wait.
 
 ## 2. Memory bandwidth: 16-bit colour first
 
@@ -45,14 +63,18 @@ reflections, multisampling) wait on it more than on anything else.
   480p 4x is affordable. [`docs/opengl.md`](docs/opengl.md) has every mode's sizes.
 - **And fill:** 2x at 720p draws 2560 x 720. One title's world pass went from 3.3 to 9 ms with it; the same time spent on
   combiner effects changed its picture far more.
-- **Fewer buffers:** double buffering instead of the default triple (`SDL_HINT_VIDEO_DOUBLE_BUFFER`); no depth buffer for
-  2D titles (`XODK_DEPTH_BUFFER "0"` with SDL's renderer).
-
+- **Fewer buffers:** double buffering instead of the default triple (`SDL_HINT_VIDEO_DOUBLE_BUFFER`; section 3 says what
+  it costs in pacing); no depth buffer for 2D titles (`XODK_DEPTH_BUFFER "0"` with SDL's renderer).
+- **A scene drawn into a render target** (for post effects in the pass that copies it to the screen): make the target
+  16-bit (`GL_RGB5`, dithered) with a `GL_DEPTH24_STENCIL8` renderbuffer for Z-cull, and give the window no depth
+  buffer (`SDL_GL_DEPTH_SIZE` 0): the target's is the only one. In the Quake3 port at 720p, a 32-bit 1280 x 720 target
+  left under 2 MB and the map did not load; the 16-bit one loaded with 2.4 MB free.
+- **Light kept at half range and doubled on the way out** (overbright: a gamma ramp, or a x2 in the final pass) leaves
+  a 16-bit target 4 bits a channel. Turn it off for a 16-bit target and scale the light maps at load instead.
 - **What a full-screen pass costs** (1.6, 720p, 32-bit, measured in a demo title): a blended full-screen pass about 3 ms,
   each extra texture unit on it about 1 ms more. Glows, bloom, smoke and light shafts drawn into half- or quarter-size
   targets and added back once cost a fraction of that; a demo that looked 60 fps in xemu ran parts at 13 to 30 fps on a
   1.6 until its full-screen layers were merged into single passes and its effects drawn small.
-
 - **16-bit colour in a demo title:** Second Reality Remastered at 720p, the same code in R5G6B5 against A8R8G8B8 on a
   1.6: its moonlit water scene 50 to 60 fps, its glowing balls 25 to 31, a CPU-bound terrain flight only 30 to 34, and
   5 to 6 MB more free memory; with the GPU's dithering the 16-bit picture looked the same on a TV. Faint light added in
@@ -90,11 +112,20 @@ reflections, multisampling) wait on it more than on anything else.
     pay it.
   - **One swap is enough:** the frame swapped stays on screen while the CPU works without swapping again (a 1.6 kept a
     single swapped frame up through 8 s of busy CPU).
-- **Swap interval 1:** a frame that misses the blank waits for the next. A 21 ms frame alternates 30 and 60 fps, which feels
-  worse than a steady 30. Fit under 16.7 ms (16-bit did it for the demo, which felt far more responsive), or use interval 2
-  for a steady 30.
+- **Swap interval 1:** a frame that misses the blank waits for the next. Fit under 16.7 ms: 16-bit colour did it for the
+  demo, which then felt far more responsive.
+  - **With three colour buffers** (the default) a frame of 17 to 25 ms shows a rate between 30 and 60 that follows the
+    frame time (38 to 57 fps in a Quake3 fight at 720p); its frames alternate 33 and 17 ms, which feels uneven in
+    steady motion.
+  - **With two** every such frame shows at 30 fps ("locked at 30"). The third buffer costs 1.76 MB at 720p in 16-bit,
+    3.5 MB in 32-bit.
+  - **Interval 2** gives a steady 30 with either. Which suits a title is the person's call: a steady 30 for slow,
+    smooth motion, a varying rate for a fast action title that is near 60 most of the time.
 - **Swap interval 0** queues the frame for the next blank without waiting or tearing; with every back buffer queued the swap
   still waits.
+- **The swap's wait for the vertical blank keeps the CPU busy:** it polls the clock rather than sleeping, so a
+  lower-priority thread gets no time from it (7 of 80 stack samples in one title sat there). Give background threads
+  the main thread's priority, or sleep the main thread before the swap (section 8).
 - **One colour buffer** draws into the buffer on screen: it tears.
 - **First uses cost:** the first frame touching a new texture, program or buffer pays its upload and conversion. Touch each
   once behind the loading screen (one title's first big scene took 55 ms until it did).
@@ -109,6 +140,22 @@ one 3D title lit per pixel, shadowed, reflected, misted and bloomed at 720p in 1
   with per-stage constants). Per-pixel lighting with bump maps, specular, fog and shadow terms fits one pass: `neon_alley`
   lights walls and street with all eight, fed by an `ARB_vertex_program` that puts light and half vectors into tangent
   space. One eight-stage pass costs far less than several blended passes.
+- **Merge passes into the combiners:** a second blended pass over every wall (a detail texture, `GL_DST_COLOR`,
+  `GL_SRC_COLOR`) folded into the lighting pass as a fourth texture unit and one more stage halved the Quake3 port's
+  draws (155 to 67-93) and took its world pass from 14-20 to 10-14 ms of GPU at 720p.
+- **Fewer combiner stages cost less fill:** the same port's world pass went from 7 to 5 general stages and its dynamic
+  light pass from 8 to 5 (a specular power of 8 instead of 16; the gloss multiply and the highlight's add moved into the
+  final combiner's E x F): about 10-14 to 9-10 ms.
+- **Dynamic lights drawn only where they reach:** draw a light's pass over only the triangles of the surfaces inside its
+  sphere, scissored to the sphere's rectangle on screen (its centre and radius projected; the whole screen when the
+  sphere holds the eye), and draw all lights' passes together after the scene rather than between its batches (each
+  switch of combiner setup costs CPU, section 5). Fights in the Quake3 port went from 33 to 43-55 fps; one light in view
+  had taken the world's draws from 2.5 to 7.2 ms of CPU while its passes were mixed in.
+- **Light vectors per pixel:** a normalization cube map turns an unnormalized vector into a unit one exactly across
+  large faces, and the same vector in the primary colour gives the falloff (`1 - dot(v, v)` in one stage).
+- **Bump maps without art:** make normal maps at load from each texture's brightness (smoothed 1-2-1, then Sobel), gloss
+  in alpha, compressed as DXT5. A static light direction per vertex, in tangent space in a 4-byte colour (its alpha
+  `1 - L.z`, so a flat texel keeps its light map's brightness), gives relief from baked light with no extra pass.
 - **Texture shaders** on four units (`NV_texture_shader`, `NV_texture_shader2`): dependent reads (offset lookups for ripples
   and heat haze, as in `gpu_bumpenv_ripple` and the demo's puddles), dot-product lookups, cube map reflections, depth replace. A
   stage runs only while enabled; stages used only for coordinates or clip planes still need a small texture bound.
@@ -123,7 +170,8 @@ one 3D title lit per pixel, shadowed, reflected, misted and bloomed at 720p in 1
 - **Draw opaque geometry front to back:** the NV2A rejects hidden pixels before texturing them (Z-cull), on by default.
   Sixteen full-screen layers of four textures (1.6, 640 x 480, `tests/gl_depth_culling`): 6.3 ms front to back, 75 ms
   back to front, 68 ms with the culling off; one layer alone is 5 ms. Sort by distance as well as by state where pixels
-  cost (several textures, long combiner setups), and draw the sky or backdrop last.
+  cost (several textures, long combiner setups), and draw the sky or backdrop last. A world that already draws little
+  hidden (a BSP with visibility sets) gains little: the Quake3 port's world pass did not change measurably.
   `gl::SetDepthCullingEnabled(false)` turns the culling off, for measuring what it saves (`gl_fill_rate_lab`); leave
   it on.
 - **Z-cull needs a tiled depth buffer:** the window's depth buffer is tiled, and so are depth renderbuffers and
@@ -144,37 +192,74 @@ one 3D title lit per pixel, shadowed, reflected, misted and bloomed at 720p in 1
   read last frame's answer (`sdk/samples/graphics_opengl/gl_occlusion_queries`).
 - **Bloom and screen effects** through a framebuffer object into a smaller texture (`gl_envmap`); keep render targets small
   and 16-bit where the effect allows.
+- **Add them in the pass that copies the scene to the screen:** a quarter-size bright pass (four bilinear taps) and
+  four-tap combiner blurs at an eighth cost 1.5 ms at 720p; the scene, a wide and a tight bloom on three units and a
+  vignette in the vertex colours of an 8 x 8 grid, all in the copy to the window, cost 4.8 ms against 6.0 ms for the
+  copy and two more blended full-screen passes (the copy alone: 2.0 ms on one unit, 3.3 ms with the two bloom units).
 
 ## 5. Submitting draws: the CPU side of the GPU
 
 XODK's OpenGL sends only changed state, so a draw costs mostly what changed since the last. `tests/gl_draw_cost` in XODK's
-source tree: 8.7 to 26 microseconds a draw on a 1.6.
+source tree times each kind of change: 7 to 31 microseconds a draw of a small mesh on a 1.4 (8.7 to 26 on a 1.6). A
+title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 draws at 30 microseconds is a fifth of it.
+
+**What one draw costs** (a cube from a buffer object after a matrix change, 1.4, about 7 000 cycles, 9.5 microseconds):
+
+| Part | Cycles |
+|---|---|
+| the changed state groups written (here the matrices) | 1 100 |
+| the vertex formats, offsets and current values that changed | 1 000 |
+| finding the arrays and checking the draw can reach the framebuffer | 1 000 |
+| sending the block to the GPU (a write-combining flush and a register write, the same for any draw) | 1 350 |
+| the GL calls themselves, the indices, the rest | 2 500 |
 
 | Change | Words sent |
 |---|---|
 | nothing (plus its indices) | 8 |
 | a matrix (the transform group) | 57 |
-| `glBindTexture` (that unit's stage) | about 18 |
+| `glBindTexture`, or a texture unit turned on or off (that unit's stage) | about 18 |
 | combiner constants only | 21 |
 | any other combiner call, or `glTexEnv` (whole setup rebuilt) | about 110 |
 | switching `GL_REGISTER_COMBINERS_NV` or a vertex program on or off (the setup built for that mode is sent again) | about 110 |
 
-- **Sort by state.** `glBindTexture` rebuilds the combiners only when the texture differs in target, base format, depth
-  compare or (linear textures) size.
-- **Switching between register combiners and fixed function** from one draw to the next reuses the combiner setup
-  built for each mode, until a combiner or texture environment call changes one: a draw that takes turns between a
-  vertex program with combiners and a fixed-function draw (`tests/gl_draw_cost`'s `program_fixed_alternate`, four
-  textures) went from 43 to 32 microseconds on a 1.4.
+- **Never bracket each batch with its own set-up and tear-down.** Group the batches of one kind (one pass, one
+  combiner setup, one program), set their state up once, leave it on across them, send textures, program parameters
+  and constants only when they differ from the last batch, and tear it down once before a draw of another kind. The
+  Quake3 port's world batches took turns between a vertex program with register combiners and fixed-function draws,
+  turning the program, the combiners, three texture units and two arrays on and off around every batch: about 60
+  microseconds a draw on a 1.6. Done this way, its world and 2D draws went from 3.7-4.3 to 2.9-3.3 ms a frame and its
+  frame's CPU from 15-19 to 13.3-14.2 ms at 720p; the same for its animated models (one combiner setup serving both of
+  a model's shader stages, so only the program changes) took them from 3.54 to 3.00 ms.
+- **Keep few combiner setups, and do not interleave them:** three setups taking turns batch by batch (world, a dynamic
+  light, models) re-send about 110 words at each change; draw each setup's batches together (section 4, dynamic
+  lights).
+- **The cost is per draw more than per vertex** in a world of many small batches: moving the Quake3 port's world (5 300
+  vertices in 60 to 70 batches) from client arrays to a static buffer object changed nothing (5.45-5.87 ms of draws a
+  frame either way); fewer draws did.
+- **Look for slow paths in the engine's own code** before blaming the GL: the port's "fast paths" were off by an old
+  default, so every batch went through a generic path copying colours and texture coordinates per stage; and 32-bit
+  indices narrowed to 16 bits at every draw, and a sky drawn in immediate mode (up to 864 vertices), each cost CPU a
+  frame until they were stored once as 16-bit indices from arrays.
+- **What XODK reuses for you:** the combiner setup built for each mode (register combiners or fixed function, a vertex
+  program or not, fog and colour sum) and each set of stage textures is kept and sent again on a switch back, until a
+  combiner or texture environment call changes one. A draw taking turns between a program with combiners and a
+  fixed-function draw (`program_fixed_alternate`, four textures) went from 43 to 32 microseconds on a 1.4. It still
+  sends about 110 words at each switch, so grouping by mode is still worth doing.
+- **`glBindTexture`** sends only that unit's stage (about 670 cycles a stage on a 1.4), and rebuilds the combiners
+  only when the texture differs in target, base format, depth compare or (linear textures) size. Turning a unit on or
+  off does the same.
 - **Vertex program constants:** only changed registers are sent; switching between a few resident programs reloads nothing.
 - **Buffer objects** are read in place; client arrays are copied into the staging ring every draw (about twice the cost for
   a small mesh). Display lists keep vertices in GPU memory too. Use buffer objects for anything not changing every frame.
-- **Client arrays a title rewrites each frame** (models animated on the CPU): the copy is bound by the memory bus, about
-  725 MB/s on a 1.4 (1,089 vertices of padded position, normal and texture coordinates, 43 KB: 95 microseconds a draw
-  with the indices). Draw every pass of the same arrays inside `glLockArraysEXT`/`glUnlockArraysEXT`: the passes after
-  the first read the first one's copy (55 microseconds a draw over three passes). Arrays whose stride is a multiple of
-  4 and at most 252 bytes are copied whole, padding and all, so leave padding out where a layout can.
-- **Turning texture units on and off** around batches sends only that unit's stage, and the combiner setup built for
-  the same textures and mode before is reused.
+- **Client arrays a title rewrites each frame** (models animated on the CPU):
+  - The copy is bound by the memory bus, about 725 MB/s on a 1.4: 1 089 vertices of padded position, normal and texture
+    coordinates (43 KB) cost 95 microseconds a draw with their 6 144 indices.
+  - Draw every pass of the same arrays inside `glLockArraysEXT`/`glUnlockArraysEXT` with the pointers unchanged: the
+    passes after the first read the first one's copy (55 microseconds a draw over three passes, against 95). In the
+    Quake3 port, where per-draw state cost more than the copies, it moved entity draws only from 3.71 to 3.54 ms a frame.
+  - Better still, keep the key frames in buffer objects and blend them in a vertex program (section 7).
+  - Arrays whose stride is a multiple of 4 and at most 252 bytes are copied whole, padding and all, with streaming
+    stores; several arrays interleaved in one stride share one copy. Leave padding out where the layout can.
 - **`glBegin`/`glEnd` costs about 3 microseconds a vertex** on a 1.6: draw anything over a few dozen vertices from arrays.
 - **Vertex attributes the NV2A reads in place:** floats, and bytes or shorts in groups of 4 (colours as 4 bytes).
   A 3-byte attribute (a `GL_UNSIGNED_BYTE` colour of size 3, say) is converted on the CPU at every draw: about 20 ms
@@ -204,7 +289,13 @@ source tree: 8.7 to 26 microseconds a draw on a 1.6.
     the same work on any thread.
 - **Power-of-two textures** are swizzled with mipmaps and sample fastest; other sizes are linear, without mipmaps, clamped.
   Mipmap anything minified: faster as well as cleaner.
-- **Anisotropic filtering** costs texture reads; leave it off unless a surface needs it.
+- **Anisotropic filtering** costs texture reads; leave it off unless a surface needs it. 4x on the four units of the
+  Quake3 port's world pass took it from 8-9 to 13-16 ms at 720p, its largest single GPU cost.
+- **Animated models:** vertices animated on the CPU each frame must be copied at every draw (section 5). Blend between
+  two key frames kept in buffer objects in a vertex program where memory allows; per-vertex lighting, specular and
+  environment-map coordinates belong there too: in the same port one 2 300-vertex model drawn in 10 surfaces of two
+  stages cost 4.5 ms of CPU a frame with them worked out on the CPU, 2.1 ms as ARB vertex programs with the same
+  formulas. Dynamic lights on models go in as program parameters, with no extra draw.
 - **Texture memory** is freed once the GPU has drawn the frames using it; replacing textures every frame churns the GPU heap.
 - **Render-target textures as BGRA:** `glTexImage2D(..., GL_RGBA8, ..., GL_BGRA, GL_UNSIGNED_BYTE, nullptr)`. Given as
   `GL_RGBA`, the texture is converted to the GPU's BGRA order the first time it is drawn into, reading back
@@ -223,6 +314,13 @@ source tree: 8.7 to 26 microseconds a draw on a 1.6.
   28 ms) and 720p MPEG-2 in about 17 ms, so 720p video plays at 30 fps.
 - **GPU memory is write-combined:** write in order, never read back (uncached, very slow). Decode or build straight into
   GPU textures with non-temporal stores (`movntq`) rather than copying a buffer after.
+- **Clearing scratch memory in hot code adds up:** a 544-byte array cleared on each call of a clipping routine, thousands
+  of calls a frame, was 4 of 30 stack samples in the Quake3 port; clear only what is used.
+- **Audio mixed on the CPU in bursts** (a port's own mixer) stalls the frames it lands in: mixing 5 ms every third frame
+  showed as slow frames; mix a share every frame, or hand the voices to the APU (section 10).
+- **Seeks inside compressed archives:** SDL_mixer's Vorbis decoder seeks to the end of a file and back when it opens a
+  track, and a seek inside a zip entry inflates it from the start: 9.3 seconds each time a title's music looped. Make
+  seeks only note the position, and keep the last 128 KB of a music file in memory ([`docs/porting.md`](docs/porting.md)).
 - **Watch libm in inner loops:** one title made 14 million libm calls at load; inline approximations cut that to 0.16
   million, and most of the load time with it. Use `float` and the `f` functions (`sinf`, `sqrtf`), not `double`.
 - **Load on a thread:** build or read content on a worker while the main thread draws a 60 fps loading screen and turns
@@ -334,7 +432,14 @@ Measured with XODK's own start-up on OXOS (xemu; the kernel and the image differ
   texel, stored as such), not RGBA: a quarter or half of the memory. A UI's glyph caches, masks and many skin pictures
   are grey.
 - **The staging ring** for client arrays is 2 MB; a title drawing from buffer objects or display lists needs little of it
-  (Kodi runs with 512 KB): `SDL_SetHint("XODK_GL_STAGING_BYTES", "524288")` before creating the context.
+  (Kodi runs with 512 KB): `SDL_SetHint("XODK_GL_STAGING_BYTES", "524288")` before creating the context. Size it for a
+  frame's client arrays: with animated models (up to 16 000 vertices a frame) the Quake3 port spent 7.7-10.4 ms a frame
+  inside its draws with 512 KB, waiting for room, and 5.7-6.7 ms with 1 MB; it went back to 512 KB to fit a third
+  colour buffer, a trade of memory against that wait.
+- **GPU memory grows in regions:** a 248 KB buffer object took 1 MB of free memory when the GPU heap was full and had to
+  add a region. Make GPU objects at load, while there is room to spare.
+- **Read big files straight into their final memory:** a 3.4 MB model read into a temporary copy first needed 6.8 MB
+  free.
 - **Threads:** each costs its stack for as long as it lives. Join or reuse workers instead of keeping idle ones, and give
   a thread that needs a big stack its own size (`SDL_CreateThreadWithStackSize`) instead of raising every thread's.
 - **Unwind tables** are kept for code built with exceptions: Kodi's C++ carries 2.1 MB of `.eh_frame`. Code that throws
@@ -342,7 +447,7 @@ Measured with XODK's own start-up on OXOS (xemu; the kernel and the image differ
 - **Parsed data stays parsed:** loading a 5 MB XML or JSON document into a DOM costs several times its size while it lives;
   read what is needed and free the document.
 
-### 720p at 32 bits in 64 MB
+### 720p in 64 MB
 
 What the GPU holds at 1280 x 720, and what each choice saves (OpenGL; SDL's renderer has no depth buffer by default):
 
@@ -357,3 +462,8 @@ What the GPU holds at 1280 x 720, and what each choice saves (OpenGL; SDL's rend
 - Textures are usually the most: compress them first (power-of-two sides).
 - 16-bit colour halves every colour buffer and the bandwidth (section 2), if the picture allows it.
 - `XODK_MEMORY_128MB` does not give the GPU more: it frees the first 64 MB only as far as the heap moves above it.
+
+**A full 3D title at 720p in 64 MB** (the Quake3 port, 1.6 MB left): a 9.8 MB XBE, 25 MB of the engine's own heaps, three
+16-bit colour buffers, a 16-bit scene target with Z24S8 depth (the window has none), DXT1 and DXT5 textures at half size,
+DXT5 normal maps made at load (about 1 MB a map) and a 512 KB staging ring. The third colour buffer fitted only after
+the engine's heap gave up 1 MB.

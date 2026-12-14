@@ -52,6 +52,18 @@ What the console does not have:
   does not open (system error 123, equal to `std::errc::no_such_file_or_directory`). A whole path is at most 259 bytes
   (system error 206).
 
+## Files inside archives
+
+Engines that read their data from zip archives (pk3, pak files) give the libraries a file that is really a compressed
+entry. A seek in such an entry inflates it again from the start, which a PC hides and a console does not:
+
+- **SDL_mixer's Vorbis decoder seeks to the end of a track and back when it opens it.** Over a seekable `SDL_IOStream` on
+  a zip entry that cost 9.3 seconds on a 1.6 each time a port's music looped. Make seeks only note the position (the
+  inflating catches up when something is read) and keep the last 128 KB of a music file in memory, or store music
+  uncompressed in the archive.
+- **Read whole files straight into the memory they end in:** a model read into a temporary copy first needed twice its
+  size free (6.8 MB for a 3.4 MB model).
+
 ## Bundled libraries
 
 Inside libxodk.a, built as their authors ship them, headers in `include/`. Use them rather than your own copy: a second

@@ -24,6 +24,7 @@ do (the frame statistics, [`opengl.md`](opengl.md); xemu writes no GPU times).
 | chrome, glossy reflections | cube map + `GL_REFLECTION_MAP` texture coordinates, the texture matrix turning them into the world | `gl_envmap` | measure |
 | a mirror floor or lake | the scene mirrored into a render target (or behind a stencil mask), front faces flipped, clip plane, lights set under the mirror | `gl_water`, `gl_stencil` | `neon_alley` puddle reflections 3.3 ms (16-bit, 256 x 128 target); `gl_water` 0.7 ms (512 x 256 target, 1.6) |
 | shadows | depth texture + `ARB_shadow`, drawn with `glPolygonOffset(2, 4)` | `gl_shadow`, `showcase/neon_alley` | one title's map of its whole world: 0.8 ms at 256 x 256, about 2 ms at 512 x 512 (a power-of-two depth target is not Z-culled) |
+| moving point lights (muzzle flashes, rockets, lamps) | a pass per light over only the surfaces it reaches, scissored to its sphere on screen; normalization cube map + falloff in the combiners | "Dynamic point lights" below | fights in the Quake3 port went from 33 to 43-55 fps at 720p once its lights were drawn this way |
 | fog with light pools and neon | fog in the final combiner; added light faded to black by the fog | `showcase/neon_alley`, `gl_lighting` | `neon_alley` additive neon 0.8 ms (16-bit) |
 | sparks, smoke, dust | point sprites (`ARB_point_sprite`, units 0 and 3), or quads past 63 pixels | `gl_particles` | `gl_particles`' whole frame at 640 x 480 (32-bit, 1.6): 1.5 to 3.2 ms as the smoke grows |
 | depth of field | combiners mixing a sharp and a blurred picture by depth | `gl_post_effects` | measure |
@@ -199,6 +200,11 @@ AddGlow(blurred, glow, size.x, size.y);  // WIDE_GLOW_WEIGHT x blurred + CORE_GL
 - Bloom from the whole picture (`gl_envmap`): the scene goes into a target, a bright pass keeps what is over a threshold
   (`GL_COMBINE` subtract, `GL_RGB_SCALE` 4), then the same blur and add.
 - Small targets cost a fraction of a full-screen layer; 320 x 180 and 160 x 90 at 720p.
+- A scene drawn into a render target adds its bloom in the copy to the screen: the scene, a wide and a tight blur
+  on three units and the vignette in an 8 x 8 grid's vertex colours, in the one pass that copies the target to the
+  window. In the Quake3 port at 720p that cost 4.8 ms against 6.0 ms for the copy and two blended full-screen passes;
+  the copy alone is 2.0 ms on one unit, 3.3 ms with the two blur units, and the quarter-size bright pass with the
+  eighth-size blurs 1.5 ms.
 
 ## Bloom and glow in 16-bit colour
 
@@ -525,6 +531,23 @@ Per vertex is enough on characters; on water, mix the reflection over the refrac
 it. It costs a few vertex program instructions and no texture read: 0.3 ms for one title's characters with their
 specular.
 
+## Dynamic point lights
+
+A light that moves (a rocket, a muzzle flash, a lamp carried along) is an added pass over what it lights. Drawn naively it
+is a full blended pass a light; the Quake3 port's way at 720p on a 1.6:
+
+- **Only the triangles it reaches:** gather the surfaces whose bounds meet the light's sphere and draw only those.
+- **Only the pixels it reaches:** project the sphere's centre and radius to a screen rectangle and set `glScissor` to it
+  for the light's draws (the whole screen when the sphere holds the eye).
+- **All lights after the scene, together:** each light's combiner setup differs from the scene's, and switching setups
+  batch by batch cost the CPU more than the light itself (the world's draws went from 2.5 to 7.2 ms of CPU with one light
+  mixed in, 4.1 ms with its passes gathered after; PERFORMANCE.md section 5).
+- **Per pixel:** the vertex program writes the unnormalized vector to the light, scaled by 1 / radius, as texture
+  coordinates of a normalization cube map (exact direction across large faces) and as the primary colour; one combiner
+  stage makes the falloff `1 - dot(v, v)`, another the bump's `N.L` from the normal map. Five general stages did it,
+  with a specular power of 8 (the gloss multiply and the highlight's add in the final combiner's E x F).
+- On models, lights go in as program parameters of the model's own pass: no extra draw.
+
 ## Colour grading and vignette
 
 A title gets its mood from its colours: warm highlights, cool shadows, deep blacks, an edge that falls into darkness.
@@ -557,7 +580,14 @@ Art without normal maps still gets bump mapping: take each texel's brightness as
 (right minus left, up minus down) as x and y, a strength as z, normalize, and store the direction as `0.5 + 0.5 v`
 (the half-bias reading, "Hardware rules" above). Do it at load on a worker thread or once at build time; mipmap the
 result, and keep gloss in its alpha (bright, smooth texels shinier). Mortar and cracks sink, faces bulge, pixel art and
-tiles gain depth. A strength of 2 to 4 suits most pictures; flat textures stay flat, which is right.
+tiles gain depth. A strength of 2 to 4 suits most pictures; flat textures stay flat, which is right. Smoothing the
+brightness first (a 1-2-1 filter) and taking Sobel slopes gives cleaner normals from noisy pictures; store them as DXT5
+(about 1 MB for a whole map's textures in the Quake3 port).
+
+- **Relief from baked light, with no extra pass:** a world lit by light maps has no light direction per pixel. Store one
+  per vertex (from the map's light grid, turned into the surface's tangent space) in a 4-byte vertex colour, with
+  `1 - L.z` in its alpha, and make the combiners compute `light map x (N.L + (1 - L.z))`: a flat texel keeps its light
+  map's brightness, and bumps light and shade toward the baked light.
 
 ## A default effects stack at 720p
 

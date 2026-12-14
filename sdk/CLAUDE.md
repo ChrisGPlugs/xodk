@@ -45,7 +45,10 @@ A title that respects this runs at 60 fps with rich effects. One that treats the
 5. **Compress textures, mipmap them, use power-of-two sides** (section 5 here).
 6. **16-bit colour first** (R5G6B5 with dithering) unless the picture truly needs 32: it halves bandwidth and framebuffer memory.
 7. **Draw opaque things front to back**, sky last, so Z-cull rejects hidden pixels before they are textured.
-8. **Fewer, bigger draws from buffer objects**, sorted by state. No `glBegin`/`glEnd` for more than a few dozen vertices.
+8. **Fewer, bigger draws from buffer objects, grouped by kind.** Set a kind of draw's state up once (its program,
+   combiners, texture units, arrays), leave it on across all its batches, send only what differs from the last batch,
+   and tear it down once: never wrap each batch in its own enables and disables (about 60 microseconds a draw on a 1.6
+   in a port that did, PERFORMANCE.md section 5). No `glBegin`/`glEnd` for more than a few dozen vertices.
 9. **Never read GPU memory back on the CPU** (`glReadPixels` in a frame, CPU copies of render targets).
 10. **A splash first, then load behind it.** The screen is black from the launch until the title's first swap, so swap a
     splash before loading anything and keep it moving (a meter, an animation) while the title loads (PERFORMANCE.md
@@ -77,16 +80,19 @@ A title that respects this runs at 60 fps with rich effects. One that treats the
 3. Render targets BGRA, as small as the effect allows?
 4. Every static mesh in a buffer object or display list?
 5. Textures compressed, mipmapped, power-of-two?
-6. Frame, CPU and GPU time logged once a second, and the frame inside its budget on a console?
-7. Each pass measured after adding it (`gl::BeginPass`/`gl::EndPass`), on a console? Copied effects re-tuned (a glow's
+6. Frame, CPU and GPU time logged once a second, the CPU split by kind of draw (world, models, 2D), a line of its own
+   for each slow frame (what was in view), and the frame inside its budget on a console?
+7. Draws grouped by kind with their state set up once (golden rule 8), and per-vertex work in vertex programs, not on
+   the CPU?
+8. Each pass measured after adding it (`gl::BeginPass`/`gl::EndPass`), on a console? Copied effects re-tuned (a glow's
    strength depends on how much of the screen emits)?
-8. The GPU budget spent? A 3D title at 5 ms of a 16.7 ms frame is not done: list which of `docs/effects.md`'s looks it
+9. The GPU budget spent? A 3D title at 5 ms of a 16.7 ms frame is not done: list which of `docs/effects.md`'s looks it
    uses and why the others do not fit, and add effects until the GPU's frame is about 11 to 13 ms on a console.
-9. A splash on screen within a fraction of a second of the start, loading behind it, never a frozen or black screen?
-10. Heavy work off the main thread?
-11. Regular logging to a file, not only to the debugger?
-12. Music and effects balanced against each other (normalised assets, one gain per voice)?
-13. Tried as a player would start it: `make run` (no wait for gdb), from XODK Dash, with a screenshot of each screen shown
+10. A splash on screen within a fraction of a second of the start, loading behind it, never a frozen or black screen?
+11. Heavy work off the main thread?
+12. Regular logging to a file, not only to the debugger?
+13. Music and effects balanced against each other (normalised assets, one gain per voice)?
+14. Tried as a player would start it: `make run` (no wait for gdb), from XODK Dash, with a screenshot of each screen shown
     to the person, naming the NV2A features behind each look, before calling a visual change done?
 
 ## 3. A title's project
@@ -279,8 +285,13 @@ one title into the next.
   `gl::EndPass(statistics)` around each pass (up to 8 a frame): its GPU time goes on the same line, with the untimed
   rest, and the title's own timer queries can still run.
 - **Without stopping it:** `bin/xodk log HOST` prints the title's debug output as it comes (the debugger's log, OXOS's
-  OXOS v0.6.9 or later), and `--until "NAME: done" --seconds 120` ends a test run on its last line.
+  OXOS v0.6.9 or later), and `--until "NAME: done" --seconds 120` ends a test run on its last line. It starts from
+  now: add `--all` to get a run's first lines too.
   A title that reports on itself is one an agent can tune; then let the console decide (xemu's timer queries return 0).
+- **Where the time goes** (PERFORMANCE.md section 1): sum the time stamp counter (`__builtin_ia32_rdtsc`, 733 a
+  microsecond) around each kind of draw and log it once a second; for what timers do not explain, sample stacks by
+  attaching gdb, taking `bt` and detaching, a second apart, a few dozen times. Measure a controlled scene (what moves
+  on its own frozen, one change at a time) and take a screenshot to prove what was in view.
 - **A title that will be play-tested** (by an agent with `xodk pad`) prints `NAME: ready` once it reads its pads, and a
   line for each state change (title screen, playing, paused, menu) and each input it acted on. Then a lost press is
   seen as one, not guessed from screenshots. Keep it sparse: the debugger keeps the last 16 KB of text, and a line per
@@ -428,8 +439,12 @@ and 720p, in any theme. Writing a menu, a scrolling list or a keyboard again cos
 **Set up the context for speed** (SDL GL attributes before the window; [`docs/opengl.md`](docs/opengl.md), "Context attributes"):
 - `SDL_GL_RED_SIZE`/`GREEN`/`BLUE` 5/6/5 for 16-bit colour; depth 16 with no stencil for Z16, or 24 with 8 of stencil for Z24S8
   (Z24S8 keeps Z-cull for equal depths; prefer it where fill costs most).
-- Triple buffering is the default. Swap interval 1 (60 fps) or 2 (a steady 30): a frame that misses 16.7 ms at interval 1
-  alternates 30 and 60, which feels worse than 30.
+- Triple buffering is the default: a frame that misses 16.7 ms at interval 1 shows a rate that follows the frame time
+  (38 to 57 fps in one fight). Double buffering saves a colour buffer but locks such frames to 30. Interval 2 gives a
+  steady 30; which suits the title is the person's call (PERFORMANCE.md section 3).
+- A scene drawn into a render target for post effects: a 16-bit (`GL_RGB5`) target with a `GL_DEPTH24_STENCIL8`
+  renderbuffer, no depth buffer on the window (`SDL_GL_DEPTH_SIZE` 0), and the effects (bloom, vignette) added in the
+  one pass that copies it to the screen (PERFORMANCE.md sections 2 and 4).
 - Multisampling multiplies framebuffers and fill: 2x at 720p draws 2560 x 720, about three times a pass's cost (a world
   pass went from 3.3 to 9 ms); 4x only at 480p. The same time buys more look as combiner effects.
 - 720p costs 3.5 MB per 32-bit colour buffer, 1080i 7.9 MB: 480p or 720p is the sensible default, 1080i an option.
@@ -512,12 +527,24 @@ pictures (`docs/effects.md`), not left flat.
 button hints over the scene are XODK UI's widgets (`ui::OpenOverlay`), and a title with a look of its own draws its own
 font.
 
-**Draws** (PERFORMANCE.md sections 5 to 7): XODK's OpenGL sends only changed state, so sort by texture and combiner setup;
-buffer objects or display lists for anything that does not change every frame; 16-bit indices with
-`glDrawRangeElements`; vertex attributes as floats or 4-byte groups (3-byte colours are converted on the CPU every draw);
-merge static geometry; cull in chunks of about 1 000 triangles (tile and voxel worlds: index runs by small regions,
-`docs/effects.md`); bake static lighting. If the CPU waits for the push buffer
-with many triangles, `gpu::SetPushBufferSize(2 * 1024 * 1024)` before the window.
+**Draws** (PERFORMANCE.md sections 5 to 7): a draw costs about 7 to 30 microseconds of CPU, mostly for what changed
+since the last, so the number of draws and state changes matters more than the number of vertices:
+- Group draws by kind (golden rule 8), few combiner setups, never interleaved batch by batch; draw all dynamic lights'
+  passes after the scene, each only over the surfaces it reaches and scissored to its sphere on screen.
+- Merge passes into the combiners (a detail texture as a fourth unit, bloom added in the final copy) instead of
+  blending more passes; fewer stages cost less fill.
+- Buffer objects or display lists for anything that does not change every frame; 16-bit indices with
+  `glDrawRangeElements`; vertex attributes as floats or 4-byte groups (3-byte colours are converted on the CPU every
+  draw).
+- Models animated each frame: key frames in buffer objects blended in a vertex program; if the CPU animates them, draw
+  all their passes inside one `glLockArraysEXT` and size the staging ring for a frame of them
+  (`XODK_GL_STAGING_BYTES`, PERFORMANCE.md section 11). Per-vertex lighting, specular and texture coordinates belong
+  in vertex programs, not on the CPU.
+- Merge static geometry; cull in chunks of about 1 000 triangles (tile and voxel worlds: index runs by small regions,
+  `docs/effects.md`); bake static lighting. If the CPU waits for the push buffer with many triangles,
+  `gpu::SetPushBufferSize(2 * 1024 * 1024)` before the window.
+- Anisotropic filtering is the costliest texture setting (4x on four units: 8-9 to 13-16 ms for one world pass at
+  720p): only where a surface needs it.
 
 **The hardware's rules** (PERFORMANCE.md section 9) are obeyed by XODK's OpenGL and SDL renderer; a title that writes push
 buffer methods itself must obey them all. The ones an OpenGL title still meets: enable the depth test explicitly, texture
@@ -527,7 +554,10 @@ indices stay below 65 536 per draw.
 ## 6. Memory
 
 - Budget it like a console title: the display mode, then textures, then everything else (PERFORMANCE.md section 11 has a
-  720p table). Print `GetAvailableMemoryBytes()` at start, after loading, and in the per-second log.
+  720p table and what a whole 3D title at 720p fitted). Print `GetAvailableMemoryBytes()` at start, after loading, and
+  in the per-second log.
+- Make GPU objects at load: one made when the GPU heap is full adds a 1 MB region. Read big files straight into the
+  memory they end in.
 - Depth buffer only if something draws with depth; double buffering saves a colour buffer when frames fit easily.
 - Each thread costs its stack while it lives; join or reuse workers.
 - Free parsed documents (JSON, XML) once read; stream big files instead of loading them whole.
@@ -570,6 +600,11 @@ indices stay below 65 536 per draw.
 - `_WIN32` is defined (with `_XBOX` and `XODK`), the MSVC CRT headers (`<io.h>`, `<direct.h>`, ...) and POSIX headers are
   there, `<windows.h>` is not: guard Windows-only code with `&& !defined(XODK)` and use SDL or `xodk.hpp` instead.
 - Use the bundled libraries, not the port's own copies. Paths are `D:\...` or relative; `/` works as a separator.
+- Engines reading from zip archives: a seek inside a compressed entry inflates it from the start, and SDL_mixer's
+  Vorbis decoder seeks to a track's end when opening it (9.3 s at each music loop in one port): make seeks lazy and keep
+  a music file's tail in memory ([`docs/porting.md`](docs/porting.md), "Files inside archives").
+- Look for the engine's own slow defaults and generic paths (fast paths off, indices narrowed every draw, immediate-mode
+  skies) before blaming the SDK.
 - Code written for the original XDK maps onto familiar shapes: Direct3D-style work goes to OpenGL with the NV2A's
   extensions, DirectSound-style voices to `xodk::audio::apu`, XInput-style pads to SDL gamepads or `xodk::input::xid`.
   Existing DDS art loads as it is.
