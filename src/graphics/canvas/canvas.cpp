@@ -22,6 +22,7 @@
 #include <vector>
 #include <xodk/debug/output.hpp>
 #include <xodk/graphics/gpu.hpp>
+#include <xodk/profile/profile.hpp>
 #include <xodk/graphics/gpu/push_buffer.hpp>
 #include <xodk/graphics/swizzle.hpp>
 #include <xodk/graphics/video.hpp>
@@ -1538,6 +1539,7 @@ void Present()
             gpu::WaitForVerticalBlank();
     };
     uint32_t *presented = gpu::GetBackBuffer();
+    profile::BeginWait("swap");
     waitWhile([] {
         return !gpu::FinishFrame();
     });
@@ -1547,6 +1549,8 @@ void Present()
     waitWhile([sameBuffer, presented] {
         return !sameBuffer(gpu::GetFrontBuffer(), presented);
     });
+    profile::EndWait("swap");
+    profile::EndFrame();
     // FinishFrame targeted the next back buffer: the viewport and scissor are sent again. The block is closed again, so
     // another client (a video played between frames) never pushes into the middle of it.
     BeginDraw();

@@ -1957,6 +1957,253 @@ def read_screen(host, port, title=None):
         debugger.close()
 
 
+# --- The profiler (xodk::profile in the title, <xodk/profile/profile.hpp>)
+
+PROFILE_STATE_SYMBOL = "xodk_profile_state"
+PROFILE_STATE = struct.Struct("<10IQ")  # magic, version, eventBytes, capacity, ring, recording, request, requestedRingBytes,
+#                                         written, frames, cyclesPerSecond: the title's xodk_profile_state_block
+PROFILE_STATE_MAGIC = 0x46525058
+PROFILE_EVENT = struct.Struct("<QIIIBBHq")  # time, sequence, thread, name, type, check, extra, value (32 bytes)
+PROFILE_REQUEST_OFFSET = 24
+PROFILE_REQUESTED_BYTES_OFFSET = 28
+PROFILE_EVENT_TYPES = {1: "start", 2: "begin", 3: "end", 4: "mark", 5: "count", 6: "frame", 7: "wait_begin", 8: "wait_end",
+                       9: "gpu_frame", 10: "gpu_pass"}
+PROFILE_NAME_BYTES = 64
+
+
+def profile_symbol_address(symbols):
+    """The address of the title's xodk_profile_state in its main.exe (llvm-nm), or a failure saying what is missing."""
+    clang = find_llvm_21()
+    if clang is None:
+        fail("LLVM 21 is needed to read the title's symbols (`xodk doctor` says how)")
+    nm = clang.parent / "llvm-nm"
+    try:
+        listing = subprocess.run([str(nm), str(symbols)], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        fail(f"llvm-nm could not read {symbols}: {error}")
+    for line in listing.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[2].lstrip("_") == PROFILE_STATE_SYMBOL:
+            return int(parts[0], 16)
+    fail(f"{symbols} has no {PROFILE_STATE_SYMBOL}: the title was built with an XODK older than its profiler, or the "
+         "symbols are another title's")
+
+
+def read_profile_state(debugger, address):
+    values = PROFILE_STATE.unpack(debugger.read_memory(address, PROFILE_STATE.size, PROFILE_STATE.size))
+    keys = ("magic", "version", "eventBytes", "capacity", "ring", "recording", "request", "requestedRingBytes", "written", "frames",
+            "cyclesPerSecond")
+    state = dict(zip(keys, values))
+    if state["magic"] != PROFILE_STATE_MAGIC:
+        raise ConnectionError(f"no profiler state at 0x{address:08x} (the symbols are not the running title's)")
+    return state
+
+
+def write_memory(debugger, address, data):
+    """gdb's `M` packet: writes data at address in the stopped target."""
+    answer = debugger.send_and_reply(f"M{address:x},{len(data):x}:".encode() + data.hex().encode())
+    if answer != b"OK":
+        raise ConnectionError(f"the debugger did not write 0x{address:08x} ({answer.decode(errors='replace')})")
+
+
+def profile_session(host, port, work):
+    """Stops the title, runs work(debugger), lets the title go on; ConnectionError and OSError fail with what happened."""
+    try:
+        debugger = RemoteDebugger(host, port)
+    except OSError as error:
+        fail(f"{debugger_name(host, port)} does not answer ({error})")
+    try:
+        debugger.stop()
+        result = work(debugger)
+        debugger.detach()
+        return result
+    except (OSError, ConnectionError) as error:
+        fail(f"{debugger_name(host, port)}: {error or 'timed out'}")
+    finally:
+        debugger.close()
+
+
+def profile_capture(arguments):
+    """Asks the running title to record (unless it does already), waits, then reads its ring through the debugger and
+    writes a .xprof file: the events, their names and the clock, for `xodk profile report` and VS Code's view."""
+    console = arguments.debugger or console_setting("XODK_CONSOLE") or fail("name the debugger, HOST[:PORT]")
+    host, port = host_and_port(console, DEBUGGER_PORT)
+    symbols = pathlib.Path(arguments.symbols or "build/bin/main.exe")
+    if not symbols.is_file():
+        fail(f"no {symbols}: give the running title's main.exe with --symbols (build/bin/main.exe in its folder)")
+    address = profile_symbol_address(symbols)
+
+    def ask_to_record(debugger):
+        state = read_profile_state(debugger, address)
+        if state["recording"]:
+            return False
+        if arguments.ring_bytes:
+            write_memory(debugger, address + PROFILE_REQUESTED_BYTES_OFFSET, struct.pack("<I", arguments.ring_bytes))
+        write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", 1))
+        return True
+
+    started = profile_session(host, port, ask_to_record)
+    say("the title was recording already" if not started else "asked the title to record (it starts at its next frame)")
+    time.sleep(arguments.seconds)
+
+    def read_ring(debugger):
+        state = read_profile_state(debugger, address)
+        if not state["recording"] and state["capacity"] == 0:
+            raise ConnectionError("the title has not recorded: it ends no frames through XODK (SDL_GL_SwapWindow, the canvas, "
+                                  "SDL's renderer) or xodk::profile::EndFrame")
+        size, binary = debugger.features()
+        chunk = max(256, size - 8 if binary else (size - 8) // 2)
+        ring = debugger.read_memory(state["ring"], state["capacity"] * PROFILE_EVENT.size, chunk, READ_WINDOW, binary)
+        names = {}
+        for index in range(state["capacity"]):
+            name = PROFILE_EVENT.unpack_from(ring, index * PROFILE_EVENT.size)[3]
+            if name and name not in names:
+                names[name] = None
+        for name in names:
+            text = debugger.read_memory(name, PROFILE_NAME_BYTES, PROFILE_NAME_BYTES)
+            names[name] = text.split(b"\0", 1)[0].decode(errors="replace")
+        if started and not arguments.keep_recording:
+            write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", 2))
+        status_text, _ = debugger.monitor("info")
+        return state, ring, names, status_text
+
+    state, ring, names, status_text = profile_session(host, port, read_ring)
+    events = decode_profile_ring(state, ring)
+    if not events:
+        fail("the ring holds no events: the title ended no frame while recording")
+    facts = parse_status_line(status_text)
+    name_list = [""] + sorted(set(names.values()))
+    name_index = {address_: name_list.index(text) for address_, text in names.items()}
+    capture = {"format": "xodk-profile", "version": 1, "cyclesPerSecond": state["cyclesPerSecond"],
+               "title": facts.get("title_name") or facts.get("title", ""), "console": facts.get("name", host),
+               "kernel": facts.get("kernel", ""), "capturedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+               "overwritten": max(0, state["written"] - state["capacity"]), "names": name_list,
+               "events": [[event["sequence"], event["time"], event["thread"], event["type"], name_index.get(event["name"], 0),
+                           event["value"], event["extra"]] for event in events]}
+    out = pathlib.Path(arguments.out or time.strftime("profile-%Y%m%d-%H%M%S.xprof"))
+    out.write_text(json.dumps(capture, separators=(",", ":")) + "\n")
+    say(f"{len(events)} events ({state['frames']} frames) in {out}" + (f"; {capture['overwritten']} older events were overwritten"
+                                                                        if capture["overwritten"] else ""))
+
+
+def decode_profile_ring(state, ring):
+    """The ring's events in the order they were written: each slot checked against its sequence (an event being written
+    when the title stopped, or left from before Start, is dropped)."""
+    written, capacity = state["written"], state["capacity"]
+    first = max(0, written - capacity)
+    events = []
+    for index in range(first, written):
+        time_, sequence, thread, name, kind, check, extra, value = PROFILE_EVENT.unpack_from(ring, (index % capacity) * PROFILE_EVENT.size)
+        if sequence != index + 1 or check != sequence & 0xFF:
+            continue
+        events.append({"sequence": sequence, "time": time_, "thread": thread, "name": name, "type": kind, "extra": extra, "value": value})
+    return events
+
+
+def profile_report_data(capture):
+    """What a capture says: frames (and the slowest), each thread's spans by name (calls, total and self time), waits, the
+    GPU's frames and passes, counters and marks. Times in milliseconds."""
+    cycles = capture["cyclesPerSecond"] / 1000.0
+    names = capture["names"]
+    frames, gpu_frames, gpu_passes, counters, marks = [], [], {}, {}, {}
+    spans, waits = {}, {}
+    stacks, wait_stacks, threads = {}, {}, set()
+    last_frame_time = None
+    first_time = capture["events"][0][1] if capture["events"] else 0
+    for _, time_, thread, kind, name_index, value, extra in capture["events"]:
+        name = names[name_index]
+        kind = PROFILE_EVENT_TYPES.get(kind, "?")
+        threads.add(thread)
+        if kind == "frame":
+            if last_frame_time is not None:
+                frames.append({"frame": value, "milliseconds": (time_ - last_frame_time) / cycles, "at": (time_ - first_time) / cycles})
+            last_frame_time = time_
+        elif kind in ("begin", "wait_begin"):
+            (stacks if kind == "begin" else wait_stacks).setdefault(thread, []).append([name, time_, 0])
+        elif kind in ("end", "wait_end"):
+            stack = (stacks if kind == "end" else wait_stacks).get(thread)
+            if not stack:
+                continue
+            opened, started, children = stack.pop()
+            total = time_ - started
+            table = spans if kind == "end" else waits
+            entry = table.setdefault(opened, {"calls": 0, "milliseconds": 0.0, "selfMilliseconds": 0.0, "longest": 0.0})
+            entry["calls"] += 1
+            entry["milliseconds"] += total / cycles
+            entry["selfMilliseconds"] += (total - children) / cycles
+            entry["longest"] = max(entry["longest"], total / cycles)
+            if stack:
+                stack[-1][2] += total
+        elif kind == "gpu_frame":
+            gpu_frames.append({"frame": extra, "milliseconds": value / 1e6})
+        elif kind == "gpu_pass":
+            entry = gpu_passes.setdefault(name, {"frames": 0, "milliseconds": 0.0, "longest": 0.0})
+            entry["frames"] += 1
+            entry["milliseconds"] += value / 1e6
+            entry["longest"] = max(entry["longest"], value / 1e6)
+        elif kind == "count":
+            entry = counters.setdefault(name, {"lowest": value, "highest": value, "last": value})
+            entry["lowest"] = min(entry["lowest"], value)
+            entry["highest"] = max(entry["highest"], value)
+            entry["last"] = value
+        elif kind == "mark":
+            marks[name] = marks.get(name, 0) + 1
+    frame_times = [frame["milliseconds"] for frame in frames]
+    seconds = (capture["events"][-1][1] - first_time) / cycles / 1000.0 if capture["events"] else 0.0
+    return {
+        "title": capture.get("title", ""), "console": capture.get("console", ""), "seconds": seconds, "threads": len(threads),
+        "frames": {"count": len(frames), "averageMilliseconds": sum(frame_times) / len(frame_times) if frame_times else 0.0,
+                   "longestMilliseconds": max(frame_times, default=0.0),
+                   "slowest": sorted(frames, key=lambda frame: -frame["milliseconds"])[:10]},
+        "spans": dict(sorted(spans.items(), key=lambda item: -item[1]["selfMilliseconds"])),
+        "waits": dict(sorted(waits.items(), key=lambda item: -item[1]["milliseconds"])),
+        "gpu": {"frames": len(gpu_frames), "averageMilliseconds": sum(frame["milliseconds"] for frame in gpu_frames) / len(gpu_frames)
+                if gpu_frames else 0.0, "longestMilliseconds": max((frame["milliseconds"] for frame in gpu_frames), default=0.0),
+                "passes": {name: {"averageMilliseconds": entry["milliseconds"] / entry["frames"], "longestMilliseconds": entry["longest"],
+                                  "frames": entry["frames"]} for name, entry in gpu_passes.items()}},
+        "counters": counters, "marks": marks, "overwritten": capture.get("overwritten", 0),
+    }
+
+
+def profile_report(arguments):
+    """Prints what a .xprof capture says: text for people, --json for agents and scripts."""
+    try:
+        capture = json.loads(pathlib.Path(arguments.capture).read_text())
+    except (OSError, ValueError) as error:
+        fail(f"{arguments.capture}: {error}")
+    if capture.get("format") != "xodk-profile":
+        fail(f"{arguments.capture} is not an XODK profile capture")
+    report = profile_report_data(capture)
+    if arguments.json:
+        print(json.dumps(report, indent=2))
+        return
+    frames = report["frames"]
+    print(f"{report['title'] or 'the title'} on {report['console']}: {report['seconds']:.2f} s, {frames['count']} frames, "
+          f"{report['threads']} threads" + (f", {report['overwritten']} older events overwritten" if report["overwritten"] else ""))
+    print(f"frames: average {frames['averageMilliseconds']:.2f} ms, longest {frames['longestMilliseconds']:.2f} ms")
+    for frame in frames["slowest"][:5]:
+        print(f"  frame {frame['frame']}: {frame['milliseconds']:.2f} ms at {frame['at'] / 1000:.2f} s")
+    gpu = report["gpu"]
+    if gpu["frames"]:
+        print(f"gpu: average {gpu['averageMilliseconds']:.2f} ms, longest {gpu['longestMilliseconds']:.2f} ms ({gpu['frames']} frames)")
+        for name, entry in gpu["passes"].items():
+            print(f"  {name}: {entry['averageMilliseconds']:.2f} ms (longest {entry['longestMilliseconds']:.2f})")
+    count = max(frames["count"], 1)
+    if report["spans"]:
+        print("spans by self time (a frame; calls, total, self, longest):")
+        for name, entry in list(report["spans"].items())[:20]:
+            print(f"  {name}: {entry['calls'] / count:.1f}, {entry['milliseconds'] / count:.2f} ms, {entry['selfMilliseconds'] / count:.2f} ms, "
+                  f"{entry['longest']:.2f} ms")
+    if report["waits"]:
+        print("waits for the GPU (a frame; times, total, longest):")
+        for name, entry in report["waits"].items():
+            print(f"  {name}: {entry['calls'] / count:.1f}, {entry['milliseconds'] / count:.2f} ms, {entry['longest']:.2f} ms")
+    for name, entry in report["counters"].items():
+        print(f"counter {name}: {entry['lowest']} to {entry['highest']}, last {entry['last']}")
+    for name, times in report["marks"].items():
+        print(f"mark {name}: {times}")
+
+
 def wait_for_title_frame(host, port, name, timeout):
     """Waits until the debugger names a title whose path or name holds name (any case) as running and the frame on screen
     has a pixel that is not black: the title is up and drawing. Fails after timeout seconds. Each look is one stop of the
@@ -3693,6 +3940,21 @@ def main():
     monitor_parser.add_argument("debugger")
     monitor_parser.add_argument("command", nargs="+")
     monitor_parser.set_defaults(run=monitor)
+
+    profile_parser = commands.add_parser("profile", help="the title's profile: record it on the console, report it on the PC")
+    profile_commands = profile_parser.add_subparsers(dest="profile_command", required=True)
+    capture_parser = profile_commands.add_parser("capture", help="record the running title for some seconds and save a .xprof file")
+    capture_parser.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk)")
+    capture_parser.add_argument("--seconds", type=float, default=5.0, help="how long to record (default 5)")
+    capture_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")
+    capture_parser.add_argument("--out", metavar="FILE", help="the capture's file (default: profile-DATE-TIME.xprof here)")
+    capture_parser.add_argument("--ring-bytes", type=int, help="the ring's size when the capture starts the recording (default 2 MB)")
+    capture_parser.add_argument("--keep-recording", action="store_true", help="leave the title recording after the capture")
+    capture_parser.set_defaults(run=profile_capture)
+    report_parser = profile_commands.add_parser("report", help="what a .xprof capture says: frames, spans, waits, the GPU, counters")
+    report_parser.add_argument("capture", help="a .xprof file from `xodk profile capture`")
+    report_parser.add_argument("--json", action="store_true", help="the report as JSON")
+    report_parser.set_defaults(run=profile_report)
 
     screenshot_parser = commands.add_parser("screenshot", help="save the console's screen as a PNG (through the debugger)")
     screenshot_parser.add_argument("places", nargs="+", metavar="[HOST[:PORT]] OUT.png", help="the debugger, then the PNG to write")

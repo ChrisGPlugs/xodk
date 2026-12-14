@@ -110,6 +110,31 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as console, socket.socket(
     thread.join(5)
     check(answer is not None and answer[0] == 110 and answer[3] == b"new\n", f"a late log answer is dropped ({answer!r})")
 
+# The profiler's report from a capture: frames, nested spans (self time without the child's), a wait, the GPU's passes,
+# counters and marks; and the ring read in written order, a slot being written (wrong sequence) dropped.
+million = 1000000  # cycles a millisecond in the capture below (1e9 a second)
+capture = {"format": "xodk-profile", "version": 1, "cyclesPerSecond": 1000 * million, "names": ["", "outer", "inner", "swap", "pass", "n", "m"],
+           "events": [[1, 0, 7, 1, 0, 1000 * million, 0], [2, 0, 7, 6, 0, 1, 0],
+                      [3, 1 * million, 7, 2, 1, 0, 0], [4, 2 * million, 7, 2, 2, 0, 0], [5, 5 * million, 7, 3, 2, 0, 0],
+                      [6, 6 * million, 7, 3, 1, 0, 0], [7, 7 * million, 7, 7, 3, 0, 0], [8, 9 * million, 7, 8, 3, 0, 0],
+                      [9, 10 * million, 7, 5, 5, 4, 0], [10, 10 * million, 7, 4, 6, 0, 0], [11, 10 * million, 7, 6, 0, 2, 0],
+                      [12, 11 * million, 7, 9, 0, 4 * million, 1], [13, 11 * million, 7, 10, 4, 3 * million, 1]]}
+report = xodk.profile_report_data(capture)
+outer, inner = report["spans"]["outer"], report["spans"]["inner"]
+check(report["frames"]["count"] == 1 and abs(report["frames"]["averageMilliseconds"] - 10.0) < 1e-6, f"profile report: one frame of 10 ms ({report['frames']})")
+check(abs(outer["milliseconds"] - 5.0) < 1e-6 and abs(outer["selfMilliseconds"] - 2.0) < 1e-6 and abs(inner["milliseconds"] - 3.0) < 1e-6,
+      f"profile report: a span's self time leaves its child's out ({outer}, {inner})")
+check(abs(report["waits"]["swap"]["milliseconds"] - 2.0) < 1e-6 and report["gpu"]["frames"] == 1
+      and abs(report["gpu"]["passes"]["pass"]["averageMilliseconds"] - 3.0) < 1e-6, f"profile report: waits and the GPU ({report['waits']}, {report['gpu']})")
+check(report["counters"]["n"]["last"] == 4 and report["marks"]["m"] == 1, "profile report: counters and marks")
+state = {"written": 6, "capacity": 4}
+ring = bytearray(4 * xodk.PROFILE_EVENT.size)
+for index in range(2, 6):
+    sequence = index + 1 if index != 4 else 0
+    xodk.PROFILE_EVENT.pack_into(ring, (index % 4) * xodk.PROFILE_EVENT.size, index * 10, sequence, 1, 0, 4, sequence & 0xFF, 0, index)
+decoded = [event["value"] for event in xodk.decode_profile_ring(state, bytes(ring))]
+check(decoded == [2, 3, 5], f"profile ring: the newest events in order, the one being written dropped ({decoded})")
+
 status = xodk.parse_status_line("oxos_gdb name=a ip=1.2.3.4 port=2159 attached=1 peer=1.2.3.5 waiting=0 held=1 kernel=0.6.8 "
                                 "title_id=584F0001 title_name=My%20Title title=\\Device\\Harddisk0\\Partition1\\XODK-DEV\\a b\\default.xbe")
 check(status.get("held") == "1" and status.get("peer") == "1.2.3.5" and status.get("title_name") == "My Title"

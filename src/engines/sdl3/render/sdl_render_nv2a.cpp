@@ -28,6 +28,7 @@ extern "C" {
 #include <xodk/graphics/gpu.hpp>
 #include <xodk/graphics/swizzle.hpp>
 #include <xodk/graphics/video.hpp>
+#include <xodk/profile/profile.hpp>
 #include <vector>
 
 #include "video/sdl_video.h"
@@ -2042,6 +2043,7 @@ bool RenderPresent(SDL_Renderer *renderer)
             gpu::WaitForVerticalBlank();
     }
     uint32_t *presented = gpu::GetBackBuffer();
+    profile::BeginWait("swap");
     WaitForBlanksWhile([] {
         return !gpu::FinishFrame();
     });
@@ -2056,6 +2058,8 @@ bool RenderPresent(SDL_Renderer *renderer)
         });
     }
     renderData->lastShownBlank = gpu::GetVerticalBlankCount();
+    profile::EndWait("swap");
+    profile::EndFrame();
 
     // FinishFrame targeted the next back buffer.
     renderData->activeRenderTarget = nullptr;

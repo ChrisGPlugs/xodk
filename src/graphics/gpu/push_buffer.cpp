@@ -23,6 +23,7 @@
 #include <intrin.h>
 #include <xodk/debug/output.hpp>
 #include <xodk/debug/screen.hpp>
+#include <xodk/profile/profile.hpp>
 #include <windows.h>
 
 namespace xodk::graphics::gpu {
@@ -140,6 +141,7 @@ void CountWait(uint64_t waitStarted)
 {
     if (waitStarted == 0)
         return;
+    profile::EndWait("push buffer room");
     driver.pushStatistics.waits++;
     driver.pushStatistics.waitCycles += __rdtsc() - waitStarted;
 }
@@ -178,8 +180,10 @@ void MakeRoom(size_t words)
             CountWait(waitStarted);
             return;
         }
-        if (waitStarted == 0)
+        if (waitStarted == 0) {
             waitStarted = __rdtsc();
+            profile::BeginWait("push buffer room");
+        }
         if (KeTickCount - started > SPACE_TIMEOUT_TICKS)
             ReportStuckPushBuffer("the push buffer stays full", words);
     }

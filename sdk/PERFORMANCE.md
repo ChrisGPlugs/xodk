@@ -30,10 +30,11 @@ port, the video player) taught about speed and memory on the original Xbox: a 73
   with its split, the camera and what was in view (lights, models, surfaces), found three things in the Quake3 port
   that five-second averages had not: one dynamic light costing 4.7 ms of CPU, sound mixed in 5 ms bursts every third
   frame (mix a little every frame instead), and a 9.3-second freeze each time the music looped (section 8).
-- **Split the CPU by kind of work.** Sum the time stamp counter (`__builtin_ia32_rdtsc`, 733 cycles a microsecond)
-  around each kind of draw (world, models, 2D) with their draws and vertices, and log it once a second; the frame
-  statistics' passes do the same for the GPU (`gl::BeginPass`). Between them they made every decision in the Quake3
-  port. Inside one draw, section 5 shows where the time goes.
+- **Split the CPU by kind of work.** Spans of the profiler (`XODK_PROFILE_SCOPE`, [`docs/profiling.md`](docs/profiling.md))
+  around each kind of work (world, models, 2D, sound) and `bin/xodk profile capture` show each one's time a frame and
+  the frames where it spiked; the frame statistics' passes do the same for the GPU (`gl::BeginPass`). The Quake3 port
+  made every decision from such numbers (summed by hand with the time stamp counter before the profiler existed).
+  Inside one draw, section 5 shows where the time goes.
 - **Sample stacks when timers do not say why.** Attach gdb to the console's debugger, take `bt`, detach, about a second
   apart, 30 to 80 times during play ([`docs/debugging.md`](docs/debugging.md)); count the innermost functions and their
   callers. It found a 544-byte scratch array cleared on each of thousands of calls a frame (4 samples in 30), and that

@@ -292,9 +292,11 @@ one title into the next.
   A title that reports on itself is one an agent can tune; then let the console decide (xemu's timer queries return 0).
   The debugger keeps 16 KB: print a summary line at the end of a load (counts, sizes, free memory at its worst point)
   rather than a stream during it.
-- **Where the time goes** (PERFORMANCE.md section 1): sum the time stamp counter (`__builtin_ia32_rdtsc`, 733 a
-  microsecond) around each kind of draw and log it once a second; for what timers do not explain, sample stacks by
-  attaching gdb, taking `bt` and detaching, a second apart, a few dozen times. Measure a controlled scene (what moves
+- **Where the time goes** (PERFORMANCE.md section 1, [`docs/profiling.md`](docs/profiling.md)): put
+  `XODK_PROFILE_SCOPE("name")` around each kind of work, run `bin/xodk profile capture HOST --seconds 5 --symbols
+  build/bin/main.exe`, then `bin/xodk profile report FILE --json`: frames (the slowest first), each span's time a
+  frame, the waits for the GPU, the GPU's passes, counters. For what spans do not explain, sample stacks by attaching
+  gdb, taking `bt` and detaching, a second apart, a few dozen times. Measure a controlled scene (what moves
   on its own frozen, one change at a time) and take a screenshot to prove what was in view.
 - **A title that will be play-tested** (by an agent with `xodk pad`) prints `NAME: ready` once it reads its pads, and a
   line for each state change (title screen, playing, paused, menu) and each input it acted on. Then a lost press is

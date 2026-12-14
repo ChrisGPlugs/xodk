@@ -23,6 +23,7 @@
 #include <xodk/debug/output.hpp>
 #include <xodk/graphics/gl.hpp>
 #include <xodk/graphics/gpu.hpp>
+#include <xodk/profile/profile.hpp>
 #include <xodk/runtime/memory.hpp>
 
 namespace xodk::graphics::gl {
@@ -47,6 +48,7 @@ struct FrameSlot {
     bool pending = false;                  // ended, its time stamps not read yet
     bool slow = false;                     // a slow frame: its GPU times get a line of their own when read
     double slowMilliseconds = 0.0;
+    uint64_t profileFrame = 0;             // the profiler's number for the frame (profile.hpp), for its GPU events
 };
 
 double MillisecondsBetween(Clock::time_point start, Clock::time_point end)
@@ -155,6 +157,14 @@ void CollectSlot(FrameStatistics &statistics, FrameSlot &slot)
         passNanoseconds[pass] = end > start ? end - start : 0;
     }
     AddGpuFrame(statistics.period, times[FRAME_END] - times[FRAME_START], slot.passIndex, passNanoseconds, slot.passes);
+    // The profiler's GPU track: the frame's time and each pass's, for the frame they belong to.
+    if (profile::IsRecording()) {
+        auto frame = static_cast<uint16_t>(slot.profileFrame);
+        profile::detail::Write(profile::EventType::GPU_FRAME, statistics.settings.name, static_cast<int64_t>(times[FRAME_END] - times[FRAME_START]), frame);
+        for (int pass = 0; pass < slot.passes; pass++)
+            profile::detail::Write(profile::EventType::GPU_PASS, statistics.period.passes[slot.passIndex[pass]].name,
+                                   static_cast<int64_t>(passNanoseconds[pass]), frame);
+    }
     if (slot.slow) {
         slot.slow = false;
         EmitSlowFrameGpu(statistics, slot, times[FRAME_END] - times[FRAME_START], passNanoseconds);
@@ -274,6 +284,8 @@ void BeginFrame(FrameStatistics *statistics)
     }
     slot.passes = 0;
     slot.slow = false;
+    // The frame being drawn ends as the profiler's next one.
+    slot.profileFrame = profile::GetStatistics().frames + 1;
     glQueryCounter(slot.stamps[FRAME_START], GL_TIMESTAMP);
 }
 

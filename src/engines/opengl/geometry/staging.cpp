@@ -9,6 +9,7 @@
 #include "engines/opengl/geometry/geometry.h"
 
 #include <xodk/debug/output.hpp>
+#include <xodk/profile/profile.hpp>
 
 namespace xodk::graphics::gl {
 
@@ -46,8 +47,10 @@ void EnterSegment(Staging &staging, size_t segment)
     if (fence == 0 || gpu::HasPassed(fence))
         return;
     uint64_t started = __builtin_ia32_rdtsc();
+    profile::BeginWait("staging room");
     if (!gpu::WaitForFence(fence, STAGING_TIMEOUT_MILLISECONDS))
         debug::output::Print("OpenGL: the GPU did not finish with the staging memory within %u ms\n", STAGING_TIMEOUT_MILLISECONDS);
+    profile::EndWait("staging room");
     staging.waits++;
     staging.waitCycles += __builtin_ia32_rdtsc() - started;
 }

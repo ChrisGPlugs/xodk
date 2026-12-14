@@ -35,6 +35,7 @@ include $(XODK)/src/runtime/runtime.mk
 include $(XODK)/src/console/console.mk
 include $(XODK)/src/title/title.mk
 include $(XODK)/src/debug/debug.mk
+include $(XODK)/src/profile/profile.mk
 include $(XODK)/src/graphics/graphics.mk
 include $(XODK)/src/input/input.mk
 include $(XODK)/src/ui/ui.mk

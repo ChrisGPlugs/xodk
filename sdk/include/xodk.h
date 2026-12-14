@@ -34,6 +34,7 @@
 #include <xodk/console/settings.h>
 #include <xodk/debug/output.h>
 #include <xodk/debug/screen.h>
+#include <xodk/profile/profile.h>
 #include <xodk/console/front_panel.h>
 #include <xodk/runtime/memory.h>
 #include <xodk/runtime/threads.h>

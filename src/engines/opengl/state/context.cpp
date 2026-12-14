@@ -17,6 +17,7 @@
 #include <chrono>
 #include <xodk/debug/output.hpp>
 #include <xodk/graphics/video.hpp>
+#include <xodk/profile/profile.hpp>
 
 namespace xodk::graphics::gl {
 
@@ -492,6 +493,7 @@ void SwapBuffers()
         return;
     }
     // The previous frame stays on screen for the swap interval's vertical blanks (counted wrap-safe).
+    profile::BeginWait("swap");
     uint32_t showUntil = context->lastSwapVerticalBlank + static_cast<uint32_t>(context->swapInterval);
     while (context->swapInterval > 0 && static_cast<int32_t>(gpu::GetVerticalBlankCount() - showUntil) < 0)
         gpu::WaitForVerticalBlank();
@@ -513,6 +515,10 @@ void SwapBuffers()
         gpu::WaitForVerticalBlank();
     }
     context->lastSwapVerticalBlank = gpu::GetVerticalBlankCount();
+    profile::EndWait("swap");
+    if (profile::IsRecording())
+        profile::Count("GPU heap used", static_cast<int64_t>(gpu::GetMemoryStatistics().usedBytes));
+    profile::EndFrame();
     if (context->modeFramebufferHeld)
         context->modeFramebufferHeld = !video::ReleaseFramebuffer();
     // FinishFrame targets the next back buffer, which sets the depth buffer's control word again: the context's goes

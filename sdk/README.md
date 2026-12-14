@@ -101,7 +101,7 @@ Every area follows one pattern:
 
 | Area | Headers (all in `<xodk.hpp>`) | What it does |
 |---|---|---|
-| system | `xodk/console/`: `storage`, `saves`, `system`, `front_panel`, `settings`; `xodk/title/title.hpp`; `xodk/runtime/`: `memory`, `threads`; `xodk/debug/`: `screen`, `output`; `xodk/version.h` | the SDK's version the title was built with (`xodk::GetVersion()`, `XODK_SDK_VERSION`), drives and free space, dashboard saves, kernel version, CPU and board temperatures, CPU use, the running title and launching others (with a way back to the caller), the disc in the drive, rebooting and switching off, contiguous memory, thread priorities, LED, language, region, TV standard, locale, time zone, text on screen, debug output |
+| system | `xodk/console/`: `storage`, `saves`, `system`, `front_panel`, `settings`; `xodk/title/title.hpp`; `xodk/runtime/`: `memory`, `threads`; `xodk/debug/`: `screen`, `output`; `xodk/profile/profile.hpp`; `xodk/version.h` | the profiler's recorder ([profiling](docs/profiling.md)),  the SDK's version the title was built with (`xodk::GetVersion()`, `XODK_SDK_VERSION`), drives and free space, dashboard saves, kernel version, CPU and board temperatures, CPU use, the running title and launching others (with a way back to the caller), the disc in the drive, rebooting and switching off, contiguous memory, thread priorities, LED, language, region, TV standard, locale, time zone, text on screen, debug output |
 | graphics | `xodk/graphics/`: `video`, `gpu`, `gpu/push_buffer`, `canvas`, `image`, `swizzle` | video modes, the NV2A (push buffer, framebuffers, vertical blank, GPU memory, its timer and report time stamps), 2D drawing on the GPU with the Modern DOS fonts (the canvas, [ui](docs/ui.md)), PNG/JPEG/BMP/TGA into textures, DXT compression and DDS files ([OpenGL](docs/opengl.md#dds-files)) |
 | math | `xodk/math/math.hpp` | vectors, matrices, quaternions in the GPU's layout; perspective, look-at, viewport |
 | audio | `xodk/audio/`: `apu`, `effects`, `voice_pool` | hardware voices (static, streamed, envelopes, 3D HRTF); sound effects on a pool of voices; DSP effects ([audio](docs/audio.md)) |
@@ -141,6 +141,7 @@ and exceptions when the Makefile sets `XODK_EXCEPTIONS := yes` ([porting](docs/p
 | [`docs/networking.md`](docs/networking.md) | POSIX and Winsock sockets, `xodk::network`, limits, TLS and HTTPS |
 | [`docs/system.md`](docs/system.md) | drives, D:, saves the dashboard lists |
 | [`docs/media.md`](docs/media.md) | video files: formats, playback, seeking |
+| [`docs/profiling.md`](docs/profiling.md) | the profiler: spans, counters and marks in a title, the SDK's frames, waits and GPU times, `xodk profile capture` and `report` |
 | [`docs/debugging.md`](docs/debugging.md) | gdb and VS Code on a console and in xemu, deploying, debug builds, logs and screenshots, driving a controller from the PC (`xodk pad`, VS Code's Virtual Controller) |
 | [`docs/porting.md`](docs/porting.md) | building libraries, what ported code sees, bundled libraries, the main thread's stack, title size |
 | [`PERFORMANCE.md`](PERFORMANCE.md) | making titles fast: measuring, 16-bit colour, the combiners, draw costs, the NV2A's rules |
