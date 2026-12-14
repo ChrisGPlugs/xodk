@@ -531,6 +531,12 @@ Per vertex is enough on characters; on water, mix the reflection over the refrac
 it. It costs a few vertex program instructions and no texture read: 0.3 ms for one title's characters with their
 specular.
 
+**Lighting models in one stage** (the Quake3 port): the vertex program does the light-grid diffuse into the primary
+colour, a half-vector highlight (`LIT`) into the secondary colour and adds a rim term (`(1 - N.E)^4` times the model's
+own light); one combiner stage makes `texture x (primary + secondary)`, so the highlight takes the skin's colour and dark
+parts stay matt. With alpha the texture's times the primary's, the same setup serves the engine's alpha-tested and
+blended model stages.
+
 ## Dynamic point lights
 
 A light that moves (a rocket, a muzzle flash, a lamp carried along) is an added pass over what it lights. Drawn naively it
@@ -547,6 +553,9 @@ is a full blended pass a light; the Quake3 port's way at 720p on a 1.6:
   stage makes the falloff `1 - dot(v, v)`, another the bump's `N.L` from the normal map. Five general stages did it,
   with a specular power of 8 (the gloss multiply and the highlight's add in the final combiner's E x F).
 - On models, lights go in as program parameters of the model's own pass: no extra draw.
+- **The falloff must come from the unnormalized vector per pixel,** never from vectors normalized per vertex and
+  interpolated: a light just above a large floor polygon vanishes in its middle. Leaving the specular term ungated by
+  `N.L` (a slight leak on faces turned away) was acceptable.
 
 ## Colour grading and vignette
 
@@ -584,10 +593,24 @@ tiles gain depth. A strength of 2 to 4 suits most pictures; flat textures stay f
 brightness first (a 1-2-1 filter) and taking Sobel slopes gives cleaner normals from noisy pictures; store them as DXT5
 (about 1 MB for a whole map's textures in the Quake3 port).
 
+- **Smooth first:** without the 1-2-1 smoothing across and down, a picture's grain becomes relief and floors look like
+  sandpaper. Scale the strength down for larger pictures.
+- **Gloss from brightness** looks blotchy close up with a strong specular: a specular constant of 0.5 suited, 0.8 did not.
+- **Skip the colour pipeline:** a normal map's texels must not get the gamma or intensity scaling an engine applies to
+  colour textures on upload.
+- **Tangents for a world made at load:** one tangent a planar face (summed over its triangles), per vertex along the
+  grid's two directions for curved patches, per-vertex sums for loose triangles (each normalized first, so direction
+  counts, not area). Store them as 4 bytes (`0.5 + 0.5 v`, the handedness in the fourth) read through a normalized-byte
+  generic attribute (`glVertexAttribPointerARB(6, 4, GL_UNSIGNED_BYTE, GL_TRUE, ...)`), and make the bitangent with a
+  cross product in the vertex program.
+
 - **Relief from baked light, with no extra pass:** a world lit by light maps has no light direction per pixel. Store one
   per vertex (from the map's light grid, turned into the surface's tangent space) in a 4-byte vertex colour, with
   `1 - L.z` in its alpha, and make the combiners compute `light map x (N.L + (1 - L.z))`: a flat texel keeps its light
-  map's brightness, and bumps light and shade toward the baked light.
+  map's brightness, and bumps light and shade toward the baked light. Sample the light grid a little off the surface
+  (8 units along the normal), clamp the direction's z to at least 0.35 so light never comes from behind, and flatten it
+  toward the normal by the share of the light that is ambient. A light-mapped world leaves the vertex colour unused, so
+  it costs no memory.
 
 ## A default effects stack at 720p
 

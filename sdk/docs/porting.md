@@ -52,6 +52,32 @@ What the console does not have:
   does not open (system error 123, equal to `std::errc::no_such_file_or_directory`). A whole path is at most 259 bytes
   (system error 206).
 
+## Porting an engine's renderer
+
+What the Quake3 port learned taking a PC engine's renderer to 60 fps at 720p (PERFORMANCE.md has the numbers):
+
+- **A port's defaults are PC defaults: list them and question each.** Anisotropic filtering (4x on four units cost the
+  world pass 4 to 7 ms), overbright light, texture sizes, fast paths switched off upstream. This engine had its fast
+  paths off by an old default, and a later upstream change (an identity alpha generator renamed) had made their
+  conditions false even when on.
+- **The data decides the path, not the engine:** every wall shader in the shipped data had a second "detail" stage, so
+  the engine's single-pass path was never taken. Count at load how many surfaces meet each condition of a fast path
+  before optimising it, and print the counts in one summary line at the end of the load (lines printed during it scroll
+  out of the debugger's 16 KB log).
+- **Retrofit per-pixel lighting under the engine's material system** by taking over one stage: the first stage of any
+  shader that is texture x light map with default state (no texture coordinate changes, identity colour, default depth
+  and blend, no vertex deformation). Stages after it (glows, decals) draw as before.
+- **One choke point for state left on across batches:** keeping a kind of draw's state on between batches (PERFORMANCE.md
+  section 5) needs a single place that tears it down before any other kind of draw: the engine's one draw function,
+  plus the few immediate-mode sites. Without one, the technique corrupts other draws.
+- **Deferred passes re-gather their batches:** to draw all dynamic lights' passes together after the world, gather the
+  lit surfaces into batches a second time; filling batches cost about 1 ms a frame for a whole world, far less than
+  switching combiner setups batch by batch.
+- **A pass that uses all four texture units cannot also clip by a user clip plane** (the plane takes a unit): fall back
+  to the multi-pass path for mirror and portal views.
+- **Settings a title saves outlive the run that set them:** a later run silently inherits them. A test or benchmark
+  configuration sets every setting it depends on, one setting changed a run.
+
 ## Files inside archives
 
 Engines that read their data from zip archives (pk3, pak files) give the libraries a file that is really a compressed

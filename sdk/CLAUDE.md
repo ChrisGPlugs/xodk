@@ -288,6 +288,8 @@ one title into the next.
   OXOS v0.6.9 or later), and `--until "NAME: done" --seconds 120` ends a test run on its last line. It starts from
   now: add `--all` to get a run's first lines too.
   A title that reports on itself is one an agent can tune; then let the console decide (xemu's timer queries return 0).
+  The debugger keeps 16 KB: print a summary line at the end of a load (counts, sizes, free memory at its worst point)
+  rather than a stream during it.
 - **Where the time goes** (PERFORMANCE.md section 1): sum the time stamp counter (`__builtin_ia32_rdtsc`, 733 a
   microsecond) around each kind of draw and log it once a second; for what timers do not explain, sample stacks by
   attaching gdb, taking `bt` and detaching, a second apart, a few dozen times. Measure a controlled scene (what moves
@@ -329,6 +331,18 @@ console, the pad or the screen. The order:
 9. **Repeat** from 3 for the next change; a title that hangs or crashes: "Recovering a console" below.
 10. **Finish:** `bin/xodk pad --console HOST unplug`, then `bin/xodk console dash` (XODK Dash back) or
     `bin/xodk console poweroff` (`make xemu_stop` for xemu). Leave the console as the person left it.
+
+**Large titles and long sessions** (the Quake3 port ran 35 measured runs in an afternoon this way):
+- Send hundreds of MB of data to the console once, in one FTP session (about 11.7 MB/s to a 1.6's hard disk), then only
+  the XBE and a configuration a run (under a second). In xemu boot an ISO of the folder (`bin/xodk xemu start --iso`):
+  files reach xemu at about 0.2 MB/s.
+- An unattended run: send, start, wait, read the log (`bin/xodk log HOST --all`: without `--all` it starts from now),
+  `bin/xodk console dash`. About 100 s a run.
+- Each run's configuration sets every setting it depends on, and changes one thing: settings a title saves carry into
+  the next run, and comparisons of several settings in one run, or timed by script waits, misled more than once.
+- With AI players or physics no two runs repeat: compare at equal draws a frame, or freeze them for a controlled scene.
+  A screenshot proves what was on screen; it pauses the title, so never take one during a timed stretch.
+- Stop processes by PID: `pkill -f` and `pgrep -f` match the agent's own command line, which contains the pattern.
 
 What still needs a person: the OXOS BIOS itself, a power cycle of a console that answers nothing, holding B for safe mode,
 and the root commands `doctor` prints (`/dev/uinput` for xemu's pad). Ask for them in one message, at the start.
@@ -445,6 +459,8 @@ and 720p, in any theme. Writing a menu, a scrolling list or a keyboard again cos
 - A scene drawn into a render target for post effects: a 16-bit (`GL_RGB5`) target with a `GL_DEPTH24_STENCIL8`
   renderbuffer, no depth buffer on the window (`SDL_GL_DEPTH_SIZE` 0), and the effects (bloom, vignette) added in the
   one pass that copies it to the screen (PERFORMANCE.md sections 2 and 4).
+- Anisotropic filtering, often inherited from a PC port's defaults, is the costliest texture setting: 4x on four units
+  took one world pass at 720p from 8-9 to 13-16 ms. Leave it off except where a surface needs it.
 - Multisampling multiplies framebuffers and fill: 2x at 720p draws 2560 x 720, about three times a pass's cost (a world
   pass went from 3.3 to 9 ms); 4x only at 480p. The same time buys more look as combiner effects.
 - 720p costs 3.5 MB per 32-bit colour buffer, 1080i 7.9 MB: 480p or 720p is the sensible default, 1080i an option.
@@ -543,8 +559,6 @@ since the last, so the number of draws and state changes matters more than the n
 - Merge static geometry; cull in chunks of about 1 000 triangles (tile and voxel worlds: index runs by small regions,
   `docs/effects.md`); bake static lighting. If the CPU waits for the push buffer with many triangles,
   `gpu::SetPushBufferSize(2 * 1024 * 1024)` before the window.
-- Anisotropic filtering is the costliest texture setting (4x on four units: 8-9 to 13-16 ms for one world pass at
-  720p): only where a surface needs it.
 
 **The hardware's rules** (PERFORMANCE.md section 9) are obeyed by XODK's OpenGL and SDL renderer; a title that writes push
 buffer methods itself must obey them all. The ones an OpenGL title still meets: enable the depth test explicitly, texture
@@ -603,7 +617,9 @@ indices stay below 65 536 per draw.
 - Engines reading from zip archives: a seek inside a compressed entry inflates it from the start, and SDL_mixer's
   Vorbis decoder seeks to a track's end when opening it (9.3 s at each music loop in one port): make seeks lazy and keep
   a music file's tail in memory ([`docs/porting.md`](docs/porting.md), "Files inside archives").
-- Look for the engine's own slow defaults and generic paths (fast paths off, indices narrowed every draw, immediate-mode
+- A port's defaults are PC defaults: list them and question each (anisotropy, overbright, fast paths turned off
+  upstream), and count which paths the shipped data takes before optimising one ([`docs/porting.md`](docs/porting.md),
+  "Porting an engine's renderer"). Look for the engine's own slow paths (indices narrowed every draw, immediate-mode
   skies) before blaming the SDK.
 - Code written for the original XDK maps onto familiar shapes: Direct3D-style work goes to OpenGL with the NV2A's
   extensions, DirectSound-style voices to `xodk::audio::apu`, XInput-style pads to SDL gamepads or `xodk::input::xid`.

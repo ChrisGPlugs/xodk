@@ -70,7 +70,9 @@ reflections, multisampling) wait on it more than on anything else.
   buffer (`SDL_GL_DEPTH_SIZE` 0): the target's is the only one. In the Quake3 port at 720p, a 32-bit 1280 x 720 target
   left under 2 MB and the map did not load; the 16-bit one loaded with 2.4 MB free.
 - **Light kept at half range and doubled on the way out** (overbright: a gamma ramp, or a x2 in the final pass) leaves
-  a 16-bit target 4 bits a channel. Turn it off for a 16-bit target and scale the light maps at load instead.
+  a 16-bit target 4 bits a channel. Turn it off for a 16-bit target and scale the light maps at load instead. With a
+  32-bit target, double in the combiner of the pass that copies it to the screen (`GL_SCALE_BY_TWO_NV`), not in the
+  gamma ramp, so a 16-bit window gets full-range, dithered output.
 - **What a full-screen pass costs** (1.6, 720p, 32-bit, measured in a demo title): a blended full-screen pass about 3 ms,
   each extra texture unit on it about 1 ms more. Glows, bloom, smoke and light shafts drawn into half- or quarter-size
   targets and added back once cost a fraction of that; a demo that looked 60 fps in xemu ran parts at 13 to 30 fps on a
@@ -142,7 +144,9 @@ one 3D title lit per pixel, shadowed, reflected, misted and bloomed at 720p in 1
   space. One eight-stage pass costs far less than several blended passes.
 - **Merge passes into the combiners:** a second blended pass over every wall (a detail texture, `GL_DST_COLOR`,
   `GL_SRC_COLOR`) folded into the lighting pass as a fourth texture unit and one more stage halved the Quake3 port's
-  draws (155 to 67-93) and took its world pass from 14-20 to 10-14 ms of GPU at 720p.
+  draws (155 to 67-93) and took its world pass from 14-20 to 10-14 ms of GPU at 720p. A blend of "twice the product"
+  (`GL_DST_COLOR`, `GL_SRC_COLOR`) folds as a multiply with `GL_SCALE_BY_TWO_NV` on a free unit; a 4 x 4 mid-grey
+  texture stands in on surfaces without that stage, so one setup serves them all.
 - **Fewer combiner stages cost less fill:** the same port's world pass went from 7 to 5 general stages and its dynamic
   light pass from 8 to 5 (a specular power of 8 instead of 16; the gloss multiply and the highlight's add moved into the
   final combiner's E x F): about 10-14 to 9-10 ms.
@@ -440,6 +444,11 @@ Measured with XODK's own start-up on OXOS (xemu; the kernel and the image differ
   add a region. Make GPU objects at load, while there is room to spare.
 - **Read big files straight into their final memory:** a 3.4 MB model read into a temporary copy first needed 6.8 MB
   free.
+- **A load fails at its peak, not in the steady state:** a decoded image's 1 MB temporary failed with 1 MB "free". Budget
+  each load's largest temporary on top of what is held, and log free memory at the load's worst point, not after it.
+- **About a megabyte each** in a 720p title: a third 16-bit colour buffer (1.76 MB), a 1 MB staging ring against 512 KB,
+  one map's DXT5 normal maps, a small GPU allocation when the GPU heap is full (a whole new region), four AI players'
+  data loaded during the map load (spawn them after it).
 - **Threads:** each costs its stack for as long as it lives. Join or reuse workers instead of keeping idle ones, and give
   a thread that needs a big stack its own size (`SDL_CreateThreadWithStackSize`) instead of raising every thread's.
 - **Unwind tables** are kept for code built with exceptions: Kodi's C++ carries 2.1 MB of `.eh_frame`. Code that throws
