@@ -72,6 +72,10 @@ want it their way, that is fine: do it their way.
   - Lines of at most 160 characters.
   - Write `XODK`/`xodk`, never `Xodk`.
   - If a rule the code needs is not decided yet, ask instead of writing something provisional.
+- **Write like a senior engineer.** Docs, READMEs, UI labels, log lines, comments and commit messages use the field's
+  standard terms, terse and precise ("call site", "self/inclusive time", "ms/frame", "peak heap", "outstanding
+  allocations", "root cause"), never vague or childish phrasing ("memory not given back", "the most heap used",
+  "Find it/Fix it"). Reread every sentence before committing; rewrite whole passages, not single phrases.
 - **No design notes in the repository.** Specs, R&D and research notes stay out of git (`experimental/` is git-ignored for them). READMEs,
   `THIRD_PARTY.md` and code comments never cite them: no spec paths, decision numbers, roadmap rows or milestones. Comments state the fact
   itself (a hardware rule, a reason), or cite a public document or a file in the tree.

@@ -1,13 +1,314 @@
 # Profiling a title
 
-XODK's profiler shows where a title's time goes, frame by frame, on a console running at speed: the title's own spans,
-the SDK's frames and waits, the GPU's time for each frame and pass, counters and marks. The title records into a ring of
-its own memory; `xodk profile` on the PC reads the ring through the console's debugger (OXOS's `oxos_gdb`) and reports
-it. Judge timings on a console: xemu runs the recorder too, but its times are the PC's (and its GPU writes no times).
+The XODK profiler records a running title on a console at full speed: frame and GPU times, spans, GPU waits, draw
+calls, file I/O, memory, and optionally sampled call stacks, per-draw GPU cost and heap allocations. Captures open in
+VS Code's profile view and are also available as text and JSON reports. Every cost is attributed to a function and
+source line in the title. Take timings on a console: xemu can record, but its CPU times are the host PC's and it
+reports no GPU timings.
 
-## In the title
+1. [Quick start](#quick-start)
+2. [Tutorial: eight lessons](#tutorial-eight-lessons)
+3. [The profile view](#the-profile-view)
+4. [Analysis workflow](#analysis-workflow)
+5. [Capture options](#capture-options)
+6. [JSON report](#json-report)
+7. [Instrumenting title code](#instrumenting-title-code)
+8. [Reference](#reference)
 
-`<xodk/profile/profile.hpp>` (in `<xodk.hpp>`; C: `<xodk/profile/profile.h>`):
+## Quick start
+
+Requirements: the title running on a console (or xemu) with OXOS's debugger extension enabled, set up as for debugging
+([`debugging.md`](debugging.md)), and the matching build on the PC.
+
+**VS Code** (the XODK extension in `../vscode_extension/`), with the title's folder open:
+
+1. `make run`.
+2. In the **XODK Consoles** view, right-click the console and choose **Profile**.
+3. Choose a duration (5 seconds is a reasonable default) and any additional data: **CPU samples**, **Draw calls**,
+   **GPU frame capture**, **Frame replay**, **Allocations**. Frames, spans, GPU waits, memory and file I/O are always
+   recorded.
+4. The capture opens in the profile view and is saved in `build/profiles/`.
+
+**Command line**, from the title's folder:
+
+```sh
+bin/xodk profile capture HOST --seconds 5 --symbols build/bin/main.exe --out before.xprof
+bin/xodk profile report before.xprof          # text report (--json for scripts and agents)
+code before.xprof                             # open in VS Code's profile view
+```
+
+**`main.exe`** is the linked PE image the build produces before converting it to `default.xbe`. It carries the symbol
+table, DWARF line information and unwind tables, none of which go into the XBE. The profiler uses it on the PC to
+locate the recorder in the running title and to resolve addresses to functions and source lines, so it must match the
+build running on the console: profile directly after `make run`.
+
+## Tutorial: eight lessons
+
+The samples in [`samples/perf_profiler/`](../samples/perf_profiler/) each contain one performance problem and a switch
+that fixes it. Each lesson introduces one part of the profiler; the sample's README is the full walkthrough with
+screenshots and console measurements. For each: `make run`, capture with the options listed, diagnose, trace the cost
+to its source line, enable the fix (D-pad to select, A to toggle), capture again and **Compare with…** the first
+capture.
+
+**1. Frame budget and spans** ([`cpu_hot_function`](../samples/perf_profiler/cpu_hot_function/), no options). Frames
+are 16.7 ms, on budget at 60 fps. Each frame on the main thread's track ends in a red `swap` wait, the headroom left in
+the frame: 7.5 ms. **Spans (per frame)** ranks spans by self time; `waves` costs 6.3 ms/frame. Spans identify the
+subsystem, not the code.
+
+**2. CPU sampling and source lines** (same sample, **CPU samples**). The flame graph shows the main thread spending
+most of its time in `sinf` and `cosf` under `UpdateWaves`. The call tree quantifies it: `UpdateWaves` 5.4 ms/frame
+inclusive, `sinf` 2.9 ms and `cosf` 1.4 ms, self time close to inclusive time. **CPU: title source lines** attributes
+4.6 ms/frame to `UpdateWaves (main.cpp:98)`, the per-vertex height computed from three `sin`/`cos` terms. `UpdateWaves`
+is inlined into `main`; inlined frames are resolved from the DWARF data. With **Sine table** enabled, `waves` drops to
+1.2 ms and the swap wait grows to 12.6 ms.
+
+**3. Worker threads** ([`audio_thread`](../samples/perf_profiler/audio_thread/), **CPU samples**). Frame times are on
+budget and the main thread is lightly loaded, yet SDL's `audio: SDL mix` span on a second track takes 4.1 ms/frame.
+Selecting that thread in the flame graph's thread list shows `FeedAudio` calling `sinf` and `fmodf`; title source lines
+attribute 2.2 ms/frame to `Synthesize (main.cpp:94)` and 1.0 ms to line 95. Load on other threads does not show in
+frame times until it starves the main thread.
+
+**4. Frame-time outliers and file I/O** ([`file_stalls`](../samples/perf_profiler/file_stalls/), no options, 6 s).
+Average frame time is fine, but **Slowest frames** shows a 33 ms frame every two seconds. N zooms the timeline to it:
+the `level data` span is filled with blocking file calls. **File I/O** reports 128 reads and 128 seeks of
+`D:\default.xbe` per stall; **File I/O by call site** attributes them to the unbuffered `fread` at
+`ReadPartFromDisc (main.cpp:68)` and the `fseek` at line 67, called from `main.cpp:217`.
+
+**5. Draw call cost** ([`draw_calls`](../samples/perf_profiler/draw_calls/), **Draw calls** and **CPU samples**, 2 s).
+147 draws per frame at 25 µs CPU each, most of it state emission. **State groups sent** shows transform, texture stages
+and blend re-sent by almost every draw. **Draw calls by call site** attributes 145 of them to
+`DrawCrateImmediately (main.cpp:188)`, a per-crate `glBegin`; title source lines put 3.4 ms/frame on `glVertex3f`
+(line 192) and 3.1 ms on `glEnd` (line 194). Draws are cheap only when they change little state: batch by material from
+vertex buffer objects ([`PERFORMANCE.md`](../PERFORMANCE.md) section 5). With both fixes: 4 draws, `crates` from 10.9
+to 0.3 ms.
+
+**6. GPU cost and overdraw** ([`gpu_overdraw`](../samples/perf_profiler/gpu_overdraw/), **GPU frame capture** and
+**Frame replay**). The CPU is mostly idle; the `haze` GPU pass takes 9.5 ms. The captured frame has an overdraw of
+12.25x. **Most expensive draws (GPU)** lists twelve full-screen draws issued at `DrawHazeLayer (main.cpp:133)`;
+**GPU time by call site** totals them at 9.4 ms. Frame replay shows each layer changing the image only slightly.
+
+**7. Memory leaks and resources** ([`memory`](../samples/perf_profiler/memory/), **Allocations**, 8 s). `free memory`
+drops in steps once per second and `heap used` rises; in a steady scene both are flat. **Outstanding allocations** lists
+the blocks allocated during the capture and not freed, by call site and call stack: eight 256 KB blocks from
+`UseBuffer (main.cpp:49)`, one every 60 frames. **Largest resources** shows two 1 MB RGBA8 textures with a single mip
+level, created at `UploadPictures (main.cpp:98)`; DXT1 with a mip chain takes 170 KB each.
+
+**8. A complete title.** Real titles combine several of these. Capture with **CPU samples** and **Draw calls**, then
+**GPU frame capture** if the GPU is the bottleneck, and work top-down as in the
+[analysis workflow](#analysis-workflow). `showcase/neon_alley` at 720p with all effects enabled, on a 1.4:
+
+- Frames hold 16.7 ms with an 8.2 ms/frame swap wait: the main thread finishes in half the frame, leaving headroom.
+- The audio thread spends 5.5 ms/frame in `audio: SDL mix` (lesson 3), in the title's software mixer: title source lines
+  attribute it to `LowPass::Run (sound.cpp:76)` and `MixSign (sound.cpp:306, 308, 320)`, per-sample filtering and
+  synthesis. Lookup tables, or APU voices with the DSP's filters, would remove most of it.
+- 28% of main-thread samples are under `glVertex3f`, from immediate-mode sprites and mist: `EmitSprite
+  (renderer.cpp:533)` 0.57 ms/frame and `EmitMistCorner (renderer.cpp:720)` 0.46 ms/frame (lessons 2 and 5). Vertex
+  buffer objects or display lists would remove most of it.
+- 44 draws per frame at 73 µs CPU each, 20 µs of it state emission. `DrawStrip (renderer.cpp:127)` issues 9.8 draws per
+  frame at 85 µs each, re-sending program constants (90%) and combiner state (80%) (lesson 5).
+- The GPU frame capture records 30 draws, 12.4 ms of GPU time and an overdraw of 2.15x; the most expensive draw is a
+  `DrawStrip` pass at 3.4 ms, writing 548 000 pixels (lesson 6).
+- The resource inventory lists 24 textures totalling 12.1 MB, 10.6 MB of it RGBA8 with full mip chains, created at
+  `UploadTexture (procedural_textures.cpp:165)` (lesson 7). DXT5 would cut the RGBA8 share to about 2.6 MB.
+
+## The profile view
+
+![The profile view: header, timeline and flame graph](images/profile_view_timeline.png)
+
+*`showcase/neon_alley` on a 1.4, captured with CPU samples and draw calls: header, 5.8 s timeline with the main thread,
+the audio thread and the memory counters, and the main thread's flame graph.*
+
+**Header:** title and console, capture length, frame count, average and maximum frame time, GPU frame time; then the
+search box and **Compare with…**.
+
+**Timeline**, top to bottom:
+
+| Row | Content |
+|---|---|
+| frames | one box per frame, width proportional to its duration: green up to 16.7 ms, yellow up to 33 ms, red above |
+| GPU | GPU time per frame, split into the passes the title times with `gl::BeginPass` (only when the title uses frame statistics) |
+| main thread, thread 1, … | spans, nested by depth and coloured by name; GPU waits in red (push buffer, staging ring, swap); file calls in blue; with **Draw calls**, a tick per draw under the spans, height proportional to its CPU cost |
+| counters | one graph per counter with its range: free memory, heap, GPU heap, staging and push buffer bytes per frame, and title counters |
+
+Marks (`profile::Mark`) are triangles on their thread's track. Hovering any element shows its details.
+
+| Input | Action |
+|---|---|
+| wheel, W/S | zoom |
+| drag, A/D, arrow keys | pan |
+| double-click, 0 | show the whole capture |
+| N / P | next / previous of the slowest frames |
+| / | search |
+| [ / ] | step through frame replay |
+
+**Flame graph:** the CPU samples of one thread within the timeline's visible range, outermost frames at the top, each box
+as wide as its share of samples. The thread list next to the heading selects the thread. Zooming the timeline to a
+single frame restricts the graph to that frame.
+
+![The call tree](images/profile_view_calls.png)
+
+*Call tree for the same capture: `RenderFrame` 4.77 ms/frame inclusive; `DrawGroundMist` 0.92 ms, 0.46 ms of it under
+`glVertex3f` from `EmitMistCorner` at `renderer.cpp:720`.*
+
+**Call tree:** the same samples as a table, outermost first, with inclusive and self time in ms/frame, share of the
+thread, and the **top line**: the source line where the function's samples were most often, either executing or
+calling out. The heaviest path is expanded automatically; clicking a function expands or collapses it, clicking a line
+opens it in the editor. Read it top-down, following the largest inclusive time until a function's self time accounts
+for most of its inclusive time: that function holds the cost, and the path above it shows how the frame reaches it.
+
+![The profile view's tables](images/profile_view_tables.png)
+
+*The first tables for the same capture: slowest frames, spans and GPU waits per frame, per-draw cost breakdown, state
+groups sent, and functions by self time.*
+
+**Tables** (each shown when the capture contains its data):
+
+| Table | Columns | Use |
+|---|---|---|
+| Slowest frames | frame, time, GPU time, timestamp | click to zoom the timeline to the frame |
+| Spans (per frame) | calls, inclusive, self, longest | self time excludes child spans; the largest self times are where the frame goes |
+| GPU waits (per frame) | count, total, longest | CPU blocked on the GPU: `swap` (vertical blank or a free back buffer), `push buffer room`, `staging room` |
+| GPU passes | average, longest | GPU time per timed pass |
+| Draw calls | CPU cost breakdown per draw, elements per draw, client arrays staged per frame | where a draw's CPU time goes |
+| State groups sent | % of draws sending each group | groups sent by most draws indicate state thrashing between batches |
+| Draw calls by span | draws per frame, µs per draw | which subsystem issues many or expensive draws |
+| Draw calls by call site | call site, draws per frame, CPU per frame, µs per draw, state groups sent | the line issuing the draws |
+| Captured frame, most expensive draws (GPU) | GPU time, pixels written, CPU time, span, call site | per-draw GPU cost and overdraw (**GPU frame capture**) |
+| GPU time by call site | draws, GPU time, pixels written | the lines responsible for fill cost |
+| CPU: title source lines (inclusive) | line, thread, ms/frame, % of thread | each sample counted at the innermost line of title code on its stack: the lines to change |
+| CPU: hottest source lines (self) | line, thread, ms/frame, % of thread | where execution was, in any code |
+| CPU: functions by self / inclusive time | function, share of samples | hot functions, and the functions whose callees are hot |
+| CPU by span | samples, top functions | which code each span's time goes to |
+| File I/O | time, opens, reads, KB read, writes, seeks, per path | file activity per path |
+| Slowest file calls, File I/O by call site | per-call time and call site; calls, time and bytes per call site, with callers | the line issuing the I/O |
+| Memory (high-water marks) | min free memory, peak heap, peak GPU heap, peak staging and push buffer per frame | memory pressure over the capture |
+| Outstanding allocations | call site, count, size, frame range, callers (**Allocations**) | blocks allocated during the capture and not freed by its end |
+| Resources, largest resources | count and size per kind; size, shape, format, mip levels, creation site | every texture, buffer, render target and display list |
+| Counters | lowest, highest, last | counter ranges |
+
+Clicking any `function (file:line)` cell opens that line in the editor. **Search** dims timeline and flame-graph
+elements that do not match and filters table rows: a span name, a function, a file name.
+
+**Compare with…** loads a second capture and adds a table at the top with each metric in both captures and the
+difference; increases in time or memory are red, decreases green.
+
+![Frame replay](images/profile_view_frame_steps.png)
+
+*Frame replay of `showcase/neon_alley` on a 1.4: draw 28 of the 36 in the frame, with its details.*
+
+**Frame replay** (**Frame replay** option, `--pictures`): a downscaled image of the render target after each draw of
+one frame, navigated with the slider or `[` and `]`, next to the draw's render target, span, call site, CPU time,
+element count, state groups sent and client-array bytes staged. Off-screen passes (shadow maps, reflections, glow
+targets) appear at their own resolution; depth targets are shown in greyscale.
+
+## Analysis workflow
+
+Work top-down: whether the frame is over budget, which processor is the bottleneck, which subsystem, then which line.
+
+**1. Frame budget.** Check the header's average and maximum frame time and the frame row's colours against 16.7 ms
+(60 fps). Isolated red frames among green ones are outliers (step 4); a run of yellow frames is a sustained cost.
+
+**2. Bottleneck.** Press N to go to the slowest frame and inspect the main thread:
+
+| Main thread | Meaning | Next |
+|---|---|---|
+| long `swap` wait, frame on budget | headroom | nothing to fix; the headroom is available for effects |
+| long `swap` wait, frame over budget | CPU idle while the GPU finishes: GPU-bound | GPU passes, **GPU frame capture** (most expensive draws, overdraw), **Frame replay** |
+| `push buffer room` or `staging room` waits | CPU submits faster than the GPU consumes, or the staging ring is too small | as above; for staging, a larger ring (`XODK_GL_STAGING_BYTES`) or vertex buffer objects |
+| spans fill the frame with little or no wait | CPU-bound | span self times, flame graph, call tree, draw call tables |
+
+**3. Subsystem and line.**
+
+| Observation | Meaning | Action |
+|---|---|---|
+| one span's self time dominates the frame | that subsystem is the cost | add nested spans to split it, then **CPU samples** |
+| title functions dominate the flame graph or the call tree's inclusive times | hot code | follow the call tree to the function whose self time ≈ its inclusive time; **CPU: title source lines** gives the line |
+| `glVertex*` and `AddVertex` in the CPU tables | immediate-mode submission | vertex buffer objects or display lists ([`PERFORMANCE.md`](../PERFORMANCE.md) section 5) |
+| many draws at ≥ 30 µs each; blend, combiners or texture stages sent by most draws | state thrashing between batches | sort by material: set each state once, then draw all its batches |
+| client arrays staged every frame | per-draw copies of client arrays | vertex buffer objects for static geometry |
+| overdraw above 3x, or single draws writing millions of pixels | fill-rate bound | front-to-back opaque geometry, 16-bit colour, smaller effect targets, merged full-screen passes |
+| an expensive GPU draw writing few pixels | texture bandwidth or vertex program cost | compressed, mipmapped textures; a shorter vertex program |
+| `(kernel)` high in the CPU tables | time in the kernel: interrupts or blocking calls | its callers in the flame graph |
+| `audio: SDL mix` taking several ms/frame on the audio thread | software mixing or decoding on the CPU | lookup tables instead of per-sample libm calls; APU voices ([`audio.md`](audio.md)) |
+| file calls during gameplay: many small reads, seeks | blocking I/O on the main thread | load before gameplay, read in large blocks, store archive entries uncompressed |
+| free memory falling or heap rising over the capture | a leak | **Allocations**: outstanding allocations by call site |
+| large RGBA8 textures in the resource inventory | uncompressed textures | DXT via `XODK_TEXTURES` ([`PERFORMANCE.md`](../PERFORMANCE.md) section 6) |
+| frame replay: a draw that changes nothing visible | overdrawn or off-screen geometry | culling, front-to-back ordering |
+| frame replay: the draw where the image goes wrong | wrong state or texture on that draw | the draw's details: state groups sent, call site |
+
+**4. Outliers.** Click a slow frame in **Slowest frames** to zoom to it, and compare its spans, waits and file calls with
+those of a normal frame. Whatever only the slow frame contains is the cause: a load, the first use of a texture, a
+controller being enumerated.
+
+**5. Verify.** Change one thing, capture again under the same conditions (same scene, moving objects frozen where the
+title allows) and **Compare with…** the previous capture.
+
+## Capture options
+
+`bin/xodk profile capture HOST --symbols build/bin/main.exe` (HOST: the debugger as `HOST[:PORT]`, or `XODK_CONSOLE`
+from `local.mk`) starts recording in the running title, waits, reads the recording through the debugger (the title is
+paused for about two seconds) and writes the `.xprof` file.
+
+| Option (VS Code) | Records | Overhead while recording |
+|---|---|---|
+| none (always) | frames, spans, GPU waits, GPU passes, counters, memory high-water marks, the resource inventory at the end with texture creation sites, file calls with call stacks | about 0.7 µs per span; a 500-byte stack copy per file call |
+| `--draws` (**Draw calls**) | per-draw CPU cost breakdown, state groups sent, client-array bytes staged, call site | about 1.7 µs per draw |
+| `--frame` (**GPU frame capture**) | per-draw GPU time and pixels written for one frame, overdraw | that frame only |
+| `--pictures` (**Frame replay**) | the render target after each draw of one frame | that frame stalls on the GPU after every draw |
+| `--samples [HZ]` (**CPU samples**) | sampled call stacks, 1000 Hz by default: call tree, flame graph, source lines | 1–3% of CPU, more for deep stacks |
+| `--allocations` (**Allocations**) | every heap allocation (`new`, `malloc`) with a stack copy; outstanding allocations by call site | a 500-byte stack copy per allocation; 4 MB of heap for tracking records |
+| `--seconds N` | capture length (default 5) | |
+| `--out FILE` | output file (default `profile-DATE-TIME.xprof`) | |
+
+Other commands:
+
+```sh
+bin/xodk profile report FILE [--json]          # text report, or JSON
+bin/xodk profile compare BEFORE AFTER [--json] # metric-by-metric comparison of two captures
+bin/xodk profile pictures FILE FOLDER          # export a frame replay as PNG files with an index
+```
+
+Keep captures short and focused on the problem: about 5 seconds. With `--draws`, long captures overflow the 2 MB event
+ring (`--ring-bytes`) and the oldest events are lost.
+
+**Source attribution.** Reports name code as `function (file:line)`, using the DWARF line tables in `main.exe`, with
+inlined functions resolved. Files in the title's folder are shown relative to it; other files by name. A cost is
+attributed to the innermost frame in title code, skipping the C and C++ runtime, the allocator and the file layer;
+without one, to the innermost SDK frame. A draw's call site is the line that called the GL entry point (`glDrawElements`,
+`glBegin`, …); if that line is inside a title helper function, the helper's callers are the next place to look. The
+`main.exe` used must match the build running on the console.
+
+## JSON report
+
+`bin/xodk profile report FILE --json` produces everything the view shows as a single JSON object with the same
+figures. The agents' guide ([`CLAUDE.md`](../CLAUDE.md), "Profiling autonomously") gives the full procedure: which
+options to capture with, the order in which to read the keys, thresholds, verification and pitfalls.
+
+| Key | Content | Use |
+|---|---|---|
+| `frames` | `count`, `averageMilliseconds`, `longestMilliseconds`, `slowest` (frame, milliseconds, at) | frame budget |
+| `waits` | per wait: `calls`, `milliseconds`, `longest` over the capture | divided by `frames.count`: a long `swap` wait with on-budget frames is headroom; with over-budget frames, GPU-bound |
+| `gpu` | `averageMilliseconds`, `passes` by name | GPU share of the frame (titles that time passes) |
+| `spans` | per span: `calls`, `milliseconds`, `selfMilliseconds`, `longest`, largest self time first | cost by subsystem |
+| `cpu.callTree` | main-thread call tree: `function`, `totalMilliseconds` and `selfMilliseconds` per frame, `share`, `lines` (ms/frame per line), `children` | descend the largest `totalMilliseconds` to the node whose self time ≈ its total |
+| `cpu.titleLines`, `cpu.hottestLines` | per-thread title source lines (inclusive) and hottest lines (self): `line`, `thread`, `milliseconds` per frame, `share` of the thread | the first entries are the lines to change |
+| `cpu.self`, `cpu.total`, `cpu.bySpan`, `cpu.threads` | functions by self and inclusive share, top functions per span, samples per thread | hot functions and their threads |
+| `draws` | `perFrame`, `averageMicroseconds`, `parts`, `groupsSent`, `stagedKilobytesPerFrame`, `bySpan`, `bySite` (`site`, `draws` per frame, `microsecondsPerFrame`, `sent`) | per-draw CPU cost, state thrashing, issuing lines |
+| `capturedFrame` | `gpuMilliseconds`, `overdraw`, `costliest` (GPU ms, pixels, `site`), `bySite`, `inOrder` | per-draw GPU cost and its lines |
+| `memory`, `resources`, `counters` | high-water marks; resources `byKind` and `largest` (with `madeAt`, the creation site); counter ranges | memory pressure and its largest consumers |
+| `allocations` | `made`, `perFrame`, `outstanding`, `outstandingBytes`, `untracked`, `bySite` (`site`, `count`, `bytes`, `firstFrame`, `lastFrame`, `stack`) | outstanding allocations by call site (`--allocations`) |
+| `files` | `byPath` (time, opens, reads, bytes, seeks), `slowest` (with `from`, the call site), `bySite` (`site`, `calls`, `milliseconds`, `bytes`, `stack`) | file I/O and its call sites |
+| `pictures` | draws with a frame-replay image, in order | `xodk profile pictures` exports them |
+| `overwritten` | events lost to ring overflow | shorten the capture or enlarge the ring |
+
+`bin/xodk profile compare BEFORE AFTER --json` returns rows of `section`, `name`, `a`, `b` and `unit`; check the metric a
+change targeted, and that frame times did not regress, before reporting a gain.
+
+## Instrumenting title code
+
+No instrumentation is required: the SDK records frames, waits, draws, memory, file I/O and audio itself, and CPU
+sampling needs no code changes. Spans naming the title's own subsystems make the timeline and tables far easier to
+read. API: `<xodk/profile/profile.hpp>` (included by `<xodk.hpp>`; C: `<xodk/profile/profile.h>`).
 
 ```cpp
 #include <xodk.hpp>
@@ -17,72 +318,91 @@ namespace profile = xodk::profile;
 void RunFrame()
 {
     {
-        XODK_PROFILE_SCOPE("simulate");        // a span on this thread's track, to the end of the block
+        XODK_PROFILE_SCOPE("simulate");        // span on this thread's track until the end of the block
         Simulate();
     }
     {
-        XODK_PROFILE_SCOPE("draw world");
+        XODK_PROFILE_SCOPE("draw world");      // draws issued inside are attributed to "draw world"
         DrawWorld();
     }
-    profile::Count("enemies", enemies.size());  // a value over time
+    profile::Count("enemies", enemies.size());  // counter: a graph below the timeline
     if (player.hit)
-        profile::Mark("hit", player.health);    // a moment
-    SDL_GL_SwapWindow(window);                  // the SDK ends the frame and records the swap's wait
+        profile::Mark("hit", player.health);    // event marker on the thread's track
+    SDL_GL_SwapWindow(window);                  // the SDK ends the frame and records the swap wait
 }
 ```
 
-- **Off by default.** Until recording starts, each probe is one test of a flag (4 cycles for a span's two probes on a
-  1.4). Recording, a span costs about 500 cycles (0.7 microseconds): each event is a new 32-byte line of a ring far
-  larger than the cache, written to memory with streaming stores so the title's own data stays cached. 100 spans a frame
-  cost about 0.07 ms. Spans are fine around functions, passes and batches; not around each triangle or vertex.
-- **Starting:** `xodk profile capture` asks a running title to record at its next frame, so most titles never call
-  anything but their spans. A title can also call `profile::Start()` itself (to record its start-up, say) and
-  `profile::Stop()`. `profile::GetStatistics()` counts the events and frames recorded.
-- **The ring:** 2 MB by default (`profile::Settings::ringBytes`, or `--ring-bytes` with the capture), 65 536 events of
-  32 bytes; the oldest are overwritten first, so a capture holds the last seconds (a few thousand events a second at
-  60 fps with a handful of spans a frame: about 10 s). Made when recording first starts; nothing before.
-- **Names are string literals:** the ring keeps their addresses, and the PC reads the text from the console's memory.
-- **Threads:** each event records its thread; spans from a worker thread go on that thread's track.
-- **Frames:** OpenGL's swap (`SDL_GL_SwapWindow`), the canvas's and SDL's renderer's present end the frame; a title
-  that shows frames another way calls `profile::EndFrame()` after each.
+- Place spans around subsystems (simulation, each render pass, audio, AI) and around loads, not around individual
+  primitives. Names must be string literals.
+- Recording is off by default; an inactive span costs one flag test (4 cycles). `profile::Start()` and
+  `profile::Stop()` record from within the title (a loading sequence, for example); `profile::Snapshot()` takes a
+  resource inventory at a chosen moment.
+- OpenGL's swap and the canvas's and SDL renderer's present end the frame; a title that presents frames another way
+  calls `profile::EndFrame()` once per frame.
 
-What the SDK records by itself while recording:
+## Reference
 
-| Event | Where |
+**Recorded by the SDK** while recording:
+
+| Event | Source |
 |---|---|
-| each frame, with free memory and the GPU heap's use | OpenGL's swap, the canvas, SDL's renderer |
-| the swap's wait (for the vertical blank and a free back buffer) | the same |
-| waits for push buffer room | every client of the GPU |
-| waits for staging-ring room (client arrays copied faster than the GPU reads them) | OpenGL's draws |
-| the GPU's time for each frame and each pass | the frame statistics (`<xodk/graphics/gl/frame_statistics.hpp>`, with `gl::BeginPass`) |
+| frame boundaries, free memory each frame, C heap in use once per second | OpenGL swap, canvas, SDL renderer |
+| GPU heap use and regions, staging ring and push buffer bytes per frame | OpenGL swap |
+| GPU heap or OpenGL out-of-memory (marks) | GPU heap, OpenGL |
+| file open, read, write and seek, with path, bytes and call stack | the file layer, hence `fopen`, `<fstream>`, SDL streams and any library built on them |
+| SDL audio mixing (`audio: SDL mix`, including SDL_mixer), on the audio thread | SDL audio |
+| video decode, audio and presentation spans (`video: decode picture`, `video: sound`, `video: draw picture`) and frames | `xodk::media::video` |
+| XODK UI frame (`ui`, from `ui::BeginFrame` to the end of drawing) | XODK UI |
+| swap wait (vertical blank and a free back buffer) | same as frame boundaries |
+| push buffer waits | every GPU client |
+| staging ring waits (client arrays staged faster than the GPU consumes them) | OpenGL draws |
+| GPU time per frame and per pass | frame statistics (`<xodk/graphics/gl/frame_statistics.hpp>`, `gl::BeginPass`) |
+| the GL's internal passes as spans (`OpenGL: clear drawn as a quad`, `OpenGL: multisample resolve`, `OpenGL: glDrawPixels`) | OpenGL |
 
-## On the PC
+**Recorder:** a ring of 32-byte events in title memory, 2 MB by default (`profile::Settings::ringBytes`,
+`--ring-bytes`), allocated when recording first starts. A span costs about 500 cycles while recording; events are
+written with non-temporal stores to keep the title's working set in cache. The PC locates the ring through the symbols
+in `main.exe` and reads it with debugger memory reads.
 
-```sh
-bin/xodk profile capture HOST --seconds 5 --symbols build/bin/main.exe
-bin/xodk profile report profile-20261214-170512.xprof
-bin/xodk profile report profile-20261214-170512.xprof --json
-```
+**Draw calls** (`--draws`): every draw path (client arrays, buffer objects, display lists, `glBegin`/`glEnd`) records
+its CPU time split into other state emission, vertex program and constants, texture stages, register combiners and
+client-array staging (the parts add up to the draw's time, less the call's own work); the state groups sent; the client-array bytes staged; and the call site. A draw is attributed to
+the innermost open span on its thread. When not recording, draws run the same code as without the profiler
+(`tests/gl_draw_cost`).
 
-- `capture HOST` finds the recorder in the running title through the symbols of its `main.exe` (the title being
-  profiled, from its `build/bin/`), asks it to record (unless it does already), waits `--seconds`, reads the ring
-  (the title pauses once, under two seconds for 2 MB) and writes a `.xprof` file (JSON: the events, their names, the
-  clock, the title and console). `--keep-recording` leaves the title recording; a capture that started the recording
-  stops it otherwise.
-- `report FILE` prints the frames (average, longest, the slowest with their times), the GPU's frames and passes, each
-  span's calls, total and self time a frame (self: without its child spans), the waits, counters and marks.
-  `--json` gives the same for scripts and agents.
-- VS Code's extension opens `.xprof` files in its own timeline view (coming next).
+**GPU frame capture** (`--frame`): the GPU counts the pixels each draw writes (those passing depth and stencil tests)
+and timestamps the end of each draw. A draw's GPU time runs from the end of the previous draw, so it includes GPU idle
+time waiting for the CPU, as with timer queries: a run of draws with the same small time indicates a CPU-starved GPU.
+Draws inside the title's own occlusion queries, and draws beyond the 1 023rd, are not measured. xemu reports no GPU
+times.
 
-## What a capture costs and shows on a console
+**Frame replay** (`--pictures`): taken in the frame after the GPU frame capture so its timings are unaffected. The GPU
+is drained after each draw and the CPU samples every Nth pixel of the colour target into an image about 160 pixels
+wide. Images use up to 8 MB (capped at a third of free memory), allocated at the start of recording and released at
+its end: about 280 draws at 720p.
 
-On a 1.4 at 640 x 480 (`tests/profile`): a 5-second capture read 300 frames and 3 004 events over the network in one
-pause of the title, with the GPU's time for each frame and pass, the span, the swap's wait, the counters and the
-marks. Recording a span costs about 500 cycles, nothing measurable when off.
+**CPU samples** (`--samples`, OXOS debugger `oxos_gdb` 1.2.3 or later): at each tick the debugger records the
+instruction pointer, the top 16 stack words, and up to 160 further stack words that are return addresses into title
+code or pointers into the stack (`--sample-words`, `--sample-scan`), without stopping the title. The PC unwinds each
+sample with the unwind tables in `main.exe` (titles are built with them; they are stripped from the XBE). 96% of
+`neon_alley`'s samples on a 1.4 unwind to the thread entry point; at 21 000 cycles per retained sample, sampling at
+1000 Hz costs about 2% of CPU for a title idle a third of the time, about 3% for one that never idles. A stack that
+cannot be fully unwound ends in `(deeper than the sample)`. Kernel time appears as `(kernel)`; the idle thread is
+excluded.
 
-## Limits
+**Allocations** (`--allocations`): the C heap's `malloc`, `free`, `calloc`, `realloc` and aligned variants (and with
+them C++ `new` and `delete`) record each allocation made while recording, with a 488-byte stack copy, in a hash table of
+up to 4 MB of records; freeing a block drops its record. The records remaining at the end are read before recording
+stops. Allocations beyond the table's capacity are counted as untracked.
 
-- The recorder needs OXOS's debugger to be read (`oxos_gdb`); without one, profile with the frame statistics' lines.
-- The GPU's per-pass times come from the frame statistics: a title that times no passes shows the GPU's frame time
-  only.
-- Call stacks (where in the code a span's time goes) come later, with a sampler in OXOS's debugger.
+**File I/O:** paths keep their last 127 characters, up to 256 paths per recording; files opened before recording
+started appear as "(a file opened before the recording)". Each call records a 488-byte stack copy in a 512 KB ring.
+
+**Resources:** at the end of the capture (or at `profile::Snapshot()`): every texture with its creation site, buffer
+object (and any CPU-side copy kept for indices or reads), renderbuffer and display list, the multisample buffers, the
+staging ring and the framebuffers, with sizes, dimensions, mip levels and formats.
+
+**Limits:**
+
+- The recorder is read through OXOS's debugger extension (`oxos_gdb`); without it, use the frame statistics' log lines.
+- Per-pass GPU times come from frame statistics; a title that times no passes shows only the GPU frame time.

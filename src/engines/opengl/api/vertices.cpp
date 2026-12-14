@@ -15,6 +15,7 @@
 #include "engines/opengl/state/display_lists.h"
 #include <algorithm>
 #include <initializer_list>
+#include <xodk/profile/profile.hpp>
 
 namespace xodk::graphics::gl {
 
@@ -150,6 +151,9 @@ extern "C" void APIENTRY glBegin(GLenum mode)
     }
     if (!IsRecording(*context) && !CheckVertexProgramForDraw(*context))
         return;
+    // The pair's draws (a full batch while vertices come, the rest at glEnd) are the code's that called glBegin.
+    if (profile::RecordsDraws()) [[unlikely]]
+        profile::detail::drawCallSite = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
     BeginPrimitive(*context, mode);
 }
 
@@ -165,6 +169,7 @@ extern "C" void APIENTRY glEnd()
         }
         EndPrimitive(*context);
     });
+    profile::detail::drawCallSite = 0;
 }
 
 // --- The arrays
@@ -374,6 +379,7 @@ extern "C" void APIENTRY glArrayElementEXT(GLint index)
 
 extern "C" void APIENTRY glDrawArrays(GLenum mode, GLint first, GLsizei count)
 {
+    profile::DrawCallSite callSite(__builtin_return_address(0));
     GuardAllocations([&] {
         Context *context = ContextForCommand();
         if (context == nullptr)
@@ -396,11 +402,13 @@ extern "C" void APIENTRY glDrawArrays(GLenum mode, GLint first, GLsizei count)
 
 extern "C" void APIENTRY glDrawArraysEXT(GLenum mode, GLint first, GLsizei count)
 {
+    profile::DrawCallSite callSite(__builtin_return_address(0));
     glDrawArrays(mode, first, count);
 }
 
 extern "C" void APIENTRY glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices)
 {
+    profile::DrawCallSite callSite(__builtin_return_address(0));
     GuardAllocations([&] {
         DrawIndexed(mode, count, type, indices, 1, 0);
     });
@@ -408,6 +416,7 @@ extern "C" void APIENTRY glDrawElements(GLenum mode, GLsizei count, GLenum type,
 
 extern "C" void APIENTRY glDrawRangeElements(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices)
 {
+    profile::DrawCallSite callSite(__builtin_return_address(0));
     GuardAllocations([&] {
         Context *context = CurrentContext();
         if (context != nullptr && end < start) {
@@ -420,28 +429,33 @@ extern "C" void APIENTRY glDrawRangeElements(GLenum mode, GLuint start, GLuint e
 
 extern "C" void APIENTRY glDrawRangeElementsEXT(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices)
 {
+    profile::DrawCallSite callSite(__builtin_return_address(0));
     glDrawRangeElements(mode, start, end, count, type, indices);
 }
 
 extern "C" void APIENTRY glMultiDrawArrays(GLenum mode, const GLint *first, const GLsizei *count, GLsizei drawCount)
 {
+    profile::DrawCallSite callSite(__builtin_return_address(0));
     for (GLsizei draw = 0; draw < drawCount; draw++)
         glDrawArrays(mode, first[draw], count[draw]);
 }
 
 extern "C" void APIENTRY glMultiDrawArraysEXT(GLenum mode, const GLint *first, const GLsizei *count, GLsizei drawCount)
 {
+    profile::DrawCallSite callSite(__builtin_return_address(0));
     glMultiDrawArrays(mode, first, count, drawCount);
 }
 
 extern "C" void APIENTRY glMultiDrawElements(GLenum mode, const GLsizei *count, GLenum type, const void *const *indices, GLsizei drawCount)
 {
+    profile::DrawCallSite callSite(__builtin_return_address(0));
     for (GLsizei draw = 0; draw < drawCount; draw++)
         glDrawElements(mode, count[draw], type, indices[draw]);
 }
 
 extern "C" void APIENTRY glMultiDrawElementsEXT(GLenum mode, const GLsizei *count, GLenum type, const void *const *indices, GLsizei drawCount)
 {
+    profile::DrawCallSite callSite(__builtin_return_address(0));
     glMultiDrawElements(mode, count, type, indices, drawCount);
 }
 

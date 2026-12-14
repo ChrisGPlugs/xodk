@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// The profile view's model (src/profile_model.ts): the capture of tests/xodk_tool_host's profile checks gives the same
+// numbers as `xodk profile report` there (a 10 ms frame, spans on two threads, one with a 3 ms child, a 2 ms wait, a
+// 3 ms pass), plus what only the view needs: spans by depth, the main thread, the GPU time on its frame, counters and
+// marks.
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const out = process.env.XODK_EXTENSION_OUT;
+const { buildModel, compareModels, parseCapture } = require(out + '/profile_model.js');
+
+const million = 1000000;
+const capture = {
+    format: 'xodk-profile', version: 1, cyclesPerSecond: 1000 * million, title: 'T', console: 'C',
+    names: ['', 'outer', 'inner', 'swap', 'pass', 'n', 'm', 'OpenGL', 'texture', 'D:\\data.bin', 'Work', 'main'],
+    events: [[1, 0, 7, 1, 0, 1000 * million, 0], [2, 0, 7, 6, 0, 1, 0],
+        [3, 1 * million, 7, 2, 1, 0, 0], [4, 2 * million, 7, 2, 2, 0, 0],
+        [31, 3 * million, 7, 11, 0, 25771803776, 0], [32, 3 * million, 7, 12, 0, [1000, 200, 300, 400], 10], [33, 3 * million, 7, 13, 0, 257, 2],
+        [34, 4 * million, 7, 14, 0, [31, 250000, 1234], 0],
+        [35, 4 * million, 7, 15, 7, 1, 0], [36, 4 * million, 7, 16, 8, 21845 + 3 * 2 ** 32, 7], [37, 4 * million, 7, 17, 0, [64, 32, 1, 0x83F3], 1],
+        [38, 4 * million, 7, 18, 9, 0, 1], [39, 4.5 * million, 7, 19, 9, 4096, 1],
+        [40, 4.6 * million, 7, 20, 0, [31, 0, 1], 0],
+        [5, 5 * million, 7, 3, 2, 0, 0],
+        [6, 6 * million, 7, 3, 1, 0, 0], [7, 7 * million, 7, 7, 3, 0, 0], [8, 9 * million, 7, 8, 3, 0, 0],
+        [9, 10 * million, 7, 5, 5, 4, 0], [10, 10 * million, 7, 4, 6, 0, 0], [11, 10 * million, 7, 6, 0, 2, 0],
+        [12, 11 * million, 7, 9, 0, 4 * million, 2], [13, 11 * million, 7, 10, 4, 3 * million, 2],
+        [14, 12 * million, 9, 2, 1, 0, 0], [15, 13 * million, 9, 3, 1, 0, 0]],
+    // One picture (a red and a blue pixel), of the draw at sequence 31.
+    pictures: { format: 'RGB565', items: [[0, 2, 1, 'APgfAA==']] },
+    // Two samples of Work called from main: one inside inner (2 to 5 ms), one in the swap's wait (in no span).
+    cpuSamples: { hz: 1000, words: 64, dropped: 0, stacks: [[10, 11]], samples: [[2.5 * million, 7, 0], [7.5 * million, 7, 0]] },
+};
+
+test('the same numbers as xodk profile report', () => {
+    const model = buildModel(parseCapture(JSON.stringify(capture)));
+    const summary = model.summary;
+    assert.equal(summary.frameCount, 1);
+    assert.equal(summary.averageFrame, 10);
+    const outer = summary.spans.find((entry) => entry.name === 'outer').totals;
+    const inner = summary.spans.find((entry) => entry.name === 'inner').totals;
+    assert.equal(outer.calls, 2);
+    assert.equal(outer.milliseconds, 6);
+    assert.equal(outer.selfMilliseconds, 3);
+    assert.equal(inner.milliseconds, 3);
+    assert.equal(summary.waits[0].name, 'swap');
+    assert.equal(summary.waits[0].totals.milliseconds, 2);
+    assert.equal(summary.gpuFrames, 1);
+    assert.equal(summary.averageGpu, 4);
+    assert.deepEqual(summary.passes, [{ name: 'pass', average: 3, longest: 3, frames: 1 }]);
+});
+
+test('frames, tracks by thread and depth, counters and marks', () => {
+    const model = buildModel(capture);
+    assert.deepEqual(model.frames, [{ frame: 2, start: 0, end: 10, gpu: 4, passes: [{ name: 'pass', milliseconds: 3 }] }]);
+    assert.equal(model.tracks[0].label, 'main thread');
+    assert.equal(model.tracks[1].label, 'thread 1');
+    const spans = model.tracks[0].spans;
+    assert.deepEqual(spans.map((span) => [span.name, span.start, span.end, span.depth, span.wait]),
+        [['outer', 1, 6, 0, false], ['inner', 2, 5, 1, false], ['read D:\\data.bin', 4, 4.5, 2, false], ['swap', 7, 9, 0, true]]);
+    // The file call is drawn below the two spans open around it.
+    assert.equal(model.tracks[0].depths, 3);
+    assert.deepEqual(model.counters, [{ name: 'n', points: [[10, 4]], lowest: 4, highest: 4 }]);
+    assert.deepEqual(model.marks, [{ name: 'm', time: 10, value: 0, thread: 7 }]);
+    assert.equal(model.seconds, 0.013);
+});
+
+test('a draw: its cost by part, the state it sent, its span', () => {
+    const draws = buildModel(capture).summary.draws;
+    assert.equal(draws.count, 1);
+    assert.equal(draws.perFrame, 1);
+    assert.equal(draws.averageMicroseconds, 2000);
+    assert.equal(draws.elementsPerDraw, 6);
+    assert.deepEqual(draws.parts.map((part) => [part.name, Math.round(part.microseconds * 100) / 100]),
+        [['other state', 0.1], ['vertex program', 0.2], ['texture stages', 0.3], ['combiners', 0.4], ['client-array staging', 0.16]]);
+    assert.deepEqual(draws.groupsSent, [{ name: 'transform', share: 1 }, { name: 'blend', share: 1 }]);
+    assert.deepEqual(draws.bySpan, [{ name: 'inner', perFrame: 1, averageMicroseconds: 2000 }]);
+    assert.equal(draws.stagedKilobytesPerFrame, 128 / 1024);
+});
+
+test('a captured frame: each draw\'s GPU time and pixels', () => {
+    const frame = buildModel(capture).summary.capturedFrame;
+    assert.equal(frame.draws, 1);
+    assert.equal(frame.gpuMilliseconds, 0.25);
+    assert.equal(frame.pixels, 1234);
+    assert.deepEqual(frame.bySpan, [{ name: 'inner', draws: 1, gpuMilliseconds: 0.25, pixels: 1234 }]);
+});
+
+test('a resource inventory: by kind and the largest, with its shape', () => {
+    const resources = buildModel(capture).summary.resources;
+    assert.equal(resources.count, 1);
+    assert.deepEqual(resources.byKind, [{ kind: 'texture', count: 1, bytes: 21845 }]);
+    assert.deepEqual(resources.largest[0], { kind: 'texture', name: 3, bytes: 21845, levels: 7, width: 64, height: 32, depth: 1, format: 'DXT5', faces: 1 });
+});
+
+test('file calls: by path, and drawn on their thread', () => {
+    const model = buildModel(capture);
+    assert.equal(model.summary.files.calls, 1);
+    assert.deepEqual(model.summary.files.byPath, [{ path: 'D:\\data.bin', milliseconds: 0.5, opens: 0, reads: 1, readBytes: 4096, writes: 0,
+        writtenBytes: 0, seeks: 0, failed: 0 }]);
+    assert.ok(model.tracks[0].spans.some((span) => span.file && span.name === 'read D:\\data.bin'));
+});
+
+test('CPU samples: their stacks, the spans they fell in, the functions ranked', () => {
+    const cpu = buildModel(capture).cpu;
+    assert.equal(cpu.mainThread, 7);
+    assert.deepEqual(cpu.stacks, [['Work', 'main']]);
+    assert.deepEqual(cpu.samples.map((sample) => [sample.time, sample.span]), [[2.5, 'inner'], [7.5, '(no span)']]);
+    assert.deepEqual(cpu.self, [{ function: 'Work', samples: 2, share: 1 }]);
+    assert.deepEqual(cpu.bySpan.map((entry) => entry.span).sort(), ['(no span)', 'inner']);
+});
+
+test('two captures compared: the rows `xodk profile compare` gives', () => {
+    const model = buildModel(capture);
+    const rows = compareModels(model, model);
+    assert.deepEqual(rows.map((row) => [row.section, row.name, Math.round(row.a * 1e6) / 1e6]), [['frames', 'average', 10], ['frames', 'longest', 10],
+        ['frames', 'GPU average', 4], ['GPU passes', 'pass', 3], ['spans (self, ms/frame)', 'inner', 3], ['spans (self, ms/frame)', 'outer', 3],
+        ['GPU waits (ms/frame)', 'swap', 2], ['draws', 'per frame', 1], ['draws', 'CPU per draw', 2000], ['CPU self time', 'Work', 100],
+        ['files', 'total time', 0.5], ['files', 'bytes read', 4]]);
+    assert.ok(rows.every((row) => row.a === row.b));
+});
+
+test('pictures of a frame\'s draws: each linked to its draw', () => {
+    const pictures = buildModel(capture).pictures;
+    assert.equal(pictures.byOffset[0].width, 2);
+    assert.equal(pictures.draws.length, 1);
+    assert.equal(pictures.draws[0].picture, 0);
+    assert.equal(pictures.draws[0].upsideDown, true);
+    assert.equal(pictures.draws[0].span, 'inner');
+});
+
+// The same capture with lines (code frames), as tests/xodk_tool_host checks it: draws by the line that called the GL, a
+// file call and the outstanding allocations by the title's line that made them, and the title's lines in the CPU samples.
+test('where costs come from: draw sites, file call stacks, outstanding allocations and the title\'s lines', () => {
+    const lined = JSON.parse(JSON.stringify(capture));
+    const name = (text) => lined.names.push(text) - 1;
+    lined.events[4][4] = name('DrawCrates (main.cpp:40)');
+    lined.events[11][5] = 1;
+    lined.codeFrames = [[name('fread'), name('stdio.c:10'), 0], [name('LoadPart'), name('main.cpp:80'), 2], [11, name('main.cpp:200'), 2],
+        [name('malloc'), name('heap.cpp:50'), 0], [name('KeepBuffer'), name('main.cpp:120'), 2], [10, name('main.cpp:30'), 2]];
+    lined.callStacks = [[0, 1, 2], [3, 4, 2]];
+    lined.allocations = { made: 10, untracked: 0, bytesMade: 5000, records: 100, outstanding: [[300, 0, 1], [200, 1, 1]] };
+    lined.cpuSamples.frameStacks = [[5, 2]];
+    const model = buildModel(lined);
+    assert.equal(model.summary.draws.bySite[0].site, 'DrawCrates (main.cpp:40)');
+    assert.equal(model.summary.capturedFrame.costliest[0].draw.site, 'DrawCrates (main.cpp:40)');
+    assert.equal(model.summary.files.bySite[0].site, 'LoadPart (main.cpp:80)');
+    assert.deepEqual(model.summary.files.bySite[0].stack, ['LoadPart (main.cpp:80)', 'main (main.cpp:200)']);
+    const held = model.summary.allocations;
+    assert.deepEqual([held.outstanding, held.outstandingBytes, held.bySite[0].site, held.bySite[0].count, held.bySite[0].firstFrame, held.bySite[0].lastFrame],
+        [2, 500, 'KeepBuffer (main.cpp:120)', 2, 0, 1]);
+    assert.deepEqual([model.cpu.titleLines[0].line, model.cpu.titleLines[0].samples], ['Work (main.cpp:30)', 2]);
+    assert.deepEqual(model.cpu.lines[0], ['main.cpp:30', 'main.cpp:200']);
+});
+
+test('another file or another version is refused', () => {
+    assert.throws(() => parseCapture('{"format":"other","events":[],"names":[]}'), /not an XODK profile capture/);
+    assert.throws(() => parseCapture('{"format":"xodk-profile","version":2,"events":[],"names":[]}'), /version 2/);
+});

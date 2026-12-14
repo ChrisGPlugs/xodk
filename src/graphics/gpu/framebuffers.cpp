@@ -236,7 +236,18 @@ bool SetRenderTarget(const RenderTarget &target)
         .Method(NV097_SET_SURFACE_FORMAT, format);
     EndPush(push);
     driver.targetHasDepthStencil = hasDepthStencil;
+    driver.renderTarget = target;
     return true;
+}
+
+RenderTarget GetRenderTarget()
+{
+    return driver.renderTarget;
+}
+
+const void *GetCpuView(const void *memory)
+{
+    return LinearViewOf(memory);
 }
 
 RenderTarget GetBackBufferTarget()

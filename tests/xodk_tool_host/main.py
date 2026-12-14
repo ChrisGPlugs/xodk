@@ -9,7 +9,10 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import socket
+import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -110,23 +113,151 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as console, socket.socket(
     thread.join(5)
     check(answer is not None and answer[0] == 110 and answer[3] == b"new\n", f"a late log answer is dropped ({answer!r})")
 
-# The profiler's report from a capture: frames, nested spans (self time without the child's), a wait, the GPU's passes,
-# counters and marks; and the ring read in written order, a slot being written (wrong sequence) dropped.
+# The profiler's report from a capture: frames, nested spans (self time without the child's) on two threads, a wait, the
+# GPU's passes, counters and marks (the same capture as tools/vscode_extension/test/profile_model.test.js, which checks
+# the view's numbers against these); and the ring read in written order, a slot being written (wrong sequence) dropped.
 million = 1000000  # cycles a millisecond in the capture below (1e9 a second)
-capture = {"format": "xodk-profile", "version": 1, "cyclesPerSecond": 1000 * million, "names": ["", "outer", "inner", "swap", "pass", "n", "m"],
+capture = {"format": "xodk-profile", "version": 1, "cyclesPerSecond": 1000 * million, "names": ["", "outer", "inner", "swap", "pass", "n", "m",
+                                                                                    "OpenGL", "texture", "D:\\data.bin", "Work", "main"],
            "events": [[1, 0, 7, 1, 0, 1000 * million, 0], [2, 0, 7, 6, 0, 1, 0],
-                      [3, 1 * million, 7, 2, 1, 0, 0], [4, 2 * million, 7, 2, 2, 0, 0], [5, 5 * million, 7, 3, 2, 0, 0],
+                      [3, 1 * million, 7, 2, 1, 0, 0], [4, 2 * million, 7, 2, 2, 0, 0],
+                      [31, 3 * million, 7, 11, 0, 25771803776, 0], [32, 3 * million, 7, 12, 0, [1000, 200, 300, 400], 10],
+                      [33, 3 * million, 7, 13, 0, 257, 2], [34, 4 * million, 7, 14, 0, [31, 250000, 1234], 0],
+                      [35, 4 * million, 7, 15, 7, 1, 0], [36, 4 * million, 7, 16, 8, 21845 + 3 * 2 ** 32, 7],
+                      [37, 4 * million, 7, 17, 0, [64, 32, 1, 0x83F3], 1],
+                      [38, 4 * million, 7, 18, 9, 0, 1], [39, 4.5 * million, 7, 19, 9, 4096, 1],
+                      [40, 4.6 * million, 7, 20, 0, [31, 0, 1], 0], [5, 5 * million, 7, 3, 2, 0, 0],
                       [6, 6 * million, 7, 3, 1, 0, 0], [7, 7 * million, 7, 7, 3, 0, 0], [8, 9 * million, 7, 8, 3, 0, 0],
                       [9, 10 * million, 7, 5, 5, 4, 0], [10, 10 * million, 7, 4, 6, 0, 0], [11, 10 * million, 7, 6, 0, 2, 0],
-                      [12, 11 * million, 7, 9, 0, 4 * million, 1], [13, 11 * million, 7, 10, 4, 3 * million, 1]]}
+                      [12, 11 * million, 7, 9, 0, 4 * million, 2], [13, 11 * million, 7, 10, 4, 3 * million, 2],
+                      [14, 12 * million, 9, 2, 1, 0, 0], [15, 13 * million, 9, 3, 1, 0, 0]],
+           # Two samples of Work called from main: one inside inner (2 to 5 ms), one in the swap's wait (in no span).
+           "pictures": {"format": "RGB565", "items": [[0, 2, 1, "APgfAA=="]]},
+           "cpuSamples": {"hz": 1000, "words": 64, "dropped": 0, "stacks": [[10, 11]], "samples": [[2.5 * million, 7, 0], [7.5 * million, 7, 0]]}}
 report = xodk.profile_report_data(capture)
 outer, inner = report["spans"]["outer"], report["spans"]["inner"]
 check(report["frames"]["count"] == 1 and abs(report["frames"]["averageMilliseconds"] - 10.0) < 1e-6, f"profile report: one frame of 10 ms ({report['frames']})")
-check(abs(outer["milliseconds"] - 5.0) < 1e-6 and abs(outer["selfMilliseconds"] - 2.0) < 1e-6 and abs(inner["milliseconds"] - 3.0) < 1e-6,
+check(outer["calls"] == 2 and abs(outer["milliseconds"] - 6.0) < 1e-6 and abs(outer["selfMilliseconds"] - 3.0) < 1e-6
+      and abs(inner["milliseconds"] - 3.0) < 1e-6,
       f"profile report: a span's self time leaves its child's out ({outer}, {inner})")
 check(abs(report["waits"]["swap"]["milliseconds"] - 2.0) < 1e-6 and report["gpu"]["frames"] == 1
       and abs(report["gpu"]["passes"]["pass"]["averageMilliseconds"] - 3.0) < 1e-6, f"profile report: waits and the GPU ({report['waits']}, {report['gpu']})")
 check(report["counters"]["n"]["last"] == 4 and report["marks"]["m"] == 1, "profile report: counters and marks")
+draws = report["draws"]
+check(draws["count"] == 1 and abs(draws["averageMicroseconds"] - 2000.0) < 1e-6 and draws["elementsPerDraw"] == 6
+      and [round(value, 2) for value in draws["parts"].values()] == [0.1, 0.2, 0.3, 0.4, 0.16]
+      and draws["groupsSent"] == {"transform": 1.0, "blend": 1.0} and list(draws["bySpan"]) == ["inner"]
+      and abs(draws["stagedKilobytesPerFrame"] - 128 / 1024) < 1e-9, f"profile report: a draw's parts, state and span ({draws})")
+# The stack walker on a made-up title: outer (0x1000) calls inner (0x1100) with E8 at 0x1010 (returning to 0x1015);
+# inner keeps 8 bytes on the stack (CFA=ESP+12), outer 0 (CFA=ESP+4) and returns to 0x9999 (outside the code: the end).
+code = xodk.TitleCode.__new__(xodk.TitleCode)
+code.rows = [(0x1000, 0x1100, "ESP", 4, {}), (0x1100, 0x1200, "ESP", 12, {})]
+code.row_starts = [row[0] for row in code.rows]
+code.function_starts, code.function_names = [0x1000, 0x1100], ["outer", "inner"]
+code.text_start = 0x1000
+code.text = bytearray(0x200)
+code.text[0x10] = 0xE8
+code.text = bytes(code.text)
+# Its line tables, as llvm-symbolizer would give them: the sample's address in inner, the call's in outer.
+code.located = {0x1150: [("inner", "", xodk.TitleCode.OTHER)], 0x1014: [("outer", "", xodk.TitleCode.OTHER)]}
+esp = 0x5000
+words = [0, 0, 0x1015, 0x9999]  # inner's 8 bytes, the return into outer, outer's return out of the code
+walked = code.walk(0x1150, esp, 0, words, True)
+check(walked == [0x1150, 0x1015], f"profile samples: a stack walked with the unwind rows ({[hex(frame) for frame in walked]})")
+# A sample whose words end before inner's return address: the walk says the stack goes deeper.
+walked = code.walk(0x1150, esp, 0, [0, 0], True)
+check(walked == [0x1150, xodk.TitleCode.DEEPER], f"profile samples: a stack deeper than the sample's words ({walked})")
+# A sample of the sparse kind: only the words that matter, by index from esp. inner with a 400-byte frame (CFA=ESP+400)
+# finds its return address at index 99.
+code.rows = [(0x1000, 0x1100, "ESP", 4, {}), (0x1100, 0x1200, "ESP", 400, {})]
+walked = code.walk(0x1150, esp, 0, {0: 0, 99: 0x1015, 100: 0x9999}, True)
+code.rows = [(0x1000, 0x1100, "ESP", 4, {}), (0x1100, 0x1200, "ESP", 12, {})]
+check(walked == [0x1150, 0x1015], f"profile samples: a deep frame's return address from the sparse words ({walked})")
+# A sample of OXOS's scanned kind as the console sends it: the head, 2 stack words, the scan's counts, then entries by
+# offset (inner's return address at word 99): walked and named like any other.
+code.rows = [(0x1000, 0x1100, "ESP", 4, {}), (0x1100, 0x1200, "ESP", 400, {})]
+record = (xodk.SAMPLE.pack(1234, 0x1150, esp, 0, 7, 0, 0, 2, 0) + struct.pack("<2I", 0, 0) + xodk.SAMPLE_SCAN_COUNTS.pack(2, 0)
+          + xodk.SAMPLE_SCAN_ENTRY.pack(99, 0x1015) + xodk.SAMPLE_SCAN_ENTRY.pack(100, 0x9999))
+frame_table = xodk.CodeFrames()
+scanned_stacks, scanned_samples = xodk.profile_cpu_stacks([record], code, 2, frame_table, True)
+scanned_stacks = [[frame_table.frames[index][0] for index in stack] for stack in scanned_stacks]
+code.rows = [(0x1000, 0x1100, "ESP", 4, {}), (0x1100, 0x1200, "ESP", 12, {})]
+check(scanned_stacks == [["inner", "outer"]] and scanned_samples == [[1234, 7, 0]],
+      f"profile samples: a scanned sample walked to its outermost function ({scanned_stacks}, {scanned_samples})")
+# Interrupted in the kernel: its words are skipped up to the first one that returns into the title after a call.
+walked = code.walk(0x80012345, esp, 0, [0x80001111, 0x1016, 0x1015, 0x9999], False)
+check(walked == [None, 0x1015], f"profile samples: a kernel stretch skipped to the title's return address ({walked})")
+# Two captures side by side (the same one twice): the rows VS Code's comparison gives too (profile_model.test.js).
+compared = [[row["section"], row["name"], round(row["a"], 6)] for row in xodk.profile_compare_rows(report, report)]
+check(compared == [["frames", "average", 10], ["frames", "longest", 10], ["frames", "GPU average", 4], ["GPU passes", "pass", 3],
+                   ["spans (self, ms/frame)", "inner", 3], ["spans (self, ms/frame)", "outer", 3], ["GPU waits (ms/frame)", "swap", 2],
+                   ["draws", "per frame", 1], ["draws", "CPU per draw", 2000], ["CPU self time", "Work", 100], ["files", "total time", 0.5],
+                   ["files", "bytes read", 4]]
+      and all(row["a"] == row["b"] for row in xodk.profile_compare_rows(report, report)), f"profile compare: the rows of two captures ({compared})")
+pictures = report["pictures"]
+check(pictures["count"] == 1 and pictures["draws"][0]["picture"] == 0 and pictures["draws"][0]["width"] == 2 and pictures["draws"][0]["upsideDown"]
+      and pictures["draws"][0]["span"] == "inner",
+      f"profile report: a frame's pictures linked to their draws ({pictures})")
+with tempfile.TemporaryDirectory() as folder:
+    capture_file = pathlib.Path(folder) / "capture.xprof"
+    capture_file.write_text(json.dumps(capture))
+    written = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "pictures", str(capture_file), str(pathlib.Path(folder) / "out")],
+                             capture_output=True, text=True, timeout=60)
+    png = pathlib.Path(folder) / "out" / "draw_0000.png"
+    check(written.returncode == 0 and png.is_file() and png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+          and "inner" in (pathlib.Path(folder) / "out" / "index.txt").read_text(), f"profile pictures: PNG files and an index ({written.stdout.strip()})")
+cpu = report["cpu"]
+calls = cpu["callTree"]["children"]
+check(len(calls) == 1 and calls[0]["function"] == "main" and calls[0]["totalMilliseconds"] == 2.0 and calls[0]["selfMilliseconds"] == 0.0
+      and calls[0]["children"][0]["function"] == "Work" and calls[0]["children"][0]["selfMilliseconds"] == 2.0,
+      f"profile report: the main thread's call tree in ms a frame ({cpu['callTree']})")
+check(cpu["samples"] == 2 and cpu["self"][0] == {"function": "Work", "samples": 2, "share": 1.0} and cpu["threads"] == {"main thread": 2}
+      and {entry["function"] for entry in cpu["total"]} == {"Work", "main"} and set(cpu["bySpan"]) == {"inner", "(no span)"},
+      f"profile report: CPU samples by function and span ({cpu})")
+files = report["files"]
+check(files["calls"] == 1 and files["readBytes"] == 4096 and files["byPath"]["D:\\data.bin"]["reads"] == 1
+      and abs(files["slowest"][0]["milliseconds"] - 0.5) < 1e-9, f"profile report: file calls by path ({files})")
+resources = report["resources"]
+check(resources["count"] == 1 and resources["byKind"] == {"texture": {"count": 1, "bytes": 21845}}
+      and resources["largest"][0] == {"kind": "texture", "name": 3, "bytes": 21845, "levels": 7, "width": 64, "height": 32, "depth": 1,
+                                      "format": "DXT5", "faces": 1}, f"profile report: a resource inventory ({resources})")
+frame = report["capturedFrame"]
+check(frame["draws"] == 1 and abs(frame["gpuMilliseconds"] - 0.25) < 1e-9 and frame["pixels"] == 1234 and list(frame["bySpan"]) == ["inner"],
+      f"profile report: a captured frame's GPU time and pixels by draw ({frame})")
+# The same capture with lines (code frames): the draws by the line that called the GL, a file call and the allocations
+# outstanding by the title's line that made them (the allocator and the C library's frames passed over), and the title's
+# lines in the CPU samples.
+lined = json.loads(json.dumps(capture))
+lined_names = lined["names"]
+
+
+def lined_name(text):
+    lined_names.append(text)
+    return len(lined_names) - 1
+
+
+lined["events"][4][4] = lined_name("DrawCrates (main.cpp:40)")
+lined["events"][11][5] = 1
+lined["codeFrames"] = [[lined_name("fread"), lined_name("stdio.c:10"), 0], [lined_name("LoadPart"), lined_name("main.cpp:80"), 2],
+                       [11, lined_name("main.cpp:200"), 2], [lined_name("malloc"), lined_name("heap.cpp:50"), 0],
+                       [lined_name("KeepBuffer"), lined_name("main.cpp:120"), 2], [10, lined_name("main.cpp:30"), 2]]
+lined["callStacks"] = [[0, 1, 2], [3, 4, 2]]
+lined["allocations"] = {"made": 10, "untracked": 0, "bytesMade": 5000, "records": 100, "outstanding": [[300, 0, 1], [200, 1, 1]]}
+lined["cpuSamples"]["frameStacks"] = [[5, 2]]
+lined_report = xodk.profile_report_data(lined)
+check(lined_report["draws"]["bySite"][0]["site"] == "DrawCrates (main.cpp:40)" and lined_report["draws"]["bySite"][0]["draws"] == 1
+      and lined_report["capturedFrame"]["costliest"][0]["site"] == "DrawCrates (main.cpp:40)",
+      f"profile report: draws by the line that called the GL ({lined_report['draws']['bySite']})")
+check(lined_report["files"]["bySite"][0]["site"] == "LoadPart (main.cpp:80)"
+      and lined_report["files"]["bySite"][0]["stack"] == ["LoadPart (main.cpp:80)", "main (main.cpp:200)"],
+      f"profile report: file calls by the title's line that made them ({lined_report['files'].get('bySite')})")
+held = lined_report["allocations"]
+check(held["outstanding"] == 2 and held["outstandingBytes"] == 500 and held["bySite"][0]["site"] == "KeepBuffer (main.cpp:120)" and held["bySite"][0]["count"] == 2
+      and held["bySite"][0]["firstFrame"] == 0 and held["bySite"][0]["lastFrame"] == 1,
+      f"profile report: outstanding allocations by the line that made them ({held})")
+lined_calls = lined_report["cpu"]["callTree"]["children"][0]["children"][0]
+check(lined_report["cpu"]["titleLines"][0]["line"] == "Work (main.cpp:30)" and lined_report["cpu"]["titleLines"][0]["samples"] == 2
+      and lined_calls["lines"][0]["line"] == "main.cpp:30", f"profile report: the title's lines in the CPU samples ({lined_report['cpu']['titleLines']})")
 state = {"written": 6, "capacity": 4}
 ring = bytearray(4 * xodk.PROFILE_EVENT.size)
 for index in range(2, 6):
@@ -141,8 +272,6 @@ check(status.get("held") == "1" and status.get("peer") == "1.2.3.5" and status.g
       and status.get("title", "").endswith("a b\\default.xbe"), "the status line with peer, held and a title path with spaces")
 
 # A copy of the tool on its own (VS Code's extension carried one without isonator.py) still runs its other commands.
-import shutil
-import subprocess
 with tempfile.TemporaryDirectory() as folder:
     shutil.copy(TOOL, folder)
     alone = subprocess.run([sys.executable, "-I", os.path.join(folder, "xodk.py"), "status", "--help"], capture_output=True, text=True, timeout=60)

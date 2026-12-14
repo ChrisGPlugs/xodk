@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cstring>
 #include <xodk/audio/apu.hpp>
+#include <xodk/profile/profile.hpp>
 #include "runtime/kernel/kernel.h"
 
 extern "C" {
@@ -101,7 +102,11 @@ struct PrivateAudioData {
     // Underruns and dropped buffers so far, for the debug output.
     int underruns;
     int dropped;
+    // Whether the profiler's "audio: SDL mix" span is open: from the buffer handed to SDL until it comes back.
+    bool mixSpanOpen;
 };
+
+constexpr const char *MIX_SPAN = "audio: SDL mix";
 
 PrivateAudioData &DataOf(SDL_AudioDevice *device)
 {
@@ -310,12 +315,21 @@ Uint8 *GetDeviceBuffer(SDL_AudioDevice *device, int *bytes)
 {
     PrivateAudioData &data = DataOf(device);
     *bytes = data.deviceBufferBytes;
+    // SDL mixes its streams (and SDL_mixer its music and sounds) into the buffer between this call and PlayDevice.
+    if (xodk::profile::IsRecording() && !data.mixSpanOpen) {
+        xodk::profile::BeginScope(MIX_SPAN);
+        data.mixSpanOpen = true;
+    }
     return data.mixBuffer;
 }
 
 bool PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int bytes)
 {
     PrivateAudioData &data = DataOf(device);
+    if (data.mixSpanOpen) {
+        xodk::profile::EndScope(MIX_SPAN);
+        data.mixSpanOpen = false;
+    }
     if (data.dropBuffer)
         return true;
     const int frameCount = SDL_min(bytes / SDL_AUDIO_FRAMESIZE(device->spec), data.chunkFrames);

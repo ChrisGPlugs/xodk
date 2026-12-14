@@ -14,6 +14,7 @@
 #include <vector>
 #include <xodk/debug/output.hpp>
 #include <xodk/graphics/video.hpp>
+#include <xodk/profile/profile.hpp>
 
 namespace xodk::ui {
 
@@ -197,8 +198,12 @@ Rect GetScreenArea()
 
 // --- Frames
 
+// The profiler's span for the widgets' frame, from BeginFrame to the end of its drawing (not Present's wait).
+constexpr const char *UI_SPAN = "ui";
+
 void BeginFrame()
 {
+    profile::BeginScope(UI_SPAN);
     Clock::time_point now = Clock::now();
     frameBegan = now;
     if (!frameTime.started) {
@@ -218,6 +223,7 @@ void EndFrame()
     DrawOverlay();
     // The frame's work, before Present waits for the vertical blank.
     float milliseconds = std::chrono::duration<float, std::milli>(Clock::now() - frameBegan).count();
+    profile::EndScope(UI_SPAN);
     canvas::Present();
     canvas::FrameStatistics drawn = canvas::GetFrameStatistics();
     lastFrame = FrameStatistics{drawn.draws, drawn.vertices, milliseconds};

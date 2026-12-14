@@ -236,6 +236,12 @@ struct RenderTarget {
 // The back buffer as a RenderTarget (with the GPU's depth-stencil buffer, or none when it has none).
 [[nodiscard]] RenderTarget GetBackBufferTarget();
 
+// The render target set last (SetRenderTarget, TargetBackBuffer, TargetExtraBuffer), and where the CPU reads memory the
+// GPU draws into: buffers in the GPU's tiled regions (the framebuffers) through their linear view, other memory as it is.
+// For tools (the profiler's pictures), after the GPU is idle: reading GPU memory in a frame stalls the CPU.
+[[nodiscard]] RenderTarget GetRenderTarget();
+[[nodiscard]] const void *GetCpuView(const void *memory);
+
 // The viewport: pixels x to x + width, y to y + height, depth zNear to zFar (0 to 1).
 void SetViewport(int x, int y, int width, int height, float zNear, float zFar);
 
@@ -281,6 +287,9 @@ uint32_t WaitForVerticalBlank();
 // class's report object is set again: send NV097_SET_CONTEXT_DMA_REPORT with REPORT_HANDLE after NV097_GET_REPORT.
 inline constexpr uint32_t REPORT_SLOTS = 256;
 inline constexpr uint32_t REPORT_HANDLE = 18;
+// Slots from REPORT_SLOTS on, in the same report memory, that only the profiler's frame captures use (OpenGL's report
+// after each draw of a captured frame, <xodk/profile/profile.hpp>): a title's slots are 0 to REPORT_SLOTS - 1.
+inline constexpr uint32_t PROFILE_REPORT_SLOTS = 1024;
 
 // The offset of a report slot in the report memory the 3D engine writes to.
 [[nodiscard]] uint32_t ReportOffset(uint32_t slot);

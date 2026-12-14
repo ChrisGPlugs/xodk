@@ -221,8 +221,9 @@ struct PassQuad {
 
 // Draws quad on the surface in GL's initial state as setUp changes it (a window projection over the surface, no vertex
 // program, the textures bound as they are), then puts the title's state back. Passes do not nest (the title's state
-// waits in the context's one savedForPass); a pass allocates nothing.
-void DrawPassQuad(Context &context, const std::function<void(State &)> &setUp, const PassQuad &quad);
+// waits in the context's one savedForPass); a pass allocates nothing. While the profiler records, the pass is a span
+// named profileName (a string literal), its draw inside it.
+void DrawPassQuad(Context &context, const char *profileName, const std::function<void(State &)> &setUp, const PassQuad &quad);
 
 // glClear on a swizzled surface, or one whose depth-stencil buffer stands in for its colour buffer: a quad of the clear
 // values through the scissor and the write masks (the NV2A clears swizzled surfaces only as linear ones; xemu loses a

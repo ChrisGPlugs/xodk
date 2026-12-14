@@ -57,3 +57,8 @@ extern "C" void xodk_profile_end_frame(void)
 {
     profile::EndFrame();
 }
+
+extern "C" void xodk_profile_snapshot(void)
+{
+    profile::Snapshot();
+}

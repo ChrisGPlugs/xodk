@@ -29,6 +29,7 @@
 #include <unordered_map>
 #include <vector>
 #include <xodk/debug/output.hpp>
+#include <xodk/profile/profile.hpp>
 
 namespace xodk::graphics::gpu {
 
@@ -272,6 +273,7 @@ void ReportOutOfMemory(const Heap &heap, size_t bytes, size_t alignment)
                          static_cast<unsigned long>(heap.regions.size()), static_cast<unsigned long>(heap.usedBytes / 1024),
                          static_cast<unsigned long>(heap.pendingBytes / 1024), static_cast<unsigned long>(largest / 1024),
                          static_cast<unsigned long>(region / 1024), static_cast<unsigned long>(runtime::memory::GetAvailableMemoryBytes() / 1024));
+    profile::Mark("GPU memory ran out", static_cast<int64_t>(bytes));
 }
 
 // AllocateMemory's work under the lock: every allocation of bookkeeping first (any of them may throw std::bad_alloc, with

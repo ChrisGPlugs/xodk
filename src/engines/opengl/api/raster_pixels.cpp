@@ -135,7 +135,7 @@ void DrawPixelsNow(Context &context, GLsizei width, GLsizei height, GLenum forma
                   1.0f - 2.0f * raster.position[2],
                   {{0.0f, 0.0f}, {texelsWide, 0.0f}, {texelsWide, texelsHigh}, {0.0f, texelsHigh}},
                   true};
-    DrawPassQuad(context, setUp, quad);
+    DrawPassQuad(context, "OpenGL: glDrawPixels", setUp, quad);
 }
 
 }  // namespace

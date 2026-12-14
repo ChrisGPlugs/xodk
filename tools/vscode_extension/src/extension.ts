@@ -19,6 +19,7 @@ import { ConsoleRegistry, ConsoleState, Title, TitleFolder, TitleXbe } from './r
 import { readXemuFolder, scanNetwork } from './discovery';
 import { DISPLAY_LINE, DisplayQuestion, readDisplayAnswer } from './display_answer';
 import { Helpers, planSession, SessionSettings, TitlePaths } from './session';
+import { PROFILE_VIEW_TYPE, ProfileEditorProvider } from './profile_view';
 import { lastJson, run } from './tool';
 import { ControllerAction, ControllerTarget, controllerFollows, showController } from './virtual_pad';
 import { bridgeLine, debuggerWentQuiet, SerialFacts, takeSerialLine, withSerialPort } from './transport';
@@ -351,6 +352,82 @@ async function takeScreenshot(target: Console): Promise<void> {
         const column = settings().get<boolean>('screenshotBeside', false) ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active;
         await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(out), { preview: false, viewColumn: column });
     }
+}
+
+// --- Profiling
+
+// The running title's main.exe, whose symbols lead the capture to the title's recorder: the workspace title's newest
+// build (release, or the debug build in build/debug), else one the person picks.
+async function profileSymbols(): Promise<string | undefined> {
+    const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const built = folder ? [path.join(folder, 'build', 'bin', 'main.exe'), path.join(folder, 'build', 'debug', 'bin', 'main.exe')]
+        .filter((file) => fs.existsSync(file)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs) : [];
+    if (built.length > 0) {
+        return built[0];
+    }
+    const picked = await vscode.window.showOpenDialog({ title: 'XODK: the running title\'s main.exe (its build/bin folder)',
+        filters: { 'Title symbols': ['exe'] }, canSelectMany: false });
+    return picked?.[0]?.fsPath;
+}
+
+function profilePath(target: Console): string {
+    const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const folder = workspace ? path.join(workspace, 'build', 'profiles') : os.homedir();
+    fs.mkdirSync(folder, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15);
+    return path.join(folder, `${(target.name || 'console').replace(/[^A-Za-z0-9_.-]+/g, '_')}_${stamp}.xprof`);
+}
+
+// Records the title running on target for a few seconds (`xodk profile capture`) and opens the capture in the profile view.
+async function captureProfile(target: Console): Promise<void> {
+    if (!target.debuggerAddress) {
+        void vscode.window.showErrorMessage(`XODK: profiling needs ${target.name}'s debugger on the network`);
+        return;
+    }
+    if (sessionOn(target)) {
+        void vscode.window.showErrorMessage('XODK: end the debug session first: the profile is read through the same debugger');
+        return;
+    }
+    const length = await vscode.window.showQuickPick(['5 seconds', '10 seconds', '3 seconds', '30 seconds'], { title: 'XODK: record for' });
+    if (!length) {
+        return;
+    }
+    // Frames, spans, waits, the GPU, memory, resources and files always; these add to them (docs/profiling.md, "Taking
+    // captures").
+    const details = [
+        { label: 'CPU samples', description: 'sampled call stacks: call tree, flame graph, source lines (oxos_gdb 1.2.3)', options: ['--samples'] },
+        { label: 'Draw calls', description: 'per-draw CPU cost, state groups sent, call site', options: ['--draws'] },
+        { label: 'GPU frame capture', description: 'per-draw GPU time and pixels written for one frame, overdraw', options: ['--frame'] },
+        { label: 'Frame replay', description: 'the render target after each draw of one frame', options: ['--pictures'] },
+        { label: 'Allocations', description: 'outstanding heap allocations by call site', options: ['--allocations'] },
+    ];
+    const chosen = await vscode.window.showQuickPick(details, {
+        title: 'XODK profile: frames, spans, GPU waits, memory and file I/O are always recorded. Add:', canPickMany: true,
+    });
+    if (!chosen) {
+        return;
+    }
+    const detail = { options: chosen.flatMap((entry) => entry.options) };
+    const symbols = await profileSymbols();
+    if (!symbols) {
+        return;
+    }
+    const out = profilePath(target);
+    let failure: string | undefined;
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `XODK: profiling ${target.name} for ${length}` }, () =>
+        exclusive(target, async () => {
+            const result = await tool(['profile', 'capture', target.debuggerAddress!, '--seconds', length.split(' ')[0], '--symbols', symbols, '--out', out,
+                ...detail.options], false, target);
+            if (result.code !== 0) {
+                failure = result.output.split('\n').reverse().find((line) => line.startsWith('xodk: error: '))?.slice('xodk: error: '.length)
+                    ?? 'see the XODK output';
+            }
+        }));
+    if (failure || !fs.existsSync(out)) {
+        void vscode.window.showErrorMessage(`XODK: Profile failed (${failure ?? 'no capture written'})`);
+        return;
+    }
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(out), PROFILE_VIEW_TYPE);
 }
 
 // --- Network or serial
@@ -1335,6 +1412,12 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
         const target = chosen(given, ConsoleItem)?.entry ?? selectedConsole();
         return target ? takeScreenshot(target) : vscode.window.showErrorMessage('XODK: pick a console first');
     });
+    register('xodk.profile', (given?: ConsoleItem) => {
+        const target = chosen(given, ConsoleItem)?.entry ?? selectedConsole();
+        return target ? captureProfile(target) : vscode.window.showErrorMessage('XODK: pick a console first');
+    });
+    context.subscriptions.push(vscode.window.registerCustomEditorProvider(PROFILE_VIEW_TYPE, new ProfileEditorProvider(),
+        { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: true }));
     register('xodk.stopTitle', () => endSession(true));
     register('xodk.detach', () => endSession(false));
     // The Stop and Detach buttons show while an XODK session is the active one.

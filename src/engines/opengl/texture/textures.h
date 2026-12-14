@@ -319,6 +319,8 @@ struct TextureObject {
     // When the GPU is done with the texels and with the palette.
     GpuUse use;
     GpuUse paletteUse;
+    // The code that last uploaded its base image (UploadCallSite's return address), for the profiler's resources.
+    uint32_t uploadSite = 0;
 };
 
 // The texture target of a GL target name (GL_TEXTURE_2D, ...; the cube map's faces are GL_TEXTURE_CUBE_MAP), or empty.
@@ -330,6 +332,34 @@ struct TextureObject {
 
 // The texture bound to target on the active unit.
 [[nodiscard]] TextureObject &BoundTexture(Context &context, TextureTarget target);
+
+// The code that called the entry point uploading a texture image now (its return address; 0 outside one), kept with the
+// texture so that the profiler's resources say where each was made. Made first thing in each image entry point with
+// __builtin_return_address(0): the outermost one's caller counts (UploadCompressedImage calls glCompressedTexImage2D).
+extern uint32_t uploadCallSite;
+
+class UploadCallSite {
+public:
+    explicit UploadCallSite(const void *returnAddress)
+    {
+        if (uploadCallSite == 0) {
+            uploadCallSite = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(returnAddress));
+            owner = true;
+        }
+    }
+
+    ~UploadCallSite()
+    {
+        if (owner)
+            uploadCallSite = 0;
+    }
+
+    UploadCallSite(const UploadCallSite &) = delete;
+    UploadCallSite &operator=(const UploadCallSite &) = delete;
+
+private:
+    bool owner = false;
+};
 
 // --- Images (texture/images.cpp)
 

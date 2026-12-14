@@ -1,0 +1,961 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// A profile capture (`xodk profile capture`'s .xprof file) turned into what the profile view draws: frames with their
+// CPU and GPU times, each thread's spans and waits nested by depth, counters over time and marks, and the summary
+// (slowest frames, spans by self time, waits, the GPU's passes). The numbers are the same as `xodk profile report`'s
+// (tools/xodk/xodk.py, profile_report_data); test/profile_model.test.js checks both against one capture. Times are
+// milliseconds from the capture's first event.
+
+export interface Capture {
+    format: string;
+    version: number;
+    cyclesPerSecond: number;
+    title?: string;
+    titleFolder?: string;  // the title's folder on the PC that captured it, for opening its lines
+    console?: string;
+    kernel?: string;
+    capturedAt?: string;
+    overwritten?: number;
+    names: string[];
+    // [sequence, time in cycles, thread, type, name index, value, extra]; a draw's parts (DRAW_PARTS) and a resource's shape
+    // (RESOURCE_SHAPE) have four values, a captured draw (DRAW_GPU) three
+    events: (number | number[])[][];
+    // CPU samples (xodk profile capture --samples): the stacks, each a list of name indexes innermost first, and the
+    // samples as [time in cycles, thread, stack index].
+    // frameStacks: the same stacks as codeFrames indexes, with their lines (captures since lines were recorded).
+    cpuSamples?: { hz: number; words: number; dropped: number; stacks: number[][]; frameStacks?: number[][]; samples: number[][] };
+    pictures?: { format: string; items: [number, number, number, string][] };  // [offset, width, height, base64]
+    // The functions of the capture's stacks: [function name index, "file:line" name index, kind (CODE_KIND)].
+    codeFrames?: number[][];
+    // Stacks of file calls (FILE_BEGIN's value is an index here plus 1) and allocations, as codeFrames indexes innermost first.
+    callStacks?: number[][];
+    // The allocations (--allocations): made while recording, those with no record, their bytes, the records, and the ones
+    // outstanding at the end (made while recording, not freed) as [bytes, frame, callStacks index].
+    allocations?: { made: number; untracked: number; bytesMade: number; records: number; outstanding: number[][] };
+}
+
+// The kinds of code a frame is in: the C and C++ libraries, the runtime and the profiler; the SDK's and other libraries';
+// the title's own (tools/xodk/xodk.py, TitleCode).
+export const CODE_KIND = { LIBRARY: 0, OTHER: 1, OWN: 2 } as const;
+
+export interface CodeFrame {
+    function: string;
+    location: string;  // "main.cpp:69": from the title's folder for its own code, else the file's name; '' when unknown
+    kind: number;
+}
+
+// Where a cost comes from: the innermost frame in the title's own code, else the innermost outside the C and C++
+// libraries, as "function (file:line)" (xodk.py's profile_site_label).
+export function siteOf(frames: CodeFrame[]): string {
+    const chosen = frames.find((frame) => frame.kind === CODE_KIND.OWN) ?? frames.find((frame) => frame.kind === CODE_KIND.OTHER) ?? frames[0];
+    return chosen ? labelOf(chosen) : '?';
+}
+
+export function labelOf(frame: CodeFrame): string {
+    return frame.location ? `${frame.function} (${frame.location})` : frame.function;
+}
+
+// A stack for people, innermost first, from the first frame outside the libraries outwards (xodk.py's profile_stack_labels).
+export function stackLabels(frames: CodeFrame[], limit = 12): string[] {
+    const start = Math.max(0, frames.findIndex((frame) => frame.kind !== CODE_KIND.LIBRARY));
+    return frames.slice(start, start + limit).filter((frame) => !frame.function.startsWith('(deeper')).map(labelOf);
+}
+
+export interface Allocations {
+    made: number;
+    perFrame: number;
+    bytesMade: number;
+    outstanding: number;
+    outstandingBytes: number;
+    untracked: number;
+    // The outstanding ones by where they were allocated, most bytes first.
+    bySite: { site: string; count: number; bytes: number; firstFrame: number; lastFrame: number; stack: string[] }[];
+}
+
+export interface CpuSample {
+    time: number;    // milliseconds from the capture's start
+    thread: number;
+    stack: number;   // into Cpu.stacks
+    span: string;    // the innermost span open on its thread then
+}
+
+export interface Cpu {
+    hz: number;
+    dropped: number;
+    mainThread: number;
+    stacks: string[][];  // function names, innermost first
+    lines: string[][];   // each stack frame's "file:line" ('' when unknown), as stacks
+    samples: CpuSample[];
+    // Each thread's lines: the title's own its samples were in or called from, and the hottest anywhere.
+    titleLines: { line: string; thread: number; samples: number; share: number; milliseconds: number }[];
+    hottestLines: { line: string; thread: number; samples: number; share: number; milliseconds: number }[];
+    self: { function: string; samples: number; share: number }[];   // where the processor was, most first
+    total: { function: string; samples: number; share: number }[];  // on the stack, most first
+    bySpan: { span: string; samples: number; functions: { function: string; samples: number }[] }[];
+}
+
+// The event types of <xodk/profile/profile.hpp> (EventType).
+export const EVENT = {
+    START: 1, BEGIN: 2, END: 3, MARK: 4, COUNT: 5, FRAME: 6, WAIT_BEGIN: 7, WAIT_END: 8, GPU_FRAME: 9, GPU_PASS: 10,
+    DRAW: 11, DRAW_PARTS: 12, DRAW_STATE: 13, DRAW_GPU: 14, SNAPSHOT: 15, RESOURCE: 16, RESOURCE_SHAPE: 17,
+    FILE_BEGIN: 18, FILE_END: 19, DRAW_PICTURE: 20,
+} as const;
+
+const FILE_OPERATIONS = ['open', 'read', 'write', 'seek'];
+
+export interface FileCall {
+    path: string;
+    operation: string;
+    milliseconds: number;
+    bytes: number;  // -1: failed
+    at: number;     // milliseconds from the capture's start
+    from?: string;     // the title's line that made it (with a stack recorded)
+    stack?: string[];  // the stack above the call, innermost first
+}
+
+export interface FilePath {
+    path: string;
+    milliseconds: number;
+    opens: number;
+    reads: number;
+    readBytes: number;
+    writes: number;
+    writtenBytes: number;
+    seeks: number;
+    failed: number;
+}
+
+export interface Files {
+    calls: number;
+    milliseconds: number;
+    readBytes: number;
+    writtenBytes: number;
+    byPath: FilePath[];   // by time, largest first
+    slowest: FileCall[];
+    bySite: { site: string; calls: number; milliseconds: number; bytes: number; paths: string[]; stack: string[] }[];
+}
+
+// The GL formats and buffer usages a resource inventory names (tools/xodk/xodk.py has the same table).
+const FORMATS: Record<number, string> = {
+    1: '1 component', 2: '2 components', 3: 'RGB', 4: 'RGBA', 0x1902: 'DEPTH_COMPONENT', 0x1906: 'ALPHA', 0x1907: 'RGB', 0x1908: 'RGBA',
+    0x1909: 'LUMINANCE', 0x190A: 'LUMINANCE_ALPHA', 0x803C: 'ALPHA8', 0x8040: 'LUMINANCE8',
+    0x8045: 'LUMINANCE8_ALPHA8', 0x8050: 'RGB5', 0x8051: 'RGB8', 0x8056: 'RGBA4', 0x8057: 'RGB5_A1', 0x8058: 'RGBA8',
+    0x80E1: 'BGRA', 0x81A5: 'DEPTH_COMPONENT16', 0x81A6: 'DEPTH_COMPONENT24', 0x83F0: 'DXT1', 0x83F1: 'DXT1 (alpha)', 0x83F2: 'DXT3',
+    0x83F3: 'DXT5', 0x88F0: 'DEPTH24_STENCIL8', 0x88E0: 'stream draw', 0x88E4: 'static draw', 0x88E8: 'dynamic draw', 0x8D62: 'RGB565',
+};
+
+function formatName(code: number): string {
+    return code === 0 ? '' : FORMATS[code] ?? '0x' + code.toString(16).toUpperCase().padStart(4, '0');
+}
+
+export interface Resource {
+    kind: string;
+    name: number;
+    bytes: number;
+    levels: number;
+    width: number;
+    height: number;
+    depth: number;
+    format: string;
+    faces: number;
+    madeAt?: string;  // the line that made it (a texture's upload)
+}
+
+export interface Resources {
+    at: number;  // milliseconds from the capture's start
+    count: number;
+    bytes: number;
+    byKind: { kind: string; count: number; bytes: number }[];  // largest first
+    largest: Resource[];
+}
+
+// The high-water marks from the counters (bytes; null when the capture has no such counter).
+export interface Memory {
+    freeMemoryLowest: number | null;
+    heapUsedHighest: number | null;
+    gpuHeapUsedHighest: number | null;
+    stagingBytesAFrameHighest: number | null;
+    pushBufferBytesAFrameHighest: number | null;
+}
+
+// The state groups a draw sent (DRAW_STATE's bits, <xodk/profile/profile.hpp> DrawGroup).
+export const DRAW_GROUPS = ['transform', 'texture matrices', 'lights', 'fog', 'texture stages', 'combiners', 'combiner constants', 'raster',
+    'blend', 'depth', 'stencil', 'scissor', 'vertex program', 'program constants', 'viewport', 'other'];
+
+// The parts of a draw's time (DRAW_PARTS, then the arrays' time). The console times the program, texture stages and
+// combiners inside the state it sends; the model takes them out of it, so the parts add up ("other state").
+export const DRAW_PARTS = ['other state', 'vertex program', 'texture stages', 'combiners', 'client-array staging'];
+
+export interface Draw {
+    time: number;          // when the call ended
+    thread: number;
+    span: string;          // the innermost span open on its thread
+    site: string;          // the line that called the GL ("(the SDK's own)" for its own draws)
+    milliseconds: number;
+    elements: number;
+    parts: number[];       // milliseconds, in DRAW_PARTS' order
+    groups: number;        // DRAW_GROUPS' bits
+    stagedBytes: number;
+    // In a captured frame (xodk profile capture --frame): the GPU's time for it (from the end of the draw before) and
+    // the pixels it wrote.
+    gpuMilliseconds?: number;
+    pixels?: number;
+    // In the pictures' frame (xodk profile capture --pictures): the picture of the render target after it.
+    picture?: number;
+    upsideDown?: boolean;
+}
+
+// The pictures of a frame's draws: RGB565, base64, rows top to bottom as the memory held them, each of its own size (the
+// targets of one frame differ), by its offset in the console's picture memory (Draw.picture).
+export interface Pictures {
+    byOffset: Record<number, { width: number; height: number; data: string }>;
+    draws: Draw[];  // the draws with a picture, in the order they were drawn
+}
+
+export interface CapturedFrame {
+    draws: number;
+    gpuMilliseconds: number;
+    pixels: number;
+    screenPixels: number;
+    bySpan: { name: string; draws: number; gpuMilliseconds: number; pixels: number }[];
+    bySite: { name: string; draws: number; gpuMilliseconds: number; pixels: number }[];
+    costliest: { index: number; draw: Draw }[];  // by GPU time, largest first
+}
+
+export interface DrawSummary {
+    count: number;
+    perFrame: number;
+    averageMicroseconds: number;
+    elementsPerDraw: number;
+    parts: { name: string; microseconds: number }[];
+    stagedKilobytesPerFrame: number;
+    groupsSent: { name: string; share: number }[];  // the share of draws that sent each, largest first
+    bySpan: { name: string; perFrame: number; averageMicroseconds: number }[];
+    // Where the draws were made, most CPU time first: draws a frame, CPU time a frame and each, and the state they sent.
+    bySite: { site: string; span: string; perFrame: number; millisecondsPerFrame: number; averageMicroseconds: number;
+        sent: { name: string; share: number }[] }[];
+}
+
+export interface Span {
+    name: string;
+    start: number;
+    end: number;
+    depth: number;
+    wait: boolean;
+    file?: boolean;  // a file call: name is "read PATH" and so on
+}
+
+export interface Track {
+    thread: number;
+    label: string;
+    spans: Span[];
+    depths: number;  // rows the spans take (deepest nesting plus one)
+}
+
+export interface Frame {
+    frame: number;
+    start: number;
+    end: number;
+    gpu?: number;  // the GPU's time for the frame, when read
+    passes: { name: string; milliseconds: number }[];
+}
+
+export interface Counter {
+    name: string;
+    points: [number, number][];  // time, value
+    lowest: number;
+    highest: number;
+}
+
+export interface MarkPoint {
+    name: string;
+    time: number;
+    value: number;
+    thread: number;
+}
+
+export interface Totals {
+    calls: number;
+    milliseconds: number;
+    selfMilliseconds: number;
+    longest: number;
+}
+
+export interface Summary {
+    frameCount: number;
+    averageFrame: number;
+    longestFrame: number;
+    slowest: Frame[];
+    gpuFrames: number;
+    averageGpu: number;
+    longestGpu: number;
+    passes: { name: string; average: number; longest: number; frames: number }[];
+    spans: { name: string; totals: Totals }[];  // by self time, largest first
+    waits: { name: string; totals: Totals }[];  // by total time, largest first
+    draws: DrawSummary;
+    capturedFrame: CapturedFrame;
+    memory: Memory;
+    resources: Resources;
+    files: Files;
+    allocations: Allocations;
+}
+
+export interface ProfileModel {
+    title: string;
+    titleFolder: string;  // where the title's own files are (the capture's), for opening a line
+    console: string;
+    capturedAt: string;
+    seconds: number;
+    overwritten: number;
+    frames: Frame[];
+    tracks: Track[];
+    counters: Counter[];
+    marks: MarkPoint[];
+    draws: Draw[];
+    drawGroups: string[];  // DRAW_GROUPS, for the view's page
+    cpu: Cpu;
+    pictures: Pictures;
+    summary: Summary;
+}
+
+// The capture in text: a parse error or another file says why.
+export function parseCapture(text: string): Capture {
+    const capture = JSON.parse(text) as Capture;
+    if (capture.format !== 'xodk-profile' || !Array.isArray(capture.events) || !Array.isArray(capture.names)) {
+        throw new Error('not an XODK profile capture');
+    }
+    if (capture.version !== 1) {
+        throw new Error(`a profile capture of format version ${capture.version}; this view reads version 1`);
+    }
+    return capture;
+}
+
+// An open span on a thread's stack: its name, start (cycles) and its children's total (cycles).
+interface Open {
+    name: string;
+    start: number;
+    children: number;
+    wait: boolean;
+}
+
+function addTotals(table: Map<string, Totals>, name: string, total: number, self: number): void {
+    const entry = table.get(name) ?? { calls: 0, milliseconds: 0, selfMilliseconds: 0, longest: 0 };
+    entry.calls += 1;
+    entry.milliseconds += total;
+    entry.selfMilliseconds += self;
+    entry.longest = Math.max(entry.longest, total);
+    table.set(name, entry);
+}
+
+export function buildModel(capture: Capture): ProfileModel {
+    const cyclesPerMillisecond = capture.cyclesPerSecond / 1000;
+    const first = capture.events.length > 0 ? capture.events[0][1] as number : 0;
+    const at = (time: number) => (time - first) / cyclesPerMillisecond;
+    const frames: Frame[] = [];
+    const framesByNumber = new Map<number, Frame>();
+    const threadOrder: number[] = [];
+    const spansByThread = new Map<number, Span[]>();
+    const stacks = new Map<number, Open[]>();
+    const waitStacks = new Map<number, Open[]>();
+    const spanTotals = new Map<string, Totals>();
+    const waitTotals = new Map<string, Totals>();
+    const counters = new Map<string, Counter>();
+    const marks: MarkPoint[] = [];
+    const draws: Draw[] = [];
+    const lastDraw = new Map<number, Draw>();
+    const drawsBySequence = new Map<number, Draw>();
+    let screenPixels = 0;
+    // Each owner's last inventory (a newer one replaces it), and the list the next resource joins.
+    const snapshots = new Map<string, { at: number; resources: Resource[] }>();
+    let lastResources: Resource[] | undefined;
+    const fileStacks = new Map<number, { path: string; start: number; operation: string; stack: number }[]>();
+    const codeFrames: CodeFrame[] = (capture.codeFrames ?? []).map(([functionIndex, locationIndex, kind]) =>
+        ({ function: capture.names[functionIndex] ?? '?', location: capture.names[locationIndex] ?? '', kind }));
+    const framesOf = (stack: number[] | undefined) => (stack ?? []).map((index) => codeFrames[index]).filter((frame) => frame !== undefined);
+    const fileCalls: FileCall[] = [];
+    const frameThreads = new Map<number, number>();
+    let lastFrameTime: number | undefined;
+    for (const event of capture.events) {
+        const [sequence, time, thread, type, nameIndex, , extra] = event as number[];
+        const value = typeof event[5] === 'number' ? event[5] : 0;
+        const name = capture.names[nameIndex] ?? '';
+        if (!spansByThread.has(thread)) {
+            spansByThread.set(thread, []);
+            threadOrder.push(thread);
+        }
+        switch (type) {
+        case EVENT.FRAME: {
+            frameThreads.set(thread, (frameThreads.get(thread) ?? 0) + 1);
+            if (lastFrameTime !== undefined) {
+                const frame: Frame = { frame: value, start: at(lastFrameTime), end: at(time), passes: [] };
+                frames.push(frame);
+                framesByNumber.set(value & 0xFFFF, frame);
+            }
+            lastFrameTime = time;
+            break;
+        }
+        case EVENT.BEGIN:
+        case EVENT.WAIT_BEGIN: {
+            const table = type === EVENT.BEGIN ? stacks : waitStacks;
+            const stack = table.get(thread) ?? [];
+            stack.push({ name, start: time, children: 0, wait: type === EVENT.WAIT_BEGIN });
+            table.set(thread, stack);
+            break;
+        }
+        case EVENT.END:
+        case EVENT.WAIT_END: {
+            const stack = (type === EVENT.END ? stacks : waitStacks).get(thread);
+            const opened = stack?.pop();
+            if (!opened) {
+                break;
+            }
+            const total = time - opened.start;
+            addTotals(type === EVENT.END ? spanTotals : waitTotals, opened.name, total / cyclesPerMillisecond,
+                (total - opened.children) / cyclesPerMillisecond);
+            if (stack && stack.length > 0) {
+                stack[stack.length - 1].children += total;
+            }
+            // Waits are drawn below the spans open around them.
+            const depth = (stacks.get(thread)?.length ?? 0) + (type === EVENT.WAIT_END ? (stack?.length ?? 0) : 0);
+            spansByThread.get(thread)!.push({ name: opened.name, start: at(opened.start), end: at(time), depth, wait: opened.wait });
+            break;
+        }
+        case EVENT.GPU_FRAME: {
+            const frame = framesByNumber.get(extra);
+            if (frame) {
+                frame.gpu = value / 1e6;
+            }
+            break;
+        }
+        case EVENT.GPU_PASS: {
+            framesByNumber.get(extra)?.passes.push({ name, milliseconds: value / 1e6 });
+            break;
+        }
+        case EVENT.COUNT: {
+            const counter = counters.get(name) ?? { name, points: [], lowest: value, highest: value };
+            counter.points.push([at(time), value]);
+            counter.lowest = Math.min(counter.lowest, value);
+            counter.highest = Math.max(counter.highest, value);
+            counters.set(name, counter);
+            if (name === 'screen pixels')
+                screenPixels = value;
+            break;
+        }
+        case EVENT.MARK:
+            marks.push({ name, time: at(time), value, thread });
+            break;
+        case EVENT.DRAW: {
+            const open = stacks.get(thread) ?? [];
+            const cycles = value % 0x100000000;
+            const draw: Draw = { time: at(time), thread, span: open.length > 0 ? open[open.length - 1].name : '', site: name || "(the SDK's own)",
+                milliseconds: cycles / cyclesPerMillisecond,
+                elements: Math.floor(value / 0x100000000), parts: [0, 0, 0, 0, 0], groups: 0, stagedBytes: 0 };
+            draws.push(draw);
+            lastDraw.set(thread, draw);
+            drawsBySequence.set(sequence, draw);
+            break;
+        }
+        case EVENT.FILE_BEGIN: {
+            const stack = fileStacks.get(thread) ?? [];
+            stack.push({ path: name, start: time, operation: FILE_OPERATIONS[extra] ?? '?', stack: value });
+            fileStacks.set(thread, stack);
+            break;
+        }
+        case EVENT.FILE_END: {
+            const opened = fileStacks.get(thread)?.pop();
+            if (!opened) {
+                break;
+            }
+            const call: FileCall = { path: opened.path, operation: opened.operation, milliseconds: (time - opened.start) / cyclesPerMillisecond,
+                bytes: value, at: at(opened.start) };
+            const callStack = opened.stack > 0 ? capture.callStacks?.[opened.stack - 1] : undefined;
+            if (callStack) {
+                call.from = siteOf(framesOf(callStack));
+                call.stack = stackLabels(framesOf(callStack));
+            }
+            fileCalls.push(call);
+            // Drawn below the thread's open spans and waits.
+            const depth = (stacks.get(thread)?.length ?? 0) + (waitStacks.get(thread)?.length ?? 0);
+            spansByThread.get(thread)?.push({ name: opened.operation + ' ' + opened.path, start: at(opened.start), end: at(time), depth, wait: false,
+                file: true });
+            break;
+        }
+        case EVENT.SNAPSHOT: {
+            const snapshot = { at: at(time), resources: [] as Resource[] };
+            snapshots.set(name, snapshot);
+            lastResources = snapshot.resources;
+            break;
+        }
+        case EVENT.RESOURCE:
+            lastResources?.push({ kind: name, name: Math.floor(value / 0x100000000), bytes: value % 0x100000000, levels: extra,
+                width: 0, height: 0, depth: 0, format: '', faces: 0 });
+            break;
+        case EVENT.RESOURCE_SHAPE: {
+            const resource = lastResources?.[lastResources.length - 1];
+            const shape = event[5];
+            if (resource && Array.isArray(shape)) {
+                [resource.width, resource.height, resource.depth] = shape;
+                resource.format = formatName(shape[3]);
+                resource.faces = extra;
+                if (name) {
+                    resource.madeAt = name;
+                }
+            }
+            break;
+        }
+        case EVENT.DRAW_PICTURE: {
+            const fields = event[5];
+            const draw = Array.isArray(fields) ? drawsBySequence.get(fields[0]) : undefined;
+            if (draw && Array.isArray(fields)) {
+                draw.picture = fields[1];
+                draw.upsideDown = fields[2] === 1;
+            }
+            break;
+        }
+        case EVENT.DRAW_GPU: {
+            const fields = event[5];
+            const draw = Array.isArray(fields) ? drawsBySequence.get(fields[0]) : undefined;
+            if (draw && Array.isArray(fields)) {
+                draw.gpuMilliseconds = fields[1] / 1e6;
+                draw.pixels = fields[2];
+            }
+            break;
+        }
+        case EVENT.DRAW_PARTS: {
+            const draw = lastDraw.get(thread);
+            const fields = event[5];
+            if (draw && Array.isArray(fields)) {
+                const [state, program, stages, combiners] = fields;
+                const other = Math.max(0, state - program - stages - combiners);
+                draw.parts = [other, program, stages, combiners, extra * 16].map((cycles) => cycles / cyclesPerMillisecond);
+            }
+            break;
+        }
+        case EVENT.DRAW_STATE: {
+            const draw = lastDraw.get(thread);
+            if (draw) {
+                draw.groups = value;
+                draw.stagedBytes = extra * 64;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    // The thread that ends the frames is the main one; the others are numbered in the order they first appear.
+    const mainThread = [...frameThreads.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    let workerNumber = 0;
+    const tracks: Track[] = threadOrder
+        .filter((thread) => thread === mainThread || spansByThread.get(thread)!.length > 0)
+        .map((thread) => {
+            const spans = spansByThread.get(thread)!.sort((a, b) => a.start - b.start);
+            const label = thread === mainThread ? 'main thread' : `thread ${++workerNumber}`;
+            return { thread, label, spans, depths: spans.reduce((deepest, span) => Math.max(deepest, span.depth + 1), 1) };
+        });
+    tracks.sort((a, b) => (a.thread === mainThread ? -1 : b.thread === mainThread ? 1 : 0));
+    const seconds = capture.events.length > 0 ? at(capture.events[capture.events.length - 1][1] as number) / 1000 : 0;
+    return {
+        title: capture.title ?? '',
+        titleFolder: capture.titleFolder ?? '',
+        console: capture.console ?? '',
+        capturedAt: capture.capturedAt ?? '',
+        seconds,
+        overwritten: capture.overwritten ?? 0,
+        frames,
+        tracks,
+        counters: [...counters.values()],
+        marks,
+        draws,
+        drawGroups: DRAW_GROUPS,
+        cpu: buildCpu(capture, at, spansByThread, mainThread ?? 0, codeFrames, Math.max(frames.length, 1)),
+        pictures: picturesOf(capture, draws),
+        summary: summarize(frames, spanTotals, waitTotals, draws, screenPixels, counters, snapshots, fileCalls,
+            summarizeAllocations(capture, framesOf, Math.max(frames.length, 1))),
+    };
+}
+
+// The outstanding allocations by where they were allocated (xodk.py's profile_allocation_summary).
+function summarizeAllocations(capture: Capture, framesOf: (stack: number[] | undefined) => CodeFrame[], frameCount: number): Allocations {
+    const allocations = capture.allocations;
+    if (!allocations) {
+        return { made: 0, perFrame: 0, bytesMade: 0, outstanding: 0, outstandingBytes: 0, untracked: 0, bySite: [] };
+    }
+    const sites = new Map<string, Allocations['bySite'][number]>();
+    for (const [bytes, frame, stack] of allocations.outstanding) {
+        const frames = framesOf(capture.callStacks?.[stack]);
+        const site = frames.length > 0 ? siteOf(frames) : '?';
+        const entry = sites.get(site) ?? { site, count: 0, bytes: 0, firstFrame: frame, lastFrame: frame, stack: stackLabels(frames) };
+        entry.count += 1;
+        entry.bytes += bytes;
+        entry.firstFrame = Math.min(entry.firstFrame, frame);
+        entry.lastFrame = Math.max(entry.lastFrame, frame);
+        sites.set(site, entry);
+    }
+    return {
+        made: allocations.made,
+        perFrame: allocations.made / frameCount,
+        bytesMade: allocations.bytesMade,
+        outstanding: allocations.outstanding.length,
+        outstandingBytes: allocations.outstanding.reduce((sum, entry) => sum + entry[0], 0),
+        untracked: allocations.untracked,
+        bySite: [...sites.values()].sort((a, b) => b.bytes - a.bytes).slice(0, 30),
+    };
+}
+
+// The CPU samples with their stacks by name, each placed in the innermost span open on its thread at its time, and
+// the functions ranked by self and total samples (the numbers `xodk profile report` gives).
+function buildCpu(capture: Capture, at: (time: number) => number, spansByThread: Map<number, Span[]>, mainThread: number,
+    codeFrames: CodeFrame[], frameCount: number): Cpu {
+    const cpu = capture.cpuSamples;
+    if (!cpu || cpu.samples.length === 0) {
+        return { hz: 0, dropped: 0, mainThread, stacks: [], lines: [], samples: [], titleLines: [], hottestLines: [], self: [], total: [], bySpan: [] };
+    }
+    const frameStacks = cpu.frameStacks && codeFrames.length > 0
+        ? cpu.frameStacks.map((stack) => stack.map((index) => codeFrames[index] ?? { function: '?', location: '', kind: CODE_KIND.OTHER }))
+        : undefined;
+    const stacks = frameStacks ? frameStacks.map((stack) => stack.map((frame) => frame.function))
+        : cpu.stacks.map((stack) => stack.map((index) => capture.names[index] ?? '?'));
+    const lines = frameStacks ? frameStacks.map((stack) => stack.map((frame) => frame.location)) : stacks.map((stack) => stack.map(() => ''));
+    // Each thread's spans (not waits or file calls) by start, for finding the one a sample fell in.
+    const spansOf = new Map<number, Span[]>();
+    for (const [thread, spans] of spansByThread) {
+        spansOf.set(thread, spans.filter((span) => !span.wait && !span.file).sort((a, b) => a.start - b.start));
+    }
+    const spanAt = (thread: number, time: number): string => {
+        const spans = spansOf.get(thread) ?? [];
+        let low = 0;
+        let high = spans.length;
+        while (low < high) {
+            const middle = (low + high) >> 1;
+            if (spans[middle].start <= time) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        // The latest started span that has not ended is the innermost (spans nest).
+        for (let index = low - 1; index >= 0 && index >= low - 400; index--) {
+            if (spans[index].end >= time) {
+                return spans[index].name;
+            }
+        }
+        return '(no span)';
+    };
+    const samples: CpuSample[] = cpu.samples.map(([time, thread, stack]) => {
+        const milliseconds = at(time);
+        return { time: milliseconds, thread, stack, span: spanAt(thread, milliseconds) };
+    });
+    const selfCounts = new Map<string, number>();
+    const totalCounts = new Map<string, number>();
+    const spanCounts = new Map<string, Map<string, number>>();
+    for (const sample of samples) {
+        const stack = stacks[sample.stack] ?? [];
+        const leaf = stack[0] ?? '?';
+        selfCounts.set(leaf, (selfCounts.get(leaf) ?? 0) + 1);
+        for (const name of new Set(stack)) {
+            totalCounts.set(name, (totalCounts.get(name) ?? 0) + 1);
+        }
+        const inSpan = spanCounts.get(sample.span) ?? new Map<string, number>();
+        inSpan.set(leaf, (inSpan.get(leaf) ?? 0) + 1);
+        spanCounts.set(sample.span, inSpan);
+    }
+    const ranked = (counts: Map<string, number>) => [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30)
+        .map(([name, number]) => ({ function: name, samples: number, share: number / samples.length }));
+    // Each thread's lines: the innermost one in the title's own code (with what it calls) and the innermost anywhere.
+    const titleCounts = new Map<string, number>();
+    const hottestCounts = new Map<string, number>();
+    const threadSamples = new Map<number, number>();
+    if (frameStacks) {
+        for (const sample of samples) {
+            const frames = frameStacks[sample.stack] ?? [];
+            threadSamples.set(sample.thread, (threadSamples.get(sample.thread) ?? 0) + 1);
+            const own = frames.find((frame) => frame.kind === CODE_KIND.OWN);
+            if (own) {
+                const key = sample.thread + '\n' + labelOf(own);
+                titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1);
+            }
+            if (frames.length > 0) {
+                const key = sample.thread + '\n' + labelOf(frames[0]);
+                hottestCounts.set(key, (hottestCounts.get(key) ?? 0) + 1);
+            }
+        }
+    }
+    const perSample = 1000 / (cpu.hz || 1000);
+    const lineList = (counts: Map<string, number>) => [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([key, number]) => {
+        const [thread, line] = key.split('\n');
+        return { line, thread: Number(thread), samples: number, share: number / (threadSamples.get(Number(thread)) ?? 1),
+            milliseconds: number * perSample / frameCount };
+    });
+    return {
+        hz: cpu.hz,
+        dropped: cpu.dropped,
+        mainThread,
+        stacks,
+        lines,
+        samples,
+        titleLines: lineList(titleCounts),
+        hottestLines: lineList(hottestCounts),
+        self: ranked(selfCounts),
+        total: ranked(totalCounts),
+        bySpan: [...spanCounts.entries()].map(([span, counts]) => ({
+            span,
+            samples: [...counts.values()].reduce((sum, number) => sum + number, 0),
+            functions: [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, number]) => ({ function: name, samples: number })),
+        })).sort((a, b) => b.samples - a.samples),
+    };
+}
+
+function picturesOf(capture: Capture, draws: Draw[]): Pictures {
+    const byOffset: Pictures['byOffset'] = {};
+    for (const [offset, width, height, data] of capture.pictures?.items ?? []) {
+        byOffset[offset] = { width, height, data };
+    }
+    return { byOffset, draws: draws.filter((draw) => draw.picture !== undefined && byOffset[draw.picture] !== undefined) };
+}
+
+function summarizeFiles(calls: FileCall[]): Files {
+    const paths = new Map<string, FilePath>();
+    for (const call of calls) {
+        const entry = paths.get(call.path) ?? { path: call.path, milliseconds: 0, opens: 0, reads: 0, readBytes: 0, writes: 0, writtenBytes: 0,
+            seeks: 0, failed: 0 };
+        entry.milliseconds += call.milliseconds;
+        if (call.bytes < 0) {
+            entry.failed += 1;
+        }
+        if (call.operation === 'open') {
+            entry.opens += 1;
+        } else if (call.operation === 'read') {
+            entry.reads += 1;
+            entry.readBytes += Math.max(call.bytes, 0);
+        } else if (call.operation === 'write') {
+            entry.writes += 1;
+            entry.writtenBytes += Math.max(call.bytes, 0);
+        } else if (call.operation === 'seek') {
+            entry.seeks += 1;
+        }
+        paths.set(call.path, entry);
+    }
+    const byPath = [...paths.values()].sort((a, b) => b.milliseconds - a.milliseconds);
+    const sites = new Map<string, { site: string; calls: number; milliseconds: number; bytes: number; paths: Set<string>; stack: string[] }>();
+    for (const call of calls) {
+        if (call.from === undefined) {
+            continue;
+        }
+        const entry = sites.get(call.from) ?? { site: call.from, calls: 0, milliseconds: 0, bytes: 0, paths: new Set<string>(), stack: call.stack ?? [] };
+        entry.calls += 1;
+        entry.milliseconds += call.milliseconds;
+        entry.bytes += call.operation === 'read' || call.operation === 'write' ? Math.max(call.bytes, 0) : 0;
+        entry.paths.add(call.path);
+        sites.set(call.from, entry);
+    }
+    return {
+        bySite: [...sites.values()].sort((a, b) => b.milliseconds - a.milliseconds).slice(0, 20)
+            .map((entry) => ({ ...entry, paths: [...entry.paths].sort() })),
+        calls: calls.length,
+        milliseconds: calls.reduce((sum, call) => sum + call.milliseconds, 0),
+        readBytes: byPath.reduce((sum, entry) => sum + entry.readBytes, 0),
+        writtenBytes: byPath.reduce((sum, entry) => sum + entry.writtenBytes, 0),
+        byPath,
+        slowest: [...calls].sort((a, b) => b.milliseconds - a.milliseconds).slice(0, 20),
+    };
+}
+
+function summarizeMemory(counters: Map<string, Counter>): Memory {
+    const lowest = (name: string) => counters.get(name)?.lowest ?? null;
+    const highest = (name: string) => counters.get(name)?.highest ?? null;
+    return {
+        freeMemoryLowest: lowest('free memory'),
+        heapUsedHighest: highest('heap used'),
+        gpuHeapUsedHighest: highest('GPU heap used'),
+        stagingBytesAFrameHighest: highest('staging bytes a frame'),
+        pushBufferBytesAFrameHighest: highest('push buffer bytes a frame'),
+    };
+}
+
+function summarizeResources(snapshots: Map<string, { at: number; resources: Resource[] }>): Resources {
+    const resources = [...snapshots.values()].flatMap((snapshot) => snapshot.resources);
+    const kinds = new Map<string, { count: number; bytes: number }>();
+    for (const resource of resources) {
+        const entry = kinds.get(resource.kind) ?? { count: 0, bytes: 0 };
+        entry.count += 1;
+        entry.bytes += resource.bytes;
+        kinds.set(resource.kind, entry);
+    }
+    return {
+        at: Math.max(0, ...[...snapshots.values()].map((snapshot) => snapshot.at)),
+        count: resources.length,
+        bytes: resources.reduce((sum, resource) => sum + resource.bytes, 0),
+        byKind: [...kinds.entries()].map(([kind, entry]) => ({ kind, ...entry })).sort((a, b) => b.bytes - a.bytes),
+        largest: [...resources].sort((a, b) => b.bytes - a.bytes).slice(0, 30),
+    };
+}
+
+function summarizeCapturedFrame(draws: Draw[], screenPixels: number): CapturedFrame {
+    const measured = draws.filter((draw) => draw.gpuMilliseconds !== undefined);
+    const spans = new Map<string, { draws: number; gpuMilliseconds: number; pixels: number }>();
+    const sites = new Map<string, { draws: number; gpuMilliseconds: number; pixels: number }>();
+    for (const draw of measured) {
+        for (const [table, key] of [[spans, draw.span || '(no span)'], [sites, draw.site]] as const) {
+            const entry = table.get(key) ?? { draws: 0, gpuMilliseconds: 0, pixels: 0 };
+            entry.draws += 1;
+            entry.gpuMilliseconds += draw.gpuMilliseconds ?? 0;
+            entry.pixels += draw.pixels ?? 0;
+            table.set(key, entry);
+        }
+    }
+    return {
+        draws: measured.length,
+        gpuMilliseconds: measured.reduce((sum, draw) => sum + (draw.gpuMilliseconds ?? 0), 0),
+        pixels: measured.reduce((sum, draw) => sum + (draw.pixels ?? 0), 0),
+        screenPixels,
+        bySpan: [...spans.entries()].map(([name, entry]) => ({ name, ...entry })).sort((a, b) => b.gpuMilliseconds - a.gpuMilliseconds),
+        bySite: [...sites.entries()].map(([name, entry]) => ({ name, ...entry })).sort((a, b) => b.gpuMilliseconds - a.gpuMilliseconds),
+        costliest: measured.map((draw, index) => ({ index, draw }))
+            .sort((a, b) => (b.draw.gpuMilliseconds ?? 0) - (a.draw.gpuMilliseconds ?? 0) || (b.draw.pixels ?? 0) - (a.draw.pixels ?? 0)).slice(0, 20),
+    };
+}
+
+function summarizeDraws(draws: Draw[], frameCount: number): DrawSummary {
+    const count = draws.length;
+    const frames = Math.max(frameCount, 1);
+    const perDraw = (total: number) => (count > 0 ? total / count * 1000 : 0);
+    const spans = new Map<string, { draws: number; milliseconds: number }>();
+    const sites = new Map<string, { span: string; draws: number; milliseconds: number; groups: number[] }>();
+    for (const draw of draws) {
+        const entry = spans.get(draw.span || '(no span)') ?? { draws: 0, milliseconds: 0 };
+        entry.draws += 1;
+        entry.milliseconds += draw.milliseconds;
+        spans.set(draw.span || '(no span)', entry);
+        const site = sites.get(draw.site) ?? { span: draw.span || '(no span)', draws: 0, milliseconds: 0, groups: DRAW_GROUPS.map(() => 0) };
+        site.draws += 1;
+        site.milliseconds += draw.milliseconds;
+        DRAW_GROUPS.forEach((name, bit) => {
+            if ((draw.groups & (1 << bit)) !== 0) {
+                site.groups[bit] += 1;
+            }
+        });
+        sites.set(draw.site, site);
+    }
+    return {
+        count,
+        perFrame: count / frames,
+        averageMicroseconds: perDraw(draws.reduce((sum, draw) => sum + draw.milliseconds, 0)),
+        elementsPerDraw: count > 0 ? draws.reduce((sum, draw) => sum + draw.elements, 0) / count : 0,
+        parts: DRAW_PARTS.map((name, index) => ({ name, microseconds: perDraw(draws.reduce((sum, draw) => sum + draw.parts[index], 0)) })),
+        stagedKilobytesPerFrame: draws.reduce((sum, draw) => sum + draw.stagedBytes, 0) / frames / 1024,
+        groupsSent: DRAW_GROUPS.map((name, bit) => ({ name, share: count > 0 ? draws.filter((draw) => (draw.groups & (1 << bit)) !== 0).length / count : 0 }))
+            .filter((entry) => entry.share > 0).sort((a, b) => b.share - a.share),
+        bySpan: [...spans.entries()].sort((a, b) => b[1].milliseconds - a[1].milliseconds)
+            .map(([name, entry]) => ({ name, perFrame: entry.draws / frames, averageMicroseconds: entry.milliseconds / entry.draws * 1000 })),
+        bySite: [...sites.entries()].sort((a, b) => b[1].milliseconds - a[1].milliseconds).slice(0, 30)
+            .map(([site, entry]) => ({ site, span: entry.span, perFrame: entry.draws / frames, millisecondsPerFrame: entry.milliseconds / frames,
+                averageMicroseconds: entry.milliseconds / entry.draws * 1000,
+                sent: DRAW_GROUPS.map((name, bit) => ({ name, share: entry.groups[bit] / entry.draws })).filter((item) => item.share > 0)
+                    .sort((a, b) => b.share - a.share) })),
+    };
+}
+
+function summarize(frames: Frame[], spanTotals: Map<string, Totals>, waitTotals: Map<string, Totals>, draws: Draw[],
+    screenPixels: number, counters: Map<string, Counter>, snapshots: Map<string, { at: number; resources: Resource[] }>,
+    fileCalls: FileCall[], allocations: Allocations): Summary {
+    const times = frames.map((frame) => frame.end - frame.start);
+    const gpuFrames = frames.filter((frame) => frame.gpu !== undefined);
+    const passes = new Map<string, { total: number; longest: number; frames: number }>();
+    for (const frame of gpuFrames) {
+        for (const pass of frame.passes) {
+            const entry = passes.get(pass.name) ?? { total: 0, longest: 0, frames: 0 };
+            entry.total += pass.milliseconds;
+            entry.longest = Math.max(entry.longest, pass.milliseconds);
+            entry.frames += 1;
+            passes.set(pass.name, entry);
+        }
+    }
+    return {
+        frameCount: frames.length,
+        averageFrame: times.length > 0 ? times.reduce((sum, time) => sum + time, 0) / times.length : 0,
+        longestFrame: times.length > 0 ? Math.max(...times) : 0,
+        slowest: [...frames].sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, 10),
+        gpuFrames: gpuFrames.length,
+        averageGpu: gpuFrames.length > 0 ? gpuFrames.reduce((sum, frame) => sum + frame.gpu!, 0) / gpuFrames.length : 0,
+        longestGpu: gpuFrames.length > 0 ? Math.max(...gpuFrames.map((frame) => frame.gpu!)) : 0,
+        passes: [...passes.entries()].map(([name, entry]) => ({ name, average: entry.total / entry.frames, longest: entry.longest, frames: entry.frames })),
+        spans: [...spanTotals.entries()].map(([name, totals]) => ({ name, totals })).sort((a, b) => b.totals.selfMilliseconds - a.totals.selfMilliseconds),
+        waits: [...waitTotals.entries()].map(([name, totals]) => ({ name, totals })).sort((a, b) => b.totals.milliseconds - a.totals.milliseconds),
+        draws: summarizeDraws(draws, frames.length),
+        capturedFrame: summarizeCapturedFrame(draws, screenPixels),
+        memory: summarizeMemory(counters),
+        resources: summarizeResources(snapshots),
+        files: summarizeFiles(fileCalls),
+        allocations,
+    };
+}
+
+// --- Comparing two captures
+
+// One line of a comparison: a measure in the first capture and in the second (null where one has none).
+export interface ComparisonRow {
+    section: string;
+    name: string;
+    a: number | null;
+    b: number | null;
+    unit: string;  // 'ms', 'us', 'KB', '%' or ''
+}
+
+// The measures of two captures side by side, in the same order and with the same names as `xodk profile compare`:
+// frames, the GPU's passes, spans and waits a frame, draws, where the processor was, memory and files.
+export function compareModels(first: ProfileModel, second: ProfileModel): ComparisonRow[] {
+    const rows: ComparisonRow[] = [];
+    const add = (section: string, name: string, a: number | null, b: number | null, unit: string) => {
+        rows.push({ section, name, a, b, unit });
+    };
+    const perFrame = (model: ProfileModel) => Math.max(model.summary.frameCount, 1);
+    add('frames', 'average', first.summary.averageFrame, second.summary.averageFrame, 'ms');
+    add('frames', 'longest', first.summary.longestFrame, second.summary.longestFrame, 'ms');
+    add('frames', 'GPU average', first.summary.gpuFrames ? first.summary.averageGpu : null, second.summary.gpuFrames ? second.summary.averageGpu : null, 'ms');
+    // Each list's names in both captures, the larger values first.
+    const both = <T>(left: T[], right: T[], name: (item: T) => string, value: (item: T) => number, section: string, unit: string) => {
+        const values = new Map<string, [number | null, number | null]>();
+        for (const item of left) {
+            values.set(name(item), [value(item), null]);
+        }
+        for (const item of right) {
+            values.set(name(item), [values.get(name(item))?.[0] ?? null, value(item)]);
+        }
+        [...values.entries()].sort((x, y) => Math.max(y[1][0] ?? 0, y[1][1] ?? 0) - Math.max(x[1][0] ?? 0, x[1][1] ?? 0))
+            .forEach(([key, [a, b]]) => add(section, key, a, b, unit));
+    };
+    both(first.summary.passes, second.summary.passes, (pass) => pass.name, (pass) => pass.average, 'GPU passes', 'ms');
+    both(first.summary.spans.map((span) => ({ name: span.name, value: span.totals.selfMilliseconds / perFrame(first) })),
+        second.summary.spans.map((span) => ({ name: span.name, value: span.totals.selfMilliseconds / perFrame(second) })),
+        (span) => span.name, (span) => span.value, 'spans (self, ms/frame)', 'ms');
+    both(first.summary.waits.map((wait) => ({ name: wait.name, value: wait.totals.milliseconds / perFrame(first) })),
+        second.summary.waits.map((wait) => ({ name: wait.name, value: wait.totals.milliseconds / perFrame(second) })),
+        (wait) => wait.name, (wait) => wait.value, 'GPU waits (ms/frame)', 'ms');
+    if (first.summary.draws.count > 0 || second.summary.draws.count > 0) {
+        const drawsOf = (model: ProfileModel) => (model.summary.draws.count > 0 ? model.summary.draws : null);
+        add('draws', 'per frame', drawsOf(first)?.perFrame ?? null, drawsOf(second)?.perFrame ?? null, '');
+        add('draws', 'CPU per draw', drawsOf(first)?.averageMicroseconds ?? null, drawsOf(second)?.averageMicroseconds ?? null, 'µs');
+    }
+    const top = (model: ProfileModel) => model.cpu.self.slice(0, 10).map((entry) => ({ name: entry.function, value: entry.share * 100 }));
+    both(top(first), top(second), (entry) => entry.name, (entry) => entry.value, 'CPU self time', '%');
+    const memory: [string, keyof Memory][] = [['min free memory', 'freeMemoryLowest'], ['peak heap', 'heapUsedHighest'],
+        ['peak GPU heap', 'gpuHeapUsedHighest']];
+    for (const [label, key] of memory) {
+        const a = first.summary.memory[key];
+        const b = second.summary.memory[key];
+        if (a !== null || b !== null) {
+            add('memory', label, a === null ? null : a / 1024, b === null ? null : b / 1024, 'KB');
+        }
+    }
+    if (first.summary.allocations.made > 0 || second.summary.allocations.made > 0) {
+        add('allocations', 'outstanding at end', first.summary.allocations.outstandingBytes / 1024, second.summary.allocations.outstandingBytes / 1024, 'KB');
+        add('allocations', 'per frame', first.summary.allocations.perFrame, second.summary.allocations.perFrame, '');
+    }
+    if (first.summary.files.calls > 0 || second.summary.files.calls > 0) {
+        add('files', 'total time', first.summary.files.milliseconds, second.summary.files.milliseconds, 'ms');
+        add('files', 'bytes read', first.summary.files.readBytes / 1024, second.summary.files.readBytes / 1024, 'KB');
+    }
+    return rows;
+}

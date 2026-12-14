@@ -24,6 +24,8 @@
 
 namespace xodk::graphics::gl {
 
+uint32_t uploadCallSite = 0;
+
 namespace {
 
 using Kind = StateValue::Kind;
@@ -943,6 +945,15 @@ void BindTextureObject(GLenum target, GLuint name)
     context->reboundStages = static_cast<uint8_t>(context->reboundStages | (1u << unit));
 }
 
+// Keeps the code that uploaded a texture's base image with it (uploadCallSite), for the profiler's resources.
+void NoteUpload(Context *context, GLenum target, GLint level)
+{
+    if (context == nullptr || level != 0 || uploadCallSite == 0)
+        return;
+    if (std::optional<TextureTarget> found = FindTextureTarget(target))
+        BoundTexture(*context, *found).uploadSite = uploadCallSite;
+}
+
 }  // namespace
 
 // --- Capabilities and state queries (api.h, state_value.h)
@@ -1237,6 +1248,7 @@ extern "C" void APIENTRY glTexImage1D(GLenum target, GLint level, GLint internal
 extern "C" void APIENTRY glTexImage2D(GLenum target, GLint level, GLint internalFormat, GLsizei width, GLsizei height, GLint border, GLenum format,
                                       GLenum type, const void *pixels)
 {
+    UploadCallSite callSite(__builtin_return_address(0));
     GuardAllocations([&] {
         Context *context = CurrentContext();
         bool proxy = target == GL_PROXY_TEXTURE_2D || target == GL_PROXY_TEXTURE_CUBE_MAP || target == GL_PROXY_TEXTURE_RECTANGLE_ARB;
@@ -1245,12 +1257,14 @@ extern "C" void APIENTRY glTexImage2D(GLenum target, GLint level, GLint internal
             }))
             return;
         TexImage(2, target, level, internalFormat, width, height, 1, border, format, type, pixels);
+        NoteUpload(context, target, level);
     });
 }
 
 extern "C" void APIENTRY glTexImage3D(GLenum target, GLint level, GLint internalFormat, GLsizei width, GLsizei height, GLsizei depth, GLint border,
                                       GLenum format, GLenum type, const void *pixels)
 {
+    UploadCallSite callSite(__builtin_return_address(0));
     GuardAllocations([&] {
         Context *context = CurrentContext();
         if (context != nullptr && target != GL_PROXY_TEXTURE_3D && RecordImage(*context, width, height, depth, format, type, pixels, [=](const void *data) {
@@ -1258,6 +1272,7 @@ extern "C" void APIENTRY glTexImage3D(GLenum target, GLint level, GLint internal
             }))
             return;
         TexImage(3, target, level, internalFormat, width, height, depth, border, format, type, pixels);
+        NoteUpload(context, target, level);
     });
 }
 
@@ -1380,6 +1395,7 @@ extern "C" void APIENTRY glCompressedTexImage1D(GLenum target, GLint level, GLen
 extern "C" void APIENTRY glCompressedTexImage2D(GLenum target, GLint level, GLenum internalFormat, GLsizei width, GLsizei height, GLint border,
                                                 GLsizei imageSize, const void *data)
 {
+    UploadCallSite callSite(__builtin_return_address(0));
     GuardAllocations([&] {
         Context *context = CurrentContext();
         if (context != nullptr && target != GL_PROXY_TEXTURE_2D && target != GL_PROXY_TEXTURE_CUBE_MAP
@@ -1388,6 +1404,7 @@ extern "C" void APIENTRY glCompressedTexImage2D(GLenum target, GLint level, GLen
                }))
             return;
         CompressedTexImage(2, target, level, internalFormat, width, height, 1, border, imageSize, data);
+        NoteUpload(context, target, level);
     });
 }
 

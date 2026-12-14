@@ -21,6 +21,7 @@
 #include "engines/opengl/geometry/buffers.h"
 #include "engines/opengl/state/display_lists.h"
 #include "engines/opengl/state/resources.h"
+#include "engines/opengl/statistics/draw_measure.h"
 #include "engines/opengl/texture/textures.h"
 #include <algorithm>
 #include <cstring>
@@ -28,6 +29,7 @@
 #include <utility>
 #include <vector>
 #include <xmmintrin.h>
+#include <xodk/profile/profile.hpp>
 
 namespace xodk::graphics::gl {
 
@@ -525,7 +527,7 @@ void NoteLockedCopies(Context &context, const ArraySet &set, const StagingPlan &
 
 // Sets up the arrays for elements: buffers in place (offset by elements.first elements when rebase), the others staged
 // (all of them for a gathered draw); false (with the error recorded) when the staging ring cannot hold them.
-bool SetUpArrays(Context &context, const ArraySet &set, const Elements &elements, bool rebase, VertexSetup &setup)
+bool SetUpArraysUnmeasured(Context &context, const ArraySet &set, const Elements &elements, bool rebase, VertexSetup &setup)
 {
     bool gathered = elements.indices != nullptr;
     StagingPlan plan = PlanStaging(context, set, gathered);
@@ -540,6 +542,7 @@ bool SetUpArrays(Context &context, const ArraySet &set, const Elements &elements
         if ((set.enabled & MaskOf(static_cast<Attribute>(index))) != 0 && DirectBuffer(set, index, gathered) == nullptr && plan.block[index] < 0)
             stagedBytes += StagedBytes(*set.arrays[index], set.arrays[index]->normalized, elements.count);
     }
+    context.drawMeasure.stagedBytes += static_cast<uint32_t>(stagedBytes);
     // Every staged array in one allocation, so that a wrap of the ring cannot come between them.
     uint8_t *staging = nullptr;
     if (stagedBytes > 0) {
@@ -593,6 +596,18 @@ bool SetUpArrays(Context &context, const ArraySet &set, const Elements &elements
     return (setup.carried & MaskOf(Attribute::POSITION)) != 0;
 }
 
+// SetUpArrays, with the profiler's measure of the draw while it records draws: the time the arrays take. Measured
+// apart, so that draws run the plain code when nothing records.
+bool SetUpArrays(Context &context, const ArraySet &set, const Elements &elements, bool rebase, VertexSetup &setup)
+{
+    if (!context.drawMeasure.on) [[likely]]
+        return SetUpArraysUnmeasured(context, set, elements, rebase, setup);
+    uint64_t start = __builtin_ia32_rdtsc();
+    bool done = SetUpArraysUnmeasured(context, set, elements, rebase, setup);
+    context.drawMeasure.arrays += __builtin_ia32_rdtsc() - start;
+    return done;
+}
+
 // --- Emitting
 
 // A draw's body over as many push buffer blocks as it needs.
@@ -628,7 +643,13 @@ DrawWriter BeginDraw(Context &context, const VertexSetup &setup, AttributeMask u
 {
     size_t room = std::min(bodyWords, CHUNK_WORDS);
     gpu::PushBuffer push = gpu::Reserve(DirtyStateWords(context) + DRAW_SETUP_WORDS + room);
-    WriteDirtyState(context, push);
+    if (!context.drawMeasure.on) [[likely]] {
+        WriteDirtyState(context, push);
+    } else {
+        uint64_t stateStart = __builtin_ia32_rdtsc();
+        WriteDirtyState(context, push);
+        context.drawMeasure.state += __builtin_ia32_rdtsc() - stateStart;
+    }
     MarkTexturesUsed(context);
     MarkAttachmentsUsed(context);
     NoteStencilWrites(context);
@@ -932,7 +953,9 @@ void DrawIndexed(Context &context, GLenum mode, const ArraySet &set, const uint8
 
 // --- Draws
 
-void DrawArrays(Context &context, GLenum mode, GLint first, GLsizei count)
+namespace {
+
+void DrawArraysUnmeasured(Context &context, GLenum mode, GLint first, GLsizei count)
 {
     std::optional<gpu::Primitive> primitive = ToPrimitive(mode);
     auto vertices = static_cast<uint32_t>(count);
@@ -969,7 +992,21 @@ void DrawArrays(Context &context, GLenum mode, GLint first, GLsizei count)
     });
 }
 
-void DrawElements(Context &context, GLenum mode, GLsizei count, GLenum type, const void *indices, GLuint start, GLuint end)
+}  // namespace
+
+void DrawArrays(Context &context, GLenum mode, GLint first, GLsizei count)
+{
+    if (!profile::RecordsDraws()) [[likely]] {
+        DrawArraysUnmeasured(context, mode, first, count);
+        return;
+    }
+    DrawMeasureScope measured(context, static_cast<uint32_t>(std::max(count, 0)));
+    DrawArraysUnmeasured(context, mode, first, count);
+}
+
+namespace {
+
+void DrawElementsUnmeasured(Context &context, GLenum mode, GLsizei count, GLenum type, const void *indices, GLuint start, GLuint end)
 {
     std::optional<gpu::Primitive> primitive = ToPrimitive(mode);
     auto indexCount = static_cast<uint32_t>(count);
@@ -993,7 +1030,21 @@ void DrawElements(Context &context, GLenum mode, GLsizei count, GLenum type, con
     DrawIndexed(context, mode, set, indexData, type, indexCount, range.first, range.second);
 }
 
-void DrawStoredGeometry(Context &context, StoredGeometry &geometry)
+}  // namespace
+
+void DrawElements(Context &context, GLenum mode, GLsizei count, GLenum type, const void *indices, GLuint start, GLuint end)
+{
+    if (!profile::RecordsDraws()) [[likely]] {
+        DrawElementsUnmeasured(context, mode, count, type, indices, start, end);
+        return;
+    }
+    DrawMeasureScope measured(context, static_cast<uint32_t>(std::max(count, 0)));
+    DrawElementsUnmeasured(context, mode, count, type, indices, start, end);
+}
+
+namespace {
+
+void DrawStoredGeometryUnmeasured(Context &context, StoredGeometry &geometry)
 {
     std::optional<gpu::Primitive> primitive = ToPrimitive(geometry.mode);
     if (!primitive || geometry.memory == nullptr || geometry.count < MinimumVertices(geometry.mode) || !CanDraw(context))
@@ -1018,6 +1069,18 @@ void DrawStoredGeometry(Context &context, StoredGeometry &geometry)
     DrawInPasses(context, *primitive, setup, UnusedAttributes(context), plan, DrawArraysWords(count), [count](DrawWriter &writer) {
         WriteDrawArrays(writer, 0, count);
     });
+}
+
+}  // namespace
+
+void DrawStoredGeometry(Context &context, StoredGeometry &geometry)
+{
+    if (!profile::RecordsDraws()) [[likely]] {
+        DrawStoredGeometryUnmeasured(context, geometry);
+        return;
+    }
+    DrawMeasureScope measured(context, geometry.count);
+    DrawStoredGeometryUnmeasured(context, geometry);
 }
 
 bool ReadArrayElement(Context &context, Attribute attribute, GLint index, float (&value)[4])

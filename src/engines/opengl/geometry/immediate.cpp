@@ -16,6 +16,7 @@
 #include "engines/opengl/emit/fixed_function.h"
 #include "engines/opengl/framebuffer/framebuffers.h"
 #include "engines/opengl/state/display_lists.h"
+#include "engines/opengl/statistics/draw_measure.h"
 #include "engines/opengl/texture/textures.h"
 #include <algorithm>
 #include <cstring>
@@ -71,7 +72,7 @@ void WriteInlineArray(gpu::PushBuffer &push, const float (*vertices)[IMMEDIATE_V
 
 // Draws count vertices of the batch as a primitive of mode in one block, in the passes the fixed-function state needs
 // (or keeps them in the list being compiled).
-void Draw(Context &context, GLenum mode, const float (*vertices)[IMMEDIATE_VERTEX_FLOATS], uint32_t count)
+void DrawUnmeasured(Context &context, GLenum mode, const float (*vertices)[IMMEDIATE_VERTEX_FLOATS], uint32_t count)
 {
     std::optional<gpu::Primitive> primitive = ToPrimitive(mode);
     if (!primitive || count < MinimumVertices(mode))
@@ -92,7 +93,13 @@ void Draw(Context &context, GLenum mode, const float (*vertices)[IMMEDIATE_VERTE
     ClaimGpu(context);
     gpu::PushBuffer push = gpu::Reserve(DirtyStateWords(context) + DrawPlanWords(plan, DrawWords(count, floats)));
     context.drawCount++;
-    WriteDirtyState(context, push);
+    if (!context.drawMeasure.on) [[likely]] {
+        WriteDirtyState(context, push);
+    } else {
+        uint64_t stateStart = __builtin_ia32_rdtsc();
+        WriteDirtyState(context, push);
+        context.drawMeasure.state += __builtin_ia32_rdtsc() - stateStart;
+    }
     MarkTexturesUsed(context);
     MarkAttachmentsUsed(context);
     NoteStencilWrites(context);
@@ -114,6 +121,18 @@ void Draw(Context &context, GLenum mode, const float (*vertices)[IMMEDIATE_VERTE
     }
     EndDrawPlan(context, plan);
     gpu::EndPush(push);
+}
+
+// Draw, measured for the profiler while it records draws (statistics/draw_measure.h): a batch is a draw, with its
+// vertices inline in the push buffer (no arrays copied).
+void Draw(Context &context, GLenum mode, const float (*vertices)[IMMEDIATE_VERTEX_FLOATS], uint32_t count)
+{
+    if (!profile::RecordsDraws()) [[likely]] {
+        DrawUnmeasured(context, mode, vertices, count);
+        return;
+    }
+    DrawMeasureScope measured(context, count);
+    DrawUnmeasured(context, mode, vertices, count);
 }
 
 // Moves the batch's vertices from first on to its front.

@@ -11,6 +11,8 @@
 #include "engines/opengl/geometry/buffers.h"
 #include "engines/opengl/state/display_lists.h"
 #include "engines/opengl/state/resources.h"
+#include "engines/opengl/statistics/frame_capture.h"
+#include "engines/opengl/statistics/profile_records.h"
 #include "engines/opengl/sync/sync.h"
 #include "engines/opengl/texture/textures.h"
 #include <algorithm>
@@ -345,6 +347,7 @@ void RecordError(Context &context, GLenum error, std::source_location where)
 void RecordOutOfMemory()
 {
     debug::output::Print("OpenGL: out of memory: the command stops with GL_OUT_OF_MEMORY\n");
+    profile::Mark("OpenGL out of memory");
     if (Context *context = currentContext)
         RecordError(*context, GL_OUT_OF_MEMORY);
 }
@@ -516,9 +519,9 @@ void SwapBuffers()
     }
     context->lastSwapVerticalBlank = gpu::GetVerticalBlankCount();
     profile::EndWait("swap");
-    if (profile::IsRecording())
-        profile::Count("GPU heap used", static_cast<int64_t>(gpu::GetMemoryStatistics().usedBytes));
+    RecordFrameForProfile(*context);
     profile::EndFrame();
+    FinishCapturedFrame(*context);
     if (context->modeFramebufferHeld)
         context->modeFramebufferHeld = !video::ReleaseFramebuffer();
     // FinishFrame targets the next back buffer, which sets the depth buffer's control word again: the context's goes

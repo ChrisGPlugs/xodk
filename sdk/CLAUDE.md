@@ -47,7 +47,7 @@ A title that respects this runs at 60 fps with rich effects. One that treats the
 7. **Draw opaque things front to back**, sky last, so Z-cull rejects hidden pixels before they are textured.
 8. **Fewer, bigger draws from buffer objects, grouped by kind.** Set a kind of draw's state up once (its program,
    combiners, texture units, arrays), leave it on across all its batches, send only what differs from the last batch,
-   and tear it down once: never wrap each batch in its own enables and disables (about 60 microseconds a draw on a 1.6
+   and tear it down once: never wrap each batch in its own enables and disables (about 60 µs per draw on a 1.6
    in a port that did, PERFORMANCE.md section 5). No `glBegin`/`glEnd` for more than a few dozen vertices.
 9. **Never read GPU memory back on the CPU** (`glReadPixels` in a frame, CPU copies of render targets).
 10. **A splash first, then load behind it.** The screen is black from the launch until the title's first swap, so swap a
@@ -67,11 +67,11 @@ A title that respects this runs at 60 fps with rich effects. One that treats the
     2. **Fast and still great looking:** once all the graphics, visual effects and mechanics are in, make it go fast and
        trim the fat: find the trade-offs that give the most speed for the least loss of look, keeping the title as
        stunning as possible. **Never cut a visual effect without asking the person.** Give them options with measured
-       trade-offs (which effect buys how many milliseconds and frames a second, measured on a console) and recommend what
+       trade-offs (which effect buys how many milliseconds and frames per second, measured on a console) and recommend what
        to keep based on what the title is about: a racing title may need fog least, and particles, reflections, bump
        mapping and specular lighting most.
     `showcase/neon_alley` was made this way: its full effects (A steps to them) looked and felt right before it was fast,
-    then trades such as 16-bit colour for 32-bit made it fast (21.3 to 17.0 ms a frame on a console, PERFORMANCE.md
+    then trades such as 16-bit colour for 32-bit made it fast (21.3 to 17.0 ms per frame on a console, PERFORMANCE.md
     section 2).
 
 **Before calling a title done**, check it against this list and fix what fails:
@@ -204,7 +204,7 @@ rule 2), and when there is none, say that the speed and pictures are xemu's.
 | send for gdb | `make deploy` (no `--no-wait`): the title waits at its first instruction, a black screen, until gdb attaches. Only when gdb is about to attach |
 | find consoles | `bin/xodk discover`: XODK Dash's and the debuggers' addresses as JSON |
 | the title as a disc | `make iso`: a disc image of the title in `build/<XODK_TITLE>/`, beside XODK's ISO launcher (`default.xbe`); `bin/xodk deploy build/My_Title --name NAME --no-wait` sends that folder and starts the launcher, which mounts the ISO and launches the title on ISO compatible kernels like OXOS. `bin/xodk isonator` makes a launcher for other images |
-| drive the controller (xemu on Linux; a console with `--console HOST`) | `bin/xodk pad press A`, `bin/xodk pad stick LEFT 1 0 0.5`, `bin/xodk pad play FILE` (one command a line, `wait SECONDS` lines), `bin/xodk pad release`, `bin/xodk pad state`, `bin/xodk pad unplug` / `plug` (the controller pulled out or plugged in): controller port 1 of the xemu in `~/.xodk/xemu` (`--xemu FOLDER` for another), or with `--console HOST [--player N]` a real console's, through OXOS's remote pad (`oxos_gdb` and `oxos_usb` on; it answers with what is missing). `xodk xemu start` makes this virtual pad by default when xemu runs offscreen (`--pad` with a window). It needs write access to `/dev/uinput`, and `xodk pad` says how to get it. Buttons: `A B X Y BLACK WHITE START BACK LEFT_THUMB RIGHT_THUMB`; stick Y is up. Check the result with a screenshot or the title's log. With pads, an agent can play-test: start, press START, play a script, screenshot, read the log. Presses last 0.5 s by default; in xemu, where titles run slowly, hold 0.5 to 1 s. The pad is for getting through screens and menus (start, confirm, pause, back) more than for real-time play. Before pressing, wait until the title reads input: its `NAME: ready` line (below) through `bin/xodk log --until`, or, where `log` cannot reach (xemu's older debugger), a screenshot that shows the screen that takes input, not just any picture |
+| drive the controller (xemu on Linux; a console with `--console HOST`) | `bin/xodk pad press A`, `bin/xodk pad stick LEFT 1 0 0.5`, `bin/xodk pad play FILE` (one command per line, `wait SECONDS` lines), `bin/xodk pad release`, `bin/xodk pad state`, `bin/xodk pad unplug` / `plug` (the controller pulled out or plugged in): controller port 1 of the xemu in `~/.xodk/xemu` (`--xemu FOLDER` for another), or with `--console HOST [--player N]` a real console's, through OXOS's remote pad (`oxos_gdb` and `oxos_usb` on; it answers with what is missing). `xodk xemu start` makes this virtual pad by default when xemu runs offscreen (`--pad` with a window). It needs write access to `/dev/uinput`, and `xodk pad` says how to get it. Buttons: `A B X Y BLACK WHITE START BACK LEFT_THUMB RIGHT_THUMB`; stick Y is up. Check the result with a screenshot or the title's log. With pads, an agent can play-test: start, press START, play a script, screenshot, read the log. Presses last 0.5 s by default; in xemu, where titles run slowly, hold 0.5 to 1 s. The pad is for getting through screens and menus (start, confirm, pause, back) more than for real-time play. Before pressing, wait until the title reads input: its `NAME: ready` line (below) through `bin/xodk log --until`, or, where `log` cannot reach (xemu's older debugger), a screenshot that shows the screen that takes input, not just any picture |
 | what runs | `bin/xodk status [HOST]`: the running title, `waiting` (1: titles wait for gdb at their start) and `held` as JSON, asked without stopping the console |
 | debug | `make debug` (gdb in the terminal), or F5 in VS Code with the extension in `../vscode_extension/` |
 | wait for the debugger | `bin/xodk wait HOST[:PORT] --timeout 60` |
@@ -282,7 +282,7 @@ one title into the next.
   push buffer waits (`gpu::GetPushBufferStatistics`), free memory (`xodk::runtime::memory::GetAvailableMemoryBytes`). In an
   OpenGL title `<xodk/graphics/gl/frame_statistics.hpp>` does all of it: `gl::CreateFrameStatistics` with a log file,
   `gl::BeginFrame` and `gl::EndFrame` around each frame. Put `gl::BeginPass(statistics, "name")` and
-  `gl::EndPass(statistics)` around each pass (up to 8 a frame): its GPU time goes on the same line, with the untimed
+  `gl::EndPass(statistics)` around each pass (up to 8 per frame): its GPU time goes on the same line, with the untimed
   rest, and the title's own timer queries can still run. Set `slowFrameMilliseconds` (about 21 at 60 fps) so each
   slow frame gets a line of its own, and log `xodk::GetVersion()` (the SDK the title was built with) at start.
 - **Without stopping it:** `bin/xodk log HOST` prints the title's debug output as it comes (the debugger's log, OXOS's
@@ -292,12 +292,7 @@ one title into the next.
   A title that reports on itself is one an agent can tune; then let the console decide (xemu's timer queries return 0).
   The debugger keeps 16 KB: print a summary line at the end of a load (counts, sizes, free memory at its worst point)
   rather than a stream during it.
-- **Where the time goes** (PERFORMANCE.md section 1, [`docs/profiling.md`](docs/profiling.md)): put
-  `XODK_PROFILE_SCOPE("name")` around each kind of work, run `bin/xodk profile capture HOST --seconds 5 --symbols
-  build/bin/main.exe`, then `bin/xodk profile report FILE --json`: frames (the slowest first), each span's time a
-  frame, the waits for the GPU, the GPU's passes, counters. For what spans do not explain, sample stacks by attaching
-  gdb, taking `bt` and detaching, a second apart, a few dozen times. Measure a controlled scene (what moves
-  on its own frozen, one change at a time) and take a screenshot to prove what was in view.
+- **Profiling:** see "Profiling autonomously" below and [`docs/profiling.md`](docs/profiling.md).
 - **A title that will be play-tested** (by an agent with `xodk pad`) prints `NAME: ready` once it reads its pads, and a
   line for each state change (title screen, playing, paused, menu) and each input it acted on. Then a lost press is
   seen as one, not guessed from screenshots. Keep it sparse: the debugger keeps the last 16 KB of text, and a line per
@@ -307,6 +302,79 @@ one title into the next.
 - **xemu specifics:** a pad chord that includes BACK is sometimes missed in xemu, so end scripted runs with chords that
   leave BACK out. Its audio effects play only with "Use DSP" on, and files reach it at about 0.2 MB/s: put large data
   on its disk rather than sending it every run.
+
+### Profiling autonomously: diagnosis, root cause, verification
+
+The profiler records a running title on a console and produces a JSON report ([`docs/profiling.md`](docs/profiling.md)
+documents the view, the tutorial and every key). An agent can identify a title's bottleneck, trace it to a source line,
+change it and verify the gain without anyone at the console.
+
+**Prerequisites:**
+- The console's debugger responds (`bin/xodk status HOST`) and the console runs the build whose `build/bin/main.exe` is
+  on the PC: profile directly after `make run`. "no profiler state ... not the running title's" means a different build
+  is running.
+- `--samples` requires oxos_gdb 1.2.3 or later (`bin/xodk doctor` reports the version; older versions answer "does not
+  sample": fall back to spans). Take measurements on a console: under xemu, CPU times are the host's and there are no GPU
+  timings.
+- `samples/perf_profiler/` contains six titles with one known problem each and a fix switch (D-pad to select, A to
+  toggle; `bin/xodk pad --console HOST`). Use them to validate the procedure below.
+
+**Procedure** (wrap every command in `timeout`; allow about 120 s per capture):
+1. **Instrument:** `XODK_PROFILE_SCOPE("name")` around each subsystem in the frame (simulation, each render pass, audio,
+   AI) and around loads. Frames, GPU waits, draws, memory, file I/O and audio are recorded by the SDK.
+2. **Controlled scene:** after loading (the title's `NAME: ready` line plus a few seconds), moving objects frozen where
+   the title allows, the same location each time, and no other debugger stops (screenshots) during the capture.
+3. **Capture and classify:** `bin/xodk profile capture HOST --seconds 5 --symbols build/bin/main.exe --samples --out
+   before.xprof`, then `bin/xodk profile report before.xprof --json`. Read in this order:
+   - `frames`: `averageMilliseconds` and `longestMilliseconds` against the budget (16.7 ms at 60 fps). A maximum above
+     1.5x the average indicates outliers: step 6.
+   - `waits.swap.milliseconds / frames.count`: a long swap wait with on-budget frames is headroom; a long swap wait with
+     over-budget frames, or `gpu.averageMilliseconds` close to the frame time, means GPU-bound (step 5); over-budget
+     frames with little waiting mean CPU-bound (step 4).
+   - `cpu.threads`: a non-main thread with many samples is load the frame times do not show; check its spans
+     (`audio: SDL mix` is SDL's mixer) and select it in VS Code's flame graph.
+4. **CPU-bound:** `spans` by `selfMilliseconds` (divide by `frames.count`) identify the subsystem. In `cpu.callTree`
+   (main thread, ms/frame), descend the child with the largest `totalMilliseconds` until a node's `selfMilliseconds`
+   accounts for most of its total: that function holds the cost, and its `lines` give the source lines.
+   `cpu.titleLines` gives, per thread, the title source lines carrying the time (inclusive); `cpu.hottestLines` the
+   lines where execution was (self). Then capture `--draws` for 2 seconds: `draws.perFrame` and `averageMicroseconds`
+   (above 20 µs per draw is state emission), `groupsSent` (blend, combiners, texture stages or transform near 1.0
+   indicate state thrashing: sort by material), `stagedKilobytesPerFrame` (static geometry staged every frame: use vertex
+   buffer objects), and `draws.bySite`: draws per call site with their CPU cost and the state groups they send.
+5. **GPU-bound:** capture `--frame`: `capturedFrame.overdraw` (above 3x is excess fill), `costliest` (per-draw GPU time,
+   pixels written, call site), `bySite` (GPU time per call site), `gpu.passes`. Then `--frame --pictures` and
+   `bin/xodk profile pictures FILE FOLDER` to inspect the images after the most expensive draws (the frame-replay frame
+   is slow by design; ignore its duration).
+6. **Outliers:** `frames.slowest[].at` gives the time (ms into the capture); `files.slowest[]` entries near it are that
+   frame's file calls, with `from` as the call site; `files.bySite` aggregates I/O per call site with its caller
+   `stack`. Reads, seeks or opens during gameplay are loads to move out of the frame. In the view, N on the slowest frame
+   shows its spans, waits and marks.
+7. **Memory:** `counters["free memory"]` with `last` at `lowest` and well below `highest`, together with
+   `counters["heap used"]` with `last` at `highest`, indicate a leak in a steady scene. Capture again with
+   `--allocations`: `allocations.bySite` lists outstanding allocations (made during the capture, not freed) per call site
+   with `stack`, `count`, `bytes` and the frame range. A site allocating throughout the capture grows without bound; one
+   allocating once at the start is more likely a cache. `memory` gives high-water marks; `resources.largest` lists the
+   largest textures and buffers with their creation site (`madeAt`): RGBA8 textures, or textures with `levels` 1, are
+   candidates for DXT1 with mipmaps.
+8. **Root cause:** every finding resolves to `function (file:line)`, title files relative to its folder. Read the line
+   and its surrounding code before changing anything, and state in the change why that line has the measured cost. An
+   SDK line (`text.cpp:117`) means the title calls that SDK function; find the caller among the title lines. Inlined
+   functions are resolved; line numbers come from the `main.exe` of the running build.
+9. **Fix and verify:** change one thing, rebuild, capture `after.xprof` with the same options, and run
+   `bin/xodk profile compare before.xprof after.xprof --json`. The targeted metric must improve and frame times must not
+   regress. Differences under 5% are within run-to-run noise: take two more captures before claiming them.
+10. **Report** before and after figures, the change and its rationale, and the `.xprof` files (VS Code opens them in the
+    profile view; **Compare with…** shows both side by side).
+
+**Pitfalls:**
+- Overhead differs by option: `--draws` about 1.7 µs per draw, `--samples` about 2% of CPU, `--allocations` a 500-byte
+  stack copy per allocation plus 4 MB of heap for tracking. Compare only captures taken with the same options.
+- `overwritten` above 0: the event ring overflowed; shorten the capture or pass `--ring-bytes 8388608`.
+- Reading the capture pauses the title for about two seconds; a long frame at the very end belongs to the capture.
+- `(deeper than the sample)` at the top of a stack: the unwind stopped early (rare with oxos_gdb's stack scan).
+  `(kernel)`: time in the kernel; its callers are below it in the tree.
+- A title that presents frames without the SDK's swap (its own push buffer) must call `xodk::profile::EndFrame()` once
+  per frame, or the capture contains no frames.
 
 ### Lights-off: building, playing and checking a title with no one at the console
 
@@ -324,7 +392,7 @@ console, the pad or the screen. The order:
    does"). `bin/xodk log HOST --until "NAME: ready" --seconds 60`. Where `log` cannot reach (xemu's older debugger):
    `bin/xodk screenshot OUT.png --wait-for-title NAME`, then look at the picture: it must show the screen that takes input.
 6. **Play:** `bin/xodk pad [--console HOST] press START`, `stick LEFT 1 0 1`, `trigger RIGHT 1 0.5`, or a script
-   (`bin/xodk pad play walk.pad`: one command a line, `wait SECONDS` lines). Presses last 0.5 s; hold 0.5 to 1 s in xemu.
+   (`bin/xodk pad play walk.pad`: one command per line, `wait SECONDS` lines). Presses last 0.5 s; hold 0.5 to 1 s in xemu.
    Chords: hold each part (`down BACK`, `down BLACK`, `trigger LEFT 1`, `trigger RIGHT 1`, no seconds), then `release`. `bin/xodk pad state` says what is held and, on a console,
    what the console answered.
 7. **Check what happened:** the title logs each state change and each input it acted on, so
@@ -338,13 +406,13 @@ console, the pad or the screen. The order:
 
 **Large titles and long sessions** (the Quake3 port ran 35 measured runs in an afternoon this way):
 - Send hundreds of MB of data to the console once, in one FTP session (about 11.7 MB/s to a 1.6's hard disk), then only
-  the XBE and a configuration a run (under a second). In xemu boot an ISO of the folder (`bin/xodk xemu start --iso`):
+  the XBE and a configuration per run (under a second). In xemu boot an ISO of the folder (`bin/xodk xemu start --iso`):
   files reach xemu at about 0.2 MB/s.
 - An unattended run: send, start, wait, read the log (`bin/xodk log HOST --all`: without `--all` it starts from now),
   `bin/xodk console dash`. About 100 s a run.
 - Each run's configuration sets every setting it depends on, and changes one thing: settings a title saves carry into
   the next run, and comparisons of several settings in one run, or timed by script waits, misled more than once.
-- With AI players or physics no two runs repeat: compare at equal draws a frame, or freeze them for a controlled scene.
+- With AI players or physics no two runs repeat: compare at equal draws per frame, or freeze them for a controlled scene.
   A screenshot proves what was on screen; it pauses the title, so never take one during a timed stretch.
 - Stop processes by PID: `pkill -f` and `pgrep -f` match the agent's own command line, which contains the pattern.
 
@@ -557,7 +625,7 @@ since the last, so the number of draws and state changes matters more than the n
   `glDrawRangeElements`; vertex attributes as floats or 4-byte groups (3-byte colours are converted on the CPU every
   draw).
 - Models animated each frame: key frames in buffer objects blended in a vertex program; if the CPU animates them, draw
-  all their passes inside one `glLockArraysEXT` and size the staging ring for a frame of them
+  all their passes inside one `glLockArraysEXT` and size the staging ring for one frame of them
   (`XODK_GL_STAGING_BYTES`, PERFORMANCE.md section 11). Per-vertex lighting, specular and texture coordinates belong
   in vertex programs, not on the CPU.
 - Merge static geometry; cull in chunks of about 1 000 triangles (tile and voxel worlds: index runs by small regions,
@@ -646,6 +714,7 @@ Each sample in [`samples/`](samples/README.md) is a complete title with a README
 | skinned characters, particles | `gl_skinning`, `gl_particles` |
 | screen transitions (fades, wipes, shatter, dust) | `graphics_opengl/gl_transitions` |
 | everything together | `showcase/neon_alley` |
+| profiler tutorials: CPU hot spots, draw call overhead, overdraw, worker threads, file I/O hitches, leaks | `perf_profiler/cpu_hot_function`, `draw_calls`, `gpu_overdraw`, `audio_thread`, `file_stalls`, `memory` |
 | video on a mesh | `media/video_on_mesh` |
 | 3D sound, effects, music | `audio/audio_spatial`, `audio_effects`, `audio_midi` |
 | loading on a thread, saves, files | `system/threads`, `system/saves`, `system/files` |

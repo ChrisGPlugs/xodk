@@ -22,6 +22,7 @@ RUNTIME_SOURCES := \
     src/runtime/c/locks.cpp \
     src/runtime/c/static_locks.cpp \
     src/runtime/c/memory_functions.cpp \
+    src/runtime/c/heap.cpp \
     src/runtime/c/threads.cpp \
     src/runtime/c/time_and_signals.cpp \
     src/runtime/c/msvc_names.cpp \

@@ -19,7 +19,8 @@
         "onStartupFinished",
         "onDebugResolve:xodk",
         "onDebugDynamicConfigurations:xodk",
-        "onView:xodkConsoles"
+        "onView:xodkConsoles",
+        "onCustomEditor:xodk.profile"
     ],
     "contributes": {
         "views": {
@@ -182,6 +183,12 @@
                 "icon": "$(device-camera)"
             },
             {
+                "command": "xodk.profile",
+                "title": "Profile",
+                "category": "XODK",
+                "icon": "$(pulse)"
+            },
+            {
                 "command": "xodk.virtualController",
                 "title": "Virtual Controller",
                 "category": "XODK",
@@ -331,6 +338,11 @@
                     "command": "xodk.screenshot",
                     "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "2_console@3"
+                },
+                {
+                    "command": "xodk.profile",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
+                    "group": "2_console@4"
                 },
                 {
                     "command": "xodk.virtualController",
@@ -604,7 +616,19 @@
                     "description": "Open screenshots in a split beside the editor instead of in the editor area itself."
                 }
             }
-        }
+        },
+        "customEditors": [
+            {
+                "viewType": "xodk.profile",
+                "displayName": "XODK Profile",
+                "selector": [
+                    {
+                        "filenamePattern": "*.xprof"
+                    }
+                ],
+                "priority": "default"
+            }
+        ]
     },
     "scripts": {
         "compile": "tsc -p .",

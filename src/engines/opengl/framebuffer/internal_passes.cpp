@@ -12,6 +12,7 @@
 
 #include "engines/opengl/geometry/geometry.h"
 #include "engines/opengl/state/display_lists.h"
+#include <xodk/profile/profile.hpp>
 
 namespace xodk::graphics::gl {
 
@@ -23,8 +24,9 @@ constexpr float CLEAR_DEPTH_SCALE = 0.999999f;
 
 }  // namespace
 
-void DrawPassQuad(Context &context, const std::function<void(State &)> &setUp, const PassQuad &quad)
+void DrawPassQuad(Context &context, const char *profileName, const std::function<void(State &)> &setUp, const PassQuad &quad)
 {
+    profile::Scope span(profileName);
     State *saved = context.savedForPass.get();
     *saved = context.state;
     bool programEnabled = context.vertexProgram.enabled;
@@ -99,7 +101,7 @@ void ClearByDrawing(Context &context, GLbitfield mask)
     auto width = static_cast<float>(surface.width);
     auto height = static_cast<float>(surface.height);
     PassQuad quad{{{0.0f, 0.0f}, {width, 0.0f}, {width, height}, {0.0f, height}}, 1.0f - 2.0f * clearDepth * CLEAR_DEPTH_SCALE, {}, false};
-    DrawPassQuad(context, setUp, quad);
+    DrawPassQuad(context, "OpenGL: clear drawn as a quad", setUp, quad);
 }
 
 }  // namespace xodk::graphics::gl

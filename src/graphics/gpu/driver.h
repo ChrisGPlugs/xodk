@@ -70,7 +70,7 @@ inline constexpr int NO_CONTEXT = -1;
 inline constexpr uint32_t ENGINE_TIMEOUT_TICKS = 100;
 // A report slot: a 64-bit time stamp, the count, a word the GPU writes 0 into (nxdk_pgraph_tests' zpass tests).
 inline constexpr uint32_t REPORT_SLOT_BYTES = 16;
-inline constexpr uint32_t REPORT_BUFFER_BYTES = REPORT_SLOTS * REPORT_SLOT_BYTES;
+inline constexpr uint32_t REPORT_BUFFER_BYTES = (REPORT_SLOTS + PROFILE_REPORT_SLOTS) * REPORT_SLOT_BYTES;
 
 struct DriverState {
     bool running = false;
@@ -176,6 +176,8 @@ struct DriverState {
     // Whether the render target set last has a depth-stencil buffer (ClearDepthStencil and FillDepthStencil skip it
     // otherwise, since the colour buffer stands in for it).
     bool targetHasDepthStencil = true;
+    // The render target set last (GetRenderTarget).
+    RenderTarget renderTarget;
     float depthScale = 0;
     float globalScale = 1;
     int frontIndex = 0;

@@ -522,6 +522,48 @@ struct ViewportProjectionMemo {
     mat4 product;
 };
 
+// A draw call measured for the profiler while it records draws (profile::RecordsDraws): when it started, and the
+// cycles of its parts, which the emitter (emit/emitter.cpp) and the arrays' set-up (geometry/arrays.cpp) add to; one
+// record a draw call.
+struct DrawMeasure {
+    bool on = false;
+    uint64_t start = 0;
+    uint64_t drawsAtStart = 0;
+    uint32_t elements = 0;
+    uint64_t state = 0;
+    uint64_t program = 0;
+    uint64_t stages = 0;
+    uint64_t combiners = 0;
+    uint64_t arrays = 0;
+    uint32_t stagedBytes = 0;
+    uint16_t groups = 0;
+};
+
+// The profiler's frame capture (statistics/frame_capture.cpp): the report slot after each draw of the captured frame,
+// the DRAW event each belongs to, and the fence after the frame while its reports are on their way.
+struct FrameCapture {
+    // The draws measured so far (their slots follow the frame's first report).
+    uint32_t reports = 0;
+    // Whether the draw being made is measured.
+    bool drawMeasured = false;
+    // Whether the frame has ended, its reports arriving once fence passes.
+    bool collecting = false;
+    uint32_t fence = 0;
+    // The DRAW event of each measured draw: made at the first captured frame, kept out of the context's own memory so
+    // the fields draws read stay close together.
+    std::unique_ptr<uint32_t[]> drawEvents;
+};
+
+// Where the staging ring's head and the push buffer were at the last swap, and the last resource snapshot answered
+// (statistics/profile_records.cpp).
+struct ProfileFrameMarks {
+    bool known = false;
+    size_t stagingHead = 0;
+    uint32_t stagingLaps = 0;
+    uint64_t pushBufferWords = 0;
+    uint32_t snapshotNumber = 0;
+};
+
 // The combiner set-ups the COMBINERS group built for the modes the draws take turns between (a vertex program with
 // register combiners, then fixed function, and so on), so that switching back sends the one built before instead of
 // building it again: each is kept with the mode and the stages' textures (their signatures) it was built for. Any change
@@ -618,6 +660,11 @@ struct Context {
     // Where the GL's own draws keep the title's state meanwhile (framebuffer/internal_passes.cpp), made with the context
     // so that a pass allocates nothing.
     std::unique_ptr<State> savedForPass;
+    // The profiler's measure of the draw being made and its frame capture: last, so that the fields every draw reads
+    // stay where they were (in the middle they cost the simplest draws 0.3 microseconds on a 1.4, tests/gl_draw_cost).
+    DrawMeasure drawMeasure;
+    FrameCapture frameCapture;
+    ProfileFrameMarks profileMarks;
 
     Context();
     ~Context();

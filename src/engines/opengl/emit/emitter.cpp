@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
+#include <xodk/profile/profile.hpp>
 
 namespace xodk::graphics::gl {
 
@@ -367,6 +369,45 @@ void BuildCombiners(Context &context)
     entry.setup = context.combiners;
 }
 
+// The profiler's names for the dirty groups a draw sent (profile::DrawGroup bits).
+uint16_t DrawGroupsOf(uint64_t dirty)
+{
+    struct Mapping {
+        uint64_t groups;
+        profile::DrawGroup named;
+    };
+    auto bits = [](std::initializer_list<Dirty> groups) {
+        uint64_t mask = 0;
+        for (Dirty group : groups)
+            mask |= static_cast<uint64_t>(group);
+        return mask;
+    };
+    const Mapping mappings[] = {
+        {bits({Dirty::TRANSFORM}), profile::DrawGroup::TRANSFORM},
+        {bits({Dirty::TEXTURE_MATRICES, Dirty::TEXTURE_GENERATION}), profile::DrawGroup::TEXTURE_MATRICES},
+        {bits({Dirty::LIGHTS}), profile::DrawGroup::LIGHTS},
+        {bits({Dirty::FOG}), profile::DrawGroup::FOG},
+        {bits({Dirty::TEXTURE_UNITS, Dirty::TEXTURE_BINDINGS}), profile::DrawGroup::TEXTURE_STAGES},
+        {bits({Dirty::COMBINERS, Dirty::COMBINER_MODE}), profile::DrawGroup::COMBINERS},
+        {bits({Dirty::COMBINER_CONSTANTS}), profile::DrawGroup::COMBINER_CONSTANTS},
+        {bits({Dirty::RASTER, Dirty::POINTS_AND_LINES, Dirty::STIPPLE}), profile::DrawGroup::RASTER},
+        {bits({Dirty::BLEND, Dirty::COLOR_MASK, Dirty::LOGIC_OPERATION, Dirty::ALPHA_TEST}), profile::DrawGroup::BLEND},
+        {bits({Dirty::DEPTH}), profile::DrawGroup::DEPTH},
+        {bits({Dirty::STENCIL}), profile::DrawGroup::STENCIL},
+        {bits({Dirty::SCISSOR, Dirty::CLIP_PLANES}), profile::DrawGroup::SCISSOR},
+        {bits({Dirty::VERTEX_PROGRAM}), profile::DrawGroup::VERTEX_PROGRAM},
+        {bits({Dirty::PROGRAM_CONSTANTS}), profile::DrawGroup::PROGRAM_CONSTANTS},
+        {bits({Dirty::VIEWPORT}), profile::DrawGroup::VIEWPORT},
+        {bits({Dirty::SURFACE, Dirty::VERTEX_SETUP, Dirty::PROGRAM_RESIDENCY}), profile::DrawGroup::OTHER},
+    };
+    uint16_t named = 0;
+    for (const Mapping &mapping : mappings) {
+        if ((dirty & mapping.groups) != 0)
+            named = static_cast<uint16_t>(named | (1u << static_cast<int>(mapping.named)));
+    }
+    return named;
+}
+
 }  // namespace
 
 void ViewportMatrix(const Context &context, mat4 viewport)
@@ -428,8 +469,27 @@ size_t DirtyStateWords(const Context &context)
     return words;
 }
 
-void WriteDirtyState(Context &context, gpu::PushBuffer &push)
+namespace {
+
+// WriteDirtyState's work, made twice: MEASURED adds the profiler's measure of the draw (DrawMeasure: the groups sent, and
+// the stages', combiners' and program's cycles). The plain one is the code draws run when nothing records: tests made
+// at run time in it cost 0.8 to 2.7 microseconds a draw on a 1.4 (tests/gl_draw_cost).
+template <bool MEASURED>
+void WriteDirtyGroups(Context &context, gpu::PushBuffer &push)
 {
+    DrawMeasure &measure = context.drawMeasure;
+    uint64_t lap = 0;
+    if constexpr (MEASURED) {
+        measure.groups |= DrawGroupsOf(context.dirty);
+        lap = __builtin_ia32_rdtsc();
+    }
+    auto addLap = [&lap](uint64_t &part) {
+        if constexpr (MEASURED) {
+            uint64_t now = __builtin_ia32_rdtsc();
+            part += now - lap;
+            lap = now;
+        }
+    };
     // Another client drew, or the GL's own passes did: the vertex setup is sent again in full.
     if (context.IsDirty(Dirty::VERTEX_SETUP))
         context.vertexSetup = VertexSetupCache{};
@@ -446,10 +506,13 @@ void WriteDirtyState(Context &context, gpu::PushBuffer &push)
         WriteLighting(context, push);
     if (context.IsDirty(Dirty::FOG))
         WriteFog(context, push);
+    uint64_t ignored = 0;
+    addLap(ignored);
     if (context.IsDirty(Dirty::TEXTURE_UNITS))
         WriteTextureUnits(context, push);
     else if (context.IsDirty(Dirty::TEXTURE_BINDINGS))
         WriteReboundTextureStages(context, push);
+    addLap(measure.stages);
     if (context.IsDirty(Dirty::COMBINERS) || context.IsDirty(Dirty::COMBINER_MODE)) {
         BuildCombiners(context);
         context.combiners.Write(push);
@@ -457,6 +520,7 @@ void WriteDirtyState(Context &context, gpu::PushBuffer &push)
     } else if (context.IsDirty(Dirty::COMBINER_CONSTANTS) && ApplyRegisterCombinerConstants(context, context.combiners)) {
         context.combiners.WriteConstants(push);
     }
+    addLap(measure.combiners);
     if (context.IsDirty(Dirty::CLIP_PLANES))
         WriteClipPlanes(context, push);
     if (context.IsDirty(Dirty::RASTER))
@@ -479,13 +543,25 @@ void WriteDirtyState(Context &context, gpu::PushBuffer &push)
         WriteLogicOperation(context, push);
     if (context.IsDirty(Dirty::SCISSOR))
         WriteScissor(context, push);
+    addLap(ignored);
     // The vertex program, after the fixed-function groups whose transform mode, viewport constants and
     // lighting switches it overrides.
     if (context.dirty != 0)
         WriteVertexProgram(context, push);
+    addLap(measure.program);
     // SURFACE is ClaimGpu's: it is clean here.
     context.dirty = 0;
     context.reboundStages = 0;
+}
+
+}  // namespace
+
+void WriteDirtyState(Context &context, gpu::PushBuffer &push)
+{
+    if (context.drawMeasure.on) [[unlikely]]
+        WriteDirtyGroups<true>(context, push);
+    else
+        WriteDirtyGroups<false>(context, push);
 }
 
 SurfaceRectangle ScissorRectangle(const Context &context)

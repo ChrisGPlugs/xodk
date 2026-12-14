@@ -140,7 +140,7 @@ void ResolveMultisampleBuffers(Context &context)
                   0.0f,
                   {{0.0f, height * down}, {width * across, height * down}, {width * across, 0.0f}, {0.0f, 0.0f}},
                   true};
-    DrawPassQuad(context, setUp, quad);
+    DrawPassQuad(context, "OpenGL: multisample resolve", setUp, quad);
     framebuffers.bound = bound;
     framebuffers.resolving = false;
     SurfaceChanged(context);

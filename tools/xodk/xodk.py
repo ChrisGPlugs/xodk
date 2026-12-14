@@ -111,6 +111,8 @@ pad: drives that pad from the terminal (`xodk pad press A`, `xodk pad stick LEFT
 Standard library only; every wait has a timeout.
 """
 import argparse
+import base64
+import bisect
 import fcntl
 import ftplib
 import io
@@ -268,7 +270,24 @@ class RemoteDebugger:
         # delayed-ACK timer, about 45 ms a packet (a screenshot took 82 s in xemu, 5 s with it).
         self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.pending = b""
+        # Replies already in pending and acknowledged (count_and_acknowledge), not yet returned by reply.
+        self.acknowledged = 0
         self.detached = False
+
+    def count_and_acknowledge(self):
+        """Acknowledges every whole reply that has arrived and was not acknowledged yet, before it is parsed: OXOS's
+        debugger up to 0.6.10 sends a reply again when its `+` comes 330 ms late, which put every later reply one
+        out of step while many reads were in flight (a reply's `$` and `#` never appear inside it: they are escaped)."""
+        whole, position = 0, 0
+        while (start := self.pending.find(b"$", position)) >= 0:
+            end = self.pending.find(b"#", start)
+            if end < 0 or len(self.pending) < end + 3:
+                break
+            whole += 1
+            position = end + 3
+        if whole > self.acknowledged:
+            self.connection.sendall(b"+" * (whole - self.acknowledged))
+            self.acknowledged = whole
 
     def close(self):
         """Ends the connection; after an error partway, with a detach first (best effort, a short wait), so the debugger does
@@ -306,9 +325,16 @@ class RemoteDebugger:
             more = self.connection.recv(65536)
             if not more:
                 raise ConnectionError("the debugger closed the connection")
-            self.pending += more
+            self.pending = b"$" + self.pending + more
+            self.count_and_acknowledge()
+            self.pending = self.pending[1:]
         body, self.pending = self.pending[:end], self.pending[end + 3:]
-        self.connection.sendall(b"+")
+        if self.acknowledged > 0:
+            self.acknowledged -= 1
+        else:
+            self.connection.sendall(b"+")
+        # Replies that came with this one are acknowledged now, not when they are read.
+        self.count_and_acknowledge()
         return body
 
     def stop(self):
@@ -1960,15 +1986,54 @@ def read_screen(host, port, title=None):
 # --- The profiler (xodk::profile in the title, <xodk/profile/profile.hpp>)
 
 PROFILE_STATE_SYMBOL = "xodk_profile_state"
-PROFILE_STATE = struct.Struct("<10IQ")  # magic, version, eventBytes, capacity, ring, recording, request, requestedRingBytes,
-#                                         written, frames, cyclesPerSecond: the title's xodk_profile_state_block
+PROFILE_STATE = struct.Struct("<10IQ2I")  # magic, version, eventBytes, capacity, ring, recording, request, requestedRingBytes,
+#                                           written, frames, cyclesPerSecond, options, requestedOptions: the title's
+#                                           xodk_profile_state_block
+# Version 2 adds the pictures of a frame's draws: their memory's address, the bytes taken (each picture a u16 width and
+# height, then its RGB565 pixels), the pictures taken and the memory's size.
+PROFILE_PICTURES = struct.Struct("<IIII")
+# Version 3 adds the stacks' ring (address, slots, stacks written) and the outstanding allocations (address, records,
+# allocations made, those without a record, the bytes they asked for).
+PROFILE_STACKS = struct.Struct("<8I")
+# A stack copy (StackCopy): the return address, the stack pointer then, the frame pointer, the words copied, then the words.
+PROFILE_STACK_COPY = struct.Struct("<IIIHH")
+PROFILE_STACK_WORDS = 122
+PROFILE_STACK_SLOT_BYTES = 512   # a stack's number and a spare word, then its copy
+PROFILE_ALLOCATION_SLOT_BYTES = 520  # address (0: unused), bytes, next, frame, then the copy
 PROFILE_STATE_MAGIC = 0x46525058
 PROFILE_EVENT = struct.Struct("<QIIIBBHq")  # time, sequence, thread, name, type, check, extra, value (32 bytes)
 PROFILE_REQUEST_OFFSET = 24
 PROFILE_REQUESTED_BYTES_OFFSET = 28
+PROFILE_REQUESTED_OPTIONS_OFFSET = 52
+PROFILE_OPTION_DRAWS = 1
+PROFILE_OPTION_CAPTURE_FRAME = 2
+PROFILE_OPTION_PICTURES = 4
+PROFILE_OPTION_ALLOCATIONS = 8
+PROFILE_REQUEST_SNAPSHOT = 3
+# The state groups a draw sent (DRAW_STATE's bits, <xodk/profile/profile.hpp> DrawGroup).
+PROFILE_DRAW_GROUPS = ("transform", "texture matrices", "lights", "fog", "texture stages", "combiners", "combiner constants", "raster",
+                       "blend", "depth", "stencil", "scissor", "vertex program", "program constants", "viewport", "other")
 PROFILE_EVENT_TYPES = {1: "start", 2: "begin", 3: "end", 4: "mark", 5: "count", 6: "frame", 7: "wait_begin", 8: "wait_end",
-                       9: "gpu_frame", 10: "gpu_pass"}
-PROFILE_NAME_BYTES = 64
+                       9: "gpu_frame", 10: "gpu_pass", 11: "draw", 12: "draw_parts", 13: "draw_state", 14: "draw_gpu",
+                       15: "snapshot", 16: "resource", 17: "resource_shape", 18: "file_begin", 19: "file_end", 20: "draw_picture"}
+# The events whose name field holds a draw's sequence number, not a name's address.
+PROFILE_DRAW_LINKS = (14, 20)
+# The events whose name field holds the address of code: a draw's call site, the call that made a resource.
+PROFILE_DRAW = 11
+PROFILE_RESOURCE_SHAPE = 17
+PROFILE_CODE_NAMES = (PROFILE_DRAW, PROFILE_RESOURCE_SHAPE)
+PROFILE_FILE_BEGIN = 18
+PROFILE_FILE_OPERATIONS = ("open", "read", "write", "seek")
+# The GL formats and buffer usages a resource inventory names (the rest are shown as numbers).
+PROFILE_FORMATS = {1: "1 component", 2: "2 components", 3: "RGB", 4: "RGBA", 0x1902: "DEPTH_COMPONENT", 0x1906: "ALPHA", 0x1907: "RGB",
+                   0x1908: "RGBA", 0x1909: "LUMINANCE", 0x190A: "LUMINANCE_ALPHA", 0x803C: "ALPHA8", 0x8040: "LUMINANCE8",
+                   0x8045: "LUMINANCE8_ALPHA8", 0x8050: "RGB5", 0x8051: "RGB8", 0x8056: "RGBA4",
+                   0x8057: "RGB5_A1", 0x8058: "RGBA8", 0x80E1: "BGRA", 0x81A5: "DEPTH_COMPONENT16", 0x81A6: "DEPTH_COMPONENT24",
+                   0x83F0: "DXT1", 0x83F1: "DXT1 (alpha)", 0x83F2: "DXT3", 0x83F3: "DXT5", 0x88F0: "DEPTH24_STENCIL8",
+                   0x88E0: "stream draw", 0x88E4: "static draw", 0x88E8: "dynamic draw", 0x8D62: "RGB565"}
+# The event whose name field holds a draw's sequence number, not a name's address.
+PROFILE_DRAW_GPU = 14
+PROFILE_NAME_BYTES = 128
 
 
 def profile_symbol_address(symbols):
@@ -1989,13 +2054,411 @@ def profile_symbol_address(symbols):
          "symbols are another title's")
 
 
+class TitleCode:
+    """A title's code as its main.exe describes it, for walking the stacks of CPU samples on the PC: the unwind rows of
+    .debug_frame (llvm-dwarfdump; titles build with -funwind-tables, and the tables never go into the XBE), the functions
+    by address (llvm-nm, names through llvm-cxxfilt) and the .text bytes (to check that a word found on the stack follows
+    a call instruction)."""
+
+    ROW = re.compile(r"^\s+0x([0-9a-f]+): CFA=(E[A-Z]{2})\+(\d+): (.*)$")
+    SAVED = re.compile(r"(E[A-Z]{2})=\[CFA-(\d+)\]")
+    FDE = re.compile(r"FDE cie=\w+ pc=([0-9a-f]+)\.\.\.([0-9a-f]+)")
+
+    def __init__(self, symbols):
+        clang = find_llvm_21()
+        if clang is None:
+            fail("LLVM 21 is needed to read the title's symbols (`xodk doctor` says how)")
+        tools = clang.parent
+        self.symbols, self.tools, self.located = pathlib.Path(symbols), tools, {}
+        # The title's folder: the one its build/ folder is in (main.exe is in build/bin/ or build/debug/bin/).
+        resolved = self.symbols.resolve()
+        self.title_folder = next((folder.parent for folder in resolved.parents if folder.name == "build"), resolved.parent)
+
+        def run(*command, stdin=None):
+            try:
+                return subprocess.run([str(tools / command[0]), *command[1:]], input=stdin, capture_output=True, text=True, timeout=120).stdout
+            except (OSError, subprocess.TimeoutExpired) as error:
+                fail(f"{command[0]} could not read {symbols}: {error}")
+
+        # The unwind rows, each with where its function ends.
+        self.rows, end = [], 0
+        for line in run("llvm-dwarfdump", "--debug-frame", str(symbols)).splitlines():
+            fde = self.FDE.search(line)
+            if fde:
+                end = int(fde.group(2), 16) if int(fde.group(1), 16) != 0 else 0
+                continue
+            row = self.ROW.match(line)
+            if row and end:
+                saved = {register: int(offset) for register, offset in self.SAVED.findall(row.group(4))}
+                self.rows.append((int(row.group(1), 16), end, row.group(2), int(row.group(3)), saved))
+        self.rows.sort(key=lambda row: row[0])
+        self.row_starts = [row[0] for row in self.rows]
+        # The functions by address.
+        listed = []
+        for line in run("llvm-nm", "-n", "--defined-only", str(symbols)).splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[1] in "tT":
+                listed.append((int(parts[0], 16), parts[2]))
+        demangled = run("llvm-cxxfilt", "-_", "--no-params", stdin="\n".join(name for _, name in listed)).splitlines()
+        self.function_starts = [address for address, _ in listed]
+        self.function_names = [re.sub(r"@\d+$", "", text if text else name.lstrip("_")) for (_, name), text in
+                               zip(listed, demangled + [""] * (len(listed) - len(demangled)))]
+        # The code's bytes, from the PE file's section table (Microsoft's PE format: the COFF header at e_lfanew + 4, the
+        # image base at offset 28 of the 32-bit optional header, then 40-byte section headers).
+        self.text_start, self.text = 0, b""
+        image = pathlib.Path(symbols).read_bytes()
+        header = struct.unpack_from("<I", image, 0x3C)[0] + 4
+        sections, optional_bytes = struct.unpack_from("<2xH12xH", image, header)
+        image_base = struct.unpack_from("<I", image, header + 20 + 28)[0]
+        for index in range(sections):
+            entry = header + 20 + optional_bytes + 40 * index
+            name, virtual_size, virtual_address, raw_size, raw_offset = struct.unpack_from("<8sIIII", image, entry)
+            if name.rstrip(b"\0") == b".text":
+                self.text_start = image_base + virtual_address
+                self.text = image[raw_offset:raw_offset + min(raw_size, virtual_size)]
+
+    def in_code(self, address):
+        return self.text_start <= address < self.text_start + len(self.text)
+
+    # Code that is the C and C++ libraries, the runtime or the profiler: never where a cost "comes from".
+    LIBRARY_PATHS = ("/include/stdlib/", "third_party/picolibc/", "/src/runtime/", "/src/profile/", "/include/xodk/profile/", "/runtime/c/",
+                     "libcxx/", "libcxxabi/", "libunwind/", "stdlib_new_delete")
+    # The kinds of code a frame is in (CodeFrames): the title's own, the SDK's and other libraries', the C and C++ libraries'.
+    OWN, OTHER, LIBRARY = 2, 1, 0
+
+    def locate(self, addresses):
+        """Looks addresses up in main.exe's line tables (llvm-symbolizer, inlined functions included), for describe."""
+        wanted = sorted({address for address in addresses if address not in self.located})
+        if not wanted:
+            return
+        try:
+            output = subprocess.run([str(self.tools / "llvm-symbolizer"), f"--obj={self.symbols}", "--inlining", "--output-style=JSON", "--no-demangle"],
+                                    input="\n".join(f"0x{address:x}" for address in wanted), capture_output=True, text=True, timeout=300).stdout
+        except (OSError, subprocess.TimeoutExpired) as error:
+            fail(f"llvm-symbolizer could not read {self.symbols}: {error}")
+        answers = {}
+        for line in output.splitlines():
+            try:
+                entry = json.loads(line)
+                answers[int(entry["Address"], 16)] = entry.get("Symbol") or []
+            except (ValueError, KeyError, TypeError):
+                continue
+        # Names as the line tables or the symbol table give them: C++ ones mangled (with the PE ABI's extra underscore when
+        # they come from the symbol table), C ones with its one underscore.
+        def unprefixed(raw):
+            return raw[1:] if raw.startswith("__Z") else raw
+
+        mangled = sorted({unprefixed(frame.get("FunctionName", "")) for frames in answers.values() for frame in frames} - {"", "??"})
+        try:
+            plain = subprocess.run([str(self.tools / "llvm-cxxfilt"), "--no-params"], input="\n".join(mangled), capture_output=True, text=True,
+                                   timeout=120).stdout.splitlines()
+        except (OSError, subprocess.TimeoutExpired):
+            plain = []
+        names = {}
+        for raw, text in zip(mangled, plain + [""] * (len(mangled) - len(plain))):
+            # C names carry the PE ABI's leading underscore, and stdcall ones an @ and their arguments' bytes.
+            name = text if raw.startswith("_Z") and text else (raw[1:] if raw.startswith("_") else raw)
+            names[raw] = profile_short_name(re.sub(r"@\d+$", "", name))
+        for address in wanted:
+            described = []
+            frames = answers.get(address, [])
+            for position, frame in enumerate(frames):
+                path, line = frame.get("FileName", ""), frame.get("Line", 0)
+                # The C++ library's inlined helpers (std::sin, a vector's growth) are left out: the line that used them is
+                # in the function around them.
+                if "/include/stdlib/c++/" in path and position < len(frames) - 1:
+                    continue
+                function = names.get(unprefixed(frame.get("FunctionName", "")), "") or self.function_of(address)
+                described.append((function,) + self.place(path, line))
+            self.located[address] = described or [(self.function_of(address), "", self.OTHER)]
+
+    def place(self, path, line):
+        """A source line as the report names it, and its kind: the title's own files from the title's folder, others by name."""
+        if not path or path == "??":
+            return "", self.OTHER
+        resolved = pathlib.Path(path)
+        own = False
+        if resolved.is_absolute():
+            try:
+                relative = resolved.relative_to(self.title_folder)
+                own = relative.parts[:1] != ("build",)
+            except ValueError:
+                pass
+        if any(part in path for part in self.LIBRARY_PATHS):
+            kind = self.LIBRARY
+        else:
+            kind = self.OWN if own else self.OTHER
+        shown = str(relative) if own else resolved.name
+        return (f"{shown}:{line}" if line else shown), kind
+
+    def describe(self, address, returns):
+        """The functions at a code address, innermost first, each (function, "file:line", kind); returns: the address is a
+        return address (its call is the line before it). Call locate first for many addresses."""
+        key = address - 1 if returns else address
+        if key not in self.located:
+            self.locate([key])
+        return self.located[key]
+
+
+    def function_of(self, address):
+        index = bisect.bisect_right(self.function_starts, address) - 1
+        return self.function_names[index] if index >= 0 else f"0x{address:08x}"
+
+    def row_of(self, address):
+        index = bisect.bisect_right(self.row_starts, address) - 1
+        if index < 0 or address >= self.rows[index][1]:
+            return None
+        return self.rows[index]
+
+    def follows_call(self, address):
+        """Whether address is just after a call instruction: call rel32 (E8), or call through a register or memory (FF /2
+        in its 2 to 7 byte forms)."""
+        offset = address - self.text_start
+        if offset < 7 or offset > len(self.text):
+            return False
+        code = self.text
+        if code[offset - 5] == 0xE8:
+            return True
+        for length in (2, 3, 4, 6, 7):
+            if code[offset - length] == 0xFF and (code[offset - length + 1] >> 3) & 7 == 2:
+                return True
+        return False
+
+    # walk's last frame when the stack went on past the words the sample holds.
+    DEEPER = -1
+
+    def walk(self, eip, esp, ebp, words, from_title):
+        """The stack of a sample, innermost first: addresses in the title's code, None for a stretch in the kernel (or code
+        without unwind rows) that was skipped by finding the next return address into the title on the stack, and DEEPER
+        last when the next frame's return address lies past the stack words the sample holds. words are the stack words
+        from esp up: a list, or a map from a word's index (from esp) to its value when the sample holds only some."""
+        if isinstance(words, list):
+            words = dict(enumerate(words))
+        indexes = sorted(words)
+        frames, base, lookup = [], esp, eip
+        if from_title and self.in_code(eip):
+            frames.append(eip)
+        else:
+            frames.append(None)
+            eip = None
+        for _ in range(64):
+            if eip is None:
+                # The first word past esp that returns into the title's code after a call.
+                start = max(0, (esp - base) // 4)
+                found = next((index for index in indexes[bisect.bisect_left(indexes, start):]
+                              if self.in_code(words[index]) and self.follows_call(words[index])), None)
+                if found is None:
+                    break
+                eip, esp, lookup = words[found], base + 4 * (found + 1), words[found] - 1
+                frames.append(eip)
+                continue
+            row = self.row_of(lookup)
+            if row is None:
+                eip = None
+                continue
+            _, _, register, offset, saved = row
+            frame_base = (esp if register == "ESP" else ebp) + offset
+            slot = (frame_base - 4 - base) // 4
+            if slot not in words:
+                frames.append(self.DEEPER)
+                break
+            if "EBP" in saved and (frame_base - saved["EBP"] - base) // 4 in words:
+                ebp = words[(frame_base - saved["EBP"] - base) // 4]
+            eip, esp = words[slot], frame_base
+            if not self.in_code(eip):
+                break
+            frames.append(eip)
+            lookup = eip - 1
+        return frames
+
+
+class CodeFrames:
+    """The functions of a capture's stacks, each once: [function name, "file:line", kind] (TitleCode.OWN...), for the
+    capture file's codeFrames (the names as indexes into its names)."""
+
+    def __init__(self):
+        self.frames, self.indexes = [], {}
+
+    def add(self, function, location="", kind=TitleCode.LIBRARY):
+        key = (function, location, kind)
+        if key not in self.indexes:
+            self.indexes[key] = len(self.frames)
+            self.frames.append(key)
+        return self.indexes[key]
+
+    def of_stack(self, code, frames):
+        """Frame indexes for a walked stack of return addresses (TitleCode.walk), innermost first."""
+        indexes = []
+        for frame in frames:
+            if frame == TitleCode.DEEPER:
+                indexes.append(self.add("(deeper than the copy)"))
+            elif frame is None:
+                if not indexes or self.frames[indexes[-1]][0] != "(kernel)":
+                    indexes.append(self.add("(kernel)"))
+            else:
+                indexes.extend(self.add(*described) for described in code.describe(frame, True))
+        return indexes
+
+
+SAMPLE_HEADER = re.compile(rb"OXOS-SAMPLES from=(\d+) next=(\d+) dropped=(\d+) size=(\d+)(?: scan=(\d+))?\n")
+SAMPLE = struct.Struct("<QIIIIBBBB")  # time stamp, eip, esp, ebp, thread, where, IRQL, stack words read, flags
+# With a scan (scan=N), after the stack words: the entries kept and those left out (u16 each), then each entry's offset
+# from esp in words (u16) and the word (u32): the words found up the stack that are return addresses or stack addresses.
+SAMPLE_SCAN_COUNTS = struct.Struct("<HH")
+SAMPLE_SCAN_ENTRY = struct.Struct("<HI")
+SAMPLE_WHERE_TITLE = 0
+
+
+class CpuSampler:
+    """OXOS's CPU sampler (oxos_gdb 1.2.3 on; OXOS-SAMPLE and OXOS-SAMPLES? on UDP 2161, nothing stopped): started at HZ
+    with WORDS stack words a sample, read on a thread of its own while a capture runs, stopped and read to its end."""
+
+    def __init__(self, address, port, hz, words, scan=0, code_range=None):
+        self.address, self.port, self.hz, self.words = address, port, hz, words
+        # The scan of the rest of the stack (oxos_gdb's scan=N code=START-END): up to N words that return into the
+        # title's code (code_range) or point into the stack, so a walk reaches the stack's top past WORDS.
+        self.scan, self.code_range = scan, code_range
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket.settimeout(0.3)
+        self.samples, self.dropped, self.position = [], 0, None
+        self.stopping = threading.Event()
+        self.thread = None
+
+    def command(self, text):
+        """One OXOS-SAMPLE command; its answer line, or None after a few tries."""
+        for _ in range(6):
+            self.socket.sendto(f"OXOS-SAMPLE {text}".encode(), (self.address, self.port))
+            deadline = time.monotonic() + 0.5
+            while time.monotonic() < deadline:
+                try:
+                    answer, _ = self.socket.recvfrom(4096)
+                except socket.timeout:
+                    break
+                if answer.startswith(b"OXOS-SAMPLE "):
+                    return answer.decode(errors="replace").strip()
+        return None
+
+    def ask(self):
+        """One `OXOS-SAMPLES? N`; the samples it brought are kept. False without an answer."""
+        question = b"OXOS-SAMPLES?" + (f" {self.position}".encode() if self.position is not None else b"")
+        self.socket.sendto(question, (self.address, self.port))
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            try:
+                answer, _ = self.socket.recvfrom(4096)
+            except socket.timeout:
+                return False
+            match = SAMPLE_HEADER.match(answer)
+            if not match:
+                continue
+            first, following, dropped, size = (int(value) for value in match.groups()[:4])
+            if self.position is not None and first < self.position:
+                continue  # a late answer to an earlier question
+            self.dropped = dropped
+            body = answer[match.end():]
+            offset = 0
+            while size and offset + size <= len(body):
+                # With a scan a sample is its fixed part, then 6 bytes for each entry kept.
+                kept = SAMPLE_SCAN_COUNTS.unpack_from(body, offset + size - SAMPLE_SCAN_COUNTS.size)[0] if match.group(5) else 0
+                length = size + kept * SAMPLE_SCAN_ENTRY.size
+                if offset + length > len(body):
+                    break
+                self.samples.append(body[offset:offset + length])
+                offset += length
+            self.position = following
+            return True
+        return False
+
+    def start(self):
+        line = None
+        if self.scan and self.code_range:
+            line = self.command(f"start {self.hz} {self.words} title scan={self.scan} code={self.code_range[0]:x}-{self.code_range[1]:x}")
+            if line is not None and "error" in line:
+                # A debugger from before the scan (oxos_gdb 1.2.3's first builds): the stack words alone, more of them.
+                self.scan, self.words = 0, 64
+                line = None
+        if line is None:
+            line = self.command(f"start {self.hz} {self.words} title")
+        if line is None or not line.split()[1:2] or line.split()[1] not in ("on", "starting"):
+            return line
+        self.position = None
+
+        def read():
+            while not self.stopping.is_set():
+                if not self.ask():
+                    time.sleep(0.01)
+
+        self.thread = threading.Thread(target=read, daemon=True)
+        self.thread.start()
+        return line
+
+    def stop(self):
+        """Stops sampling, then reads what is left (with a time limit)."""
+        line = self.command("stop")
+        self.stopping.set()
+        if self.thread:
+            self.thread.join(timeout=5)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            before = len(self.samples)
+            if not self.ask() or len(self.samples) == before:
+                break
+        self.socket.close()
+        return line
+
+
+def profile_cpu_stacks(samples, code, words, frame_table, scanned=False):
+    """The samples' stacks walked with the title's unwind rows and looked up in its line tables: (stacks as lists of
+    frame_table indexes innermost first, inlined functions included, samples as [time stamp, thread, stack index]).
+    scanned: the samples carry a scan of the stack after their words."""
+    walked = []
+    for record in samples:
+        stamp, eip, esp, ebp, thread, where, _, read, _ = SAMPLE.unpack_from(record)
+        stack_words = dict(enumerate(struct.unpack_from(f"<{words}I", record, SAMPLE.size)[:read])) if words else {}
+        if scanned:
+            entries_at = SAMPLE.size + 4 * words
+            count = SAMPLE_SCAN_COUNTS.unpack_from(record, entries_at)[0]
+            for entry in range(count):
+                offset, value = SAMPLE_SCAN_ENTRY.unpack_from(record, entries_at + SAMPLE_SCAN_COUNTS.size + entry * SAMPLE_SCAN_ENTRY.size)
+                stack_words[offset] = value
+        walked.append((stamp, thread, where, code.walk(eip, esp, ebp, stack_words, where == SAMPLE_WHERE_TITLE)))
+    # Every address looked up at once: the first frame is where the processor was, the others return addresses.
+    code.locate({(frame - 1 if position else frame) for _, _, _, frames in walked for position, frame in enumerate(frames)
+                 if frame is not None and frame != TitleCode.DEEPER})
+    stacks, indexes, kept = [], {}, []
+    for stamp, thread, where, frames in walked:
+        stack = []
+        for position, frame in enumerate(frames):
+            if frame == TitleCode.DEEPER:
+                stack.append(frame_table.add("(deeper than the sample)"))
+            elif frame is None:
+                name = "(kernel)" if where != 3 else "(OXOS extension)"
+                if not stack or frame_table.frames[stack[-1]][0] != name:
+                    stack.append(frame_table.add(name))
+            else:
+                stack.extend(frame_table.add(*described) for described in code.describe(frame, position > 0))
+        key = tuple(stack)
+        if key not in indexes:
+            indexes[key] = len(stacks)
+            stacks.append(stack)
+        kept.append([stamp, thread, indexes[key]])
+    return stacks, kept
+
+
 def read_profile_state(debugger, address):
-    values = PROFILE_STATE.unpack(debugger.read_memory(address, PROFILE_STATE.size, PROFILE_STATE.size))
+    size = PROFILE_STATE.size + PROFILE_PICTURES.size + PROFILE_STACKS.size
+    data = debugger.read_memory(address, size, size)
+    values = PROFILE_STATE.unpack_from(data)
     keys = ("magic", "version", "eventBytes", "capacity", "ring", "recording", "request", "requestedRingBytes", "written", "frames",
-            "cyclesPerSecond")
+            "cyclesPerSecond", "options", "requestedOptions")
     state = dict(zip(keys, values))
     if state["magic"] != PROFILE_STATE_MAGIC:
         raise ConnectionError(f"no profiler state at 0x{address:08x} (the symbols are not the running title's)")
+    pictures = PROFILE_PICTURES.unpack_from(data, PROFILE_STATE.size) if state["version"] >= 2 else (0, 0, 0, 0)
+    state.update(zip(("pictures", "pictureUsed", "pictureCount", "pictureBytes"), pictures))
+    stacks = PROFILE_STACKS.unpack_from(data, PROFILE_STATE.size + PROFILE_PICTURES.size) if state["version"] >= 3 else (0,) * 8
+    state.update(zip(("stacks", "stackSlots", "stackWritten", "allocations", "allocationSlots", "allocationsMade", "allocationsUntracked",
+                      "allocationBytesMade"), stacks))
     return state
 
 
@@ -2006,20 +2469,28 @@ def write_memory(debugger, address, data):
         raise ConnectionError(f"the debugger did not write 0x{address:08x} ({answer.decode(errors='replace')})")
 
 
-def profile_session(host, port, work):
-    """Stops the title, runs work(debugger), lets the title go on; ConnectionError and OSError fail with what happened."""
+def profile_session(host, port, work, raise_errors=False):
+    """Stops the title, runs work(debugger), lets the title go on; ConnectionError and OSError fail with what happened
+    (raise_errors: a ConnectionError is raised for the caller to try again). The debugger is detached on every path."""
     try:
         debugger = RemoteDebugger(host, port)
     except OSError as error:
         fail(f"{debugger_name(host, port)} does not answer ({error})")
     try:
         debugger.stop()
-        result = work(debugger)
-        debugger.detach()
-        return result
-    except (OSError, ConnectionError) as error:
+        return work(debugger)
+    except ConnectionError:
+        if raise_errors:
+            raise
+        fail(f"{debugger_name(host, port)}: {sys.exc_info()[1] or 'timed out'}")
+    except OSError as error:
         fail(f"{debugger_name(host, port)}: {error or 'timed out'}")
     finally:
+        if not debugger.detached:
+            try:
+                debugger.detach()
+            except (OSError, ConnectionError):
+                pass
         debugger.close()
 
 
@@ -2039,12 +2510,45 @@ def profile_capture(arguments):
             return False
         if arguments.ring_bytes:
             write_memory(debugger, address + PROFILE_REQUESTED_BYTES_OFFSET, struct.pack("<I", arguments.ring_bytes))
+        options = ((PROFILE_OPTION_DRAWS if arguments.draws or arguments.frame or arguments.pictures else 0)
+                   | (PROFILE_OPTION_CAPTURE_FRAME if arguments.frame else 0) | (PROFILE_OPTION_PICTURES if arguments.pictures else 0)
+                   | (PROFILE_OPTION_ALLOCATIONS if arguments.allocations else 0))
+        if arguments.allocations and state["version"] < 3:
+            fail("the title was built with an XODK whose profiler does not record allocations: rebuild it")
+        write_memory(debugger, address + PROFILE_REQUESTED_OPTIONS_OFFSET, struct.pack("<I", options))
         write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", 1))
         return True
 
+    # The title's code (unwind rows, line tables), for the stacks of CPU samples, file calls and allocations and the draws'
+    # call sites.
+    code, sampler = TitleCode(symbols), None
+    # CPU samples from OXOS's sampler, read while the title records; their stacks walked afterwards with main.exe.
+    if arguments.samples:
+        try:
+            sample_address = socket.gethostbyname(host)
+        except OSError as error:
+            fail(f"{host}: {error}")
+        words = arguments.sample_words or (16 if arguments.sample_scan else 64)
+        sampler = CpuSampler(sample_address, xemu_debugger_discovery_port(console) or DISCOVERY_PORT, arguments.samples, words, arguments.sample_scan,
+                             (code.text_start, code.text_start + len(code.text)))
+        line = sampler.start()
+        if line is None or "error" in line:
+            fail(f"the debugger at {host} does not sample ({line or 'no answer to OXOS-SAMPLE'}): CPU samples need oxos_gdb 1.2.3 or later")
+        say(f"sampling at {arguments.samples} Hz, {sampler.words} stack words a sample" + (f" and a scan of up to {sampler.scan} more" if sampler.scan else ""))
     started = profile_session(host, port, ask_to_record)
     say("the title was recording already" if not started else "asked the title to record (it starts at its next frame)")
     time.sleep(arguments.seconds)
+    if sampler:
+        say(f"the sampler: {sampler.stop() or 'no answer to stop'}")
+
+    def ask_for_snapshot(debugger):
+        write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", PROFILE_REQUEST_SNAPSHOT))
+
+    # The resources as they are at the end, recorded at the title's next frames (a few tenths of a second).
+    profile_session(host, port, ask_for_snapshot)
+    time.sleep(0.5)
+
+    window = READ_WINDOW
 
     def read_ring(debugger):
         state = read_profile_state(debugger, address)
@@ -2053,37 +2557,168 @@ def profile_capture(arguments):
                                   "SDL's renderer) or xodk::profile::EndFrame")
         size, binary = debugger.features()
         chunk = max(256, size - 8 if binary else (size - 8) // 2)
-        ring = debugger.read_memory(state["ring"], state["capacity"] * PROFILE_EVENT.size, chunk, READ_WINDOW, binary)
+        ring = debugger.read_memory(state["ring"], state["capacity"] * PROFILE_EVENT.size, chunk, window, binary)
         names = {}
         for index in range(state["capacity"]):
-            name = PROFILE_EVENT.unpack_from(ring, index * PROFILE_EVENT.size)[3]
-            if name and name not in names:
+            fields = PROFILE_EVENT.unpack_from(ring, index * PROFILE_EVENT.size)
+            name = fields[3]
+            if name and name not in names and fields[4] not in PROFILE_DRAW_LINKS and fields[4] not in PROFILE_CODE_NAMES:
                 names[name] = None
         for name in names:
             text = debugger.read_memory(name, PROFILE_NAME_BYTES, PROFILE_NAME_BYTES)
             names[name] = text.split(b"\0", 1)[0].decode(errors="replace")
+        pictures = b""
+        if state["pictures"] and state["pictureUsed"]:
+            pictures = debugger.read_memory(state["pictures"], state["pictureUsed"], chunk, window, binary)
+        # The stacks of file calls, and the outstanding allocations (both read before the stop, which frees the latter's records).
+        stack_data = allocation_data = b""
+        if state["stacks"] and state["stackWritten"]:
+            stack_data = debugger.read_memory(state["stacks"], min(state["stackWritten"], state["stackSlots"]) * PROFILE_STACK_SLOT_BYTES, chunk,
+                                              window, binary)
+        if state["allocations"] and state["allocationSlots"]:
+            allocation_data = debugger.read_memory(state["allocations"], state["allocationSlots"] * PROFILE_ALLOCATION_SLOT_BYTES, chunk, window,
+                                                   binary)
+        state["stackData"], state["allocationData"] = stack_data, allocation_data
         if started and not arguments.keep_recording:
             write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", 2))
         status_text, _ = debugger.monitor("info")
+        state["pictureData"] = pictures
         return state, ring, names, status_text
 
-    state, ring, names, status_text = profile_session(host, port, read_ring)
+    try:
+        state, ring, names, status_text = profile_session(host, port, read_ring, raise_errors=True)
+    except ConnectionError as error:
+        # Reads in flight at once have come back out of step in xemu (an answer the size of another request's): the
+        # ring is read again over a new connection, one read at a time.
+        say(f"reading the ring again, one read at a time ({error})")
+        window = 1
+        state, ring, names, status_text = profile_session(host, port, read_ring)
     events = decode_profile_ring(state, ring)
     if not events:
         fail("the ring holds no events: the title ended no frame while recording")
     facts = parse_status_line(status_text)
     name_list = [""] + sorted(set(names.values()))
     name_index = {address_: name_list.index(text) for address_, text in names.items()}
+    frame_table, call_stacks = CodeFrames(), []
+
+    def name_of(text):
+        if text not in name_index:
+            name_index[text] = len(name_list)
+            name_list.append(text)
+        return name_index[text]
+
+    def walk_copy(data, offset):
+        eip, esp, ebp, count, _ = PROFILE_STACK_COPY.unpack_from(data, offset)
+        words = list(struct.unpack_from(f"<{min(count, PROFILE_STACK_WORDS)}I", data, offset + PROFILE_STACK_COPY.size))
+        return code.walk(eip, esp, ebp, words, True)
+
+    # The stacks of file calls by their number (FILE_CALL_BEGIN's value), as indexes into callStacks plus 1.
+    walked_stacks = {}
+    data = state.get("stackData") or b""
+    for offset in range(0, len(data) - PROFILE_STACK_SLOT_BYTES + 1, PROFILE_STACK_SLOT_BYTES):
+        number = struct.unpack_from("<I", data, offset)[0]
+        if number:
+            walked_stacks[number] = walk_copy(data, offset + 8)
+    held = []
+    data = state.get("allocationData") or b""
+    for offset in range(0, len(data) - PROFILE_ALLOCATION_SLOT_BYTES + 1, PROFILE_ALLOCATION_SLOT_BYTES):
+        held_address, held_bytes, _, frame = struct.unpack_from("<4I", data, offset)
+        if held_address:
+            held.append((held_bytes, frame, walk_copy(data, offset + 16)))
+    code.locate({frame - 1 for frames in list(walked_stacks.values()) + [entry[2] for entry in held] for frame in frames
+                 if frame is not None and frame != TitleCode.DEEPER})
+    stack_numbers = {}
+    for number, frames in walked_stacks.items():
+        stack_numbers[number] = len(call_stacks) + 1
+        call_stacks.append(frame_table.of_stack(code, frames))
+    # The draws' call sites (the line that called the GL) and the calls that made resources.
+    code.locate({event["name"] - 1 for event in events if event["type"] in PROFILE_CODE_NAMES and event["name"]})
+    draw_sites = {}
+    for event in events:
+        if event["type"] in PROFILE_CODE_NAMES and event["name"] and event["name"] not in draw_sites:
+            draw_sites[event["name"]] = name_of(profile_site_label(code.describe(event["name"], True)))
+
+    def event_name(event):
+        if event["type"] in PROFILE_CODE_NAMES:
+            return draw_sites.get(event["name"], 0)
+        return 0 if event["type"] in PROFILE_DRAW_LINKS else name_index.get(event["name"], 0)
+
+    def event_value(event):
+        if event["type"] == PROFILE_FILE_BEGIN:
+            return stack_numbers.get(event["value"], 0)
+        return profile_event_value(event)
     capture = {"format": "xodk-profile", "version": 1, "cyclesPerSecond": state["cyclesPerSecond"],
                "title": facts.get("title_name") or facts.get("title", ""), "console": facts.get("name", host),
-               "kernel": facts.get("kernel", ""), "capturedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+               "kernel": facts.get("kernel", ""), "capturedAt": time.strftime("%Y-%m-%d %H:%M:%S"), "titleFolder": str(code.title_folder),
                "overwritten": max(0, state["written"] - state["capacity"]), "names": name_list,
-               "events": [[event["sequence"], event["time"], event["thread"], event["type"], name_index.get(event["name"], 0),
-                           event["value"], event["extra"]] for event in events]}
+               "events": [[event["sequence"], event["time"], event["thread"], event["type"], event_name(event), event_value(event), event["extra"]]
+                          for event in events]}
+    if held or state.get("allocations"):
+        capture["allocations"] = {"made": state["allocationsMade"], "untracked": state["allocationsUntracked"],
+                                  "bytesMade": state["allocationBytesMade"], "records": state["allocationSlots"], "outstanding": []}
+        for held_bytes, frame, frames in held:
+            capture["allocations"]["outstanding"].append([held_bytes, frame, len(call_stacks)])
+            call_stacks.append(frame_table.of_stack(code, frames))
+        say(f"{state['allocationsMade']} allocations while recording, {len(held)} outstanding"
+            + (f", {state['allocationsUntracked']} more with no record" if state["allocationsUntracked"] else ""))
+    if state.get("pictureData"):
+        # The pictures one after another, each found by the size at its start: [offset, width, height, base64 pixels].
+        data, offset, items = state["pictureData"], 0, []
+        while offset + 4 <= len(data):
+            width, height = struct.unpack_from("<2H", data, offset)
+            if not width or not height or offset + 4 + width * height * 2 > len(data):
+                break
+            items.append([offset, width, height, base64.b64encode(data[offset + 4:offset + 4 + width * height * 2]).decode()])
+            offset += 4 + width * height * 2
+        capture["pictures"] = {"format": "RGB565", "items": items}
+        sizes = sorted({f"{item[1]} x {item[2]}" for item in items})
+        say(f"{len(items)} pictures of the frame's draws ({', '.join(sizes)})")
+    if sampler:
+        stacks, samples = profile_cpu_stacks(sampler.samples, code, sampler.words, frame_table, sampler.scan > 0)
+        # stacks: the functions' names (as before code frames); frameStacks: the same frames with their lines.
+        capture["cpuSamples"] = {"hz": arguments.samples, "words": sampler.words, "scan": sampler.scan, "dropped": sampler.dropped,
+                                 "stacks": [[name_of(frame_table.frames[index][0]) for index in stack] for stack in stacks],
+                                 "frameStacks": stacks, "samples": samples}
+        say(f"{len(samples)} CPU samples, {len(stacks)} different stacks" + (f", {sampler.dropped} dropped" if sampler.dropped else ""))
+    if frame_table.frames:
+        capture["codeFrames"] = [[name_of(function), name_of(location), kind] for function, location, kind in frame_table.frames]
+        capture["callStacks"] = call_stacks
     out = pathlib.Path(arguments.out or time.strftime("profile-%Y%m%d-%H%M%S.xprof"))
     out.write_text(json.dumps(capture, separators=(",", ":")) + "\n")
     say(f"{len(events)} events ({state['frames']} frames) in {out}" + (f"; {capture['overwritten']} older events were overwritten"
                                                                         if capture["overwritten"] else ""))
+
+
+def profile_short_name(name):
+    """A function's name without the parameters of the functions around it (a lambda's: DrawString(...)::$_1::operator())."""
+    name = name.replace("(anonymous namespace)", "\0")
+    while True:
+        shorter = re.sub(r"\([^()]*\)(?=::)", "", name)
+        if shorter == name:
+            return name.replace("\0", "(anonymous namespace)")
+        name = shorter
+
+
+def profile_site_label(described):
+    """Where a cost comes from, from a code address's functions (TitleCode.describe, innermost first): the innermost in
+    the title's own code, else the innermost outside the C and C++ libraries, as "function (file:line)"."""
+    chosen = next((entry for entry in described if entry[2] == TitleCode.OWN), None) or next(
+        (entry for entry in described if entry[2] == TitleCode.OTHER), None) or described[0]
+    return f"{chosen[0]} ({chosen[1]})" if chosen[1] else chosen[0]
+
+
+def profile_event_value(event):
+    """An event's value as the capture file keeps it: a draw's four packed parts as a list of four numbers (the packed
+    64 bits are more than a JSON reader's double holds exactly), any other value as it is."""
+    if PROFILE_EVENT_TYPES.get(event["type"]) in ("draw_parts", "resource_shape"):
+        return [(event["value"] >> shift) & 0xFFFF for shift in (0, 16, 32, 48)]
+    if event["type"] == PROFILE_DRAW_GPU:
+        # The draw's sequence number, the GPU's nanoseconds for it, the pixels it wrote.
+        return [event["name"], event["value"] & 0xFFFFFFFF, (event["value"] >> 32) & 0xFFFFFFFF]
+    if PROFILE_EVENT_TYPES.get(event["type"]) == "draw_picture":
+        # The draw's sequence number, its picture's index, 1 when the picture's rows run bottom to top.
+        return [event["name"], event["value"] & 0xFFFFFFFF, (event["value"] >> 32) & 1]
+    return event["value"]
 
 
 def decode_profile_ring(state, ring):
@@ -2105,12 +2740,18 @@ def profile_report_data(capture):
     GPU's frames and passes, counters and marks. Times in milliseconds."""
     cycles = capture["cyclesPerSecond"] / 1000.0
     names = capture["names"]
+    code_frames = profile_code_frames(capture)
+    call_stacks = capture.get("callStacks") or []
     frames, gpu_frames, gpu_passes, counters, marks = [], [], {}, {}, {}
+    draws, last_draw, draws_by_sequence = [], {}, {}
+    snapshots, last_resource = {}, None
+    file_stacks, file_calls = {}, []
+    span_intervals = {}
     spans, waits = {}, {}
     stacks, wait_stacks, threads = {}, {}, set()
     last_frame_time = None
     first_time = capture["events"][0][1] if capture["events"] else 0
-    for _, time_, thread, kind, name_index, value, extra in capture["events"]:
+    for sequence, time_, thread, kind, name_index, value, extra in capture["events"]:
         name = names[name_index]
         kind = PROFILE_EVENT_TYPES.get(kind, "?")
         threads.add(thread)
@@ -2125,6 +2766,8 @@ def profile_report_data(capture):
             if not stack:
                 continue
             opened, started, children = stack.pop()
+            if kind == "end":
+                span_intervals.setdefault(thread, []).append((started, time_, opened))
             total = time_ - started
             table = spans if kind == "end" else waits
             entry = table.setdefault(opened, {"calls": 0, "milliseconds": 0.0, "selfMilliseconds": 0.0, "longest": 0.0})
@@ -2148,6 +2791,47 @@ def profile_report_data(capture):
             entry["last"] = value
         elif kind == "mark":
             marks[name] = marks.get(name, 0) + 1
+        elif kind == "draw":
+            open_spans = stacks.get(thread) or []
+            last_draw[thread] = {"cycles": value & 0xFFFFFFFF, "elements": value >> 32, "span": open_spans[-1][0] if open_spans else "",
+                                 "site": name or "(the SDK's own)", "parts": [0, 0, 0, 0, 0], "groups": 0, "stagedBytes": 0,
+                                 "at": (time_ - first_time) / cycles}
+            draws.append(last_draw[thread])
+            draws_by_sequence[sequence] = last_draw[thread]
+        elif kind == "draw_parts" and thread in last_draw:
+            fields = value if isinstance(value, list) else [(value >> shift) & 0xFFFF for shift in (0, 16, 32, 48)]
+            last_draw[thread]["parts"] = list(fields) + [extra * 16]
+        elif kind == "draw_state" and thread in last_draw:
+            last_draw[thread]["groups"] = value
+            last_draw[thread]["stagedBytes"] = extra * 64
+        elif kind == "file_begin":
+            file_stacks.setdefault(thread, []).append((name, time_, extra, value))
+        elif kind == "file_end" and file_stacks.get(thread):
+            path, started, operation, stack = file_stacks[thread].pop()
+            call = {"path": path, "operation": PROFILE_FILE_OPERATIONS[operation] if operation < 4 else "?",
+                    "milliseconds": (time_ - started) / cycles, "bytes": value, "at": (started - first_time) / cycles}
+            if isinstance(stack, int) and 0 < stack <= len(call_stacks):
+                frames_ = [code_frames[index] for index in call_stacks[stack - 1]]
+                call["from"] = profile_site_label(frames_)
+                call["stack"] = profile_stack_labels(frames_)
+            file_calls.append(call)
+        elif kind == "snapshot":
+            # A newer inventory of the same owner replaces the one before.
+            snapshots[name] = {"at": (time_ - first_time) / cycles, "resources": []}
+            last_resource = snapshots[name]["resources"]
+        elif kind == "resource" and last_resource is not None:
+            last_resource.append({"kind": name, "name": value >> 32, "bytes": value & 0xFFFFFFFF, "levels": extra})
+        elif kind == "resource_shape" and last_resource:
+            width, height, depth, format_ = value if isinstance(value, list) else [(value >> shift) & 0xFFFF for shift in (0, 16, 32, 48)]
+            last_resource[-1].update({"width": width, "height": height, "depth": depth, "format": profile_format_name(format_), "faces": extra})
+            if name:
+                last_resource[-1]["madeAt"] = name
+        elif kind == "draw_picture" and isinstance(value, list) and value[0] in draws_by_sequence:
+            draws_by_sequence[value[0]]["picture"] = value[1]
+            draws_by_sequence[value[0]]["upsideDown"] = bool(value[2])
+        elif kind == "draw_gpu" and isinstance(value, list) and value[0] in draws_by_sequence:
+            draws_by_sequence[value[0]]["gpuNanoseconds"] = value[1]
+            draws_by_sequence[value[0]]["pixels"] = value[2]
     frame_times = [frame["milliseconds"] for frame in frames]
     seconds = (capture["events"][-1][1] - first_time) / cycles / 1000.0 if capture["events"] else 0.0
     return {
@@ -2162,7 +2846,437 @@ def profile_report_data(capture):
                 "passes": {name: {"averageMilliseconds": entry["milliseconds"] / entry["frames"], "longestMilliseconds": entry["longest"],
                                   "frames": entry["frames"]} for name, entry in gpu_passes.items()}},
         "counters": counters, "marks": marks, "overwritten": capture.get("overwritten", 0),
+        "draws": profile_draw_summary(draws, cycles, max(len(frames), 1)),
+        "files": profile_file_summary(file_calls),
+        "pictures": profile_picture_summary(capture, [draw for draw in draws if "picture" in draw], cycles),
+        "cpu": profile_cpu_summary(capture, span_intervals, threads),
+        "allocations": profile_allocation_summary(capture, code_frames, max(len(frames), 1)),
+        "memory": profile_memory_summary(counters),
+        "resources": profile_resource_summary(snapshots),
+        "capturedFrame": profile_captured_frame([draw for draw in draws if "gpuNanoseconds" in draw], cycles,
+                                                counters.get("screen pixels", {}).get("last", 0)),
     }
+
+
+def profile_picture_summary(capture, draws, cycles):
+    """The frame's draws that have a picture (--pictures), in the order they were drawn: the picture (its offset in the
+    capture's pictures, its size), the span, the CPU time, indices or vertices, and the state groups sent."""
+    pictures = {item[0]: item for item in (capture.get("pictures") or {}).get("items", [])}
+    draws = [draw for draw in draws if draw["picture"] in pictures]
+    if not draws:
+        return {"count": 0}
+    return {"count": len(draws),
+            "draws": [{"draw": order, "picture": draw["picture"], "width": pictures[draw["picture"]][1], "height": pictures[draw["picture"]][2],
+                       "upsideDown": draw.get("upsideDown", False), "span": draw["span"] or "(no span)", "site": draw.get("site", ""),
+                       "cpuMicroseconds": draw["cycles"] / cycles * 1000.0, "elements": draw["elements"],
+                       "sent": [name for bit, name in enumerate(PROFILE_DRAW_GROUPS) if draw["groups"] & (1 << bit)]}
+                      for order, draw in enumerate(draws)]}
+
+
+def profile_pictures(arguments):
+    """Writes a capture's pictures of a frame's draws (--pictures) as PNG files, draw_0000.png on, with index.txt naming
+    each draw's span, CPU time and the state it sent."""
+    capture = read_profile_capture(arguments.capture)
+    report = profile_report_data(capture)
+    pictures = report["pictures"]
+    if not pictures["count"]:
+        fail(f"{arguments.capture} has no pictures: capture with `xodk profile capture --pictures`")
+    folder = pathlib.Path(arguments.folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    items = {item[0]: item for item in capture["pictures"]["items"]}
+    lines = []
+    for entry in pictures["draws"]:
+        _, width, height, encoded = items[entry["picture"]]
+        data = base64.b64decode(encoded)
+        rows = []
+        for row in range(height):
+            line = bytearray()
+            for pixel in struct.unpack_from(f"<{width}H", data, row * width * 2):
+                line += bytes((((pixel >> 11) & 31) * 255 // 31, ((pixel >> 5) & 63) * 255 // 63, (pixel & 31) * 255 // 31))
+            rows.append(bytes(line))
+        if entry["upsideDown"]:
+            rows.reverse()
+        name = f"draw_{entry['draw']:04d}.png"
+        write_png(folder / name, width, height, rows)
+        lines.append(f"{name}: {width} x {height}, {entry['span']}, {entry['cpuMicroseconds']:.1f} us, {entry['elements']} indices or vertices"
+                     + (f", sent {', '.join(entry['sent'])}" if entry["sent"] else ""))
+    (folder / "index.txt").write_text("\n".join(lines) + "\n")
+    say(f"{pictures['count']} pictures in {folder}")
+
+
+def profile_cpu_summary(capture, span_intervals, threads):
+    """The CPU samples (--samples): how many and at what rate, functions by self samples (where the processor was) and by
+    total samples (on the stack), each thread's share, and for each span the functions its samples were in."""
+    cpu = capture.get("cpuSamples")
+    if not cpu or not cpu.get("samples"):
+        return {"samples": 0}
+    names, stacks, samples = capture["names"], cpu["stacks"], cpu["samples"]
+    count = len(samples)
+    self_counts, total_counts, thread_counts, by_span = {}, {}, {}, {}
+    starts = {thread: sorted(intervals) for thread, intervals in span_intervals.items()}
+    keys = {thread: [interval[0] for interval in intervals] for thread, intervals in starts.items()}
+    for stamp, thread, stack_index in samples:
+        stack = [names[index] for index in stacks[stack_index]]
+        leaf = stack[0] if stack else "?"
+        self_counts[leaf] = self_counts.get(leaf, 0) + 1
+        for name in set(stack):
+            total_counts[name] = total_counts.get(name, 0) + 1
+        thread_counts[thread] = thread_counts.get(thread, 0) + 1
+        # The innermost span open on the sample's thread at its time: the latest started one that has not ended.
+        span = "(no span)"
+        intervals = starts.get(thread, [])
+        index = bisect.bisect_right(keys.get(thread, []), stamp) - 1
+        while index >= 0 and index > len(intervals) - 400:
+            started, ended, name = intervals[index]
+            if started <= stamp <= ended:
+                span = name
+                break
+            index -= 1
+        entry = by_span.setdefault(span, {})
+        entry[leaf] = entry.get(leaf, 0) + 1
+    def ranked(counts, limit):
+        return [{"function": name, "samples": samples_, "share": samples_ / count}
+                for name, samples_ in sorted(counts.items(), key=lambda item: -item[1])[:limit]]
+
+    # The main thread's call tree, outermost functions first: each function's samples with what it called (total) and in
+    # itself (self), as milliseconds a frame (a sample stands for 1000 / HZ ms) and shares of the thread's samples.
+    frame_threads_count = {}
+    for event in capture["events"]:
+        if PROFILE_EVENT_TYPES.get(event[3]) == "frame":
+            frame_threads_count[event[2]] = frame_threads_count.get(event[2], 0) + 1
+    main_thread = max(frame_threads_count, key=frame_threads_count.get) if frame_threads_count else None
+    # Frames as the report counts them: from one frame's end to the next.
+    frame_count = max(frame_threads_count.get(main_thread, 0) - 1, 1)
+    # With code frames (captures since lines were recorded), each sample's frames with their lines.
+    code_frames = profile_code_frames(capture)
+    frame_stacks = cpu.get("frameStacks") if code_frames else None
+    root = {"function": "all", "samples": 0, "self": 0, "children": {}, "lines": {}}
+    for _, thread, stack_index in samples:
+        if thread != main_thread:
+            continue
+        root["samples"] += 1
+        node = root
+        if frame_stacks:
+            path = [(code_frames[index][0], code_frames[index][1]) for index in reversed(frame_stacks[stack_index])]
+        else:
+            path = [(names[index], "") for index in reversed(stacks[stack_index])]
+        for name, location in path:
+            node = node["children"].setdefault(name, {"function": name, "samples": 0, "self": 0, "children": {}, "lines": {}})
+            node["samples"] += 1
+            if location:
+                node["lines"][location] = node["lines"].get(location, 0) + 1
+        node["self"] += 1
+    sample_milliseconds = 1000.0 / cpu.get("hz", 1000)
+
+    def tree(node, depth):
+        children = sorted(node["children"].values(), key=lambda child: -child["samples"])
+        made = {"function": node["function"], "totalMilliseconds": node["samples"] * sample_milliseconds / frame_count,
+                "selfMilliseconds": node["self"] * sample_milliseconds / frame_count, "share": node["samples"] / max(root["samples"], 1),
+                "children": [tree(child, depth + 1) for child in children if depth < 24 and child["samples"] / max(root["samples"], 1) >= 0.005]}
+        if node["lines"]:
+            # The lines of the function its samples were at (or called from), the most first.
+            made["lines"] = [{"line": line, "milliseconds": count * sample_milliseconds / frame_count}
+                             for line, count in sorted(node["lines"].items(), key=lambda item: -item[1])[:5]]
+        return made
+
+    # The lines: for each thread, the title's own lines its samples were in or called from (each sample counts for the
+    # innermost line in the title's code), and the hottest lines anywhere (where the processor was).
+    title_lines, hottest_lines, thread_samples = {}, {}, {}
+    if frame_stacks:
+        for _, thread, stack_index in samples:
+            frames_ = [code_frames[index] for index in frame_stacks[stack_index]]
+            thread_samples[thread] = thread_samples.get(thread, 0) + 1
+            own = next((frame for frame in frames_ if frame[2] == TitleCode.OWN), None)
+            if own:
+                key = (thread, profile_frame_label(own))
+                title_lines[key] = title_lines.get(key, 0) + 1
+            if frames_:
+                key = (thread, profile_frame_label(frames_[0]))
+                hottest_lines[key] = hottest_lines.get(key, 0) + 1
+
+    def thread_name(thread):
+        return "main thread" if thread == main_thread else f"thread {thread:08x}"
+
+    def lines(counts):
+        return [{"line": line, "thread": thread_name(thread), "samples": number, "share": number / thread_samples[thread],
+                 "milliseconds": number * sample_milliseconds / frame_count}
+                for (thread, line), number in sorted(counts.items(), key=lambda item: -item[1])[:20]]
+    # The main thread is the one that ends the most frames (as VS Code's view has it).
+    frame_threads = {}
+    for event in capture["events"]:
+        if PROFILE_EVENT_TYPES.get(event[3]) == "frame":
+            frame_threads[event[2]] = frame_threads.get(event[2], 0) + 1
+    main = max(frame_threads, key=frame_threads.get) if frame_threads else None
+    return {"samples": count, "hz": cpu.get("hz", 0), "dropped": cpu.get("dropped", 0), "callTree": tree(root, 0),
+            "titleLines": lines(title_lines), "hottestLines": lines(hottest_lines),
+            "threads": {("main thread" if thread == main else f"thread {thread:08x}"): number for thread, number in
+                        sorted(thread_counts.items(), key=lambda item: -item[1])},
+            "self": ranked(self_counts, 30), "total": ranked(total_counts, 30),
+            "bySpan": {span: {"samples": sum(counts.values()), "functions": [{"function": name, "samples": number} for name, number in
+                                                                             sorted(counts.items(), key=lambda item: -item[1])[:8]]}
+                       for span, counts in sorted(by_span.items(), key=lambda item: -sum(item[1].values()))}}
+
+
+def profile_code_frames(capture):
+    """The capture's code frames as (function, "file:line", kind) tuples (TitleCode.describe's form)."""
+    names = capture["names"]
+    return [(names[function], names[location], kind) for function, location, kind in capture.get("codeFrames") or []]
+
+
+def profile_frame_label(frame):
+    return f"{frame[0]} ({frame[1]})" if frame[1] else frame[0]
+
+
+def profile_stack_labels(frames, limit=12):
+    """A stack for people, innermost first: from the first frame outside the C and C++ libraries, the runtime and the
+    profiler (the allocator, the file layer) outwards."""
+    start = next((index for index, frame in enumerate(frames) if frame[2] != TitleCode.LIBRARY), 0)
+    return [profile_frame_label(frame) for frame in frames[start:start + limit] if not frame[0].startswith("(deeper")]
+
+
+def profile_allocation_summary(capture, code_frames, frames):
+    """The allocations (--allocations): how many were made while recording, and the outstanding ones (made while recording,
+    not freed by its end) by where they were allocated (the title's line, else the SDK's), with the stack above it."""
+    allocations = capture.get("allocations")
+    if not allocations:
+        return {"made": 0, "outstanding": 0}
+    call_stacks = capture.get("callStacks") or []
+    sites = {}
+    for held_bytes, frame, stack in allocations["outstanding"]:
+        frames_ = [code_frames[index] for index in call_stacks[stack]] if stack < len(call_stacks) else []
+        site = profile_site_label(frames_) if frames_ else "?"
+        entry = sites.setdefault(site, {"site": site, "count": 0, "bytes": 0, "firstFrame": frame, "lastFrame": frame,
+                                        "stack": profile_stack_labels(frames_)})
+        entry["count"] += 1
+        entry["bytes"] += held_bytes
+        entry["firstFrame"] = min(entry["firstFrame"], frame)
+        entry["lastFrame"] = max(entry["lastFrame"], frame)
+    held_bytes = sum(entry[0] for entry in allocations["outstanding"])
+    return {"made": allocations["made"], "perFrame": allocations["made"] / frames, "bytesMade": allocations["bytesMade"],
+            "outstanding": len(allocations["outstanding"]), "outstandingBytes": held_bytes, "untracked": allocations["untracked"], "records": allocations["records"],
+            "bySite": sorted(sites.values(), key=lambda entry: -entry["bytes"])[:30]}
+
+
+def profile_file_summary(calls):
+    """File calls by path (opens, reads and writes with their bytes and time, seeks, failures), the totals, and the
+    slowest calls."""
+    if not calls:
+        return {"calls": 0}
+    paths = {}
+    for call in calls:
+        entry = paths.setdefault(call["path"], {"opens": 0, "reads": 0, "readBytes": 0, "writes": 0, "writtenBytes": 0, "seeks": 0, "failed": 0,
+                                                "milliseconds": 0.0})
+        entry["milliseconds"] += call["milliseconds"]
+        if call["bytes"] < 0:
+            entry["failed"] += 1
+        if call["operation"] == "open":
+            entry["opens"] += 1
+        elif call["operation"] == "read":
+            entry["reads"] += 1
+            entry["readBytes"] += max(call["bytes"], 0)
+        elif call["operation"] == "write":
+            entry["writes"] += 1
+            entry["writtenBytes"] += max(call["bytes"], 0)
+        elif call["operation"] == "seek":
+            entry["seeks"] += 1
+    sites = {}
+    for call in calls:
+        if "from" not in call:
+            continue
+        entry = sites.setdefault(call["from"], {"calls": 0, "milliseconds": 0.0, "bytes": 0, "paths": set(), "stack": call["stack"]})
+        entry["calls"] += 1
+        entry["milliseconds"] += call["milliseconds"]
+        entry["bytes"] += max(call["bytes"], 0) if call["operation"] in ("read", "write") else 0
+        entry["paths"].add(call["path"])
+    return {"calls": len(calls), "milliseconds": sum(call["milliseconds"] for call in calls),
+            "readBytes": sum(entry["readBytes"] for entry in paths.values()), "writtenBytes": sum(entry["writtenBytes"] for entry in paths.values()),
+            "byPath": dict(sorted(paths.items(), key=lambda item: -item[1]["milliseconds"])),
+            # Where the calls were made: the title's line that made them (else the SDK's), with the stack above the call.
+            "bySite": [{"site": site, "calls": entry["calls"], "milliseconds": entry["milliseconds"], "bytes": entry["bytes"],
+                        "paths": sorted(entry["paths"]), "stack": entry["stack"]}
+                       for site, entry in sorted(sites.items(), key=lambda item: -item[1]["milliseconds"])][:20],
+            "slowest": sorted(calls, key=lambda call: -call["milliseconds"])[:20]}
+
+
+def profile_format_name(code):
+    """A resource's GL format or buffer usage by name; empty for none."""
+    return "" if code == 0 else PROFILE_FORMATS.get(code, f"0x{code:04X}")
+
+
+def profile_memory_summary(counters):
+    """Memory over the capture from the counters: the least free memory, and the most the heap, the GPU heap, the staging
+    ring and the push buffer took (the high-water marks)."""
+    def value(name, which):
+        return counters[name][which] if name in counters else None
+    return {"freeMemoryLowest": value("free memory", "lowest"), "heapUsedHighest": value("heap used", "highest"),
+            "gpuHeapUsedHighest": value("GPU heap used", "highest"), "gpuHeapRegionsHighest": value("GPU heap regions", "highest"),
+            "stagingBytesAFrameHighest": value("staging bytes a frame", "highest"),
+            "pushBufferBytesAFrameHighest": value("push buffer bytes a frame", "highest")}
+
+
+def profile_resource_summary(snapshots):
+    """The last resource inventory of each owner: totals by kind, and the largest resources."""
+    resources = [resource for snapshot in snapshots.values() for resource in snapshot["resources"]]
+    if not resources:
+        return {"count": 0}
+    kinds = {}
+    for resource in resources:
+        entry = kinds.setdefault(resource["kind"], {"count": 0, "bytes": 0})
+        entry["count"] += 1
+        entry["bytes"] += resource["bytes"]
+    return {"count": len(resources), "bytes": sum(resource["bytes"] for resource in resources),
+            "at": max(snapshot["at"] for snapshot in snapshots.values()),
+            "byKind": dict(sorted(kinds.items(), key=lambda item: -item[1]["bytes"])),
+            "largest": sorted(resources, key=lambda resource: -resource["bytes"])[:30]}
+
+
+def profile_captured_frame(draws, cycles, screen_pixels):
+    """The frame captured draw by draw (--frame): each draw's GPU time (from the end of the draw before) and the pixels it
+    wrote, the costliest first, and the frame's overdraw (pixels written over the screen's)."""
+    if not draws:
+        return {"draws": 0}
+    gpu = sum(draw["gpuNanoseconds"] for draw in draws) / 1e6
+    pixels = sum(draw["pixels"] for draw in draws)
+    listed = [{"draw": index, "span": draw["span"] or "(no span)", "site": draw.get("site", ""), "gpuMilliseconds": draw["gpuNanoseconds"] / 1e6,
+               "pixels": draw["pixels"],
+               "cpuMicroseconds": draw["cycles"] / cycles * 1000.0, "elements": draw["elements"],
+               "sent": [name for bit, name in enumerate(PROFILE_DRAW_GROUPS) if draw["groups"] & (1 << bit)]} for index, draw in enumerate(draws)]
+    spans, sites = {}, {}
+    for entry in listed:
+        for table, key in ((spans, entry["span"]), (sites, entry["site"])):
+            group = table.setdefault(key, {"draws": 0, "gpuMilliseconds": 0.0, "pixels": 0})
+            group["draws"] += 1
+            group["gpuMilliseconds"] += entry["gpuMilliseconds"]
+            group["pixels"] += entry["pixels"]
+    return {"draws": len(draws), "gpuMilliseconds": gpu, "pixels": pixels, "screenPixels": screen_pixels,
+            "overdraw": pixels / screen_pixels if screen_pixels else 0.0,
+            "bySpan": dict(sorted(spans.items(), key=lambda item: -item[1]["gpuMilliseconds"])),
+            "bySite": [dict(site=site, **entry) for site, entry in sorted(sites.items(), key=lambda item: -item[1]["gpuMilliseconds"])],
+            "costliest": sorted(listed, key=lambda entry: (-entry["gpuMilliseconds"], -entry["pixels"]))[:20], "inOrder": listed}
+
+
+def profile_draw_summary(draws, cycles, frames):
+    """The draws' summary (with --draws): a frame's draws and their cost by part, the state groups sent (the share of
+    draws that sent each), and the draws by the span they were made in. Times in microseconds a draw."""
+    if not draws:
+        return {"count": 0}
+    count = len(draws)
+    microseconds = lambda total: total / count / cycles * 1000.0  # noqa: E731
+    parts = [sum(draw["parts"][index] for draw in draws) for index in range(5)]
+    # The console times the program, texture stages and combiners inside the state it sends: the rest is "other state".
+    parts[0] = max(0, parts[0] - parts[1] - parts[2] - parts[3])
+    groups = {name: sum(1 for draw in draws if draw["groups"] & (1 << bit)) / count for bit, name in enumerate(PROFILE_DRAW_GROUPS)}
+    spans, sites = {}, {}
+    for draw in draws:
+        entry = spans.setdefault(draw["span"] or "(no span)", {"draws": 0, "cycles": 0})
+        entry["draws"] += 1
+        entry["cycles"] += draw["cycles"]
+        site = sites.setdefault(draw.get("site", ""), {"draws": 0, "cycles": 0, "state": 0, "groups": [0] * len(PROFILE_DRAW_GROUPS),
+                                                       "span": draw["span"] or "(no span)"})
+        site["draws"] += 1
+        site["cycles"] += draw["cycles"]
+        site["state"] += draw["parts"][0]
+        for bit in range(len(PROFILE_DRAW_GROUPS)):
+            if draw["groups"] & (1 << bit):
+                site["groups"][bit] += 1
+    return {
+        "count": count, "perFrame": count / frames, "averageMicroseconds": microseconds(sum(draw["cycles"] for draw in draws)),
+        "elementsPerDraw": sum(draw["elements"] for draw in draws) / count,
+        "parts": {"other state": microseconds(parts[0]), "vertex program": microseconds(parts[1]), "texture stages": microseconds(parts[2]),
+                  "combiners": microseconds(parts[3]), "client-array staging": microseconds(parts[4])},
+        "stagedKilobytesPerFrame": sum(draw["stagedBytes"] for draw in draws) / frames / 1024.0,
+        "groupsSent": dict(sorted(((name, share) for name, share in groups.items() if share > 0), key=lambda item: -item[1])),
+        "bySpan": {name: {"draws": entry["draws"] / frames, "averageMicroseconds": entry["cycles"] / entry["draws"] / cycles * 1000.0}
+                   for name, entry in sorted(spans.items(), key=lambda item: -item[1]["cycles"])},
+        # Where the draws were made: the line that called the GL, with its draws a frame, their CPU time a frame and each,
+        # and the state they sent (the share of its draws that sent each group).
+        "bySite": [{"site": site, "span": entry["span"], "draws": entry["draws"] / frames,
+                    "microsecondsPerFrame": entry["cycles"] / frames / cycles * 1000.0,
+                    "averageMicroseconds": entry["cycles"] / entry["draws"] / cycles * 1000.0,
+                    "stateMicroseconds": entry["state"] / entry["draws"] / cycles * 1000.0,
+                    "sent": {name: entry["groups"][bit] / entry["draws"] for bit, name in enumerate(PROFILE_DRAW_GROUPS) if entry["groups"][bit]}}
+                   for site, entry in sorted(sites.items(), key=lambda item: -item[1]["cycles"])][:30],
+    }
+
+
+def profile_compare_rows(first, second):
+    """Two reports' measures side by side, in the order and with the names of VS Code's comparison (profile_model.ts
+    compareModels): rows of {section, name, a, b, unit}, None where a capture has no such measure."""
+    rows = []
+
+    def add(section, name, a, b, unit):
+        rows.append({"section": section, "name": name, "a": a, "b": b, "unit": unit})
+
+    def both(left, right, section, unit):
+        values = {}
+        for name, value in left:
+            values[name] = [value, None]
+        for name, value in right:
+            values[name] = [values.get(name, [None])[0], value]
+        for name, (a, b) in sorted(values.items(), key=lambda item: -max(item[1][0] or 0, item[1][1] or 0)):
+            add(section, name, a, b, unit)
+
+    def frames(report):
+        return max(report["frames"]["count"], 1)
+
+    add("frames", "average", first["frames"]["averageMilliseconds"], second["frames"]["averageMilliseconds"], "ms")
+    add("frames", "longest", first["frames"]["longestMilliseconds"], second["frames"]["longestMilliseconds"], "ms")
+    add("frames", "GPU average", first["gpu"]["averageMilliseconds"] if first["gpu"]["frames"] else None,
+        second["gpu"]["averageMilliseconds"] if second["gpu"]["frames"] else None, "ms")
+    both([(name, entry["averageMilliseconds"]) for name, entry in first["gpu"]["passes"].items()],
+         [(name, entry["averageMilliseconds"]) for name, entry in second["gpu"]["passes"].items()], "GPU passes", "ms")
+    both([(name, entry["selfMilliseconds"] / frames(first)) for name, entry in first["spans"].items()],
+         [(name, entry["selfMilliseconds"] / frames(second)) for name, entry in second["spans"].items()], "spans (self, ms/frame)", "ms")
+    both([(name, entry["milliseconds"] / frames(first)) for name, entry in first["waits"].items()],
+         [(name, entry["milliseconds"] / frames(second)) for name, entry in second["waits"].items()], "GPU waits (ms/frame)", "ms")
+    if first["draws"]["count"] or second["draws"]["count"]:
+        draws = [report["draws"] if report["draws"]["count"] else None for report in (first, second)]
+        add("draws", "per frame", *[entry["perFrame"] if entry else None for entry in draws], "")
+        add("draws", "CPU per draw", *[entry["averageMicroseconds"] if entry else None for entry in draws], "µs")
+    both([(entry["function"], entry["share"] * 100) for entry in first["cpu"].get("self", [])[:10]],
+         [(entry["function"], entry["share"] * 100) for entry in second["cpu"].get("self", [])[:10]], "CPU self time", "%")
+    for label, key in (("min free memory", "freeMemoryLowest"), ("peak heap", "heapUsedHighest"), ("peak GPU heap", "gpuHeapUsedHighest")):
+        a, b = first["memory"][key], second["memory"][key]
+        if a is not None or b is not None:
+            add("memory", label, None if a is None else a / 1024, None if b is None else b / 1024, "KB")
+    if first["allocations"]["made"] or second["allocations"]["made"]:
+        add("allocations", "outstanding at end", first["allocations"].get("outstandingBytes", 0) / 1024,
+            second["allocations"].get("outstandingBytes", 0) / 1024, "KB")
+        add("allocations", "per frame", first["allocations"].get("perFrame", 0), second["allocations"].get("perFrame", 0), "")
+    if first["files"]["calls"] or second["files"]["calls"]:
+        add("files", "total time", first["files"].get("milliseconds", 0), second["files"].get("milliseconds", 0), "ms")
+        add("files", "bytes read", first["files"].get("readBytes", 0) / 1024, second["files"].get("readBytes", 0) / 1024, "KB")
+    return rows
+
+
+def read_profile_capture(path):
+    """A .xprof file's capture, or a failure saying why not."""
+    try:
+        capture = json.loads(pathlib.Path(path).read_text())
+    except (OSError, ValueError) as error:
+        fail(f"{path}: {error}")
+    if capture.get("format") != "xodk-profile":
+        fail(f"{path} is not an XODK profile capture")
+    return capture
+
+
+def profile_compare(arguments):
+    """Prints two captures' measures side by side with the change: text, or --json."""
+    rows = profile_compare_rows(profile_report_data(read_profile_capture(arguments.first)), profile_report_data(read_profile_capture(arguments.second)))
+    if arguments.json:
+        print(json.dumps(rows, indent=2))
+        return
+    print(f"{arguments.first} -> {arguments.second}")
+    section = None
+    for row in rows:
+        if row["section"] != section:
+            section = row["section"]
+            print(f"{section}:")
+        shown = [("-" if value is None else f"{value:.2f}{row['unit'] and ' ' + row['unit']}") for value in (row["a"], row["b"])]
+        change = ""
+        if row["a"] is not None and row["b"] is not None:
+            change = f"{row['b'] - row['a']:+.2f}" + (f" ({(row['b'] - row['a']) / row['a'] * 100:+.0f}%)" if row["a"] else "")
+        print(f"  {row['name']}: {shown[0]} -> {shown[1]}  {change}")
 
 
 def profile_report(arguments):
@@ -2179,7 +3293,7 @@ def profile_report(arguments):
         return
     frames = report["frames"]
     print(f"{report['title'] or 'the title'} on {report['console']}: {report['seconds']:.2f} s, {frames['count']} frames, "
-          f"{report['threads']} threads" + (f", {report['overwritten']} older events overwritten" if report["overwritten"] else ""))
+          f"threads: {report['threads']}" + (f", {report['overwritten']} events lost to ring overflow" if report["overwritten"] else ""))
     print(f"frames: average {frames['averageMilliseconds']:.2f} ms, longest {frames['longestMilliseconds']:.2f} ms")
     for frame in frames["slowest"][:5]:
         print(f"  frame {frame['frame']}: {frame['milliseconds']:.2f} ms at {frame['at'] / 1000:.2f} s")
@@ -2190,18 +3304,122 @@ def profile_report(arguments):
             print(f"  {name}: {entry['averageMilliseconds']:.2f} ms (longest {entry['longestMilliseconds']:.2f})")
     count = max(frames["count"], 1)
     if report["spans"]:
-        print("spans by self time (a frame; calls, total, self, longest):")
+        print("spans by self time (per frame: calls, inclusive, self; longest):")
         for name, entry in list(report["spans"].items())[:20]:
             print(f"  {name}: {entry['calls'] / count:.1f}, {entry['milliseconds'] / count:.2f} ms, {entry['selfMilliseconds'] / count:.2f} ms, "
                   f"{entry['longest']:.2f} ms")
     if report["waits"]:
-        print("waits for the GPU (a frame; times, total, longest):")
+        print("GPU waits (per frame: count, total; longest):")
         for name, entry in report["waits"].items():
             print(f"  {name}: {entry['calls'] / count:.1f}, {entry['milliseconds'] / count:.2f} ms, {entry['longest']:.2f} ms")
     for name, entry in report["counters"].items():
         print(f"counter {name}: {entry['lowest']} to {entry['highest']}, last {entry['last']}")
     for name, times in report["marks"].items():
         print(f"mark {name}: {times}")
+    draws = report["draws"]
+    if draws["count"]:
+        print(f"draw calls: {draws['perFrame']:.1f}/frame, {draws['averageMicroseconds']:.1f} µs/draw CPU, {draws['elementsPerDraw']:.0f} elements/draw, "
+              f"{draws['stagedKilobytesPerFrame']:.1f} KB/frame of client arrays staged")
+        print("  CPU cost breakdown per draw: " + ", ".join(f"{name} {value:.1f} µs" for name, value in draws["parts"].items()))
+        print("  state groups sent (% of draws): " + ", ".join(f"{name} {share * 100:.0f}%" for name, share in draws["groupsSent"].items()))
+        for name, entry in list(draws["bySpan"].items())[:10]:
+            print(f"  span {name}: {entry['draws']:.1f} draws/frame, {entry['averageMicroseconds']:.1f} µs/draw")
+        print("  by call site (draws/frame, CPU ms/frame, µs/draw; state groups sent):")
+        for entry in draws["bySite"][:10]:
+            sent = ", ".join(f"{name} {share * 100:.0f}%" for name, share in sorted(entry["sent"].items(), key=lambda item: -item[1])[:4])
+            print(f"    {entry['draws']:6.1f} {entry['microsecondsPerFrame'] / 1000:6.2f} ms {entry['averageMicroseconds']:6.1f} µs  {entry['site']}"
+                  + (f"; sent {sent}" if sent else ""))
+    cpu = report["cpu"]
+    if cpu["samples"]:
+        print(f"CPU samples: {cpu['samples']} at {cpu['hz']} Hz" + (f", {cpu['dropped']} dropped" if cpu["dropped"] else "") + "; "
+              + ", ".join(f"{name} {number}" for name, number in cpu["threads"].items()))
+        print("  functions by self time:")
+        for entry in cpu["self"][:15]:
+            print(f"    {entry['share'] * 100:5.1f}%  {entry['function']}")
+        print("  functions by inclusive time:")
+        for entry in cpu["total"][:15]:
+            print(f"    {entry['share'] * 100:5.1f}%  {entry['function']}")
+        print("  main thread call tree (inclusive ms/frame, self ms/frame, share):")
+
+        def print_calls(node, depth):
+            for child in node["children"]:
+                if child["share"] < 0.02 or depth > 8:
+                    continue
+                print(f"    {'  ' * depth}{child['totalMilliseconds']:6.2f} ms {child['selfMilliseconds']:6.2f} ms {child['share'] * 100:5.1f}%  "
+                      f"{child['function']}")
+                print_calls(child, depth + 1)
+
+        print_calls(cpu["callTree"], 0)
+        if cpu.get("titleLines"):
+            print("  title source lines, inclusive (ms/frame, % of thread):")
+            for entry in cpu["titleLines"][:12]:
+                print(f"    {entry['milliseconds']:6.2f} ms {entry['share'] * 100:5.1f}%  {entry['line']}" + ("" if entry["thread"] == "main thread"
+                                                                                                          else f"  [{entry['thread']}]"))
+            print("  hottest source lines, self (ms/frame, % of thread):")
+            for entry in cpu["hottestLines"][:8]:
+                print(f"    {entry['milliseconds']:6.2f} ms {entry['share'] * 100:5.1f}%  {entry['line']}" + ("" if entry["thread"] == "main thread"
+                                                                                                          else f"  [{entry['thread']}]"))
+        for span, entry in list(cpu["bySpan"].items())[:6]:
+            print(f"  in {span} ({entry['samples']} samples): " + ", ".join(f"{item['function']} {item['samples']}" for item in entry["functions"][:5]))
+    files = report["files"]
+    if files["calls"]:
+        print(f"files: {files['calls']} calls, {files['milliseconds']:.1f} ms, {files['readBytes'] / 1024:.0f} KB read, "
+              f"{files['writtenBytes'] / 1024:.0f} KB written")
+        for path, entry in list(files["byPath"].items())[:10]:
+            print(f"  {path}: {entry['milliseconds']:.1f} ms; {entry['opens']} opens, {entry['reads']} reads ({entry['readBytes'] / 1024:.0f} KB), "
+                  f"{entry['writes']} writes ({entry['writtenBytes'] / 1024:.0f} KB), {entry['seeks']} seeks" + (f", {entry['failed']} failed"
+                                                                                                                 if entry["failed"] else ""))
+        print("  slowest file calls:")
+        for call in files["slowest"][:5]:
+            print(f"    {call['operation']} {call['path']}: {call['milliseconds']:.2f} ms, {call['bytes']} bytes at {call['at'] / 1000:.2f} s"
+                  + (f", call site {call['from']}" if call.get("from") else ""))
+        if files.get("bySite"):
+            print("  file I/O by call site (calls, time, bytes; callers):")
+            for entry in files["bySite"][:6]:
+                print(f"    {entry['calls']} calls, {entry['milliseconds']:.1f} ms, {entry['bytes'] / 1024:.0f} KB: {entry['site']}")
+                print(f"      {' <- '.join(entry['stack'][:6])}")
+    allocations = report["allocations"]
+    if allocations["made"]:
+        print(f"allocations: {allocations['made']} during the capture ({allocations['perFrame']:.1f}/frame, {allocations['bytesMade'] / 1024:.0f} KB), "
+              f"{allocations['outstanding']} outstanding at the end ({allocations['outstandingBytes'] / 1024:.0f} KB)"
+              + (f", {allocations['untracked']} more with no record" if allocations["untracked"] else ""))
+        print("  outstanding allocations by call site (count, KB, frame range; callers):")
+        for entry in allocations["bySite"][:8]:
+            print(f"    {entry['count']}, {entry['bytes'] / 1024:.0f} KB, frames {entry['firstFrame']} to {entry['lastFrame']}: {entry['site']}")
+            print(f"      {' <- '.join(entry['stack'][:6])}")
+    memory = report["memory"]
+    if memory["freeMemoryLowest"] is not None:
+        parts = [("min free memory", "freeMemoryLowest"), ("peak heap", "heapUsedHighest"), ("peak GPU heap", "gpuHeapUsedHighest"),
+                 ("peak staging per frame", "stagingBytesAFrameHighest"), ("peak push buffer per frame", "pushBufferBytesAFrameHighest")]
+        print("memory: " + ", ".join(f"{label} {memory[key] / 1024:.0f} KB" for label, key in parts if memory[key] is not None))
+    resources = report["resources"]
+    if resources["count"]:
+        print(f"resources at {resources['at'] / 1000:.2f} s: {resources['count']}, {resources['bytes'] / 1024:.0f} KB")
+        for kind, entry in resources["byKind"].items():
+            print(f"  {kind}: {entry['count']}, {entry['bytes'] / 1024:.0f} KB")
+        print("  largest:")
+        for resource in resources["largest"][:10]:
+            shape = f" {resource.get('width', 0)}x{resource.get('height', 0)}" if resource.get("width") else ""
+            named = f" {resource['name']}" if resource["name"] else ""
+            print(f"    {resource['kind']}{named}: {resource['bytes'] / 1024:.0f} KB{shape} {resource.get('format', '')}".rstrip()
+                  + (f", {resource['levels']} levels" if resource["kind"] == "texture" else "")
+                  + (f", created at {resource['madeAt']}" if resource.get("madeAt") else ""))
+    pictures = report["pictures"]
+    if pictures["count"]:
+        print(f"frame replay: {pictures['count']} draws captured (`xodk profile pictures` exports them)")
+    frame = report["capturedFrame"]
+    if frame["draws"]:
+        print(f"captured frame: {frame['draws']} draws, {frame['gpuMilliseconds']:.2f} ms GPU, {frame['pixels']} pixels written"
+              + (f", overdraw {frame['overdraw']:.2f}x" if frame["screenPixels"] else ""))
+        for name, entry in frame["bySpan"].items():
+            print(f"  span {name}: {entry['draws']} draws, {entry['gpuMilliseconds']:.2f} ms, {entry['pixels']} pixels")
+        print("  most expensive draws (GPU ms, pixels, CPU µs, span, call site):")
+        for entry in frame["costliest"][:10]:
+            print(f"    draw {entry['draw']}: {entry['gpuMilliseconds']:.3f} ms, {entry['pixels']} pixels, {entry['cpuMicroseconds']:.1f} µs, {entry['span']}, "
+                  f"{entry['site']}")
+        print("  GPU time by call site:")
+        for entry in frame["bySite"][:8]:
+            print(f"    {entry['gpuMilliseconds']:6.2f} ms, {entry['draws']} draws, {entry['pixels']} pixels: {entry['site']}")
 
 
 def wait_for_title_frame(host, port, name, timeout):
@@ -3950,11 +5168,35 @@ def main():
     capture_parser.add_argument("--out", metavar="FILE", help="the capture's file (default: profile-DATE-TIME.xprof here)")
     capture_parser.add_argument("--ring-bytes", type=int, help="the ring's size when the capture starts the recording (default 2 MB)")
     capture_parser.add_argument("--keep-recording", action="store_true", help="leave the title recording after the capture")
+    capture_parser.add_argument("--draws", action="store_true",
+                                help="record each OpenGL draw's cost by part and the state it sent (about 1.7 microseconds a draw more on a 1.4)")
+    capture_parser.add_argument("--samples", type=int, nargs="?", const=1000, default=0, metavar="HZ",
+                                help="also sample where the processor is, HZ times a second (1000 without HZ; OXOS's sampler, oxos_gdb 1.2.3)")
+    capture_parser.add_argument("--sample-words", type=int, default=0, metavar="WORDS",
+                                help="stack words a sample (up to 128; 16 with a scan, 64 without)")
+    capture_parser.add_argument("--sample-scan", type=int, default=160, metavar="N",
+                                help="also keep up to N words found further up the stack (return and stack addresses), for whole stacks; 0: none")
+    capture_parser.add_argument("--pictures", action="store_true",
+                                help="a small picture of the screen after each draw of one frame, to step through it (the frame takes far longer)")
+    capture_parser.add_argument("--frame", action="store_true",
+                                help="also capture one frame draw by draw: each draw's GPU time and the pixels it wrote (turns --draws on)")
+    capture_parser.add_argument("--allocations", action="store_true",
+                                help="record each heap allocation with its stack, to list the memory allocated while recording and never freed by where it "
+                                     "was allocated (each allocation copies 500 bytes of its stack)")
     capture_parser.set_defaults(run=profile_capture)
     report_parser = profile_commands.add_parser("report", help="what a .xprof capture says: frames, spans, waits, the GPU, counters")
     report_parser.add_argument("capture", help="a .xprof file from `xodk profile capture`")
     report_parser.add_argument("--json", action="store_true", help="the report as JSON")
     report_parser.set_defaults(run=profile_report)
+    pictures_parser = profile_commands.add_parser("pictures", help="write a capture's pictures of a frame's draws as PNG files")
+    pictures_parser.add_argument("capture", help="a .xprof file from `xodk profile capture --pictures`")
+    pictures_parser.add_argument("folder", help="where the PNG files go")
+    pictures_parser.set_defaults(run=profile_pictures)
+    compare_parser = profile_commands.add_parser("compare", help="two captures' measures side by side: frames, passes, spans, waits, draws, CPU, memory")
+    compare_parser.add_argument("first", help="the capture before (a .xprof file)")
+    compare_parser.add_argument("second", help="the capture after")
+    compare_parser.add_argument("--json", action="store_true", help="the rows as JSON")
+    compare_parser.set_defaults(run=profile_compare)
 
     screenshot_parser = commands.add_parser("screenshot", help="save the console's screen as a PNG (through the debugger)")
     screenshot_parser.add_argument("places", nargs="+", metavar="[HOST[:PORT]] OUT.png", help="the debugger, then the PNG to write")

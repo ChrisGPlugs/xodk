@@ -1,0 +1,1049 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// The profile view: a read-only editor for `xodk profile capture`'s .xprof files. The extension turns the capture into a
+// model (profile_model.ts) and sends it to the view's page, which draws it on a canvas with its own script: a timeline of
+// the frames, the GPU's time for each, each thread's spans and waits, counters and marks (wheel to zoom, drag to pan,
+// double-click to see it all, hover for an item), and tables of the slowest frames (click to go to one), spans by self
+// time, waits, the GPU's passes and counters. Colours are VS Code's theme's.
+
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { buildModel, compareModels, parseCapture, ProfileModel } from './profile_model';
+
+export const PROFILE_VIEW_TYPE = 'xodk.profile';
+
+class ProfileDocument implements vscode.CustomDocument {
+    constructor(readonly uri: vscode.Uri, readonly model: ProfileModel | undefined, readonly problem: string | undefined) {}
+
+    dispose(): void {
+        // Nothing held.
+    }
+}
+
+export class ProfileEditorProvider implements vscode.CustomReadonlyEditorProvider<ProfileDocument> {
+    openCustomDocument(uri: vscode.Uri): ProfileDocument {
+        try {
+            return new ProfileDocument(uri, buildModel(parseCapture(fs.readFileSync(uri.fsPath, 'utf8'))), undefined);
+        } catch (error) {
+            return new ProfileDocument(uri, undefined, error instanceof Error ? error.message : String(error));
+        }
+    }
+
+    resolveCustomEditor(document: ProfileDocument, panel: vscode.WebviewPanel): void {
+        panel.webview.options = { enableScripts: true };
+        panel.webview.html = page(panel.webview);
+        panel.webview.onDidReceiveMessage(async (message: { type: string; site?: string }) => {
+            if (message.type === 'source' && message.site) {
+                await openSource(message.site, document.model?.titleFolder ?? '');
+            } else if (message.type === 'ready') {
+                void panel.webview.postMessage({ type: 'model', model: document.model, problem: document.problem });
+            } else if (message.type === 'compare' && document.model) {
+                // Another capture, its measures beside this one's (compareModels, as `xodk profile compare`).
+                const picked = await vscode.window.showOpenDialog({ canSelectMany: false, filters: { 'XODK profile': ['xprof'] },
+                    defaultUri: vscode.Uri.file(path.dirname(document.uri.fsPath)), title: 'XODK: compare with' });
+                if (!picked || picked.length === 0) {
+                    return;
+                }
+                try {
+                    const other = buildModel(parseCapture(fs.readFileSync(picked[0].fsPath, 'utf8')));
+                    void panel.webview.postMessage({ type: 'comparison', file: path.basename(picked[0].fsPath), rows: compareModels(document.model, other) });
+                } catch (error) {
+                    const why = error instanceof Error ? error.message : String(error);
+                    void vscode.window.showErrorMessage(`XODK: ${path.basename(picked[0].fsPath)} cannot be compared (${why})`);
+                }
+            }
+        });
+    }
+}
+
+// Opens the source line a site names ("function (main.cpp:69)"): the title's own files from its folder (the capture's), others
+// found in the workspace by name.
+async function openSource(site: string, titleFolder: string): Promise<void> {
+    const found = /\(([^()]+?):(\d+)\)$/.exec(site);
+    if (!found) {
+        return;
+    }
+    const [, file, line] = found;
+    let target: vscode.Uri | undefined;
+    if (titleFolder && fs.existsSync(path.join(titleFolder, file))) {
+        target = vscode.Uri.file(path.join(titleFolder, file));
+    } else {
+        target = (await vscode.workspace.findFiles('**/' + path.basename(file), '**/node_modules/**', 1))[0];
+    }
+    if (!target) {
+        void vscode.window.showInformationMessage(`XODK: ${file} is not in this workspace`);
+        return;
+    }
+    const position = new vscode.Position(Math.max(Number(line) - 1, 0), 0);
+    await vscode.window.showTextDocument(target, { selection: new vscode.Range(position, position), preview: true, viewColumn: vscode.ViewColumn.Beside });
+}
+
+function nonce(): string {
+    let text = '';
+    const characters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    for (let index = 0; index < 32; index++) {
+        text += characters.charAt(Math.floor(Math.random() * characters.length));
+    }
+    return text;
+}
+
+function page(webview: vscode.Webview): string {
+    const key = nonce();
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${key}'; script-src 'nonce-${key}';">
+<style nonce="${key}">
+body { margin: 0; padding: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background);
+       font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
+header { padding: 8px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+header h1 { font-size: 1.2em; margin: 0 0 4px 0; }
+.chips span { display: inline-block; margin: 2px 12px 2px 0; opacity: 0.9; }
+.chips b { font-weight: 600; }
+.controls { margin-top: 6px; display: flex; gap: 8px; align-items: center; }
+.controls input { width: 260px; padding: 2px 6px; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+                  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
+.controls button { padding: 2px 10px; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: none;
+                   cursor: pointer; }
+.controls button:hover { background: var(--vscode-button-hoverBackground); }
+.better { color: var(--vscode-charts-green); }
+.worse { color: var(--vscode-charts-red); }
+#timeline { position: relative; border-bottom: 1px solid var(--vscode-panel-border); }
+#timeline canvas { display: block; width: 100%; cursor: grab; }
+#tip { position: absolute; pointer-events: none; display: none; padding: 4px 8px; white-space: nowrap;
+       background: var(--vscode-editorHoverWidget-background); color: var(--vscode-editorHoverWidget-foreground);
+       border: 1px solid var(--vscode-editorHoverWidget-border); }
+#help { padding: 4px 12px; opacity: 0.7; font-size: 0.9em; }
+#flame { position: relative; display: none; padding: 0 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+#flame h2 { font-size: 1em; margin: 8px 0 4px 0; }
+#flame canvas { display: block; width: 100%; }
+#flame select { margin-left: 8px; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background);
+                border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border)); }
+#calls { margin-bottom: 12px; }
+#calls td.name { cursor: pointer; white-space: nowrap; }
+#calls td.name:hover { text-decoration: underline; }
+#flameTip { position: absolute; pointer-events: none; display: none; padding: 4px 8px; white-space: nowrap;
+            background: var(--vscode-editorHoverWidget-background); color: var(--vscode-editorHoverWidget-foreground);
+            border: 1px solid var(--vscode-editorHoverWidget-border); }
+#steps { display: none; padding: 0 12px 8px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+#steps h2 { font-size: 1em; margin: 8px 0 4px 0; }
+#steps .stepper { display: flex; gap: 16px; align-items: flex-start; }
+#steps canvas { image-rendering: pixelated; border: 1px solid var(--vscode-panel-border); }
+#steps input[type=range] { width: 100%; }
+#stepInfo { min-width: 320px; }
+#tables { display: flex; flex-wrap: wrap; gap: 24px; padding: 8px 12px 24px 12px; }
+#tables section { min-width: 280px; }
+#tables h2 { font-size: 1em; margin: 8px 0 4px 0; }
+table { border-collapse: collapse; }
+td, th { padding: 2px 10px 2px 0; text-align: right; font-variant-numeric: tabular-nums; }
+td:first-child, th:first-child { text-align: left; }
+th { font-weight: 600; opacity: 0.8; }
+tr.go { cursor: pointer; }
+td.source { cursor: pointer; color: var(--vscode-textLink-foreground, #3794ff); }
+td.source:hover { text-decoration: underline; }
+td.stack { opacity: 0.75; font-size: 90%; }
+tr.go:hover { background: var(--vscode-list-hoverBackground); }
+.problem { padding: 12px; color: var(--vscode-errorForeground); }
+</style>
+</head>
+<body>
+<header><h1 id="heading">Profile</h1><div class="chips" id="chips"></div>
+<div class="controls"><input id="search" type="search" placeholder="Search spans, functions, files (/)"><button id="compare">Compare with…</button>
+<span id="compared"></span></div></header>
+<div id="timeline"><canvas id="canvas"></canvas><div id="tip"></div></div>
+<div id="help">Wheel or W/S: zoom. Drag or A/D: pan. Double-click or 0: full capture. N/P: next/previous slowest frame.
+Click a row in Slowest frames to jump to it.</div>
+<div id="flame"><h2><span id="flameHeading"></span> <select id="flameThread"></select></h2><canvas id="flameCanvas"></canvas><div id="flameTip"></div>
+<h2 id="callsHeading"></h2><table id="calls"></table></div>
+<div id="steps"><h2 id="stepsHeading"></h2><input id="stepSlider" type="range" min="0" value="0">
+<div class="stepper"><canvas id="stepCanvas"></canvas><div id="stepInfo"></div></div></div>
+<div id="tables"></div>
+<script nonce="${key}">
+${SCRIPT}
+</script>
+</body>
+</html>`;
+}
+
+// The page's script (plain JavaScript, no template literals inside so that this one carries it as it is).
+const SCRIPT = String.raw`
+const vscodeApi = acquireVsCodeApi();
+const canvas = document.getElementById('canvas');
+const tip = document.getElementById('tip');
+const GUTTER = 130;
+const RULER = 22;
+const FRAME_ROW = 22;
+const GPU_ROW = 22;
+const SPAN_ROW = 17;
+const COUNTER_ROW = 38;
+const DRAW_LANE = 12;
+const TRACK_GAP = 8;
+let model = null;
+let view = { start: 0, end: 1 };
+let rows = [];      // [{ top, height, kind, ... }] as last drawn
+let hits = [];      // [{ x0, x1, y0, y1, text }] for the hover
+let drag = null;
+let flameHits = [];
+let cpuThread = null;          // the thread the flame graph and the call tree show (null: the main thread)
+const openCalls = new Set();   // the call tree's open lines, by their path of names
+let search = '';           // the search box's text, lower case: what does not hold it is dimmed or left out
+let comparison = null;     // { file, rows } once a second capture was picked
+let slowIndex = -1;        // the slow frame N and P went to last
+let step = 0;              // the draw the frame's pictures show (its place among the draws with a picture)
+const STEP_SCALE = 3;      // the pictures' size on the page  // the flame graph's boxes as last drawn, for its hover
+const FLAME_ROW = 16;
+const FLAME_DEPTH = 40;
+
+function themeColor(name, fallback) {
+    const value = getComputedStyle(document.body).getPropertyValue(name).trim();
+    return value || fallback;
+}
+
+function palette() {
+    return [themeColor('--vscode-charts-blue', '#3794ff'), themeColor('--vscode-charts-purple', '#b180d7'),
+        themeColor('--vscode-charts-orange', '#d18616'), themeColor('--vscode-charts-green', '#89d185'),
+        themeColor('--vscode-charts-yellow', '#cca700'), themeColor('--vscode-terminal-ansiCyan', '#29b8db')];
+}
+
+function colorOf(name) {
+    let hash = 0;
+    for (let index = 0; index < name.length; index++)
+        hash = (hash * 31 + name.charCodeAt(index)) | 0;
+    const colors = palette();
+    return colors[Math.abs(hash) % colors.length];
+}
+
+function milliseconds(value) {
+    return value >= 100 ? value.toFixed(0) + ' ms' : value >= 10 ? value.toFixed(1) + ' ms' : value.toFixed(2) + ' ms';
+}
+
+// A count in a few characters: 53440512 is 53.4M.
+function compact(value) {
+    const size = Math.abs(value);
+    if (size >= 1e9)
+        return (value / 1e9).toFixed(1) + 'G';
+    if (size >= 1e6)
+        return (value / 1e6).toFixed(1) + 'M';
+    return size >= 1e4 ? (value / 1e3).toFixed(1) + 'k' : String(value);
+}
+
+function escapeText(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function fit() {
+    const end = model ? Math.max(model.seconds * 1000, 1) : 1;
+    view = { start: 0, end: end };
+}
+
+function layout() {
+    rows = [];
+    let top = RULER;
+    rows.push({ top: top, height: FRAME_ROW, kind: 'frames', label: 'frames' });
+    top += FRAME_ROW;
+    if (model.frames.some(function (frame) { return frame.gpu !== undefined; })) {
+        rows.push({ top: top, height: GPU_ROW, kind: 'gpu', label: 'GPU' });
+        top += GPU_ROW;
+    }
+    top += TRACK_GAP;
+    for (const track of model.tracks) {
+        // A lane under the spans for the thread's draws, when it made any.
+        const drawLane = model.draws.some(function (draw) { return draw.thread === track.thread; }) ? DRAW_LANE : 0;
+        const height = track.depths * SPAN_ROW + drawLane;
+        rows.push({ top: top, height: height, kind: 'track', label: track.label, track: track, drawLane: drawLane });
+        top += height + TRACK_GAP;
+    }
+    for (const counter of model.counters) {
+        rows.push({ top: top, height: COUNTER_ROW, kind: 'counter', label: counter.name, counter: counter });
+        top += COUNTER_ROW + 4;
+    }
+    return top + 8;
+}
+
+function draw() {
+    if (!model)
+        return;
+    drawTimeline();
+    drawFlame();
+}
+
+function drawTimeline() {
+    const height = layout();
+    const ratio = window.devicePixelRatio || 1;
+    const width = canvas.clientWidth;
+    canvas.style.height = height + 'px';
+    canvas.width = Math.floor(width * ratio);
+    canvas.height = Math.floor(height * ratio);
+    const context = canvas.getContext('2d');
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const foreground = themeColor('--vscode-foreground', '#ccc');
+    const border = themeColor('--vscode-panel-border', '#444');
+    const font = getComputedStyle(document.body).fontFamily;
+    context.font = '11px ' + font;
+    context.textBaseline = 'middle';
+    context.clearRect(0, 0, width, height);
+    hits = [];
+    const area = width - GUTTER;
+    const scale = area / (view.end - view.start);
+    const x = function (time) { return GUTTER + (time - view.start) * scale; };
+    const visible = function (start, end) { return end >= view.start && start <= view.end; };
+
+    // The ruler: a tick every 1, 2 or 5 times a power of ten milliseconds.
+    const rawStep = (view.end - view.start) / Math.max(area / 90, 1);
+    const power = Math.pow(10, Math.floor(Math.log10(rawStep)));
+    const step = [1, 2, 5, 10].map(function (factor) { return factor * power; }).find(function (value) { return value >= rawStep; });
+    context.fillStyle = foreground;
+    context.strokeStyle = border;
+    context.globalAlpha = 0.8;
+    for (let tick = Math.ceil(view.start / step) * step; tick <= view.end; tick += step) {
+        const position = x(tick);
+        context.beginPath();
+        context.moveTo(position + 0.5, RULER - 6);
+        context.lineTo(position + 0.5, height);
+        context.globalAlpha = 0.15;
+        context.stroke();
+        context.globalAlpha = 0.8;
+        // As many decimals as the step needs, so that neighbouring ticks never read the same.
+        context.fillText(tick.toFixed(Math.max(0, -Math.floor(Math.log10(step)))) + ' ms', position + 3, RULER / 2);
+    }
+    context.globalAlpha = 1;
+
+    const good = themeColor('--vscode-charts-green', '#89d185');
+    const late = themeColor('--vscode-charts-yellow', '#cca700');
+    const slow = themeColor('--vscode-charts-red', '#f14c4c');
+    const waitColor = themeColor('--vscode-charts-red', '#f14c4c');
+    const fileColor = themeColor('--vscode-charts-blue', '#3794ff');
+    for (const row of rows) {
+        context.fillStyle = foreground;
+        context.globalAlpha = 0.85;
+        context.fillText(row.label.length > 18 ? row.label.slice(0, 17) + '..' : row.label, 8, row.top + Math.min(row.height, SPAN_ROW) / 2);
+        if (row.kind === 'counter') {
+            // The counter's range under its name: the graph runs from the lowest value to the highest.
+            context.globalAlpha = 0.6;
+            context.fillText(compact(row.counter.lowest) + ' to ' + compact(row.counter.highest), 8, row.top + 24);
+        }
+        context.globalAlpha = 1;
+        context.save();
+        context.beginPath();
+        context.rect(GUTTER, row.top, area, row.height);
+        context.clip();
+        if (row.kind === 'frames') {
+            for (const frame of model.frames) {
+                if (!visible(frame.start, frame.end))
+                    continue;
+                const length = frame.end - frame.start;
+                const x0 = x(frame.start);
+                const x1 = x(frame.end);
+                context.fillStyle = length <= 17.2 ? good : length <= 34 ? late : slow;
+                context.fillRect(x0 + 0.5, row.top + 3, Math.max(x1 - x0 - 1, 1), row.height - 6);
+                if (x1 - x0 > 50) {
+                    context.fillStyle = '#000';
+                    context.fillText(milliseconds(length), x0 + 4, row.top + row.height / 2);
+                }
+                hits.push({ x0: x0, x1: x1, y0: row.top, y1: row.top + row.height, text: 'frame ' + frame.frame + ': ' + milliseconds(length) +
+                    (frame.gpu !== undefined ? ', GPU ' + milliseconds(frame.gpu) : '') });
+            }
+        } else if (row.kind === 'gpu') {
+            for (const frame of model.frames) {
+                if (frame.gpu === undefined || !visible(frame.start, frame.start + frame.gpu))
+                    continue;
+                const x0 = x(frame.start);
+                context.fillStyle = border;
+                context.fillRect(x0 + 0.5, row.top + 3, Math.max(frame.gpu * scale - 1, 1), row.height - 6);
+                let offset = 0;
+                for (const pass of frame.passes) {
+                    context.fillStyle = colorOf(pass.name);
+                    context.fillRect(x0 + offset * scale + 0.5, row.top + 3, Math.max(pass.milliseconds * scale - 1, 1), row.height - 6);
+                    offset += pass.milliseconds;
+                }
+                const passes = frame.passes.map(function (pass) { return pass.name + ' ' + milliseconds(pass.milliseconds); }).join(', ');
+                hits.push({ x0: x0, x1: x0 + frame.gpu * scale, y0: row.top, y1: row.top + row.height,
+                    text: 'GPU for frame ' + frame.frame + ': ' + milliseconds(frame.gpu) + (passes ? ' (' + passes + ')' : '') });
+            }
+        } else if (row.kind === 'track') {
+            for (const span of row.track.spans) {
+                if (!visible(span.start, span.end))
+                    continue;
+                const x0 = x(span.start);
+                const x1 = Math.max(x(span.end), x0 + 1);
+                const y0 = row.top + span.depth * SPAN_ROW;
+                context.fillStyle = span.wait ? waitColor : span.file ? fileColor : colorOf(span.name);
+                context.globalAlpha = (span.wait ? 0.45 : span.file ? 0.7 : 0.9) * (matches(span.name) ? 1 : 0.15);
+                context.fillRect(x0, y0 + 1, x1 - x0, SPAN_ROW - 2);
+                context.globalAlpha = 1;
+                if (x1 - x0 > 40) {
+                    context.fillStyle = span.wait || span.file ? foreground : '#000';
+                    const label = span.name + ' ' + milliseconds(span.end - span.start);
+                    context.fillText(label.length * 6 < x1 - x0 - 6 ? label : span.name, x0 + 4, y0 + SPAN_ROW / 2);
+                }
+                hits.push({ x0: x0, x1: x1, y0: y0, y1: y0 + SPAN_ROW, text: (span.wait ? 'waiting: ' : span.file ? 'file: ' : '') + span.name + ': ' +
+                    milliseconds(span.end - span.start) + ' at ' + milliseconds(span.start) });
+            }
+            // Each draw as a tick in the lane under the spans, as tall as its cost (50 microseconds or more: the whole lane).
+            for (const draw of model.draws) {
+                if (draw.thread !== row.track.thread || !visible(draw.time, draw.time))
+                    continue;
+                const position = x(draw.time);
+                const tall = Math.max(3, Math.min(1, draw.milliseconds / 0.05) * (DRAW_LANE - 2));
+                context.fillStyle = foreground;
+                context.globalAlpha = 0.8;
+                context.fillRect(position, row.top + row.height - tall, Math.max(1, Math.min(3, draw.milliseconds * scale)), tall);
+                context.globalAlpha = 1;
+                const sent = model.drawGroups.filter(function (name, bit) { return (draw.groups & (1 << bit)) !== 0; }).join(', ');
+                hits.push({ x0: position - 2, x1: position + 2, y0: row.top + row.height - 10, y1: row.top + row.height,
+                    text: 'draw: ' + (draw.milliseconds * 1000).toFixed(1) + ' µs, ' + draw.elements + ' elements, ' + draw.site +
+                        (draw.gpuMilliseconds !== undefined ? '; GPU ' + draw.gpuMilliseconds.toFixed(3) + ' ms, ' + draw.pixels + ' pixels' : '') +
+                        (sent ? '; sent ' + sent : '') + (draw.stagedBytes ? '; ' + draw.stagedBytes + ' bytes copied' : '') });
+            }
+            for (const mark of model.marks) {
+                if (mark.thread !== row.track.thread || !visible(mark.time, mark.time))
+                    continue;
+                const position = x(mark.time);
+                context.fillStyle = foreground;
+                context.beginPath();
+                context.moveTo(position - 4, row.top);
+                context.lineTo(position + 4, row.top);
+                context.lineTo(position, row.top + 7);
+                context.fill();
+                hits.push({ x0: position - 4, x1: position + 4, y0: row.top, y1: row.top + 8,
+                    text: mark.name + ' (' + mark.value + ') at ' + milliseconds(mark.time) });
+            }
+        } else if (row.kind === 'counter') {
+            const counter = row.counter;
+            const range = counter.highest - counter.lowest || 1;
+            const y = function (value) { return row.top + row.height - 3 - (value - counter.lowest) / range * (row.height - 6); };
+            context.strokeStyle = colorOf(counter.name);
+            context.lineWidth = 1.5;
+            context.beginPath();
+            let started = false;
+            for (const point of counter.points) {
+                const position = x(point[0]);
+                if (!started) {
+                    context.moveTo(position, y(point[1]));
+                    started = true;
+                } else {
+                    context.lineTo(position, y(point[1]));
+                }
+            }
+            context.stroke();
+            context.lineWidth = 1;
+            hits.push({ x0: GUTTER, x1: width, y0: row.top, y1: row.top + row.height, counter: counter });
+        }
+        context.restore();
+    }
+}
+
+// The threads with CPU samples, in the flame graph's heading: the main thread first, then by samples.
+function showThreadChoice(cpu) {
+    const select = document.getElementById('flameThread');
+    if (select.options.length > 0)
+        return;
+    const counts = new Map();
+    for (const sample of cpu.samples)
+        counts.set(sample.thread, (counts.get(sample.thread) || 0) + 1);
+    const threads = [...counts.keys()].sort(function (a, b) {
+        return a === cpu.mainThread ? -1 : b === cpu.mainThread ? 1 : counts.get(b) - counts.get(a);
+    });
+    for (const thread of threads) {
+        const track = model.tracks.find(function (item) { return item.thread === thread; });
+        const option = document.createElement('option');
+        option.value = String(thread);
+        option.textContent = (thread === cpu.mainThread ? 'main thread' : track ? track.label : 'thread ' + thread.toString(16)) + ' (' + counts.get(thread) + ')';
+        select.appendChild(option);
+    }
+    select.addEventListener('change', function () {
+        cpuThread = Number(select.value);
+        openCalls.clear();
+        draw();
+    });
+}
+
+// The line a call tree node's samples were at most (in the function, or calling from it), as a cell that opens it.
+function mostlyAt(node) {
+    const top = [...node.lines.entries()].sort(function (a, b) { return b[1] - a[1]; })[0];
+    if (!top)
+        return '<td></td>';
+    const site = node.name + ' (' + top[0] + ')';
+    return '<td class="source" data-site="' + escapeText(site) + '" title="open this line">' + escapeText(top[0]) +
+        (top[1] < node.count ? ' (' + (top[1] / node.count * 100).toFixed(0) + '%)' : '') + '</td>';
+}
+
+// The call tree of the samples the flame graph shows: each function with its time a frame with what it calls (total)
+// and in itself (self), its share, and its callees under it when its line is opened (a click). The heaviest path
+// opens by itself down to where it splits.
+function showCalls(root, cpu) {
+    const table = document.getElementById('calls');
+    const framesInView = Math.max(1, model.frames.filter(function (frame) { return frame.start >= view.start && frame.end <= view.end; }).length);
+    const perSample = cpu.hz ? 1000 / cpu.hz : 1;
+    document.getElementById('callsHeading').textContent = 'Call tree (ms/frame over the ' + framesInView + ' frames in view)';
+    if (openCalls.size === 0) {
+        let node = root;
+        let path = '';
+        while (node.children.size > 0) {
+            const heaviest = [...node.children.values()].sort(function (a, b) { return b.count - a.count; })[0];
+            if (heaviest.count < root.count * 0.05)
+                break;
+            path += '/' + heaviest.name;
+            openCalls.add(path);
+            node = heaviest;
+        }
+    }
+    let html = '<tr><th>function</th><th>inclusive</th><th>self</th><th>share</th><th>top line</th></tr>';
+    const add = function (node, path, depth) {
+        const children = [...node.children.values()].sort(function (a, b) { return b.count - a.count; });
+        for (const child of children) {
+            if (child.count < root.count * 0.002)
+                continue;
+            const childPath = path + '/' + child.name;
+            const inside = children.length > 0 && child.children.size > 0;
+            const open = openCalls.has(childPath);
+            let below = 0;
+            child.children.forEach(function (grandchild) { below += grandchild.count; });
+            const self = child.count - below;
+            html += '<tr' + (matches(child.name) ? '' : ' style="opacity:0.4"') + '><td class="name" data-path="' + escapeText(childPath) + '" style="padding-left:' +
+                (depth * 16) + 'px">' + (inside ? (open ? '▾ ' : '▸ ') : '  ') + escapeText(child.name) + '</td><td>' +
+                (child.count * perSample / framesInView).toFixed(2) + ' ms</td><td>' + (self * perSample / framesInView).toFixed(2) + ' ms</td><td>' +
+                (child.count / root.count * 100).toFixed(1) + '%</td>' + mostlyAt(child) + '</tr>';
+            if (open)
+                add(child, childPath, depth + 1);
+        }
+    };
+    add(root, '', 0);
+    table.innerHTML = html;
+    table.querySelectorAll('td.source').forEach(function (cell) {
+        cell.addEventListener('click', function () { vscodeApi.postMessage({ type: 'source', site: cell.getAttribute('data-site') }); });
+    });
+    table.querySelectorAll('td.name').forEach(function (cell) {
+        cell.addEventListener('click', function () {
+            const path = cell.getAttribute('data-path');
+            if (openCalls.has(path))
+                openCalls.delete(path);
+            else
+                openCalls.add(path);
+            showCalls(root, cpu);
+        });
+    });
+}
+
+// The flame graph of the main thread's CPU samples in the timeline's range: the outermost functions at the top, each
+// box as wide as its share of the samples, its callees below it.
+function drawFlame() {
+    const section = document.getElementById('flame');
+    const cpu = model.cpu;
+    if (!cpu || cpu.samples.length === 0) {
+        section.style.display = 'none';
+        return;
+    }
+    section.style.display = 'block';
+    const root = { name: 'all', count: 0, children: new Map(), lines: new Map() };
+    let deepest = 0;
+    for (const sample of cpu.samples) {
+        if (sample.thread !== (cpuThread === null ? cpu.mainThread : cpuThread) || sample.time < view.start || sample.time > view.end)
+            continue;
+        const stack = cpu.stacks[sample.stack] || [];
+        const lines = cpu.lines[sample.stack] || [];
+        root.count++;
+        let node = root;
+        for (let index = stack.length - 1, depth = 1; index >= 0 && depth < FLAME_DEPTH; index--, depth++) {
+            let child = node.children.get(stack[index]);
+            if (!child) {
+                child = { name: stack[index], count: 0, children: new Map(), lines: new Map() };
+                node.children.set(stack[index], child);
+            }
+            child.count++;
+            if (lines[index])
+                child.lines.set(lines[index], (child.lines.get(lines[index]) || 0) + 1);
+            node = child;
+            deepest = Math.max(deepest, depth);
+        }
+    }
+    const shown = root.count;
+    showThreadChoice(cpu);
+    showCalls(root, cpu);
+    document.getElementById('flameHeading').textContent = 'CPU samples in range: ' + shown +
+        (cpu.hz ? ' (' + cpu.hz + ' Hz' + (cpu.dropped ? ', ' + cpu.dropped + ' dropped' : '') + ')' : '');
+    const flameCanvas = document.getElementById('flameCanvas');
+    const ratio = window.devicePixelRatio || 1;
+    const width = flameCanvas.clientWidth;
+    const height = (deepest + 1) * FLAME_ROW + 4;
+    flameCanvas.style.height = height + 'px';
+    flameCanvas.width = Math.floor(width * ratio);
+    flameCanvas.height = Math.floor(height * ratio);
+    const context = flameCanvas.getContext('2d');
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.font = '11px ' + getComputedStyle(document.body).fontFamily;
+    context.textBaseline = 'middle';
+    context.clearRect(0, 0, width, height);
+    flameHits = [];
+    if (shown === 0)
+        return;
+    const place = function (node, x0, x1, depth) {
+        if (x1 - x0 < 0.5)
+            return;
+        const y = depth * FLAME_ROW;
+        context.fillStyle = depth === 0 ? themeColor('--vscode-panel-border', '#444') : colorOf(node.name);
+        context.globalAlpha = depth === 0 || matches(node.name) ? 0.9 : 0.15;
+        context.fillRect(x0, y + 1, Math.max(x1 - x0 - 1, 1), FLAME_ROW - 2);
+        context.globalAlpha = 1;
+        if (x1 - x0 > 30) {
+            context.fillStyle = depth === 0 ? themeColor('--vscode-foreground', '#ccc') : '#000';
+            context.save();
+            context.beginPath();
+            context.rect(x0, y, x1 - x0 - 2, FLAME_ROW);
+            context.clip();
+            context.fillText(node.name, x0 + 3, y + FLAME_ROW / 2);
+            context.restore();
+        }
+        flameHits.push({ x0: x0, x1: x1, y0: y, y1: y + FLAME_ROW, text: node.name + ': ' + node.count + ' samples, ' +
+            (node.count / shown * 100).toFixed(1) + '%' });
+        let x = x0;
+        const children = [...node.children.values()].sort(function (a, b) { return b.count - a.count; });
+        for (const child of children) {
+            const span = (x1 - x0) * child.count / node.count;
+            place(child, x, x + span, depth + 1);
+            x += span;
+        }
+    };
+    place(root, 0, width, 0);
+}
+
+// The pictures of a frame's draws: the one after the draw step names, scaled up, with the draw's details beside it.
+function showStep() {
+    const section = document.getElementById('steps');
+    const pictures = model.pictures;
+    if (!pictures || pictures.draws.length === 0) {
+        section.style.display = 'none';
+        return;
+    }
+    section.style.display = 'block';
+    step = Math.max(0, Math.min(step, pictures.draws.length - 1));
+    const draw = pictures.draws[step];
+    const picture = pictures.byOffset[draw.picture];
+    document.getElementById('stepsHeading').textContent = 'Frame replay: draw ' + (step + 1) + ' of ' + pictures.draws.length +
+        ' ([ and ] step)';
+    const slider = document.getElementById('stepSlider');
+    slider.max = String(pictures.draws.length - 1);
+    slider.value = String(step);
+    const stepCanvas = document.getElementById('stepCanvas');
+    stepCanvas.width = picture.width;
+    stepCanvas.height = picture.height;
+    stepCanvas.style.width = (picture.width * STEP_SCALE) + 'px';
+    stepCanvas.style.height = (picture.height * STEP_SCALE) + 'px';
+    const context = stepCanvas.getContext('2d');
+    const image = context.createImageData(picture.width, picture.height);
+    const bytes = atob(picture.data);
+    for (let index = 0; index < picture.width * picture.height; index++) {
+        const pixel = bytes.charCodeAt(index * 2) | (bytes.charCodeAt(index * 2 + 1) << 8);
+        const row = Math.floor(index / picture.width);
+        const column = index % picture.width;
+        const target = ((draw.upsideDown ? picture.height - 1 - row : row) * picture.width + column) * 4;
+        image.data[target] = ((pixel >> 11) & 31) * 255 / 31;
+        image.data[target + 1] = ((pixel >> 5) & 63) * 255 / 63;
+        image.data[target + 2] = (pixel & 31) * 255 / 31;
+        image.data[target + 3] = 255;
+    }
+    context.putImageData(image, 0, 0);
+    const sent = model.drawGroups.filter(function (name, bit) { return (draw.groups & (1 << bit)) !== 0; });
+    const lines = [['render target', picture.width + ' x ' + picture.height + ' (downscaled)'], ['span', draw.span || '(no span)'], ['call site', draw.site],
+        ['CPU', (draw.milliseconds * 1000).toFixed(1) + ' µs'], ['elements', String(draw.elements)], ['state groups sent', sent.length ? sent.join(', ') : 'none'],
+        ['client arrays staged', draw.stagedBytes + ' bytes']];
+    document.getElementById('stepInfo').innerHTML = '<table>' + lines.map(function (line) {
+        return '<tr><td>' + escapeText(line[0]) + '</td><td style="text-align:left">' + escapeText(line[1]) + '</td></tr>';
+    }).join('') + '</table>';
+}
+
+function nearestValue(counter, time) {
+    let best = counter.points[0];
+    for (const point of counter.points) {
+        if (point[0] <= time)
+            best = point;
+        else
+            break;
+    }
+    return best ? best[1] : '';
+}
+
+function showTip(event) {
+    const box = canvas.getBoundingClientRect();
+    const px = event.clientX - box.left;
+    const py = event.clientY - box.top;
+    const hit = [...hits].reverse().find(function (item) { return px >= item.x0 && px <= item.x1 && py >= item.y0 && py <= item.y1; });
+    if (!hit) {
+        tip.style.display = 'none';
+        return;
+    }
+    const time = view.start + (px - GUTTER) / ((canvas.clientWidth - GUTTER) / (view.end - view.start));
+    tip.textContent = hit.counter ? hit.counter.name + ': ' + nearestValue(hit.counter, time) + ' at ' + milliseconds(time) : hit.text;
+    tip.style.display = 'block';
+    tip.style.left = Math.min(px + 12, canvas.clientWidth - tip.offsetWidth - 4) + 'px';
+    tip.style.top = (py + 14) + 'px';
+}
+
+canvas.addEventListener('wheel', function (event) {
+    event.preventDefault();
+    const box = canvas.getBoundingClientRect();
+    const scale = (canvas.clientWidth - GUTTER) / (view.end - view.start);
+    const at = view.start + (event.clientX - box.left - GUTTER) / scale;
+    const factor = event.deltaY > 0 ? 1.25 : 0.8;
+    const length = Math.max((view.end - view.start) * factor, 0.05);
+    const share = (at - view.start) / (view.end - view.start);
+    view = { start: at - share * length, end: at - share * length + length };
+    draw();
+}, { passive: false });
+canvas.addEventListener('mousedown', function (event) {
+    drag = { x: event.clientX, start: view.start, end: view.end };
+    canvas.style.cursor = 'grabbing';
+});
+window.addEventListener('mouseup', function () {
+    drag = null;
+    canvas.style.cursor = 'grab';
+});
+window.addEventListener('mousemove', function (event) {
+    if (drag) {
+        const scale = (canvas.clientWidth - GUTTER) / (drag.end - drag.start);
+        const shift = (event.clientX - drag.x) / scale;
+        view = { start: drag.start - shift, end: drag.end - shift };
+        draw();
+        return;
+    }
+    if (event.target === canvas)
+        showTip(event);
+    else
+        tip.style.display = 'none';
+});
+canvas.addEventListener('mouseleave', function () { tip.style.display = 'none'; });
+const flameCanvas = document.getElementById('flameCanvas');
+const flameTip = document.getElementById('flameTip');
+flameCanvas.addEventListener('mousemove', function (event) {
+    const box = flameCanvas.getBoundingClientRect();
+    const px = event.clientX - box.left;
+    const py = event.clientY - box.top;
+    const hit = flameHits.find(function (item) { return px >= item.x0 && px <= item.x1 && py >= item.y0 && py <= item.y1; });
+    if (!hit) {
+        flameTip.style.display = 'none';
+        return;
+    }
+    flameTip.textContent = hit.text;
+    flameTip.style.display = 'block';
+    flameTip.style.left = Math.min(px + 24, flameCanvas.clientWidth - flameTip.offsetWidth) + 'px';
+    flameTip.style.top = (flameCanvas.offsetTop + py + 14) + 'px';
+});
+flameCanvas.addEventListener('mouseleave', function () { flameTip.style.display = 'none'; });
+canvas.addEventListener('dblclick', function () {
+    fit();
+    draw();
+});
+window.addEventListener('resize', draw);
+
+function goToFrame(frame) {
+    const length = frame.end - frame.start;
+    view = { start: frame.start - length * 0.5, end: frame.end + length * 0.5 };
+    draw();
+    canvas.scrollIntoView({ block: 'nearest' });
+}
+
+function matches(text) {
+    return !search || String(text).toLowerCase().indexOf(search) >= 0;
+}
+
+// A table of lines under a title; a click on a line calls onClick with its index. While searching, only the lines that
+// hold the text stay (a table left with none is not shown).
+function table(title, headings, lines, onClick) {
+    const section = document.createElement('section');
+    if (search && !onClick) {
+        lines = lines.filter(function (cells) { return cells.some(function (cell) { return matches(typeof cell === 'object' ? cell.stack : cell); }); });
+        if (lines.length === 0)
+            section.style.display = 'none';
+    }
+    const headingCells = headings.map(function (heading) { return '<th>' + escapeText(heading) + '</th>'; }).join('');
+    let html = '<h2>' + escapeText(title) + '</h2><table><tr>' + headingCells + '</tr>';
+    lines.forEach(function (cells, index) {
+        html += '<tr' + (onClick ? ' class="go" data-index="' + index + '"' : '') + '>' + cells.map(function (cell) {
+            // A site ("function (file:line)") opens its line in the editor; a stack is shown smaller.
+            if (typeof cell === 'object')
+                return '<td class="stack">' + escapeText(cell.stack) + '</td>';
+            if (/\([^()]+:\d+\)$/.test(cell))
+                return '<td class="source" data-site="' + escapeText(cell) + '" title="open this line">' + escapeText(cell) + '</td>';
+            return '<td>' + escapeText(cell) + '</td>';
+        }).join('') + '</tr>';
+    });
+    section.innerHTML = html + '</table>';
+    section.querySelectorAll('td.source').forEach(function (cell) {
+        cell.addEventListener('click', function (event) {
+            event.stopPropagation();
+            vscodeApi.postMessage({ type: 'source', site: cell.getAttribute('data-site') });
+        });
+    });
+    if (onClick) {
+        section.querySelectorAll('tr.go').forEach(function (row) {
+            row.addEventListener('click', function () { onClick(Number(row.getAttribute('data-index'))); });
+        });
+    }
+    return section;
+}
+
+function showTables() {
+    const tables = document.getElementById('tables');
+    tables.innerHTML = '';
+    if (comparison)
+        tables.appendChild(comparisonTable());
+    const summary = model.summary;
+    const frames = Math.max(summary.frameCount, 1);
+    tables.appendChild(table('Slowest frames', ['frame', 'time', 'GPU', 'at'], summary.slowest.map(function (frame) {
+        return [String(frame.frame), milliseconds(frame.end - frame.start), frame.gpu !== undefined ? milliseconds(frame.gpu) : '-', milliseconds(frame.start)];
+    }), function (index) { goToFrame(summary.slowest[index]); }));
+    if (summary.spans.length > 0) {
+        tables.appendChild(table('Spans (per frame)', ['span', 'calls', 'inclusive', 'self', 'longest'], summary.spans.map(function (entry) {
+            const totals = entry.totals;
+            return [entry.name, (totals.calls / frames).toFixed(1), milliseconds(totals.milliseconds / frames), milliseconds(totals.selfMilliseconds / frames),
+                milliseconds(totals.longest)];
+        })));
+    }
+    if (summary.waits.length > 0) {
+        tables.appendChild(table('GPU waits (per frame)', ['wait', 'count', 'total', 'longest'], summary.waits.map(function (entry) {
+            const totals = entry.totals;
+            return [entry.name, (totals.calls / frames).toFixed(1), milliseconds(totals.milliseconds / frames), milliseconds(totals.longest)];
+        })));
+    }
+    if (summary.passes.length > 0) {
+        tables.appendChild(table('GPU passes', ['pass', 'average', 'longest'], summary.passes.map(function (pass) {
+            return [pass.name, milliseconds(pass.average), milliseconds(pass.longest)];
+        })));
+    }
+    const draws = summary.draws;
+    if (draws.count > 0) {
+        tables.appendChild(table('Draw calls (' + draws.perFrame.toFixed(1) + '/frame, ' + draws.averageMicroseconds.toFixed(1) + ' µs/draw CPU)',
+            ['cost breakdown', 'µs/draw'], draws.parts.map(function (part) { return [part.name, part.microseconds.toFixed(1)]; })
+                .concat([['elements/draw', draws.elementsPerDraw.toFixed(0)], ['client arrays staged (KB/frame)', draws.stagedKilobytesPerFrame.toFixed(1)]])));
+        tables.appendChild(table('State groups sent (% of draws)', ['state group', 'draws'], draws.groupsSent.map(function (entry) {
+            return [entry.name, (entry.share * 100).toFixed(0) + '%'];
+        })));
+        tables.appendChild(table('Draw calls by span', ['span', 'draws/frame', 'µs/draw'], draws.bySpan.map(function (entry) {
+            return [entry.name, entry.perFrame.toFixed(1), entry.averageMicroseconds.toFixed(1)];
+        })));
+        tables.appendChild(table('Draw calls by call site', ['call site', 'draws/frame', 'CPU/frame', 'µs/draw', 'state groups sent'],
+            draws.bySite.map(function (entry) {
+                const sent = entry.sent.slice(0, 4).map(function (item) { return item.name + ' ' + (item.share * 100).toFixed(0) + '%'; }).join(', ');
+                return [entry.site, entry.perFrame.toFixed(1), milliseconds(entry.millisecondsPerFrame), entry.averageMicroseconds.toFixed(1), sent];
+            })));
+    }
+    const captured = summary.capturedFrame;
+    if (captured.draws > 0) {
+        const overdraw = captured.screenPixels > 0 ? ', overdraw ' + (captured.pixels / captured.screenPixels).toFixed(2) + 'x' : '';
+        tables.appendChild(table('Captured frame (' + captured.draws + ' draws, ' + captured.gpuMilliseconds.toFixed(2) + ' ms GPU' + overdraw + ')',
+            ['span', 'draws', 'GPU ms', 'pixels written'], captured.bySpan.map(function (entry) {
+                return [entry.name, String(entry.draws), entry.gpuMilliseconds.toFixed(2), String(entry.pixels)];
+            })));
+        const costliestHeadings = ['draw', 'GPU ms', 'pixels written', 'CPU µs', 'span', 'call site'];
+        tables.appendChild(table('Most expensive draws (GPU)', costliestHeadings, captured.costliest.map(function (entry) {
+            return [String(entry.index), (entry.draw.gpuMilliseconds || 0).toFixed(3), String(entry.draw.pixels || 0),
+                (entry.draw.milliseconds * 1000).toFixed(1), entry.draw.span || '(no span)', entry.draw.site];
+        })));
+        tables.appendChild(table('GPU time by call site', ['call site', 'draws', 'GPU ms', 'pixels written'], captured.bySite.map(function (entry) {
+            return [entry.name, String(entry.draws), entry.gpuMilliseconds.toFixed(2), String(entry.pixels)];
+        })));
+    }
+    const files = summary.files;
+    if (files.calls > 0) {
+        tables.appendChild(table('File I/O (' + files.calls + ' calls, ' + files.milliseconds.toFixed(1) + ' ms, ' + (files.readBytes / 1024).toFixed(0) +
+            ' KB read)', ['path', 'ms', 'opens', 'reads', 'KB read', 'writes', 'seeks'], files.byPath.map(function (entry) {
+            return [entry.path, entry.milliseconds.toFixed(1), String(entry.opens), String(entry.reads), (entry.readBytes / 1024).toFixed(0),
+                String(entry.writes), String(entry.seeks)];
+        })));
+        tables.appendChild(table('Slowest file calls', ['call', 'path', 'ms', 'bytes', 'at', 'call site'], files.slowest.map(function (call) {
+            return [call.operation, call.path, call.milliseconds.toFixed(2), String(call.bytes), milliseconds(call.at), call.from || ''];
+        })));
+        if (files.bySite.length > 0) {
+            tables.appendChild(table('File I/O by call site', ['call site', 'calls', 'ms', 'KB', 'callers'], files.bySite.map(function (entry) {
+                return [entry.site, String(entry.calls), entry.milliseconds.toFixed(1), (entry.bytes / 1024).toFixed(0),
+                    { stack: entry.stack.slice(1, 5).join(' ← ') }];
+            })));
+        }
+    }
+    const cpu = model.cpu;
+    if (cpu.samples.length > 0) {
+        const share = function (entry) { return [entry.function, (entry.share * 100).toFixed(1) + '%']; };
+        const threadName = function (thread) {
+            const track = model.tracks.find(function (item) { return item.thread === thread; });
+            return thread === cpu.mainThread ? 'main thread' : track ? track.label : 'thread';
+        };
+        const lineRows = function (entries) {
+            return entries.map(function (entry) {
+                return [entry.line, threadName(entry.thread), milliseconds(entry.milliseconds), (entry.share * 100).toFixed(1) + '%'];
+            });
+        };
+        if (cpu.titleLines.length > 0) {
+            tables.appendChild(table('CPU: title source lines (inclusive)', ['line', 'thread', 'ms/frame', '% of thread'],
+                lineRows(cpu.titleLines)));
+            tables.appendChild(table('CPU: hottest source lines (self)', ['line', 'thread', 'ms/frame', '% of thread'],
+                lineRows(cpu.hottestLines)));
+        }
+        tables.appendChild(table('CPU: functions by self time (' + cpu.samples.length + ' samples)', ['function', 'self'], cpu.self.map(share)));
+        tables.appendChild(table('CPU: functions by inclusive time', ['function', 'inclusive'], cpu.total.map(share)));
+        tables.appendChild(table('CPU by span', ['span', 'samples', 'top functions'], cpu.bySpan.slice(0, 20).map(function (entry) {
+            const mostly = entry.functions.slice(0, 2).map(function (item) { return item.function + ' ' + item.samples; });
+            return [entry.span, String(entry.samples), mostly.join(', ')];
+        })));
+    }
+    const memory = summary.memory;
+    const kilobytes = function (bytes) { return (bytes / 1024).toFixed(0) + ' KB'; };
+    const marks = [['min free memory', memory.freeMemoryLowest], ['peak heap', memory.heapUsedHighest],
+        ['peak GPU heap', memory.gpuHeapUsedHighest], ['peak staging per frame', memory.stagingBytesAFrameHighest],
+        ['peak push buffer per frame', memory.pushBufferBytesAFrameHighest]].filter(function (entry) { return entry[1] !== null; });
+    if (marks.length > 0) {
+        tables.appendChild(table('Memory (high-water marks)', ['', ''], marks.map(function (entry) { return [entry[0], kilobytes(entry[1])]; })));
+    }
+    const allocations = summary.allocations;
+    if (allocations.made > 0) {
+        tables.appendChild(table('Outstanding allocations (' + kilobytes(allocations.outstandingBytes) + ' in ' + allocations.outstanding + ' of ' + allocations.made +
+            ' made during the capture' + (allocations.untracked ? ', ' + allocations.untracked + ' untracked' : '') + ')',
+        ['call site', 'count', 'size', 'frames', 'callers'], allocations.bySite.map(function (entry) {
+            return [entry.site, String(entry.count), kilobytes(entry.bytes), entry.firstFrame + ' to ' + entry.lastFrame,
+                { stack: entry.stack.slice(1, 5).join(' ← ') }];
+        })));
+    }
+    const resources = summary.resources;
+    if (resources.count > 0) {
+        tables.appendChild(table('Resources at ' + (resources.at / 1000).toFixed(2) + ' s (' + kilobytes(resources.bytes) + ')',
+            ['kind', 'count', 'size'], resources.byKind.map(function (entry) { return [entry.kind, String(entry.count), kilobytes(entry.bytes)]; })));
+        tables.appendChild(table('Largest resources', ['resource', 'size', 'shape', 'format', 'created at'], resources.largest.map(function (resource) {
+            const shape = resource.width ? resource.width + ' x ' + resource.height + (resource.depth > 1 ? ' x ' + resource.depth : '') +
+                (resource.kind === 'texture' ? ', ' + resource.levels + ' levels' : '') + (resource.faces > 1 ? ', ' + resource.faces + ' faces' : '') : '';
+            return [resource.kind + (resource.name ? ' ' + resource.name : ''), kilobytes(resource.bytes), shape, resource.format, resource.madeAt || ''];
+        })));
+    }
+    if (model.counters.length > 0) {
+        tables.appendChild(table('Counters', ['counter', 'lowest', 'highest', 'last'], model.counters.map(function (counter) {
+            return [counter.name, String(counter.lowest), String(counter.highest), String(counter.points[counter.points.length - 1][1])];
+        })));
+    }
+}
+
+function showHeader() {
+    const summary = model.summary;
+    document.getElementById('heading').textContent = (model.title || 'Profile') + (model.console ? ' on ' + model.console : '');
+    const chips = [
+        ['captured', model.capturedAt || '-'],
+        ['length', model.seconds.toFixed(2) + ' s'],
+        ['frames', String(summary.frameCount)],
+        ['frame', 'average ' + milliseconds(summary.averageFrame) + ', longest ' + milliseconds(summary.longestFrame)],
+    ];
+    if (summary.gpuFrames > 0)
+        chips.push(['GPU', 'average ' + milliseconds(summary.averageGpu) + ', longest ' + milliseconds(summary.longestGpu)]);
+    if (model.overwritten > 0)
+        chips.push(['ring overflow', model.overwritten + ' events lost']);
+    document.getElementById('chips').innerHTML = chips.map(function (chip) {
+        return '<span>' + escapeText(chip[0]) + ': <b>' + escapeText(chip[1]) + '</b></span>';
+    }).join('');
+}
+
+// The comparison's rows as a table: each measure in both captures and the change, a rise in time or memory red, a fall
+// green (free memory the other way round).
+function comparisonTable() {
+    const shown = function (value, unit) { return value === null ? '-' : value.toFixed(2) + (unit ? ' ' + unit : ''); };
+    const section = document.createElement('section');
+    let html = '<h2>Compared with ' + escapeText(comparison.file) + '</h2><table><tr><th>measure</th><th>this</th><th>that</th><th>change</th></tr>';
+    let heading = null;
+    for (const row of comparison.rows) {
+        if (!matches(row.name) && !matches(row.section))
+            continue;
+        if (row.section !== heading) {
+            heading = row.section;
+            html += '<tr><th>' + escapeText(heading) + '</th><th></th><th></th><th></th></tr>';
+        }
+        let change = '';
+        let kind = '';
+        if (row.a !== null && row.b !== null) {
+            const delta = row.b - row.a;
+            change = (delta >= 0 ? '+' : '') + delta.toFixed(2) + (row.a ? ' (' + (delta >= 0 ? '+' : '') + (delta / row.a * 100).toFixed(0) + '%)' : '');
+            const higherIsWorse = row.name !== 'least free memory';
+            if (Math.abs(delta) > Math.abs(row.a) * 0.02)
+                kind = (delta > 0) === higherIsWorse ? 'worse' : 'better';
+        }
+        html += '<tr><td>' + escapeText(row.name) + '</td><td>' + shown(row.a, row.unit) + '</td><td>' + shown(row.b, row.unit) + '</td><td class="' + kind +
+            '">' + escapeText(change) + '</td></tr>';
+    }
+    section.innerHTML = html + '</table>';
+    return section;
+}
+
+function zoomBy(factor) {
+    const middle = (view.start + view.end) / 2;
+    const length = Math.max((view.end - view.start) * factor, 0.05);
+    view = { start: middle - length / 2, end: middle + length / 2 };
+    draw();
+}
+
+function panBy(share) {
+    const shift = (view.end - view.start) * share;
+    view = { start: view.start + shift, end: view.end + shift };
+    draw();
+}
+
+const searchBox = document.getElementById('search');
+searchBox.addEventListener('input', function () {
+    search = searchBox.value.trim().toLowerCase();
+    showTables();
+    draw();
+});
+document.getElementById('stepSlider').addEventListener('input', function (event) {
+    step = Number(event.target.value);
+    showStep();
+});
+document.getElementById('compare').addEventListener('click', function () { vscodeApi.postMessage({ type: 'compare' }); });
+window.addEventListener('keydown', function (event) {
+    if (!model || event.target === searchBox || event.ctrlKey || event.metaKey || event.altKey)
+        return;
+    const key = event.key.toLowerCase();
+    if (key === 'w' || key === '+' || key === '=')
+        zoomBy(0.8);
+    else if (key === 's' || key === '-')
+        zoomBy(1.25);
+    else if (key === 'a' || key === 'arrowleft')
+        panBy(-0.2);
+    else if (key === 'd' || key === 'arrowright')
+        panBy(0.2);
+    else if (key === '0' || key === 'home') {
+        fit();
+        draw();
+    } else if ((key === 'n' || key === 'p') && model.summary.slowest.length > 0) {
+        const count = model.summary.slowest.length;
+        slowIndex = key === 'n' ? (slowIndex + 1) % count : (slowIndex - 1 + count) % count;
+        goToFrame(model.summary.slowest[slowIndex]);
+    } else if ((key === '[' || key === ']') && model.pictures.draws.length > 0) {
+        step += key === ']' ? 1 : -1;
+        showStep();
+    } else if (key === '/') {
+        searchBox.focus();
+    } else {
+        return;
+    }
+    event.preventDefault();
+});
+
+window.addEventListener('message', function (event) {
+    const message = event.data;
+    if (message.type === 'comparison') {
+        comparison = { file: message.file, rows: message.rows };
+        document.getElementById('compared').textContent = 'compared with ' + message.file;
+        showTables();
+        return;
+    }
+    if (message.type !== 'model')
+        return;
+    if (!message.model) {
+        document.body.innerHTML = '<div class="problem">This file cannot be shown: ' + escapeText(message.problem || 'unknown') + '</div>';
+        return;
+    }
+    model = message.model;
+    fit();
+    showHeader();
+    showStep();
+    showTables();
+    draw();
+});
+vscodeApi.postMessage({ type: 'ready' });
+`;

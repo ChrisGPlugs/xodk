@@ -14,6 +14,23 @@ them with `make samples` at the top of XODK's source tree. The XBE lands in `bui
 </tr>
 </table>
 
+## Profiling
+
+Six titles, each with one common performance problem and a switch that fixes it. Each README is a profiler tutorial: diagnosis, root cause to the source line, fix and verification ([`docs/profiling.md`](../docs/profiling.md)).
+
+<table>
+<tr>
+<td align="left" valign="top" width="33%"><a href="perf_profiler/cpu_hot_function/"><img src="perf_profiler/cpu_hot_function/screenshot.png" alt="cpu_hot_function" width="300" height="225"></a><br><b><a href="perf_profiler/cpu_hot_function/">cpu_hot_function</a></b><br><sub>CPU hot spot: per-vertex libm calls, traced to the source line</sub></td>
+<td align="left" valign="top" width="33%"><a href="perf_profiler/draw_calls/"><img src="perf_profiler/draw_calls/screenshot.png" alt="draw_calls" width="300" height="225"></a><br><b><a href="perf_profiler/draw_calls/">draw_calls</a></b><br><sub>draw call overhead: 144 immediate-mode draws with redundant state</sub></td>
+<td align="left" valign="top" width="33%"><a href="perf_profiler/gpu_overdraw/"><img src="perf_profiler/gpu_overdraw/screenshot.png" alt="gpu_overdraw" width="300" height="225"></a><br><b><a href="perf_profiler/gpu_overdraw/">gpu_overdraw</a></b><br><sub>fill-rate bound: 12x overdraw from full-screen blended layers</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top" width="33%"><a href="perf_profiler/audio_thread/"><img src="perf_profiler/audio_thread/screenshot.png" alt="audio_thread" width="300" height="225"></a><br><b><a href="perf_profiler/audio_thread/">audio_thread</a></b><br><sub>worker-thread load: per-sample libm calls in the audio callback</sub></td>
+<td align="left" valign="top" width="33%"><a href="perf_profiler/file_stalls/"><img src="perf_profiler/file_stalls/screenshot.png" alt="file_stalls" width="300" height="225"></a><br><b><a href="perf_profiler/file_stalls/">file_stalls</a></b><br><sub>frame hitches from unbuffered file reads on the main thread</sub></td>
+<td align="left" valign="top" width="33%"><a href="perf_profiler/memory/"><img src="perf_profiler/memory/screenshot.png" alt="memory" width="300" height="225"></a><br><b><a href="perf_profiler/memory/">memory</a></b><br><sub>heap leak traced to its call site; uncompressed textures</sub></td>
+</tr>
+</table>
+
 ## Graphics: OpenGL
 
 <table>

@@ -35,10 +35,12 @@ port, the video player) taught about speed and memory on the original Xbox: a 73
   the frames where it spiked; the frame statistics' passes do the same for the GPU (`gl::BeginPass`). The Quake3 port
   made every decision from such numbers (summed by hand with the time stamp counter before the profiler existed).
   Inside one draw, section 5 shows where the time goes.
-- **Sample stacks when timers do not say why.** Attach gdb to the console's debugger, take `bt`, detach, about a second
-  apart, 30 to 80 times during play ([`docs/debugging.md`](docs/debugging.md)); count the innermost functions and their
-  callers. It found a 544-byte scratch array cleared on each of thousands of calls a frame (4 samples in 30), and that
-  OpenGL's cost was spread over many calls rather than one slow function.
+- **Sample call stacks when spans do not explain the cost.** The profiler's CPU sampling (`bin/xodk profile capture
+  --samples`, 1000 Hz, oxos_gdb 1.2.3 or later) gives inclusive and self time per function and per source line, in a
+  call tree and a flame graph ([`docs/profiling.md`](docs/profiling.md), lesson 2). It found `neon_alley`'s software
+  mixer at 5.5 ms/frame and its immediate-mode sprites and mist at 28% of main-thread time. With an older debugger, sample
+  manually: attach gdb, take `bt`, detach, about once per second, 30 to 80 times; this found a 544-byte scratch array
+  cleared on each of thousands of calls per frame in the Quake3 port (4 samples in 30).
 - **Measure a controlled scene, not a match.** Freeze what moves on its own (bots, physics), put the thing measured in
   view, change one thing at a time, and take a screenshot through the debugger (`bin/xodk screenshot`) to prove what was
   on screen: a measurement of a model that was not in view led to a wrong conclusion once.
