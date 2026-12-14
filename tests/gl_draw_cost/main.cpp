@@ -633,6 +633,53 @@ void EndProgramFixedAlternate()
     EndProgram();
 }
 
+// A model animated on the CPU each frame, so in client memory: positions and normals of 3 floats padded to 16 bytes
+// (for SIMD), texture coordinates packed, drawn with 16-bit indices over the whole range; the locked pattern draws
+// each group of three passes inside one glLockArraysEXT, as multi-pass renderers do.
+std::vector<float> modelPositions;
+std::vector<float> modelNormals;
+std::vector<float> modelTextureCoordinates;
+
+void BeginModelArrays()
+{
+    BeginFixedFunction();
+    modelPositions.assign(gridVertices.size() * 4, 0.0f);
+    modelNormals.assign(gridVertices.size() * 4, 0.0f);
+    modelTextureCoordinates.assign(gridVertices.size() * 2, 0.0f);
+    for (size_t vertex = 0; vertex < gridVertices.size(); vertex++) {
+        std::memcpy(&modelPositions[vertex * 4], gridVertices[vertex].position, sizeof(float) * 3);
+        std::memcpy(&modelNormals[vertex * 4], gridVertices[vertex].normal, sizeof(float) * 3);
+        std::memcpy(&modelTextureCoordinates[vertex * 2], gridVertices[vertex].textureCoordinates, sizeof(float) * 2);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 16, modelPositions.data());
+    glNormalPointer(GL_FLOAT, 16, modelNormals.data());
+    glTexCoordPointer(2, GL_FLOAT, 0, modelTextureCoordinates.data());
+}
+
+void DrawModelArrays(int draw)
+{
+    LoadCellMatrix(draw);
+    glDrawRangeElements(GL_TRIANGLES, 0, static_cast<GLuint>(gridVertices.size() - 1), static_cast<GLsizei>(gridIndices.size()), GL_UNSIGNED_SHORT,
+                        gridIndices.data());
+}
+
+void DrawModelArraysLocked(int draw)
+{
+    if (draw % 3 == 0) {
+        glUnlockArraysEXT();
+        glLockArraysEXT(0, static_cast<GLsizei>(gridVertices.size()));
+    }
+    DrawModelArrays(draw);
+}
+
+void EndModelArrays()
+{
+    glUnlockArraysEXT();
+    EndFixedFunction();
+}
+
 void DrawImmediateQuad(int draw)
 {
     LoadCellMatrix(draw);
@@ -784,6 +831,8 @@ const Pattern PATTERNS[] = {
     {"buffer_arrays", BeginBufferArrays, DrawBufferArrays, EndFixedFunction, DRAWS, 36},
     {"long_indices", BeginGrid, DrawGridIndices, EndFixedFunction, LONG_DRAWS, 6144},
     {"long_element_buffer", BeginGridElementBuffer, DrawGridElementBuffer, EndFixedFunction, LONG_DRAWS, 6144},
+    {"model_arrays", BeginModelArrays, DrawModelArrays, EndModelArrays, LONG_DRAWS, 1089},
+    {"model_arrays_locked", BeginModelArrays, DrawModelArraysLocked, EndModelArrays, LONG_DRAWS - LONG_DRAWS % 3, 1089},
 };
 
 // --- Measuring

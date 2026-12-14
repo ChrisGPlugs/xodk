@@ -328,7 +328,8 @@ extern "C" void APIENTRY glGetPointervEXT(GLenum name, void **values)
     glGetPointerv(name, values);
 }
 
-// EXT_compiled_vertex_array: the locked range is kept for glGet; every draw reads the arrays anew.
+// EXT_compiled_vertex_array: a draw of locked client arrays copied in blocks reads the copies the previous draw of the
+// same arrays made (geometry/arrays.cpp); the range itself is kept for glGet.
 extern "C" void APIENTRY glLockArraysEXT(GLint first, GLsizei count)
 {
     Context *context = ContextForCommand();
@@ -340,6 +341,7 @@ extern "C" void APIENTRY glLockArraysEXT(GLint first, GLsizei count)
     }
     context->state.arrays.lockedFirst = first;
     context->state.arrays.lockedCount = count;
+    context->staging.locked.known = false;
 }
 
 extern "C" void APIENTRY glUnlockArraysEXT()
@@ -349,6 +351,7 @@ extern "C" void APIENTRY glUnlockArraysEXT()
         return;
     context->state.arrays.lockedFirst = 0;
     context->state.arrays.lockedCount = 0;
+    context->staging.locked.known = false;
 }
 
 // --- Drawing from the arrays

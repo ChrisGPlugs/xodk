@@ -32,6 +32,9 @@ void WriteReboundTextureStages(Context &context, gpu::PushBuffer &push);
 // both are built.
 void ResolveTextureBindings(Context &context);
 
+// What the combiners and texture matrices read of the texture a stage samples (StageSignature).
+[[nodiscard]] StageSignature StageSignatureOf(const Context &context, int stage);
+
 // Sets context.combiners' general combiner stages and texture shader stages from the units' texture environments
 // (texture/environment.cpp), the result in spare 0, unused stages NONE, and the texture shader's stage modes while it is
 // on; PrepareFixedFunctionCombiners then adds the final combiner and the clip planes' stages, ApplyRegisterCombiners

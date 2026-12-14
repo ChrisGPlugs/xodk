@@ -963,7 +963,10 @@ bool SetTextureCapability(Context &context, GLenum capability, bool enabled)
     if (changed == targets)
         return true;
     targets = changed;
-    MarkTexturesDirty(context);
+    // Only the unit's stage goes again, as for glBindTexture (emit/emit_textures.h ResolveTextureBindings): titles turn
+    // units on and off around each batch.
+    context.MarkDirty(Dirty::TEXTURE_BINDINGS);
+    context.reboundStages = static_cast<uint8_t>(context.reboundStages | (1u << context.state.transform.activeTextureUnit));
     return true;
 }
 

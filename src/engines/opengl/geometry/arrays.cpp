@@ -27,6 +27,7 @@
 #include <xodk/debug/output.hpp>
 #include <utility>
 #include <vector>
+#include <xmmintrin.h>
 
 namespace xodk::graphics::gl {
 
@@ -354,14 +355,189 @@ BufferObject *DirectBuffer(const ArraySet &set, uint32_t index, bool gathered)
     return gathered ? nullptr : set.buffers[index];
 }
 
+// --- Staging in blocks
+
+// The most bytes from one element to the next a staged block keeps (the NV2A's vertex stride field has 8 bits).
+constexpr uint32_t BLOCK_STRIDE_LIMIT = 252;
+
+// A run of client memory that one or more staged arrays read (an interleaved layout, or one array with a padded stride),
+// copied as it is in one piece: a single long copy into write-combined memory instead of one small copy an element,
+// the GPU reading each array at its offset in the copy with the source's stride. Taken when the arrays use at least
+// half of each element's bytes.
+struct StagedBlock {
+    const uint8_t *low = nullptr;
+    const uint8_t *high = nullptr;
+    uint32_t stride = 0;
+    uint32_t usedBytes = 0;
+};
+
+// Which staged arrays of a draw go in blocks (block[index]: the block's number, or -1 for an array staged on its own,
+// packed and converted as before).
+struct StagingPlan {
+    StagedBlock blocks[ATTRIBUTES];
+    int blockCount = 0;
+    int block[ATTRIBUTES];
+};
+
+// The plan for the staged arrays of set (none in blocks for a gathered draw, whose elements go in the indices' order).
+StagingPlan PlanStaging(Context &context, const ArraySet &set, bool gathered)
+{
+    StagingPlan plan;
+    std::fill(std::begin(plan.block), std::end(plan.block), -1);
+    if (gathered)
+        return plan;
+    for (uint32_t index = 0; index < ATTRIBUTES; index++) {
+        if ((set.enabled & MaskOf(static_cast<Attribute>(index))) == 0 || DirectBuffer(set, index, false) != nullptr)
+            continue;
+        const ClientArray &array = *set.arrays[index];
+        const uint8_t *data = ArrayData(context, array);
+        if (data == nullptr || !NativeFormat(array, array.normalized))
+            continue;
+        auto stride = static_cast<uint32_t>(SourceStride(array));
+        uint32_t elementBytes = static_cast<uint32_t>(array.size * ComponentBytes(array.type));
+        if (stride % 4 != 0 || stride > BLOCK_STRIDE_LIMIT || reinterpret_cast<uintptr_t>(data) % 4 != 0)
+            continue;
+        // Joins a block of the same stride whose elements it shares.
+        int joined = -1;
+        for (int number = 0; number < plan.blockCount && joined < 0; number++) {
+            StagedBlock &block = plan.blocks[number];
+            const uint8_t *low = std::min(block.low, data);
+            const uint8_t *high = std::max(block.high, data + elementBytes);
+            if (block.stride == stride && static_cast<uint32_t>(high - low) <= stride) {
+                block.low = low;
+                block.high = high;
+                block.usedBytes += elementBytes;
+                joined = number;
+            }
+        }
+        if (joined < 0) {
+            joined = plan.blockCount++;
+            plan.blocks[joined] = StagedBlock{data, data + elementBytes, stride, elementBytes};
+        }
+        plan.block[index] = joined;
+    }
+    // A block of mostly unread bytes is staged array by array instead.
+    for (uint32_t index = 0; index < ATTRIBUTES; index++) {
+        if (plan.block[index] >= 0 && plan.blocks[plan.block[index]].usedBytes * 2 < plan.blocks[plan.block[index]].stride)
+            plan.block[index] = -1;
+    }
+    return plan;
+}
+
+// Copies bytes from source to destination (16-byte aligned, in write-combined GPU memory) with SSE's non-temporal
+// stores, 64 bytes a step: they go to memory in whole lines without reading it or filling the caches, which a
+// byte-wise copy into write-combined memory does not manage as well (sdk/PERFORMANCE.md). The push buffer's kick fences
+// them (gpu::EndPush).
+void StreamCopy(uint8_t *destination, const uint8_t *source, size_t bytes)
+{
+    size_t steps = bytes / 64;
+    for (size_t step = 0; step < steps; step++) {
+        const auto *from = reinterpret_cast<const float *>(source + step * 64);
+        auto *to = reinterpret_cast<float *>(destination + step * 64);
+        __m128 first = _mm_loadu_ps(from);
+        __m128 second = _mm_loadu_ps(from + 4);
+        __m128 third = _mm_loadu_ps(from + 8);
+        __m128 fourth = _mm_loadu_ps(from + 12);
+        _mm_stream_ps(to, first);
+        _mm_stream_ps(to + 4, second);
+        _mm_stream_ps(to + 8, third);
+        _mm_stream_ps(to + 12, fourth);
+    }
+    std::memcpy(destination + steps * 64, source + steps * 64, bytes - steps * 64);
+}
+
+// Whether any array stays in block number of plan.
+bool BlockUsed(const StagingPlan &plan, int number)
+{
+    return std::find(std::begin(plan.block), std::end(plan.block), number) != std::end(plan.block);
+}
+
+// The bytes block number of plan takes in staging memory for count elements.
+size_t BlockBytes(const StagingPlan &plan, int number, uint32_t count)
+{
+    const StagedBlock &block = plan.blocks[number];
+    size_t bytes = size_t{block.stride} * (count - 1) + static_cast<size_t>(block.high - block.low);
+    return (bytes + STAGING_ALIGNMENT - 1) & ~(STAGING_ALIGNMENT - 1);
+}
+
+// Whether a draw stages every client array of set in blocks of plan inside glLockArraysEXT (only those can read the
+// copies of an earlier draw).
+bool AllInBlocks(const ArraySet &set, const StagingPlan &plan, const Elements &elements)
+{
+    if (elements.indices != nullptr || plan.blockCount == 0)
+        return false;
+    for (uint32_t index = 0; index < ATTRIBUTES; index++) {
+        if ((set.enabled & MaskOf(static_cast<Attribute>(index))) != 0 && DirectBuffer(set, index, false) == nullptr && plan.block[index] < 0)
+            return false;
+    }
+    return true;
+}
+
+// The segment of the staging ring the byte at address is in.
+size_t SegmentOf(const Staging &staging, const uint8_t *address)
+{
+    return static_cast<size_t>(address - staging.memory) / (staging.bytes / STAGING_SEGMENTS);
+}
+
+// Takes the copies an earlier draw of the same locked arrays and elements made into copies, when they are still where
+// the head is; false otherwise.
+bool ReuseLockedCopies(Context &context, const ArraySet &set, const StagingPlan &plan, const Elements &elements, uint8_t *(&copies)[ATTRIBUTES])
+{
+    const LockedCopies &locked = context.staging.locked;
+    if (!locked.known || context.state.arrays.lockedCount == 0 || !AllInBlocks(set, plan, elements) || locked.blockCount != plan.blockCount
+        || locked.first != elements.first || locked.count != elements.count || locked.segment != context.staging.segment
+        || locked.lap != context.staging.laps)
+        return false;
+    for (int number = 0; number < plan.blockCount; number++) {
+        const StagedBlock &block = plan.blocks[number];
+        if (locked.lows[number] != block.low || locked.highs[number] != block.high || locked.strides[number] != block.stride)
+            return false;
+    }
+    std::copy(std::begin(locked.copies), std::end(locked.copies), std::begin(copies));
+    return true;
+}
+
+// Keeps a locked draw's copies, from start to end in the staging ring, for the next draw (ReuseLockedCopies).
+void NoteLockedCopies(Context &context, const ArraySet &set, const StagingPlan &plan, const Elements &elements, uint8_t *const (&copies)[ATTRIBUTES],
+                      const uint8_t *start, const uint8_t *end)
+{
+    Staging &staging = context.staging;
+    LockedCopies &locked = staging.locked;
+    locked.known = false;
+    if (context.state.arrays.lockedCount == 0 || !AllInBlocks(set, plan, elements) || start == nullptr || end <= start)
+        return;
+    // Only copies wholly in the head's segment: an earlier segment's fence goes before the next draw.
+    if (SegmentOf(staging, start) != staging.segment || SegmentOf(staging, end - 1) != staging.segment)
+        return;
+    locked.known = true;
+    locked.blockCount = plan.blockCount;
+    for (int number = 0; number < plan.blockCount; number++) {
+        locked.lows[number] = plan.blocks[number].low;
+        locked.highs[number] = plan.blocks[number].high;
+        locked.strides[number] = plan.blocks[number].stride;
+    }
+    std::copy(std::begin(copies), std::end(copies), std::begin(locked.copies));
+    locked.first = elements.first;
+    locked.count = elements.count;
+    locked.segment = staging.segment;
+    locked.lap = staging.laps;
+}
+
 // Sets up the arrays for elements: buffers in place (offset by elements.first elements when rebase), the others staged
 // (all of them for a gathered draw); false (with the error recorded) when the staging ring cannot hold them.
 bool SetUpArrays(Context &context, const ArraySet &set, const Elements &elements, bool rebase, VertexSetup &setup)
 {
     bool gathered = elements.indices != nullptr;
+    StagingPlan plan = PlanStaging(context, set, gathered);
+    uint8_t *blockCopies[ATTRIBUTES] = {};
+    bool reused = ReuseLockedCopies(context, set, plan, elements, blockCopies);
     size_t stagedBytes = 0;
+    for (int number = 0; number < plan.blockCount && !reused; number++) {
+        if (BlockUsed(plan, number))
+            stagedBytes += BlockBytes(plan, number, elements.count);
+    }
     for (uint32_t index = 0; index < ATTRIBUTES; index++) {
-        if ((set.enabled & MaskOf(static_cast<Attribute>(index))) != 0 && DirectBuffer(set, index, gathered) == nullptr)
+        if ((set.enabled & MaskOf(static_cast<Attribute>(index))) != 0 && DirectBuffer(set, index, gathered) == nullptr && plan.block[index] < 0)
             stagedBytes += StagedBytes(*set.arrays[index], set.arrays[index]->normalized, elements.count);
     }
     // Every staged array in one allocation, so that a wrap of the ring cannot come between them.
@@ -374,6 +550,19 @@ bool SetUpArrays(Context &context, const ArraySet &set, const Elements &elements
             return false;
         }
     }
+    // The blocks first, each in one copy.
+    uint8_t *blocksStart = staging;
+    for (int number = 0; number < plan.blockCount && !reused; number++) {
+        if (!BlockUsed(plan, number))
+            continue;
+        const StagedBlock &block = plan.blocks[number];
+        size_t bytes = size_t{block.stride} * (elements.count - 1) + static_cast<size_t>(block.high - block.low);
+        StreamCopy(staging, block.low + static_cast<ptrdiff_t>(elements.first) * block.stride, bytes);
+        blockCopies[number] = staging;
+        staging += BlockBytes(plan, number, elements.count);
+    }
+    if (!reused)
+        NoteLockedCopies(context, set, plan, elements, blockCopies, blocksStart, staging);
     setup.carried = 0;
     for (uint32_t index = 0; index < ATTRIBUTES; index++) {
         auto attribute = static_cast<Attribute>(index);
@@ -387,6 +576,11 @@ bool SetUpArrays(Context &context, const ArraySet &set, const Elements &elements
             setup.sources[index] = ArraySource{*NativeFormat(array, normalized), static_cast<uint32_t>(array.size), stride,
                                                gpu::PhysicalAddressOf(buffer->memory) + offset};
             MarkUsed(context, buffer->use);
+        } else if (int number = plan.block[index]; number >= 0) {
+            const StagedBlock &block = plan.blocks[number];
+            const uint8_t *data = ArrayData(context, array);
+            setup.sources[index] = ArraySource{*NativeFormat(array, normalized), static_cast<uint32_t>(array.size), block.stride,
+                                               gpu::PhysicalAddressOf(blockCopies[number] + (data - block.low))};
         } else {
             const uint8_t *data = ArrayData(context, array);
             if (data == nullptr)
@@ -595,12 +789,18 @@ uint32_t SplitOverlap(GLenum mode)
     }
 }
 
-// The bytes a vertex of the enabled arrays takes in staging memory (every array's, for a gathered draw).
-size_t StagedVertexBytes(const ArraySet &set, bool gathered)
+// The bytes a vertex of the enabled arrays takes in staging memory (every array's, for a gathered draw), with room for
+// each staged piece's alignment.
+size_t StagedVertexBytes(Context &context, const ArraySet &set, bool gathered)
 {
+    StagingPlan plan = PlanStaging(context, set, gathered);
     size_t bytes = 0;
+    for (int number = 0; number < plan.blockCount; number++) {
+        if (BlockUsed(plan, number))
+            bytes += plan.blocks[number].stride + STAGING_ALIGNMENT;
+    }
     for (uint32_t index = 0; index < ATTRIBUTES; index++) {
-        if ((set.enabled & MaskOf(static_cast<Attribute>(index))) != 0 && DirectBuffer(set, index, gathered) == nullptr)
+        if ((set.enabled & MaskOf(static_cast<Attribute>(index))) != 0 && DirectBuffer(set, index, gathered) == nullptr && plan.block[index] < 0)
             bytes += StagedStride(*set.arrays[index], set.arrays[index]->normalized) + STAGING_ALIGNMENT;
     }
     return bytes;
@@ -608,9 +808,9 @@ size_t StagedVertexBytes(const ArraySet &set, bool gathered)
 
 // The most vertices one draw (or one part of a split draw) takes: what the indices reach, and half the staging ring when
 // arrays are staged.
-uint32_t MostVerticesPerDraw(const Context &context, const ArraySet &set, bool gathered)
+uint32_t MostVerticesPerDraw(Context &context, const ArraySet &set, bool gathered)
 {
-    size_t vertexBytes = StagedVertexBytes(set, gathered);
+    size_t vertexBytes = StagedVertexBytes(context, set, gathered);
     if (vertexBytes == 0)
         return gpu::VERTEX_INDEX_LIMIT;
     return static_cast<uint32_t>(std::min<size_t>(context.staging.bytes / 2 / vertexBytes, gpu::VERTEX_INDEX_LIMIT));

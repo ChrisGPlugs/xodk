@@ -201,6 +201,63 @@ void DrawInterleaved()
     glDrawArrays(GL_TRIANGLES, 0, VERTICES);
 }
 
+// The corners' positions padded to 16 bytes and their colours in an array of their own, as titles that keep vectors in
+// four floats lay them out (each array is copied for the draw as one block, padding and all).
+std::vector<float> paddedPositions;
+std::vector<uint8_t> separateColors;
+// The same colours, inverted, in another array.
+std::vector<uint8_t> invertedColors;
+
+void BuildSeparateArrays()
+{
+    for (const Vertex &corner : gridCorners) {
+        paddedPositions.insert(paddedPositions.end(), {corner.position[0], corner.position[1], corner.position[2], 0.0f});
+        separateColors.insert(separateColors.end(), corner.color, corner.color + 4);
+        invertedColors.insert(invertedColors.end(), {static_cast<uint8_t>(255 - corner.color[0]), static_cast<uint8_t>(255 - corner.color[1]),
+                                                     static_cast<uint8_t>(255 - corner.color[2]), 255});
+    }
+}
+
+void PointAtSeparateArrays(const std::vector<uint8_t> &colors)
+{
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 16, paddedPositions.data());
+    glColorPointer(4, GL_UNSIGNED_BYTE, 0, colors.data());
+}
+
+void DrawSeparateRange()
+{
+    glDrawRangeElements(GL_TRIANGLES, 0, static_cast<GLuint>(gridCorners.size() - 1), VERTICES, GL_UNSIGNED_SHORT, gridIndices.data());
+}
+
+void DrawSeparateArrays()
+{
+    PointAtSeparateArrays(separateColors);
+    DrawSeparateRange();
+}
+
+// Three draws of the same arrays inside glLockArraysEXT: the second and third read the vertices the first copied.
+void DrawLockedPasses()
+{
+    PointAtSeparateArrays(separateColors);
+    glLockArraysEXT(0, static_cast<GLsizei>(gridCorners.size()));
+    for (int pass = 0; pass < 3; pass++)
+        DrawSeparateRange();
+    glUnlockArraysEXT();
+}
+
+// Inside one lock, a draw after the colour array was pointed elsewhere reads the new array, not the earlier copy.
+void DrawLockedThenRepointed()
+{
+    PointAtSeparateArrays(separateColors);
+    glLockArraysEXT(0, static_cast<GLsizei>(gridCorners.size()));
+    DrawSeparateRange();
+    PointAtSeparateArrays(invertedColors);
+    DrawSeparateRange();
+    glUnlockArraysEXT();
+}
+
 GLuint vertexBuffer = 0;
 GLuint cornerBuffer = 0;
 GLuint indexBuffer = 0;
@@ -635,6 +692,23 @@ int main()
     CheckPath("client arrays (glDrawRangeElements)", DrawClientRangeElements);
     CheckPath("glMultiDrawArrays", DrawMultiArrays);
     CheckPath("glInterleavedArrays", DrawInterleaved);
+    BuildSeparateArrays();
+    CheckPath("padded positions and a colour array of their own", DrawSeparateArrays);
+    CheckPath("three passes inside glLockArraysEXT", DrawLockedPasses);
+    {
+        BeginScene();
+        PointAtSeparateArrays(invertedColors);
+        DrawSeparateRange();
+        DisableArrays();
+        uint32_t inverted = HashScene();
+        BeginScene();
+        DrawLockedThenRepointed();
+        DisableArrays();
+        uint32_t repointed = HashScene();
+        char detail[64];
+        std::snprintf(detail, sizeof(detail), "hash %08X, unlocked %08X", repointed, inverted);
+        Report(repointed == inverted && inverted != reference, "a colour array pointed elsewhere inside a lock is read anew", detail);
+    }
     CheckPath("buffer object (glDrawArrays)", DrawBufferArrays);
     CheckPath("buffer objects (glDrawElements)", DrawBufferElements);
     CheckPath("buffer rewritten with glMapBuffer", DrawMappedBuffer);

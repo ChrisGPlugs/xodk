@@ -64,6 +64,7 @@ uint8_t *AllocateStaging(Context &context, size_t bytes)
         FenceLeftSegments(staging);
         start = 0;
         staging.segment = 0;
+        staging.laps++;
         EnterSegment(staging, 0);
     }
     size_t last = (start + bytes - 1) / (staging.bytes / STAGING_SEGMENTS);

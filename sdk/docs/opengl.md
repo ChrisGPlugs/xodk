@@ -160,7 +160,8 @@ words besides its indices; unchanged state costs nothing, so sorting draws by st
 
 - Programs stay loaded in the GPU's 136 program slots: switching between a few does not load them again.
 - Buffer objects are read where they are. Client arrays are copied into the staging ring at each draw (about twice the
-  cost of a buffer draw for a small mesh).
+  cost of a buffer draw for a small mesh). Inside `glLockArraysEXT`, a draw of the same arrays and range as the one
+  before reads that draw's copy: draw every pass of a model rewritten each frame inside one lock.
 - Indices always go into the push buffer (the NV2A has no index fetch), 2 bytes each. 16-bit indices are copied as they
   are; `glDrawRangeElements` (or an element array buffer) saves scanning them for their range.
 

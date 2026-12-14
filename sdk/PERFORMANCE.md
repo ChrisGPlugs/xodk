@@ -168,6 +168,13 @@ source tree: 8.7 to 26 microseconds a draw on a 1.6.
 - **Vertex program constants:** only changed registers are sent; switching between a few resident programs reloads nothing.
 - **Buffer objects** are read in place; client arrays are copied into the staging ring every draw (about twice the cost for
   a small mesh). Display lists keep vertices in GPU memory too. Use buffer objects for anything not changing every frame.
+- **Client arrays a title rewrites each frame** (models animated on the CPU): the copy is bound by the memory bus, about
+  725 MB/s on a 1.4 (1,089 vertices of padded position, normal and texture coordinates, 43 KB: 95 microseconds a draw
+  with the indices). Draw every pass of the same arrays inside `glLockArraysEXT`/`glUnlockArraysEXT`: the passes after
+  the first read the first one's copy (55 microseconds a draw over three passes). Arrays whose stride is a multiple of
+  4 and at most 252 bytes are copied whole, padding and all, so leave padding out where a layout can.
+- **Turning texture units on and off** around batches sends only that unit's stage, and the combiner setup built for
+  the same textures and mode before is reused.
 - **`glBegin`/`glEnd` costs about 3 microseconds a vertex** on a 1.6: draw anything over a few dozen vertices from arrays.
 - **Vertex attributes the NV2A reads in place:** floats, and bytes or shorts in groups of 4 (colours as 4 bytes).
   A 3-byte attribute (a `GL_UNSIGNED_BYTE` colour of size 3, say) is converted on the CPU at every draw: about 20 ms

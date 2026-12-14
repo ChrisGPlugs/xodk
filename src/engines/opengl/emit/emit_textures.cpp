@@ -319,7 +319,8 @@ void WriteTextureStages(Context &context, uint32_t stages, gpu::PushBuffer &push
     }
 }
 
-// What the combiners and texture matrices read of the texture stage samples (StageSignature).
+}  // namespace
+
 StageSignature StageSignatureOf(const Context &context, int stage)
 {
     std::optional<StageTexture> sampled = StageTextureOf(context, stage);
@@ -342,7 +343,6 @@ StageSignature StageSignatureOf(const Context &context, int stage)
     return signature;
 }
 
-}  // namespace
 
 void StageTextureMatrix(const Context &context, uint32_t stage, mat4 matrix)
 {
@@ -380,22 +380,30 @@ void WriteReboundTextureStages(Context &context, gpu::PushBuffer &push)
     WriteTextureStages(context, context.reboundStages, push);
 }
 
+// Whether the combiners are built or picked again at the next draw.
+bool CombinersDirty(const Context &context)
+{
+    return context.IsDirty(Dirty::COMBINERS) || context.IsDirty(Dirty::COMBINER_MODE);
+}
+
 void ResolveTextureBindings(Context &context)
 {
     bool rebound = context.IsDirty(Dirty::TEXTURE_BINDINGS);
     if (rebound && (context.state.textureShaders.enabled || !context.stageSignaturesKnown)) {
         // The texture shader reads its stages' textures in ways the signature does not cover.
         MarkTexturesDirty(context);
-    } else if (rebound && !(context.IsDirty(Dirty::COMBINERS) && context.IsDirty(Dirty::TEXTURE_MATRICES))) {
+    } else if (rebound && !(CombinersDirty(context) && context.IsDirty(Dirty::TEXTURE_MATRICES))) {
+        // A stage whose texture reads differently (or that was turned on or off) takes another combiner set-up, one
+        // built before for the same textures when there is one (emit/emitter.cpp).
         for (int unit = 0; unit < TEXTURE_UNITS; unit++) {
             if ((context.reboundStages & (1u << unit)) == 0 || StageSignatureOf(context, unit) == context.stageSignatures[unit])
                 continue;
-            context.MarkDirty(Dirty::COMBINERS);
+            context.MarkDirty(Dirty::COMBINER_MODE);
             context.MarkDirty(Dirty::TEXTURE_MATRICES);
             break;
         }
     }
-    if (!context.IsDirty(Dirty::COMBINERS) || !context.IsDirty(Dirty::TEXTURE_MATRICES))
+    if (!CombinersDirty(context) || !context.IsDirty(Dirty::TEXTURE_MATRICES))
         return;
     for (int unit = 0; unit < TEXTURE_UNITS; unit++)
         context.stageSignatures[unit] = StageSignatureOf(context, unit);

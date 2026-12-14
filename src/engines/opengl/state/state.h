@@ -69,7 +69,8 @@ enum class Dirty : uint64_t {
     // changed: only those stages are sent (TEXTURE_UNITS sends them all).
     TEXTURE_BINDINGS = 1ull << 18,
     // Only what picks between combiner set-ups changed (the register combiners' or a vertex program's enable, the fixed
-    // function's fog and colour sum): a set-up built earlier for the same mode is sent again (CombinerSetupCache).
+    // function's fog and colour sum, a texture unit turned on or off or given a texture read another way): a set-up
+    // built earlier for the same mode and textures is sent again (CombinerSetupCache).
     COMBINER_MODE = 1ull << 19,
     // The fixed-function groups (emit/fixed_function.cpp), from bit 40 on.
     CLIP_PLANES = 1ull << 40,
@@ -409,6 +410,22 @@ inline constexpr size_t STAGING_GRANULE = 64 * 1024;
 inline constexpr size_t MINIMUM_STAGING_BYTES = 64 * 1024;
 inline constexpr size_t MAXIMUM_STAGING_BYTES = 16 * 1024 * 1024;
 
+// The blocks of client memory a draw inside glLockArraysEXT copied (geometry/arrays.cpp): the next draw of the same
+// locked arrays and elements reads the copies again, while they are in the segment the head is in (its fence then
+// comes after that draw too). Locking and unlocking forget it.
+struct LockedCopies {
+    bool known = false;
+    int blockCount = 0;
+    const uint8_t *lows[ATTRIBUTES] = {};
+    const uint8_t *highs[ATTRIBUTES] = {};
+    uint32_t strides[ATTRIBUTES] = {};
+    uint8_t *copies[ATTRIBUTES] = {};
+    GLint first = 0;
+    uint32_t count = 0;
+    size_t segment = 0;
+    uint32_t lap = 0;
+};
+
 struct Staging {
     uint8_t *memory = nullptr;
     size_t bytes = 0;
@@ -418,6 +435,9 @@ struct Staging {
     size_t segment = 0;
     uint32_t leftSegments = 0;
     uint32_t segmentFences[STAGING_SEGMENTS] = {};
+    // The times the head went around to the front.
+    uint32_t laps = 0;
+    LockedCopies locked;
 };
 
 // --- Objects: textures, buffers, display lists (texture/textures.h, geometry/buffers.h, state/display_lists.h)
@@ -501,12 +521,14 @@ struct ViewportProjectionMemo {
 
 // The combiner set-ups the COMBINERS group built for the modes the draws take turns between (a vertex program with
 // register combiners, then fixed function, and so on), so that switching back sends the one built before instead of
-// building it again. Any change marked COMBINERS forgets them all (emit/emitter.cpp).
+// building it again: each is kept with the mode and the stages' textures (their signatures) it was built for. Any change
+// marked COMBINERS forgets them all (emit/emitter.cpp).
 struct CombinerSetupCache {
-    static constexpr int ENTRIES = 4;
+    static constexpr int ENTRIES = 8;
     struct Entry {
         bool known = false;
         uint8_t mode = 0;
+        StageSignature signatures[TEXTURE_UNITS];
         shader::PixelSetup setup;
     };
     Entry entries[ENTRIES];

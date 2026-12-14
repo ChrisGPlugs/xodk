@@ -287,8 +287,8 @@ uint32_t ClearPlanes(const Context &context, GLbitfield mask)
     return planes;
 }
 
-// context.combiners for a draw: the set-up built before for this mode when nothing else changed since (COMBINER_MODE
-// alone), else the texture environments' stages (their result in spare 0), then the fixed function's final combiner
+// context.combiners for a draw: the set-up built before for this mode and these textures when nothing else changed
+// since (COMBINER_MODE alone), else the texture environments' stages (their result in spare 0), then the fixed function's final combiner
 // (fog, colour sum) and the clip planes' stages among those the textures leave free; NV_register_combiners replaces
 // both, and the constant eye vector goes with them (emit/emit_combiners.cpp).
 void BuildCombiners(Context &context)
@@ -300,9 +300,12 @@ void BuildCombiners(Context &context)
     }
     bool reusable = CombinerSetupReusable(context);
     uint8_t mode = CombinerSetupMode(context);
+    StageSignature signatures[TEXTURE_UNITS];
     if (reusable) {
+        for (int unit = 0; unit < TEXTURE_UNITS; unit++)
+            signatures[unit] = StageSignatureOf(context, unit);
         for (const CombinerSetupCache::Entry &entry : cache.entries) {
-            if (!entry.known || entry.mode != mode)
+            if (!entry.known || entry.mode != mode || !std::equal(std::begin(signatures), std::end(signatures), std::begin(entry.signatures)))
                 continue;
             context.combiners = entry.setup;
             NoteReusedCombinerSetup(context);
@@ -320,6 +323,7 @@ void BuildCombiners(Context &context)
     cache.next = (cache.next + 1) % CombinerSetupCache::ENTRIES;
     entry.known = true;
     entry.mode = mode;
+    std::copy(std::begin(signatures), std::end(signatures), std::begin(entry.signatures));
     entry.setup = context.combiners;
 }
 
