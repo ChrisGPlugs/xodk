@@ -68,6 +68,9 @@ enum class Dirty : uint64_t {
     // glBindTexture changed the textures of the units in Context::reboundStages, and nothing else of the texture stages
     // changed: only those stages are sent (TEXTURE_UNITS sends them all).
     TEXTURE_BINDINGS = 1ull << 18,
+    // Only what picks between combiner set-ups changed (the register combiners' or a vertex program's enable, the fixed
+    // function's fog and colour sum): a set-up built earlier for the same mode is sent again (CombinerSetupCache).
+    COMBINER_MODE = 1ull << 19,
     // The fixed-function groups (emit/fixed_function.cpp), from bit 40 on.
     CLIP_PLANES = 1ull << 40,
     LOGIC_OPERATION = 1ull << 41,
@@ -422,6 +425,10 @@ struct Staging {
 struct ObjectTables {
     // Names glGenTextures and glGenBuffers gave out map to null until the name is first bound.
     std::unordered_map<GLuint, std::unique_ptr<TextureObject>> textures;
+    // The textures glBindTexture found, by name modulo RECENT_TEXTURES (an entry goes as its texture is deleted): binding
+    // one of them again skips the table's hash lookup, which a title binding several textures a draw pays each time.
+    static constexpr GLuint RECENT_TEXTURES = 64;
+    TextureObject *recentTextures[RECENT_TEXTURES] = {};
     std::unique_ptr<TextureObject> defaultTextures[TEXTURE_TARGETS];
     // The proxy textures (GL_PROXY_TEXTURE_2D, ...): image sizes and formats only.
     std::unique_ptr<TextureObject> proxyTextures[TEXTURE_TARGETS];
@@ -492,6 +499,20 @@ struct ViewportProjectionMemo {
     mat4 product;
 };
 
+// The combiner set-ups the COMBINERS group built for the modes the draws take turns between (a vertex program with
+// register combiners, then fixed function, and so on), so that switching back sends the one built before instead of
+// building it again. Any change marked COMBINERS forgets them all (emit/emitter.cpp).
+struct CombinerSetupCache {
+    static constexpr int ENTRIES = 4;
+    struct Entry {
+        bool known = false;
+        uint8_t mode = 0;
+        shader::PixelSetup setup;
+    };
+    Entry entries[ENTRIES];
+    int next = 0;
+};
+
 // --- The surface: the framebuffer draws, clears and reads go to (framebuffer/framebuffers.h)
 
 struct FramebufferState;
@@ -542,6 +563,7 @@ struct Context {
     // The register combiners and texture shader stages: the fixed-function pixel path's, built from the texture
     // environments (texture/environment.cpp), or the NV extensions' (emit/emit_combiners.cpp).
     shader::PixelSetup combiners;
+    CombinerSetupCache combinerSetups;
     ImmediateBatch immediate;
     Staging staging;
     VertexSetupCache vertexSetup;

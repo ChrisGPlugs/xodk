@@ -914,18 +914,24 @@ void BindTextureObject(GLenum target, GLuint name)
         RecordError(*context, GL_INVALID_ENUM);
         return;
     }
-    TextureObject *texture = context->objects.defaultTextures[static_cast<int>(*kind)].get();
+    ObjectTables &objects = context->objects;
+    TextureObject *texture = objects.defaultTextures[static_cast<int>(*kind)].get();
     if (name != 0) {
-        std::unique_ptr<TextureObject> &slot = context->objects.textures[name];
-        if (!slot) {
-            slot = std::make_unique<TextureObject>();
-            slot->name = name;
-            slot->target = target;
-        } else if (slot->target != target) {
+        TextureObject *&recent = objects.recentTextures[name % ObjectTables::RECENT_TEXTURES];
+        if (recent == nullptr || recent->name != name) {
+            std::unique_ptr<TextureObject> &slot = objects.textures[name];
+            if (!slot) {
+                slot = std::make_unique<TextureObject>();
+                slot->name = name;
+                slot->target = target;
+            }
+            recent = slot.get();
+        }
+        if (recent->target != target) {
             RecordError(*context, GL_INVALID_OPERATION);
             return;
         }
-        texture = slot.get();
+        texture = recent;
     }
     int unit = context->state.transform.activeTextureUnit;
     TextureObject *&bound = context->state.texture.units[unit].bound[static_cast<int>(*kind)];
@@ -1124,6 +1130,9 @@ extern "C" void APIENTRY glDeleteTextures(GLsizei count, const GLuint *names)
                 if (stage == texture)
                     stage = nullptr;
             }
+            TextureObject *&recent = objects.recentTextures[texture->name % ObjectTables::RECENT_TEXTURES];
+            if (recent == texture)
+                recent = nullptr;
             // Framebuffer objects drawing into it lose the attachment.
             DetachTexture(*context, *texture);
             FreeTexture(*context, *texture);

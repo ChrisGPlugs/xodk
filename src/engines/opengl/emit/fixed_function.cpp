@@ -451,14 +451,14 @@ void ResolveFixedFunctionDependencies(Context &context)
 {
     FixedFunctionDerived &derived = context.state.fixedFunction.derived;
     if (FinalCombinerKey(context) != derived.finalCombinerKey)
-        context.MarkDirty(Dirty::COMBINERS);
+        context.MarkDirty(Dirty::COMBINER_MODE);
     bool clipping = AnyClipPlaneEnabled(context) || derived.clipPlaneStages != 0 || derived.releasedClipPlaneStages != 0;
     // The clip planes take stages the textures leave free: with them on, a binding sends every stage.
     if (clipping && context.IsDirty(Dirty::TEXTURE_BINDINGS))
         MarkTexturesDirty(context);
     ResolveTextureBindings(context);
-    bool stagesTouched = context.IsDirty(Dirty::COMBINERS) || context.IsDirty(Dirty::TEXTURE_GENERATION) || context.IsDirty(Dirty::TEXTURE_MATRICES)
-                         || context.IsDirty(Dirty::TEXTURE_UNITS);
+    bool stagesTouched = context.IsDirty(Dirty::COMBINERS) || context.IsDirty(Dirty::COMBINER_MODE) || context.IsDirty(Dirty::TEXTURE_GENERATION)
+                         || context.IsDirty(Dirty::TEXTURE_MATRICES) || context.IsDirty(Dirty::TEXTURE_UNITS);
     if (clipping && stagesTouched)
         context.MarkDirty(Dirty::CLIP_PLANES);
     // TEXTURE_UNITS sends each stage's own enable (stages the clip planes gave up go off), then CLIP_PLANES enables theirs.
@@ -594,6 +594,27 @@ void PrepareFixedFunctionCombiners(Context &context)
     finalCombiner.complementSpecular = false;
     finalCombiner.complementSpare0 = false;
     derived.finalCombinerKey = FinalCombinerKey(context);
+}
+
+bool CombinerSetupReusable(const Context &context)
+{
+    const FixedFunctionDerived &derived = context.state.fixedFunction.derived;
+    return !context.state.textureShaders.enabled && derived.clipPlaneStages == 0 && derived.releasedClipPlaneStages == 0 && !AnyClipPlaneEnabled(context);
+}
+
+uint8_t CombinerSetupMode(const Context &context)
+{
+    uint8_t mode = static_cast<uint8_t>(FinalCombinerKey(context) << 2);
+    if (context.state.registerCombiners.enabled)
+        mode |= 1;
+    if (VertexProgramActive(context))
+        mode |= 2;
+    return mode;
+}
+
+void NoteReusedCombinerSetup(Context &context)
+{
+    context.state.fixedFunction.derived.finalCombinerKey = FinalCombinerKey(context);
 }
 
 void WriteClipPlanes(Context &context, gpu::PushBuffer &push)

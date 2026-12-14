@@ -344,7 +344,7 @@ bool SetPixelPipelineCapability(Context &context, GLenum capability, bool enable
     switch (capability) {
     case GL_REGISTER_COMBINERS_NV:
         context.state.registerCombiners.enabled = enabled;
-        context.MarkDirty(Dirty::COMBINERS);
+        context.MarkDirty(Dirty::COMBINER_MODE);
         // The secondary colour register (emit/fixed_function.cpp).
         context.MarkDirty(Dirty::LIGHTS);
         return true;

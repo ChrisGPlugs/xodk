@@ -550,6 +550,89 @@ void DrawTitleMix(int draw)
     DrawCube();
 }
 
+// Batches that take turns between a vertex program with register combiners (one of three programs, two environment
+// parameters, four textures, a combiner constant, a generic attribute 6) and fixed function (a matrix, a texture), each
+// pointing its client arrays again before the draw, as renderers of fixed-function hardware do.
+const GLuint *const ALTERNATE_PROGRAMS[3] = {&environmentProgram, &tintProgram, &titleProgram};
+
+void PointAlternateArrays(bool program)
+{
+    const Vertex *vertices = cubeVertices.data();
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glVertexPointer(3, GL_FLOAT, sizeof(Vertex), vertices->position);
+    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(Vertex), vertices->color);
+    glTexCoordPointer(2, GL_FLOAT, sizeof(Vertex), vertices->textureCoordinates);
+    if (program) {
+        glEnableClientState(GL_NORMAL_ARRAY);
+        glNormalPointer(GL_FLOAT, sizeof(Vertex), vertices->normal);
+        glEnableVertexAttribArrayARB(6);
+        glVertexAttribPointerARB(6, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vertex), vertices->color);
+    } else {
+        glDisableClientState(GL_NORMAL_ARRAY);
+        glDisableVertexAttribArrayARB(6);
+    }
+}
+
+void DrawProgramFixedAlternate(int draw)
+{
+    bool program = draw % 2 == 0;
+    if (program) {
+        glEnable(GL_VERTEX_PROGRAM_ARB);
+        glEnable(GL_REGISTER_COMBINERS_NV);
+        glBindProgramARB(GL_VERTEX_PROGRAM_ARB, *ALTERNATE_PROGRAMS[(draw / 2) % 3]);
+        float color[4];
+        DrawColor(draw, color);
+        glProgramEnvParameter4fvARB(GL_VERTEX_PROGRAM_ARB, 4, color);
+        glProgramEnvParameter4fvARB(GL_VERTEX_PROGRAM_ARB, 9, color);
+        for (int unit = 0; unit < 4; unit++) {
+            glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + unit));
+            glBindTexture(GL_TEXTURE_2D, textures[(unit + draw / 2) % 4]);
+        }
+        glActiveTexture(GL_TEXTURE0);
+        glCombinerStageParameterfvNV(GL_COMBINER1_NV, GL_CONSTANT_COLOR0_NV, color);
+    } else {
+        glDisable(GL_VERTEX_PROGRAM_ARB);
+        glDisable(GL_REGISTER_COMBINERS_NV);
+        LoadCellMatrix(draw);
+        glBindTexture(GL_TEXTURE_2D, textures[draw % 4]);
+    }
+    PointAlternateArrays(program);
+    DrawCube();
+}
+
+void BeginProgramFixedAlternate()
+{
+    BeginFixedFunction();
+    BeginCombiners();
+    glDisable(GL_REGISTER_COMBINERS_NV);
+    glBindProgramARB(GL_VERTEX_PROGRAM_ARB, titleProgram);
+    SetEnvironmentRows(0, projectionRows.Data());
+    SetEnvironmentRows(4, modelRows[0].Data());
+    glBindProgramARB(GL_VERTEX_PROGRAM_ARB, environmentProgram);
+    SetEnvironmentRows(0, cellRows[0].Data());
+    for (int unit = 1; unit < 4; unit++) {
+        glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + unit));
+        glEnable(GL_TEXTURE_2D);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+void EndProgramFixedAlternate()
+{
+    glDisableVertexAttribArrayARB(6);
+    for (int unit = 1; unit < 4; unit++) {
+        glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + unit));
+        glDisable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    EndCombiners();
+    EndProgram();
+}
+
 void DrawImmediateQuad(int draw)
 {
     LoadCellMatrix(draw);
@@ -695,6 +778,7 @@ const Pattern PATTERNS[] = {
     {"program_switch", BeginProgramConstants, DrawWithProgramSwitch, EndProgram, DRAWS, 36},
     {"combiner_constants", BeginCombinerPattern, DrawWithCombinerConstants, EndCombinerPattern, DRAWS, 36},
     {"title_mix", BeginTitleMix, DrawTitleMix, EndTitleMix, DRAWS, 36},
+    {"program_fixed_alternate", BeginProgramFixedAlternate, DrawProgramFixedAlternate, EndProgramFixedAlternate, DRAWS, 36},
     {"immediate_quad", BeginImmediate, DrawImmediateQuad, EndFixedFunction, DRAWS, 4},
     {"client_arrays", BeginClientArrays, DrawClientArrays, EndFixedFunction, DRAWS, 36},
     {"buffer_arrays", BeginBufferArrays, DrawBufferArrays, EndFixedFunction, DRAWS, 36},

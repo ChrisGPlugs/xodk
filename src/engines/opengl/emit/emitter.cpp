@@ -45,6 +45,7 @@ constexpr GroupWords GROUP_WORDS[] = {
     {Dirty::TEXTURE_UNITS, TEXTURE_UNITS_WORDS},
     {Dirty::TEXTURE_BINDINGS, TEXTURE_UNITS_WORDS},
     {Dirty::COMBINERS, COMBINERS_WORDS},
+    {Dirty::COMBINER_MODE, COMBINERS_WORDS},
     {Dirty::COMBINER_CONSTANTS, shader::PixelSetup::CONSTANT_WORDS},
     {Dirty::CLIP_PLANES, CLIP_PLANE_WORDS},
     {Dirty::RASTER, 12 + POLYGON_RASTER_WORDS},
@@ -286,6 +287,42 @@ uint32_t ClearPlanes(const Context &context, GLbitfield mask)
     return planes;
 }
 
+// context.combiners for a draw: the set-up built before for this mode when nothing else changed since (COMBINER_MODE
+// alone), else the texture environments' stages (their result in spare 0), then the fixed function's final combiner
+// (fog, colour sum) and the clip planes' stages among those the textures leave free; NV_register_combiners replaces
+// both, and the constant eye vector goes with them (emit/emit_combiners.cpp).
+void BuildCombiners(Context &context)
+{
+    CombinerSetupCache &cache = context.combinerSetups;
+    if (context.IsDirty(Dirty::COMBINERS)) {
+        for (CombinerSetupCache::Entry &entry : cache.entries)
+            entry.known = false;
+    }
+    bool reusable = CombinerSetupReusable(context);
+    uint8_t mode = CombinerSetupMode(context);
+    if (reusable) {
+        for (const CombinerSetupCache::Entry &entry : cache.entries) {
+            if (!entry.known || entry.mode != mode)
+                continue;
+            context.combiners = entry.setup;
+            NoteReusedCombinerSetup(context);
+            // The register combiners' constants change without COMBINERS (COMBINER_CONSTANTS).
+            static_cast<void>(ApplyRegisterCombinerConstants(context, context.combiners));
+            return;
+        }
+    }
+    PrepareTextureCombiners(context);
+    PrepareFixedFunctionCombiners(context);
+    ApplyRegisterCombiners(context, context.combiners);
+    if (!reusable)
+        return;
+    CombinerSetupCache::Entry &entry = cache.entries[cache.next];
+    cache.next = (cache.next + 1) % CombinerSetupCache::ENTRIES;
+    entry.known = true;
+    entry.mode = mode;
+    entry.setup = context.combiners;
+}
+
 }  // namespace
 
 void ViewportMatrix(const Context &context, mat4 viewport)
@@ -368,13 +405,8 @@ void WriteDirtyState(Context &context, gpu::PushBuffer &push)
         WriteTextureUnits(context, push);
     else if (context.IsDirty(Dirty::TEXTURE_BINDINGS))
         WriteReboundTextureStages(context, push);
-    if (context.IsDirty(Dirty::COMBINERS)) {
-        // The texture environments' stages (their result in spare 0), then the fixed function's final combiner (fog,
-        // colour sum) and the clip planes' stages among those the textures leave free.
-        PrepareTextureCombiners(context);
-        PrepareFixedFunctionCombiners(context);
-        // NV_register_combiners replaces both, and the constant eye vector goes with them (emit/emit_combiners.cpp).
-        ApplyRegisterCombiners(context, context.combiners);
+    if (context.IsDirty(Dirty::COMBINERS) || context.IsDirty(Dirty::COMBINER_MODE)) {
+        BuildCombiners(context);
         context.combiners.Write(push);
         WritePixelPipeline(context, push);
     } else if (context.IsDirty(Dirty::COMBINER_CONSTANTS) && ApplyRegisterCombinerConstants(context, context.combiners)) {

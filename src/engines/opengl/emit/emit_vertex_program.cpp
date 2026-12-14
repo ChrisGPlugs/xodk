@@ -491,7 +491,7 @@ void VertexProgramModeChanged(Context &context)
     context.MarkDirty(Dirty::TRANSFORM);
     context.MarkDirty(Dirty::VIEWPORT);
     context.MarkDirty(Dirty::LIGHTS);
-    context.MarkDirty(Dirty::COMBINERS);
+    context.MarkDirty(Dirty::COMBINER_MODE);
 }
 
 void WriteVertexProgram(Context &context, gpu::PushBuffer &push)

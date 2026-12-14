@@ -51,6 +51,15 @@ void WriteFog(const Context &context, gpu::PushBuffer &push);
 // environments leave there) and the clip planes' texture stage modes, before the COMBINERS group writes it.
 void PrepareFixedFunctionCombiners(Context &context);
 
+// Whether a combiner set-up built earlier can be sent again in place of building one (no clip planes, whose stages
+// change with the textures', and no texture shaders), and the mode it was built for: the register combiners' and a
+// vertex program's enables and the final combiner's fog and colour sum.
+[[nodiscard]] bool CombinerSetupReusable(const Context &context);
+[[nodiscard]] uint8_t CombinerSetupMode(const Context &context);
+
+// What PrepareFixedFunctionCombiners notes of a set-up, for one sent again from the cache.
+void NoteReusedCombinerSetup(Context &context);
+
 // The clip planes' texture coordinate generation on their stages, and the stages' enable (after COMBINERS, which chose
 // them, and TEXTURE_UNITS, which sent every stage's own enable).
 void WriteClipPlanes(Context &context, gpu::PushBuffer &push);

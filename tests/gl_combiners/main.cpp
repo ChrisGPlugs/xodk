@@ -643,6 +643,50 @@ void TestCombinerBasics()
 }
 
 // Dot3 bump mapping: a normal map dotted with a light vector in the primary colour, times a base texture.
+// Switching the register combiners off and on between draws: each draw takes the set-up of its mode, a set-up sent
+// again after the switch has the constants and inputs changed while the other mode drew, and the texture environment
+// changed while the combiners drew applies once they are off.
+void TestSwitchingCombiners()
+{
+    BeginGroup("register combiners switched between draws");
+    ResetState();
+    glActiveTexture(GL_TEXTURE0);
+    GLuint green = SolidTexture(0, 255, 0);
+    glEnable(GL_TEXTURE_2D);
+    SetConstant(GL_CONSTANT_COLOR0_NV, 1.0f, 0.0f, 0.0f);
+    SumInto(GL_COMBINER0_NV, GL_RGB, GL_CONSTANT_COLOR0_NV, GL_UNSIGNED_IDENTITY_NV, GL_ZERO, GL_UNSIGNED_IDENTITY_NV);
+    OutputSpareZero(GL_RGB);
+    glEnable(GL_REGISTER_COMBINERS_NV);
+    Quad(20.0f, 300.0f, 32.0f);
+    glDisable(GL_REGISTER_COMBINERS_NV);
+    Quad(60.0f, 300.0f, 32.0f);
+    glEnable(GL_REGISTER_COMBINERS_NV);
+    Quad(100.0f, 300.0f, 32.0f);
+    CheckPixel("combiners on: constant 0", 36, 316, 255, 0, 0);
+    CheckPixel("combiners off: the texture environment", 76, 316, 0, 255, 0);
+    CheckPixel("combiners on again: constant 0", 116, 316, 255, 0, 0);
+    glDisable(GL_REGISTER_COMBINERS_NV);
+    SetConstant(GL_CONSTANT_COLOR0_NV, 0.0f, 0.0f, 1.0f);
+    Quad(140.0f, 300.0f, 32.0f);
+    glEnable(GL_REGISTER_COMBINERS_NV);
+    Quad(180.0f, 300.0f, 32.0f);
+    CheckPixel("a constant changed while off", 196, 316, 0, 0, 255);
+    glDisable(GL_REGISTER_COMBINERS_NV);
+    SetConstant(GL_CONSTANT_COLOR1_NV, 1.0f, 0.0f, 1.0f);
+    SumInto(GL_COMBINER0_NV, GL_RGB, GL_CONSTANT_COLOR1_NV, GL_UNSIGNED_IDENTITY_NV, GL_ZERO, GL_UNSIGNED_IDENTITY_NV);
+    Quad(220.0f, 300.0f, 32.0f);
+    glEnable(GL_REGISTER_COMBINERS_NV);
+    Quad(260.0f, 300.0f, 32.0f);
+    CheckPixel("an input changed while off", 276, 316, 255, 0, 255);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
+    glDisable(GL_REGISTER_COMBINERS_NV);
+    glColor3f(1.0f, 0.0f, 0.0f);
+    Quad(300.0f, 300.0f, 32.0f);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    CheckPixel("a texture environment changed while on", 316, 316, 255, 255, 0);
+    glDeleteTextures(1, &green);
+}
+
 void TestDot3BumpMapping()
 {
     BeginGroup("dot3 bump mapping (T3.4)");
@@ -1314,10 +1358,11 @@ int main()
         return 1;
     }
     std::printf("gl_combiners: running\n");
-    status::Start("gl_combiners", 14, status::Display::OVER_GPU);
+    status::Start("gl_combiners", 16, status::Display::OVER_GPU);
     TestCombinerState();
     TestCombinerBasics();
     TestFullChain();
+    TestSwitchingCombiners();
     TestDot3BumpMapping();
     TestPerPixelSpecular();
     TestFinalCombinerFog();

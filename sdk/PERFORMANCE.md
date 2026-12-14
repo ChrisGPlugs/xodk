@@ -157,9 +157,14 @@ source tree: 8.7 to 26 microseconds a draw on a 1.6.
 | `glBindTexture` (that unit's stage) | about 18 |
 | combiner constants only | 21 |
 | any other combiner call, or `glTexEnv` (whole setup rebuilt) | about 110 |
+| switching `GL_REGISTER_COMBINERS_NV` or a vertex program on or off (the setup built for that mode is sent again) | about 110 |
 
 - **Sort by state.** `glBindTexture` rebuilds the combiners only when the texture differs in target, base format, depth
   compare or (linear textures) size.
+- **Switching between register combiners and fixed function** from one draw to the next reuses the combiner setup
+  built for each mode, until a combiner or texture environment call changes one: a draw that takes turns between a
+  vertex program with combiners and a fixed-function draw (`tests/gl_draw_cost`'s `program_fixed_alternate`, four
+  textures) went from 43 to 32 microseconds on a 1.4.
 - **Vertex program constants:** only changed registers are sent; switching between a few resident programs reloads nothing.
 - **Buffer objects** are read in place; client arrays are copied into the staging ring every draw (about twice the cost for
   a small mesh). Display lists keep vertices in GPU memory too. Use buffer objects for anything not changing every frame.

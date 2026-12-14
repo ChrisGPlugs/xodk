@@ -155,6 +155,7 @@ words besides its indices; unchanged state costs nothing, so sorting draws by st
 | `glBindTexture` | that unit's stage, about 18 words; combiners rebuilt only when target, base format, depth compare or (linear) size differ |
 | combiner constants (`glCombinerStageParameterfvNV`, `glCombinerParameterfvNV`) | the constants alone, 21 words |
 | any other combiner call, or `glTexEnv` | the whole combiner setup, about 110 words |
+| switching `GL_REGISTER_COMBINERS_NV` or `GL_VERTEX_PROGRAM_ARB` | that mode's setup, kept from before: sent again (about 110 words), not rebuilt |
 | `glProgramEnvParameter` | only the registers whose values changed |
 
 - Programs stay loaded in the GPU's 136 program slots: switching between a few does not load them again.
