@@ -424,6 +424,25 @@ int DrawOrphanedChunks()
 
 // glMapBufferRange's errors (GL 3.0): no read or write bit, a read with an unsynchronized or invalidating map, a range
 // past the buffer, a zero length; and the extension named.
+// A draw whose range runs a stack array past the stack's top is skipped with GL_INVALID_OPERATION: copying it would read
+// unmapped memory and stop the console (bug check 0x1E inside the staging copy).
+[[gnu::noinline]] void CheckDrawPastStackTop()
+{
+    DisableArrays();
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    float positions[12] = {};
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, positions);
+    // 65 536 vertices of 12 bytes: 768 KB, more than any thread's stack above this frame.
+    glDrawArrays(GL_POINTS, 0, 65536);
+    GLenum error = glGetError();
+    glDisableClientState(GL_VERTEX_ARRAY);
+    char detail[64];
+    std::snprintf(detail, sizeof(detail), "error 0x%04x", static_cast<unsigned>(error));
+    Report(error == GL_INVALID_OPERATION, "a draw reading a stack array past the stack's top is skipped", detail);
+}
+
 void CheckMapBufferRangeErrors()
 {
     static GLuint buffer = 0;
@@ -877,6 +896,7 @@ int main()
         status::Report(status::Verdict::INFO, "gl_buffers: INFO an orphaned buffer used %d blocks for %d chunks\n", addresses, VERTICES / CHUNK);
     }
     CheckMapBufferRangeErrors();
+    CheckDrawPastStackTop();
     CheckPath("display list of immediate mode", [] {
         glCallList(immediateList);
     });

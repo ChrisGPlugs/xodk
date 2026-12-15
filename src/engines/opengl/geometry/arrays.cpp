@@ -23,6 +23,7 @@
 #include "engines/opengl/state/resources.h"
 #include "engines/opengl/statistics/draw_measure.h"
 #include "engines/opengl/texture/textures.h"
+#include "runtime/kernel/kernel.h"
 #include <algorithm>
 #include <cstring>
 #include <xodk/debug/output.hpp>
@@ -448,6 +449,20 @@ void StreamCopy(uint8_t *destination, const uint8_t *source, size_t bytes)
     std::memcpy(destination + steps * 64, source + steps * 64, bytes - steps * 64);
 }
 
+// Whether bytes from source, in an array on the calling thread's stack, run past the stack's top: a draw's range larger than a
+// stack array, or an array pointer left on a frame that has returned. Reading on would stop the console with a bug check
+// (0x1E) inside the copy, far from the call that caused it.
+bool RunsOffStack(const uint8_t *array, const uint8_t *source, size_t bytes)
+{
+    auto *thread = KeGetCurrentThread();
+    auto pointer = reinterpret_cast<uintptr_t>(array);
+    auto limit = reinterpret_cast<uintptr_t>(thread->StackLimit);
+    auto base = reinterpret_cast<uintptr_t>(thread->StackBase);
+    // The array is on the stack; the part of the draw read now (a split draw's later parts start further on) ends past
+    // the stack's top.
+    return pointer >= limit && pointer < base && reinterpret_cast<uintptr_t>(source) + bytes > base;
+}
+
 // Whether any array stays in block number of plan.
 bool BlockUsed(const StagingPlan &plan, int number)
 {
@@ -460,6 +475,45 @@ size_t BlockBytes(const StagingPlan &plan, int number, uint32_t count)
     const StagedBlock &block = plan.blocks[number];
     size_t bytes = size_t{block.stride} * (count - 1) + static_cast<size_t>(block.high - block.low);
     return (bytes + STAGING_ALIGNMENT - 1) & ~(STAGING_ALIGNMENT - 1);
+}
+
+// Whether a staged array of the draw reads a stack array past the stack's top (RunsOffStack), named on the debug output.
+// Checked before staging memory is taken, so that a refused draw leaves nothing behind.
+bool ReadsPastStack(Context &context, const ArraySet &set, const StagingPlan &plan, const Elements &elements, bool gathered)
+{
+    // Gathered draws read only the elements their indices name.
+    if (gathered)
+        return false;
+    auto report = [&elements](const uint8_t *source, size_t bytes, size_t stride) {
+        debug::output::Print("OpenGL: a draw reads %u vertices (%u bytes from %p, stride %u) of a client array on the stack, past the "
+                             "stack's top: the draw's range is larger than the array, or the array pointer is on a frame that "
+                             "returned; the draw is skipped\n",
+                             elements.count, static_cast<unsigned>(bytes), static_cast<const void *>(source), static_cast<unsigned>(stride));
+        return true;
+    };
+    for (int number = 0; number < plan.blockCount; number++) {
+        if (!BlockUsed(plan, number))
+            continue;
+        const StagedBlock &block = plan.blocks[number];
+        size_t bytes = size_t{block.stride} * (elements.count - 1) + static_cast<size_t>(block.high - block.low);
+        const uint8_t *source = block.low + static_cast<ptrdiff_t>(elements.first) * block.stride;
+        if (RunsOffStack(block.low, source, bytes))
+            return report(source, bytes, block.stride);
+    }
+    for (uint32_t index = 0; index < ATTRIBUTES; index++) {
+        if ((set.enabled & MaskOf(static_cast<Attribute>(index))) == 0 || DirectBuffer(set, index, gathered) != nullptr || plan.block[index] >= 0)
+            continue;
+        const ClientArray &array = *set.arrays[index];
+        const uint8_t *data = ArrayData(context, array);
+        if (data == nullptr)
+            continue;
+        auto stride = static_cast<size_t>(SourceStride(array));
+        const uint8_t *source = data + static_cast<ptrdiff_t>(elements.first) * static_cast<ptrdiff_t>(stride);
+        size_t bytes = stride * (elements.count - 1) + static_cast<size_t>(array.size) * static_cast<size_t>(ComponentBytes(array.type));
+        if (RunsOffStack(data, source, bytes))
+            return report(source, bytes, stride);
+    }
+    return false;
 }
 
 // Sets up the arrays for elements: buffers in place (offset by elements.first elements when rebase), the others staged
@@ -477,6 +531,10 @@ bool SetUpArraysUnmeasured(Context &context, const ArraySet &set, const Elements
     for (uint32_t index = 0; index < ATTRIBUTES; index++) {
         if ((set.enabled & MaskOf(static_cast<Attribute>(index))) != 0 && DirectBuffer(set, index, gathered) == nullptr && plan.block[index] < 0)
             stagedBytes += StagedBytes(*set.arrays[index], set.arrays[index]->normalized, elements.count);
+    }
+    if (ReadsPastStack(context, set, plan, elements, gathered)) {
+        RecordError(context, GL_INVALID_OPERATION);
+        return false;
     }
     context.drawMeasure.stagedBytes += static_cast<uint32_t>(stagedBytes);
     // Every staged array in one allocation, so that a wrap of the ring cannot come between them.
