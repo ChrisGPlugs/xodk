@@ -552,7 +552,7 @@ public:
     gpu::PushBuffer &Room(size_t words)
     {
         if (words > left) {
-            gpu::EndPush(push);
+            gpu::EndPushBatched(push);
             left = std::max(words, CHUNK_WORDS);
             push = gpu::Reserve(left);
         }
@@ -560,9 +560,10 @@ public:
         return push;
     }
 
+    // The GPU starts on draws in batches (gpu::EndPushBatched): the swap, fences and waits start it on the rest.
     void Finish()
     {
-        gpu::EndPush(push);
+        gpu::EndPushBatched(push);
     }
 
 private:

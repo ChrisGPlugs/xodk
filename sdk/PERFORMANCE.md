@@ -272,6 +272,10 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
 - **`glTexEnv` between draws** picks a kept combiner set-up when the units' environments, textures and mode match one
   built before (32 kept), instead of building it again: a draw after an environment change went from 19.9 to 16.8
   microseconds, a mix of state changes from 27.9 to 24, on a 1.4 (`texture_environment`, `title_mix`).
+- **OpenGL starts the GPU on draws in batches** (`gpu::EndPushBatched`): a draw's block waits until 1024 words have
+  gathered or the next swap, fence or wait, instead of a write-combining flush and a register write after every draw.
+  That took 1.2 to 1.4 microseconds off each small draw on a 1.4 (a repeated draw from 7.4 to 6.1, `tests/gl_draw_cost`).
+  A title writing its own push buffer blocks can do the same between `gpu::Reserve` and `gpu::EndPushBatched`.
 - **Switching between a vertex program and the fixed function** sends only the mode's own words (transform mode,
   viewport, lighting switches): the fixed function's matrices and lights stay on the GPU while a program runs, since
   program constants load from c0 on, above them (`tests/gl_vertex_program`, "mode switches", on a 1.4). Draw a model's

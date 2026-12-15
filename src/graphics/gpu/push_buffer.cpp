@@ -154,6 +154,8 @@ void MakeRoom(size_t words)
     // down, which the read checks for).
     if (driver.lastGet != nullptr && driver.stoppingThread == nullptr && FitsBeforePusher(driver.lastGet, words))
         return;
+    // The pusher reads only what it was told about: blocks left waiting go first.
+    StartPendingBlocks();
     uint32_t started = KeTickCount;
     bool wrapped = false;
     // When the first look finds no room: the wait is counted from there (GetPushBufferStatistics).
@@ -201,7 +203,14 @@ void StartPushBuffer()
     }
     if (driver.userArea != nullptr)
         driver.userArea[USER_PUT] = PhysicalAddressOf(driver.put);
+    driver.startedPut = driver.put;
     RestoreInterrupts(flags);
+}
+
+void StartPendingBlocks()
+{
+    if (driver.startedPut != driver.put)
+        StartPushBuffer();
 }
 
 uint32_t ReadPusherGet()
@@ -254,6 +263,23 @@ void EndPush(const PushBuffer &push)
     }
 }
 
+void EndPushBatched(const PushBuffer &push)
+{
+    // Words the GPU waits for before EndPushBatched starts it.
+    constexpr ptrdiff_t BATCH_WORDS = 1024;
+    uint32_t *end = push.Cursor();
+    // end behind the last start: the ring wrapped since (MakeRoom started the GPU on the jump then).
+    if (driver.traceMode || driver.startedPut == nullptr || end < driver.startedPut || end - driver.startedPut >= BATCH_WORDS) {
+        EndPush(push);
+        return;
+    }
+    if (end > driver.reservedEnd)
+        ReportOverrun(end);
+    driver.pushStatistics.blocks++;
+    driver.pushStatistics.words += static_cast<uint64_t>(end - driver.blockStart);
+    driver.put = end;
+}
+
 PushBufferStatistics GetPushBufferStatistics()
 {
     return driver.pushStatistics;
@@ -282,6 +308,7 @@ void RewindPushBuffer()
 
 bool HasReadPushBuffer()
 {
+    StartPendingBlocks();
     uint32_t get = ReadPusherGet();
     uint32_t put = reinterpret_cast<uintptr_t>(driver.put);
     return ((get ^ put) & 0x0FFFFFFF) == 0;

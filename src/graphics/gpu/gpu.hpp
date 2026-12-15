@@ -135,6 +135,11 @@ void ResolveFrame();
 // Ends the block at push's cursor and lets the GPU read it.
 void EndPush(const PushBuffer &push);
 
+// Ends the block at push's cursor and lets the GPU read it once 1024 words wait or the next EndPush, fence or wait
+// comes: each start of the GPU (a write-combining flush and a register write) cost about 2 microseconds a draw. For
+// blocks a title follows with more (OpenGL's draws); a frame's swap, fences and waits start the GPU on what is pending.
+void EndPushBatched(const PushBuffer &push);
+
 // What the push buffer has carried since Initialize: the words of every block, the blocks, and the time Reserve spent
 // waiting for the GPU to read far enough to make room (processor cycles, as RDTSC counts them; the processor runs at
 // 733 MHz). Waiting means the GPU is behind the processor: time spent there is the GPU's, not the processor's, even when

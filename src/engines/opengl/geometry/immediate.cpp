@@ -120,7 +120,7 @@ void DrawUnmeasured(Context &context, GLenum mode, const float (*vertices)[IMMED
         push.End();
     }
     EndDrawPlan(context, plan);
-    gpu::EndPush(push);
+    gpu::EndPushBatched(push);
 }
 
 // Draw, measured for the profiler while it records draws (statistics/draw_measure.h): a batch is a draw, with its

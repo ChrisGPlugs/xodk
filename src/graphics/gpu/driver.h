@@ -111,6 +111,8 @@ struct DriverState {
     uint32_t *head = nullptr;
     uint32_t *tail = nullptr;
     uint32_t *put = nullptr;
+    // put as the GPU was last told it (StartPushBuffer): blocks after it wait for the next start (EndPushBatched).
+    uint32_t *startedPut = nullptr;
     uint32_t *reservedEnd = nullptr;
     volatile uint32_t *userArea = nullptr;
     // Where the block being written started, and what the push buffer has carried since the GPU started
@@ -282,6 +284,9 @@ void ReleaseTile(int index, bool clearZOffset);
 
 // Makes the engine read the push buffer up to put.
 void StartPushBuffer();
+
+// Starts the GPU on blocks EndPushBatched left waiting, before anything waits for the GPU.
+void StartPendingBlocks();
 
 // The pusher's get register (where it reads next). A thread other than the one shutting the GPU down stops here for
 // good; once the GPU is shut down, the push buffer reads as fully read (get = put).
