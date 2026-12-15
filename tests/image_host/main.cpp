@@ -5,7 +5,9 @@
 // DDS do, averages each level from the one above and keeps the colours and alpha a decoder reads back; DDS files written
 // by SaveDDS load back the same, and hand-made headers (DXT1 to DXT5, DX10's BC1 to BC3, cube maps, premultiplied alpha,
 // volumes, uncompressed and truncated files) load or fail as image.hpp says; tools/texture_compressor writes what
-// Compress makes. The DXT decoder here follows the EXT_texture_compression_s3tc specification. Each check prints
+// Compress makes; with the memory gone, the loads and the compression answer OUT_OF_MEMORY or false instead of throwing
+// (titles build without exceptions, and C callers cannot take one). The DXT decoder here follows the
+// EXT_texture_compression_s3tc specification. Each check prints
 // "image_host: PASS name" or "image_host: FAIL name" with what it got; the exit status is the number of failures.
 //     image_host TEXTURE_COMPRESSOR
 
@@ -18,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <new>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -27,6 +30,30 @@
 #include <stb_image_write.h>
 
 using namespace xodk::graphics;
+
+// While true, every allocation of more than LARGE_ALLOCATION bytes fails as when a console's memory is gone.
+bool failingLargeAllocations = false;
+constexpr size_t LARGE_ALLOCATION = 64 * 1024;
+
+void *operator new(size_t bytes)
+{
+    if (failingLargeAllocations && bytes > LARGE_ALLOCATION)
+        throw std::bad_alloc();
+    void *memory = std::malloc(bytes == 0 ? 1 : bytes);
+    if (memory == nullptr)
+        throw std::bad_alloc();
+    return memory;
+}
+
+void operator delete(void *memory) noexcept
+{
+    std::free(memory);
+}
+
+void operator delete(void *memory, size_t) noexcept
+{
+    std::free(memory);
+}
 
 namespace {
 
@@ -489,6 +516,29 @@ void CheckTool(const char *compressor)
 
 }  // namespace
 
+// With large allocations failing: a DDS file and its bytes of 128 KB of blocks, and a 256 x 256 picture to compress.
+void CheckOutOfMemory()
+{
+    image::CompressedImage written;
+    bool made = image::Compress(MakePicture(512, 512, OpaqueAlpha), image::CompressedFormat::DXT1, image::Mipmaps::NONE,
+                                image::CompressionQuality::FAST, &written);
+    std::filesystem::path path = folder / "large.dds";
+    made = made && image::SaveDDS(written, path.c_str());
+    std::ifstream file(path, std::ios::binary);
+    std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    image::Image picture = MakePicture(256, 256, OpaqueAlpha);
+    image::CompressedImage loaded;
+    image::CompressedImage compressed;
+    failingLargeAllocations = true;
+    image::LoadResult fromMemory = image::LoadDDSFromMemory(bytes.data(), bytes.size(), &loaded);
+    image::LoadResult fromFile = image::LoadDDS(path.c_str(), &loaded);
+    bool compressedAnyway = image::Compress(picture, image::CompressedFormat::DXT1, image::Mipmaps::ALL, image::CompressionQuality::FAST, &compressed);
+    failingLargeAllocations = false;
+    Check("out of memory: a DDS file's bytes load as OUT_OF_MEMORY", made && fromMemory == image::LoadResult::OUT_OF_MEMORY);
+    Check("out of memory: a DDS file loads as OUT_OF_MEMORY", made && fromFile == image::LoadResult::OUT_OF_MEMORY);
+    Check("out of memory: compression fails without throwing", !compressedAnyway);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -508,6 +558,7 @@ int main(int argc, char **argv)
     CheckRoundTrips();
     CheckHeaders();
     CheckTool(argv[1]);
+    CheckOutOfMemory();
     std::filesystem::remove_all(folder);
     std::printf("image_host: %d failure%s\n", failures, failures == 1 ? "" : "s");
     return failures;
