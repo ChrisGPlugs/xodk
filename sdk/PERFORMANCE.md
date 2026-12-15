@@ -285,15 +285,61 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
 - **Vertex program constants:** only changed registers are sent; switching between a few resident programs reloads nothing.
 - **Buffer objects** are read in place; client arrays are copied into the staging ring every draw (about twice the cost for
   a small mesh). Display lists keep vertices in GPU memory too. Use buffer objects for anything not changing every frame.
-- **Client arrays a title rewrites each frame** (models animated on the CPU):
-  - The copy is bound by the memory bus, about 725 MB/s on a 1.4: 1 089 vertices of padded position, normal and texture
-    coordinates (43 KB) cost 95 microseconds a draw with their 6 144 indices.
-  - Draw every pass of the same arrays inside `glLockArraysEXT`/`glUnlockArraysEXT` with the pointers unchanged: the
-    passes after the first read the first one's copy (55 microseconds a draw over three passes, against 95). In the
-    Quake3 port, where per-draw state cost more than the copies, it moved entity draws only from 3.71 to 3.54 ms a frame.
-  - Better still, keep the key frames in buffer objects and blend them in a vertex program (section 7).
-  - Arrays whose stride is a multiple of 4 and at most 252 bytes are copied whole, padding and all, with streaming
-    stores; several arrays interleaved in one stride share one copy. Leave padding out where the layout can.
+- **Client arrays are copied at every draw**, into the staging ring, with streaming stores: GL lets a title overwrite
+  its arrays as soon as the draw returns, the title's heap is in the CPU's cache while the GPU reads memory, and the
+  heap's pages are not contiguous in physical memory. The copy is bound by the memory bus, about 725 MB/s on a 1.4: 1 089
+  vertices of padded position, normal and texture coordinates (43 KB) cost 95 microseconds a draw with their 6 144
+  indices. Arrays whose stride is a multiple of 4 and at most 252 bytes are copied whole, padding and all; several
+  arrays interleaved in one stride share one copy. Leave padding out where the layout can.
+- **Vertices the CPU writes every frame (animated models, particles, sprites, deformed surfaces): stream them.** The
+  NV2A reads the same RAM the CPU writes, so there is no reason to write vertices twice. Write them straight into a
+  `GL_STREAM_DRAW` buffer object through `glMapBufferRange` (ARB_map_buffer_range), each batch after the last, and draw
+  every pass of the batch from the same offset:
+  ```cpp
+  // Once: a stream buffer of 1 to 2 MB.
+  glBindBuffer(GL_ARRAY_BUFFER, stream);
+  glBufferData(GL_ARRAY_BUFFER, STREAM_BYTES, nullptr, GL_STREAM_DRAW);
+  // Each batch: append without waiting for the GPU; when the batch does not fit, start again at 0 and invalidate the
+  // buffer, which renames it to memory no queued draw reads.
+  GLbitfield access = GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT;
+  if (offset + bytes > STREAM_BYTES) {
+      offset = 0;
+      access = GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT;
+  }
+  auto *vertices = static_cast<uint8_t *>(glMapBufferRange(GL_ARRAY_BUFFER, offset, bytes, access));
+  BuildVertices(vertices);                         // write in order; never read it back (write-combined memory)
+  glUnmapBuffer(GL_ARRAY_BUFFER);
+  glVertexPointer(3, GL_FLOAT, 16, reinterpret_cast<const void *>(offset));
+  DrawEveryPass();
+  offset += (bytes + 127) & ~GLintptr{127};
+  ```
+  Measured on a 1.4 (`tests/gl_draw_cost`):
+
+  | Measure | Client arrays | Stream buffer |
+  |---|---|---|
+  | CPU, a 1 089-vertex model written each draw (`model_arrays_written`, `model_stream_buffer`) | 154 to 158 µs a draw | 96 to 107 µs a draw |
+  | GPU, 6 144 vertices fetched and transformed (`gpu_*`) | 220.1 µs from a static buffer | 221.3 µs mapped, 221.3 µs orphaned |
+
+  The GPU reads a stream buffer as fast as a static one, and further passes over the same vertices cost a buffer draw,
+  with no copy.
+
+  **It pays only when the vertices are written once, in place.** Mapped memory is write-combined: writing it in order
+  is fast, reading it back is not. A renderer that builds its vertices in its own arrays and reads them back (deforms,
+  lighting, fog, effects that modify arrays in place) still has to build them in cached memory and then copy them into
+  the mapping, and the stream only moves XODK's staging copy into the title. The Quake3 port's tessellator works that way:
+  with its arrays copied into a stream buffer at each of its 200 draws a frame, GL staging fell from 311 KB a frame to
+  none and CPU a draw from 43.7 to 40-41 µs, but its own copies took 0.9 to 1.0 ms a frame and its timed fight
+  replay went from 34.9 to 34.2 fps (1.6, 720p). It ships with client arrays. Stream the vertices a title generates
+  straight into the mapping (particles, sprites, skinned or morphed models written vertex by vertex).
+- **Orphaning works without waiting too:** `glBufferData` with no data, then `glMapBuffer(GL_WRITE_ONLY)`. The buffer
+  keeps up to three earlier blocks and takes one the GPU is done with, so orphaning every frame does not allocate (two
+  blocks served twelve orphanings a frame in `tests/gl_buffers`).
+- **`glLockArraysEXT` shares nothing between draws:** draws inside a lock stage their arrays as without it. Reusing a
+  locked draw's copies was tried and measured slower in the Quake3 port on a 1.6 (0.8 ms a frame with the lock on):
+  most of its batches had one pass, its per-stage arrays were enabled after the lock and so could not be reused (9% of
+  the bytes copied were saved), and the GPU's world pass grew by 0.65 ms. Stream the vertices instead.
+- **Better still for animated models:** keep the key frames in buffer objects and blend them in a vertex program
+  (section 7), so the CPU writes nothing a frame.
 - **`glBegin`/`glEnd` costs about 3 microseconds a vertex** on a 1.6: draw anything over a few dozen vertices from arrays.
 - **Vertex attributes the NV2A reads in place:** floats, and bytes or shorts in groups of 4 (colours as 4 bytes).
   A 3-byte attribute (a `GL_UNSIGNED_BYTE` colour of size 3, say) is converted on the CPU at every draw: about 20 ms
@@ -380,6 +426,10 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
   seeks only note the position, and keep the last 128 KB of a music file in memory ([`docs/porting.md`](docs/porting.md)).
 - **Watch libm in inner loops:** one title made 14 million libm calls at load; inline approximations cut that to 0.16
   million, and most of the load time with it. Use `float` and the `f` functions (`sinf`, `sqrtf`), not `double`.
+- **Rounding is a libm call too:** picolibc's `lroundf` is a function call, not an instruction. XODK's OpenGL rounded
+  several values each time a texture stage or colour changed, 0.16 ms a frame of the Quake3 port's CPU samples on a
+  1.6; it now rounds inline (`static_cast<int32_t>` and one compare). For values known to be non-negative,
+  `static_cast<int>(value + 0.5f)` is the cheap equivalent in a title's hot loop.
 - **Load on a thread:** build or read content on a worker while the main thread draws a 60 fps loading screen and turns
   finished data into textures (`sdk/samples/system/threads`). The demo's loading screen appears at once.
 - **Size and start-up:** exceptions cost nothing until thrown, but `<iostream>`, `std::format` and SDL's full start-up cost

@@ -7,7 +7,7 @@ on the same core. `src/engines/opengl/README.md` in XODK's source has the full l
 ## What is there
 
 - **Core:** draws clipped to the viewport (split screen needs no scissor), clears inside the scissor box and through the
-  masks, matrix stacks, immediate mode, client arrays, buffer objects, display lists, every primitive mode and array type,
+  masks, matrix stacks, immediate mode, client arrays, buffer objects (with ARB_map_buffer_range), display lists, every primitive mode and array type,
   depth and two-sided stencil tests, culling, blending, the alpha test, logic operations, `glReadPixels`, `glGet*`,
   `glGetError`.
 - **Fixed function:** lighting, fog, texture coordinate generation, clip planes, points, lines, polygon modes. Clip
@@ -160,8 +160,14 @@ words besides its indices; unchanged state costs nothing, so sorting draws by st
 
 - Programs stay loaded in the GPU's 136 program slots: switching between a few does not load them again.
 - Buffer objects are read where they are. Client arrays are copied into the staging ring at each draw (about twice the
-  cost of a buffer draw for a small mesh). Inside `glLockArraysEXT`, a draw of the same arrays and range as the one
-  before reads that draw's copy: draw every pass of a model rewritten each frame inside one lock.
+  cost of a buffer draw for a small mesh); `glLockArraysEXT` records its range and shares no copies between draws.
+- Vertices the CPU writes every frame (animated models, particles, sprites) go straight into GPU memory through a
+  `GL_STREAM_DRAW` buffer and `glMapBufferRange` (ARB_map_buffer_range): `GL_MAP_UNSYNCHRONIZED_BIT` maps without
+  waiting for the GPU (write only after what queued draws read), `GL_MAP_INVALIDATE_BUFFER_BIT` renames the buffer to
+  memory the GPU is not reading, and `glFlushMappedBufferRange` has nothing to do. A 1 089-vertex model written each draw
+  costs 107 µs a draw this way against 158 µs through client arrays on a 1.4, provided the title builds the vertices
+  in the mapping: copying arrays it built elsewhere into it only moves the copy (PERFORMANCE.md section 5). Orphaning
+  with `glBufferData(..., NULL)` and `glMapBuffer` reuses up to three earlier blocks instead of allocating.
 - Indices always go into the push buffer (the NV2A has no index fetch), 2 bytes each. 16-bit indices are copied as they
   are; `glDrawRangeElements` (or an element array buffer) saves scanning them for their range.
 

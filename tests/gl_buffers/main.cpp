@@ -13,7 +13,9 @@
 
 #include <GL/gl.h>
 #include <GL/glext.h>
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -355,6 +357,115 @@ void DrawMappedBuffer()
 }
 
 // The same with glBufferSubData of half the buffer, then the other half.
+// ARB_map_buffer_range: the grid streamed through a buffer smaller than it, CHUNK vertices a draw, each chunk written
+// after the last with an unsynchronized map, and the buffer invalidated (renamed) whenever the next chunk does not fit.
+constexpr int CHUNK = 384;
+constexpr GLsizeiptr STREAM_BYTES = 16 * 1024;
+
+void DrawStreamedChunks()
+{
+    static GLuint buffer = 0;
+    if (buffer == 0) {
+        glGenBuffers(1, &buffer);
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        glBufferData(GL_ARRAY_BUFFER, STREAM_BYTES, nullptr, GL_STREAM_DRAW);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    GLintptr offset = 0;
+    for (int first = 0; first < VERTICES; first += CHUNK) {
+        auto bytes = static_cast<GLsizeiptr>(CHUNK * sizeof(Vertex));
+        GLbitfield access = GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT;
+        if (first == 0 || offset + bytes > STREAM_BYTES) {
+            offset = 0;
+            access = GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT;
+        }
+        void *written = glMapBufferRange(GL_ARRAY_BUFFER, offset, bytes, access);
+        if (written == nullptr)
+            return;
+        std::memcpy(written, &gridVertices[static_cast<size_t>(first)], static_cast<size_t>(bytes));
+        glUnmapBuffer(GL_ARRAY_BUFFER);
+        glVertexPointer(3, GL_FLOAT, sizeof(Vertex), reinterpret_cast<const void *>(offset + static_cast<GLintptr>(offsetof(Vertex, position))));
+        glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(Vertex), reinterpret_cast<const void *>(offset + static_cast<GLintptr>(offsetof(Vertex, color))));
+        glDrawArrays(GL_TRIANGLES, 0, CHUNK);
+        offset += bytes;
+    }
+}
+
+// The classic GL 1.5 streaming idiom: the buffer respecified with no data (orphaned) and mapped for writing, a chunk a
+// draw; the buffer takes memory the GPU is done with (its spares) instead of waiting. Returns the distinct addresses the
+// maps gave.
+int DrawOrphanedChunks()
+{
+    static GLuint buffer = 0;
+    if (buffer == 0)
+        glGenBuffers(1, &buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    std::vector<void *> addresses;
+    for (int first = 0; first < VERTICES; first += CHUNK) {
+        auto bytes = static_cast<GLsizeiptr>(CHUNK * sizeof(Vertex));
+        glBufferData(GL_ARRAY_BUFFER, bytes, nullptr, GL_STREAM_DRAW);
+        void *written = glMapBuffer(GL_ARRAY_BUFFER, GL_WRITE_ONLY);
+        if (written == nullptr)
+            return 0;
+        if (std::find(addresses.begin(), addresses.end(), written) == addresses.end())
+            addresses.push_back(written);
+        std::memcpy(written, &gridVertices[static_cast<size_t>(first)], static_cast<size_t>(bytes));
+        glUnmapBuffer(GL_ARRAY_BUFFER);
+        glVertexPointer(3, GL_FLOAT, sizeof(Vertex), reinterpret_cast<const void *>(offsetof(Vertex, position)));
+        glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(Vertex), reinterpret_cast<const void *>(offsetof(Vertex, color)));
+        glDrawArrays(GL_TRIANGLES, 0, CHUNK);
+    }
+    return static_cast<int>(addresses.size());
+}
+
+// glMapBufferRange's errors (GL 3.0): no read or write bit, a read with an unsynchronized or invalidating map, a range
+// past the buffer, a zero length; and the extension named.
+void CheckMapBufferRangeErrors()
+{
+    static GLuint buffer = 0;
+    if (buffer == 0)
+        glGenBuffers(1, &buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, 1024, nullptr, GL_STREAM_DRAW);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    struct Case {
+        GLintptr offset;
+        GLsizeiptr length;
+        GLbitfield access;
+        GLenum error;
+    };
+    const Case cases[] = {
+        {0, 16, 0, GL_INVALID_OPERATION},
+        {0, 16, GL_MAP_READ_BIT | GL_MAP_UNSYNCHRONIZED_BIT, GL_INVALID_OPERATION},
+        {0, 16, GL_MAP_READ_BIT | GL_MAP_INVALIDATE_BUFFER_BIT, GL_INVALID_OPERATION},
+        {1000, 100, GL_MAP_WRITE_BIT, GL_INVALID_VALUE},
+        {0, 0, GL_MAP_WRITE_BIT, GL_INVALID_VALUE},
+    };
+    int wrong = 0;
+    for (const Case &test : cases) {
+        void *mapped = glMapBufferRange(GL_ARRAY_BUFFER, test.offset, test.length, test.access);
+        GLenum error = glGetError();
+        if (mapped != nullptr || error != test.error)
+            wrong++;
+        if (mapped != nullptr)
+            glUnmapBuffer(GL_ARRAY_BUFFER);
+    }
+    void *mapped = glMapBufferRange(GL_ARRAY_BUFFER, 512, 512, GL_MAP_WRITE_BIT | GL_MAP_FLUSH_EXPLICIT_BIT);
+    glFlushMappedBufferRange(GL_ARRAY_BUFFER, 0, 512);
+    bool flushed = mapped != nullptr && glGetError() == GL_NO_ERROR && glUnmapBuffer(GL_ARRAY_BUFFER) == GL_TRUE;
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    const char *extensions = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
+    bool named = extensions != nullptr && std::strstr(extensions, "GL_ARB_map_buffer_range") != nullptr;
+    char detail[64];
+    std::snprintf(detail, sizeof(detail), "%d of 5 error cases wrong, flush %s, extension %s", wrong, flushed ? "ok" : "failed", named ? "named" : "missing");
+    Report(wrong == 0 && flushed && named, "glMapBufferRange checks its arguments", detail);
+}
+
 void DrawSubDataBuffer()
 {
     static GLuint buffer = 0;
@@ -757,6 +868,15 @@ int main()
     CheckPath("buffer objects (glDrawElements)", DrawBufferElements);
     CheckPath("buffer rewritten with glMapBuffer", DrawMappedBuffer);
     CheckPath("buffer rewritten with glBufferSubData", DrawSubDataBuffer);
+    CheckPath("chunks streamed through glMapBufferRange", DrawStreamedChunks);
+    {
+        int addresses = 0;
+        CheckPath("chunks streamed through an orphaned buffer", [&addresses] {
+            addresses = DrawOrphanedChunks();
+        });
+        status::Report(status::Verdict::INFO, "gl_buffers: INFO an orphaned buffer used %d blocks for %d chunks\n", addresses, VERTICES / CHUNK);
+    }
+    CheckMapBufferRangeErrors();
     CheckPath("display list of immediate mode", [] {
         glCallList(immediateList);
     });

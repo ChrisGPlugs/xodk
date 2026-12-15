@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <xodk.hpp>
 #include <vector>
 
@@ -727,6 +728,81 @@ void EndModelArrays()
     EndFixedFunction();
 }
 
+// A model the CPU writes for each draw, as an animated model or a particle system does: the title writes its 1 089
+// vertices (positions and normals padded to 16 bytes, texture coordinates packed; 43.5 KB) each draw, either into
+// client arrays, which the draw then copies into the staging ring, or straight into a stream buffer mapped with
+// glMapBufferRange (unsynchronized, each draw after the last; the buffer invalidated when it wraps), which nothing copies.
+std::vector<float> generatedPositions;
+std::vector<float> generatedNormals;
+std::vector<float> generatedTextureCoordinates;
+GLuint streamBuffer = 0;
+GLintptr streamOffset = 0;
+constexpr GLsizeiptr STREAM_BUFFER_BYTES = 1024 * 1024;
+constexpr GLintptr STREAM_ALIGNMENT = 128;
+
+void BeginModelWritten()
+{
+    BeginModelArrays();
+    generatedPositions = modelPositions;
+    generatedNormals = modelNormals;
+    generatedTextureCoordinates = modelTextureCoordinates;
+}
+
+void DrawModelWritten(int draw)
+{
+    std::memcpy(modelPositions.data(), generatedPositions.data(), generatedPositions.size() * sizeof(float));
+    std::memcpy(modelNormals.data(), generatedNormals.data(), generatedNormals.size() * sizeof(float));
+    std::memcpy(modelTextureCoordinates.data(), generatedTextureCoordinates.data(), generatedTextureCoordinates.size() * sizeof(float));
+    DrawModelArrays(draw);
+}
+
+void BeginModelStream()
+{
+    BeginModelWritten();
+    if (streamBuffer == 0) {
+        glGenBuffers(1, &streamBuffer);
+        glBindBuffer(GL_ARRAY_BUFFER, streamBuffer);
+        glBufferData(GL_ARRAY_BUFFER, STREAM_BUFFER_BYTES, nullptr, GL_STREAM_DRAW);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, streamBuffer);
+    streamOffset = 0;
+}
+
+void DrawModelStream(int draw)
+{
+    size_t positionBytes = generatedPositions.size() * sizeof(float);
+    size_t normalBytes = generatedNormals.size() * sizeof(float);
+    size_t coordinateBytes = generatedTextureCoordinates.size() * sizeof(float);
+    auto total = static_cast<GLsizeiptr>(positionBytes + normalBytes + coordinateBytes);
+    GLbitfield access = GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT;
+    // Back to the start, with the buffer renamed: draws queued earlier may still read it.
+    if (streamOffset == 0 || streamOffset + total > STREAM_BUFFER_BYTES) {
+        streamOffset = 0;
+        access = GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT;
+    }
+    auto *written = static_cast<uint8_t *>(glMapBufferRange(GL_ARRAY_BUFFER, streamOffset, total, access));
+    if (written == nullptr)
+        return;
+    std::memcpy(written, generatedPositions.data(), positionBytes);
+    std::memcpy(written + positionBytes, generatedNormals.data(), normalBytes);
+    std::memcpy(written + positionBytes + normalBytes, generatedTextureCoordinates.data(), coordinateBytes);
+    glUnmapBuffer(GL_ARRAY_BUFFER);
+    auto at = [](GLintptr offset) {
+        return reinterpret_cast<const void *>(offset);
+    };
+    glVertexPointer(3, GL_FLOAT, 16, at(streamOffset));
+    glNormalPointer(GL_FLOAT, 16, at(streamOffset + static_cast<GLintptr>(positionBytes)));
+    glTexCoordPointer(2, GL_FLOAT, 0, at(streamOffset + static_cast<GLintptr>(positionBytes + normalBytes)));
+    streamOffset += (total + STREAM_ALIGNMENT - 1) / STREAM_ALIGNMENT * STREAM_ALIGNMENT;
+    DrawModelArrays(draw);
+}
+
+void EndModelStream()
+{
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    EndModelArrays();
+}
+
 void DrawImmediateQuad(int draw)
 {
     LoadCellMatrix(draw);
@@ -882,6 +958,8 @@ const Pattern PATTERNS[] = {
     {"long_element_buffer", BeginGridElementBuffer, DrawGridElementBuffer, EndFixedFunction, LONG_DRAWS, 6144},
     {"model_arrays", BeginModelArrays, DrawModelArrays, EndModelArrays, LONG_DRAWS, 1089},
     {"model_arrays_locked", BeginModelArrays, DrawModelArraysLocked, EndModelArrays, LONG_DRAWS - LONG_DRAWS % 3, 1089},
+    {"model_arrays_written", BeginModelWritten, DrawModelWritten, EndModelArrays, LONG_DRAWS, 1089},
+    {"model_stream_buffer", BeginModelStream, DrawModelStream, EndModelStream, LONG_DRAWS, 1089},
 };
 
 // --- Measuring
@@ -946,6 +1024,149 @@ void MeasurePattern(const Pattern &pattern, double cyclesPerMicrosecond)
     char check[80];
     std::snprintf(check, sizeof(check), "%s draws without an error", pattern.name);
     Report(error == GL_NO_ERROR, check, detail);
+}
+
+// --- The GPU's side of streamed vertices
+
+// Whether the GPU fetches vertices from a stream buffer as fast as from a static buffer object: the model expanded to
+// 6 144 vertices without indices (positions and normals padded to 16 bytes, texture coordinates packed: 245 KB), drawn
+// GPU_DRAWS times a frame from one source, with little to do on the CPU a draw, so the GPU's time (a timer query around
+// the draws) is its own. Sources: a static buffer object written once; a stream buffer written each frame through an
+// unsynchronized glMapBufferRange (invalidated at the frame's first write); and one orphaned each frame
+// (glBufferData with no data, then glMapBuffer). The fastest of GPU_FRAMES frames counts. xemu writes no GPU times.
+constexpr int GPU_DRAWS = 50;
+constexpr int GPU_FRAMES = 6;
+
+enum class VertexSource : uint8_t {
+    STATIC_BUFFER,
+    MAPPED_RANGE,
+    ORPHANED,
+};
+
+struct ExpandedModel {
+    std::vector<float> positions;
+    std::vector<float> normals;
+    std::vector<float> textureCoordinates;
+    size_t positionBytes = 0;
+    size_t normalBytes = 0;
+    size_t coordinateBytes = 0;
+};
+
+ExpandedModel ExpandModel()
+{
+    ExpandedModel model;
+    for (uint16_t index : gridIndices) {
+        const Vertex &vertex = gridVertices[index];
+        model.positions.insert(model.positions.end(), {vertex.position[0], vertex.position[1], vertex.position[2], 1.0f});
+        model.normals.insert(model.normals.end(), {vertex.normal[0], vertex.normal[1], vertex.normal[2], 0.0f});
+        model.textureCoordinates.insert(model.textureCoordinates.end(), {vertex.textureCoordinates[0], vertex.textureCoordinates[1]});
+    }
+    model.positionBytes = model.positions.size() * sizeof(float);
+    model.normalBytes = model.normals.size() * sizeof(float);
+    model.coordinateBytes = model.textureCoordinates.size() * sizeof(float);
+    return model;
+}
+
+void WriteModel(const ExpandedModel &model, uint8_t *to)
+{
+    std::memcpy(to, model.positions.data(), model.positionBytes);
+    std::memcpy(to + model.positionBytes, model.normals.data(), model.normalBytes);
+    std::memcpy(to + model.positionBytes + model.normalBytes, model.textureCoordinates.data(), model.coordinateBytes);
+}
+
+// One frame from source: the GPU's microseconds for the draws and the CPU's for writing and issuing them.
+std::pair<double, double> MeasureSourceFrame(VertexSource source, GLuint buffer, const ExpandedModel &model, GLuint query, double cyclesPerMicrosecond)
+{
+    auto total = static_cast<GLsizeiptr>(model.positionBytes + model.normalBytes + model.coordinateBytes);
+    BeginFrame();
+    glFinish();
+    uint64_t start = TimeStamp();
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    if (source == VertexSource::MAPPED_RANGE) {
+        void *to = glMapBufferRange(GL_ARRAY_BUFFER, 0, total, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+        if (to != nullptr)
+            WriteModel(model, static_cast<uint8_t *>(to));
+        glUnmapBuffer(GL_ARRAY_BUFFER);
+    } else if (source == VertexSource::ORPHANED) {
+        glBufferData(GL_ARRAY_BUFFER, total, nullptr, GL_STREAM_DRAW);
+        void *to = glMapBuffer(GL_ARRAY_BUFFER, GL_WRITE_ONLY);
+        if (to != nullptr)
+            WriteModel(model, static_cast<uint8_t *>(to));
+        glUnmapBuffer(GL_ARRAY_BUFFER);
+    }
+    glVertexPointer(3, GL_FLOAT, 16, nullptr);
+    glNormalPointer(GL_FLOAT, 16, reinterpret_cast<const void *>(model.positionBytes));
+    glTexCoordPointer(2, GL_FLOAT, 0, reinterpret_cast<const void *>(model.positionBytes + model.normalBytes));
+    glBeginQuery(GL_TIME_ELAPSED, query);
+    for (int draw = 0; draw < GPU_DRAWS; draw++) {
+        LoadCellMatrix(draw);
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(gridIndices.size()));
+    }
+    glEndQuery(GL_TIME_ELAPSED);
+    double cpu = static_cast<double>(TimeStamp() - start) / cyclesPerMicrosecond;
+    glFinish();
+    GLuint64 nanoseconds = 0;
+    glGetQueryObjectui64v(query, GL_QUERY_RESULT, &nanoseconds);
+    gl::SwapBuffers();
+    return {static_cast<double>(nanoseconds) / 1000.0, cpu};
+}
+
+void MeasureVertexSources(double cyclesPerMicrosecond)
+{
+    status::SetDetail("vertex sources");
+    ExpandedModel model = ExpandModel();
+    auto total = static_cast<GLsizeiptr>(model.positionBytes + model.normalBytes + model.coordinateBytes);
+    std::vector<uint8_t> packed(static_cast<size_t>(total));
+    WriteModel(model, packed.data());
+    GLuint buffers[3] = {};
+    glGenBuffers(3, buffers);
+    glBindBuffer(GL_ARRAY_BUFFER, buffers[0]);
+    glBufferData(GL_ARRAY_BUFFER, total, packed.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, buffers[1]);
+    glBufferData(GL_ARRAY_BUFFER, total, nullptr, GL_STREAM_DRAW);
+    GLuint query = 0;
+    glGenQueries(1, &query);
+    BeginFixedFunction();
+    glDisableClientState(GL_COLOR_ARRAY);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_NORMAL_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    const struct {
+        const char *name;
+        VertexSource source;
+        GLuint buffer;
+    } sources[] = {{"static_buffer", VertexSource::STATIC_BUFFER, buffers[0]},
+                   {"mapped_range", VertexSource::MAPPED_RANGE, buffers[1]},
+                   {"orphaned", VertexSource::ORPHANED, buffers[2]}};
+    double gpuOf[3] = {};
+    for (size_t index = 0; index < std::size(sources); index++) {
+        double bestGpu = 0.0;
+        double bestCpu = 0.0;
+        for (int frame = 0; frame <= GPU_FRAMES; frame++) {
+            auto [gpu, cpu] = MeasureSourceFrame(sources[index].source, sources[index].buffer, model, query, cyclesPerMicrosecond);
+            // The first frame warms the buffers up.
+            if (frame > 0 && (bestGpu == 0.0 || gpu < bestGpu)) {
+                bestGpu = gpu;
+                bestCpu = cpu;
+            }
+        }
+        gpuOf[index] = bestGpu;
+        status::Report(status::Verdict::INFO, "gl_draw_cost: RESULT gpu_%s %.2f %.2f\n", sources[index].name, bestGpu / GPU_DRAWS, bestCpu / GPU_DRAWS);
+        std::printf("gl_draw_cost: %-22s GPU %8.2f us a draw, CPU %8.2f us a draw (6 144 vertices, 245 KB)\n", sources[index].name,
+                    bestGpu / GPU_DRAWS, bestCpu / GPU_DRAWS);
+    }
+    EndFixedFunction();
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glDeleteBuffers(3, buffers);
+    glDeleteQueries(1, &query);
+    if (gpuOf[0] == 0.0) {
+        status::Report(status::Verdict::DEVIATION, "gl_draw_cost: DEVIATION vertex sources: no GPU times (xemu writes none)\n");
+        return;
+    }
+    char detail[96];
+    std::snprintf(detail, sizeof(detail), "static %.1f, mapped range %.1f, orphaned %.1f us a draw", gpuOf[0] / GPU_DRAWS, gpuOf[1] / GPU_DRAWS,
+                  gpuOf[2] / GPU_DRAWS);
+    Report(gpuOf[1] <= gpuOf[0] * 1.05 && gpuOf[2] <= gpuOf[0] * 1.05, "the GPU reads streamed vertices as fast as a static buffer's", detail);
 }
 
 // --- The draws' waits for staging room, and the slow-frame line
@@ -1079,6 +1300,7 @@ int main()
     status::Begin("patterns");
     for (const Pattern &pattern : PATTERNS)
         MeasurePattern(pattern, cyclesPerMicrosecond);
+    MeasureVertexSources(cyclesPerMicrosecond);
     status::Begin("slow frames");
     CheckSlowFrameLine();
     std::printf("gl_draw_cost: done, %d passed, %d failed\n", passed, failed);
