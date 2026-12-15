@@ -27,6 +27,7 @@
 
 #include "engines/opengl/emit/emit_combiners.h"
 #include "engines/opengl/emit/fixed_function.h"
+#include "engines/opengl/state/rounding.h"
 #include "engines/opengl/texture/textures.h"
 #include <algorithm>
 #include <cmath>
@@ -130,7 +131,7 @@ gpu::TextureAddress AddressOf(GLenum wrap, bool linear)
 uint32_t PackColor(const GLfloat (&color)[4])
 {
     auto channel = [&color](int index) {
-        return static_cast<uint32_t>(std::lround(std::clamp(color[index], 0.0f, 1.0f) * 255.0f));
+        return static_cast<uint32_t>(RoundToInteger(std::clamp(color[index], 0.0f, 1.0f) * 255.0f));
     };
     return (channel(3) << 24) | (channel(0) << 16) | (channel(1) << 8) | channel(2);
 }
@@ -139,7 +140,7 @@ uint32_t PackColor(const GLfloat (&color)[4])
 uint32_t LodBiasField(float bias)
 {
     float clamped = std::clamp(bias, -MAX_TEXTURE_LOD_BIAS, MAX_TEXTURE_LOD_BIAS);
-    auto fixed = static_cast<int32_t>(std::lround(clamped * 256.0f));
+    auto fixed = static_cast<int32_t>(RoundToInteger(clamped * 256.0f));
     return static_cast<uint32_t>(fixed) & NV097_SET_TEXTURE_FILTER_MIPMAP_LOD_BIAS;
 }
 
@@ -158,7 +159,7 @@ gpu::PaletteLength PaletteLengthOf(GLsizei size)
 uint32_t LodClampField(float lod, uint32_t levels)
 {
     float clamped = std::clamp(lod, 0.0f, static_cast<float>(levels - 1));
-    return std::min(static_cast<uint32_t>(std::lround(clamped * LOD_CLAMP_ONE)), LOD_CLAMP_MAXIMUM);
+    return std::min(static_cast<uint32_t>(RoundToInteger(clamped * LOD_CLAMP_ONE)), LOD_CLAMP_MAXIMUM);
 }
 
 // The mipmap filter that samples one level, as filter does within it (for a level picked by the clamps).
@@ -235,55 +236,92 @@ StageLevels LevelsOf(const TextureObject &texture)
     return StageLevels{0, storage.levelCount, minimumLod, std::max(minimumLod, maximumLod), texture.minFilter};
 }
 
-void WriteStage(const Context &context, gpu::PushBuffer &push, uint32_t stage, const StageTexture &sampled)
+// What WriteStage's arguments are worked out from (TextureObject::StageInputs).
+TextureObject::StageInputs StageInputsOf(const TextureObject &texture, TextureTarget target)
 {
-    const TextureObject &texture = *sampled.texture;
+    TextureObject::StageInputs inputs;
+    inputs.generation = textureLevelGeneration;
+    inputs.memory = texture.storage.memory;
+    inputs.format = texture.storage.format;
+    inputs.swizzled = texture.storage.swizzled;
+    inputs.target = target;
+    inputs.parameters = texture.parameterSerial;
+    return inputs;
+}
+
+// A texture's stage, except the unit's level-of-detail bias: its levels, format, addressing, clamps and filters.
+TextureObject::StageArguments StageArgumentsOf(const TextureObject &texture, TextureTarget target)
+{
     const TextureStorage &storage = texture.storage;
     StageLevels levels = LevelsOf(texture);
+    TextureObject::StageArguments arguments;
     uint32_t first = levels.first;
     uint32_t width = LevelSide(storage.width, first);
     uint32_t height = LevelSide(storage.height, first);
     uint32_t depth = LevelSide(storage.depth, first);
     bool linear = !storage.swizzled;
-    bool cube = sampled.target == TextureTarget::CUBE_MAP;
-    gpu::TextureFormat format = HardwareFormat(storage.format, storage.swizzled).value_or(gpu::TextureFormat::A8R8G8B8_SWIZZLED);
+    arguments.cube = target == TextureTarget::CUBE_MAP;
+    arguments.format = HardwareFormat(storage.format, storage.swizzled).value_or(gpu::TextureFormat::A8R8G8B8_SWIZZLED);
     if (IsDepthStorage(storage.format))
-        format = DepthHardwareFormat(storage.format, storage.swizzled, ComparesDepth(texture));
-    uint32_t pitch = storage.pitch;
+        arguments.format = DepthHardwareFormat(storage.format, storage.swizzled, ComparesDepth(texture));
+    arguments.pitch = storage.pitch;
     if (!linear) {
         uint32_t rowBytes = IsCompressed(storage.format) ? (width + 3) / 4 * BytesPerBlock(storage.format) : width * BytesPerTexel(storage.format);
-        pitch = std::max(PITCH_ALIGNMENT, (rowBytes + PITCH_ALIGNMENT - 1) & ~(PITCH_ALIGNMENT - 1));
+        arguments.pitch = std::max(PITCH_ALIGNMENT, (rowBytes + PITCH_ALIGNMENT - 1) & ~(PITCH_ALIGNMENT - 1));
     }
-    gpu::TextureAddress u = cube ? gpu::TextureAddress::CLAMP_TO_EDGE : AddressOf(texture.wrapS, linear);
-    gpu::TextureAddress v = cube ? gpu::TextureAddress::CLAMP_TO_EDGE : AddressOf(texture.wrapT, linear);
-    gpu::TextureAddress p = cube ? gpu::TextureAddress::CLAMP_TO_EDGE : AddressOf(texture.wrapR, linear);
+    arguments.u = arguments.cube ? gpu::TextureAddress::CLAMP_TO_EDGE : AddressOf(texture.wrapS, linear);
+    arguments.v = arguments.cube ? gpu::TextureAddress::CLAMP_TO_EDGE : AddressOf(texture.wrapT, linear);
+    arguments.p = arguments.cube ? gpu::TextureAddress::CLAMP_TO_EDGE : AddressOf(texture.wrapR, linear);
     float anisotropy = std::clamp(texture.maxAnisotropy, 1.0f, MAX_TEXTURE_ANISOTROPY);
-    uint32_t anisotropyLog2 = AnisotropyLog2(anisotropy);
-    uint32_t control0 = NV097_SET_TEXTURE_CONTROL0_ENABLE
-                        | gpu::Field(NV097_SET_TEXTURE_CONTROL0_MIN_LOD_CLAMP, LodClampField(levels.minimumLod, levels.count))
-                        | gpu::Field(NV097_SET_TEXTURE_CONTROL0_MAX_LOD_CLAMP, LodClampField(levels.maximumLod, levels.count))
-                        | gpu::Field(NV097_SET_TEXTURE_CONTROL0_ANISOTROPY, anisotropyLog2);
-    SignedChannels signedChannels = SignedChannelsOf(storage.format);
-    float bias = context.state.texture.units[stage].environment.lodBias + texture.lodBias;
-    gpu::TextureFilter minification = FilterOf(levels.minFilter);
-    gpu::TextureFilter magnification = texture.magFilter == GL_NEAREST ? gpu::TextureFilter::NEAREST : gpu::TextureFilter::LINEAR;
-    gpu::ConvolutionKernel kernel = gpu::ConvolutionKernel::GAUSSIAN_3;
+    arguments.control0 = NV097_SET_TEXTURE_CONTROL0_ENABLE
+                         | gpu::Field(NV097_SET_TEXTURE_CONTROL0_MIN_LOD_CLAMP, LodClampField(levels.minimumLod, levels.count))
+                         | gpu::Field(NV097_SET_TEXTURE_CONTROL0_MAX_LOD_CLAMP, LodClampField(levels.maximumLod, levels.count))
+                         | gpu::Field(NV097_SET_TEXTURE_CONTROL0_ANISOTROPY, AnisotropyLog2(anisotropy));
+    arguments.signedChannels = SignedChannelsOf(storage.format);
+    arguments.minification = FilterOf(levels.minFilter);
+    arguments.magnification = texture.magFilter == GL_NEAREST ? gpu::TextureFilter::NEAREST : gpu::TextureFilter::LINEAR;
     if (texture.convolution) {
-        minification = gpu::TextureFilter::MINIFY_CONVOLUTION;
-        magnification = gpu::TextureFilter::MAGNIFY_CONVOLUTION;
-        kernel = *texture.convolution;
+        arguments.minification = gpu::TextureFilter::MINIFY_CONVOLUTION;
+        arguments.magnification = gpu::TextureFilter::MAGNIFY_CONVOLUTION;
+        arguments.kernel = *texture.convolution;
     }
-    push.SetTextureOffset(stage, gpu::PhysicalAddressOf(storage.memory) + static_cast<uint32_t>(storage.levelOffsets[first]))
-        .SetTextureFormat(stage, TEXTURE_DMA_OBJECT, cube, gpu::BorderSource::COLOR, sampled.target == TextureTarget::THREE_D ? 3 : 2, format, levels.count,
-                          linear ? 0 : Log2(width), linear ? 0 : Log2(height), linear ? 0 : Log2(depth))
-        .SetTextureAddress(stage, u, false, v, false, p, false, false)
-        .Method(NV097_SET_TEXTURE_CONTROL0 + stage * 64, control0)
-        .SetTexturePitch(stage, pitch)
-        .SetTextureFilter(stage, LodBiasField(bias), kernel, minification, magnification, signedChannels.red,
+    arguments.offset = gpu::PhysicalAddressOf(storage.memory) + static_cast<uint32_t>(storage.levelOffsets[first]);
+    arguments.dimensions = target == TextureTarget::THREE_D ? 3 : 2;
+    arguments.levels = levels.count;
+    arguments.logWidth = linear ? 0 : Log2(width);
+    arguments.logHeight = linear ? 0 : Log2(height);
+    arguments.logDepth = linear ? 0 : Log2(depth);
+    arguments.width = width;
+    arguments.height = height;
+    arguments.border = PackColor(texture.borderColor);
+    return arguments;
+}
+
+void WriteStage(const Context &context, gpu::PushBuffer &push, uint32_t stage, const StageTexture &sampled)
+{
+    const TextureObject &texture = *sampled.texture;
+    // The arguments worked out the last time the texture was written, while nothing they depend on has changed.
+    TextureObject::StageMemo &memo = texture.stage;
+    TextureObject::StageInputs inputs = StageInputsOf(texture, sampled.target);
+    if (!memo.known || !(memo.inputs == inputs)) {
+        memo.arguments = StageArgumentsOf(texture, sampled.target);
+        memo.inputs = inputs;
+        memo.known = true;
+    }
+    const TextureObject::StageArguments &arguments = memo.arguments;
+    float bias = context.state.texture.units[stage].environment.lodBias + texture.lodBias;
+    const SignedChannels &signedChannels = arguments.signedChannels;
+    push.SetTextureOffset(stage, arguments.offset)
+        .SetTextureFormat(stage, TEXTURE_DMA_OBJECT, arguments.cube, gpu::BorderSource::COLOR, arguments.dimensions, arguments.format, arguments.levels,
+                          arguments.logWidth, arguments.logHeight, arguments.logDepth)
+        .SetTextureAddress(stage, arguments.u, false, arguments.v, false, arguments.p, false, false)
+        .Method(NV097_SET_TEXTURE_CONTROL0 + stage * 64, arguments.control0)
+        .SetTexturePitch(stage, arguments.pitch)
+        .SetTextureFilter(stage, LodBiasField(bias), arguments.kernel, arguments.minification, arguments.magnification, signedChannels.red,
                           signedChannels.green, signedChannels.blue, signedChannels.alpha)
-        .SetTextureImageRectangle(stage, width, height)
-        .SetTextureBorderColor(stage, PackColor(texture.borderColor));
-    if (storage.format == Storage::INDEX8) {
+        .SetTextureImageRectangle(stage, arguments.width, arguments.height)
+        .SetTextureBorderColor(stage, arguments.border);
+    if (texture.storage.format == Storage::INDEX8) {
         const Palette &palette = PaletteOf(context, texture);
         push.SetTexturePalette(stage, PALETTE_DMA_OBJECT, PaletteLengthOf(palette.size), gpu::PhysicalAddressOf(palette.memory));
     }

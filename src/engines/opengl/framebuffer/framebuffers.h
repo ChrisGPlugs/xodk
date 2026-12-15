@@ -115,6 +115,10 @@ struct FramebufferState {
     // The framebuffer object draws and reads go to (null: the window's), and the bound renderbuffer (null: none).
     FramebufferObject *bound = nullptr;
     RenderbufferObject *boundRenderbuffer = nullptr;
+    // The bound framebuffer object's status, worked out by SurfaceChanged, which every change that can alter it calls
+    // (binding, attaching, draw and read buffers, attached images' storage, deletions); IsSurfaceComplete reads it on
+    // every draw.
+    GLenum boundStatus = GL_FRAMEBUFFER_COMPLETE_EXT;
     // The window's draw and read buffers (glDrawBuffer, glReadBuffer): GL_BACK (the front buffer is the same here) or
     // GL_NONE.
     GLenum windowDrawBuffer = GL_BACK;

@@ -24,6 +24,7 @@
 #include "engines/opengl/emit/emit_textures.h"
 #include "engines/opengl/emit/emit_vertex_program.h"
 #include "engines/opengl/emit/emitter.h"
+#include "engines/opengl/state/rounding.h"
 #include "engines/opengl/texture/textures.h"
 #include <algorithm>
 #include <cmath>
@@ -64,7 +65,7 @@ void PrintNoteOnce(Note note, const char *text)
 
 uint32_t ChannelByte(GLfloat value)
 {
-    return static_cast<uint32_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
+    return static_cast<uint32_t>(RoundToInteger(std::clamp(value, 0.0f, 1.0f) * 255.0f));
 }
 
 // A colour as SET_BLEND_COLOR takes it (0xAARRGGBB).
@@ -463,7 +464,7 @@ void ResolveFixedFunctionDependencies(Context &context)
         context.MarkDirty(Dirty::CLIP_PLANES);
     // TEXTURE_UNITS sends each stage's own enable (stages the clip planes gave up go off), then CLIP_PLANES enables theirs.
     if (context.IsDirty(Dirty::CLIP_PLANES)) {
-        context.MarkDirty(Dirty::COMBINERS);
+        InvalidateCombinerSetups(context);
         context.MarkDirty(Dirty::TEXTURE_UNITS);
     }
     // The logic operation turns blending off, and the blend factors follow the colour mask.
@@ -487,7 +488,7 @@ void WriteTextureGeneration(const Context &context, gpu::PushBuffer &push)
         WriteStageTextureGeneration(context, stage, push);
 }
 
-void WriteLighting(const Context &context, gpu::PushBuffer &push)
+void WriteLightingSwitches(const Context &context, gpu::PushBuffer &push)
 {
     const LightingState &lighting = context.state.fixedFunction.lighting;
     bool addsSecondary = AddsSecondaryColor(context);
@@ -497,6 +498,12 @@ void WriteLighting(const Context &context, gpu::PushBuffer &push)
     push.SetLightingEnabled(lighting.enabled).SetSpecularEnabled(secondary);
     uint32_t control = (!lighting.enabled || addsSecondary ? LIGHT_CONTROL_SEPARATE_SPECULAR : 0) | (lighting.localViewer ? LIGHT_CONTROL_LOCAL_EYE : 0);
     push.Method(NV097_SET_LIGHT_CONTROL, control).SetTwoSidedLightingEnabled(lighting.enabled && lighting.twoSide);
+}
+
+void WriteLighting(const Context &context, gpu::PushBuffer &push)
+{
+    const LightingState &lighting = context.state.fixedFunction.lighting;
+    WriteLightingSwitches(context, push);
     gpu::LightType types[gpu::LIGHTS];
     std::fill(std::begin(types), std::end(types), gpu::LightType::OFF);
     if (!lighting.enabled) {
@@ -674,7 +681,7 @@ void WritePointsAndLines(const Context &context, gpu::PushBuffer &push)
     float maximum = std::clamp(points.maximumSize, minimum, MAXIMUM_POINT_SIZE);
     const GLfloat *attenuation = points.distanceAttenuation;
     bool parameters = attenuation[0] != 1.0f || attenuation[1] != 0.0f || attenuation[2] != 0.0f || size < minimum || size > maximum;
-    push.Method(NV097_SET_POINT_SIZE, static_cast<uint32_t>(std::lround(size * 8.0f))).Method(NV097_SET_POINT_PARAMS_ENABLE, Boolean(parameters));
+    push.Method(NV097_SET_POINT_SIZE, static_cast<uint32_t>(RoundToInteger(size * 8.0f))).Method(NV097_SET_POINT_PARAMS_ENABLE, Boolean(parameters));
     if (parameters) {
         float range = std::max(maximum - minimum, 1e-3f);
         float factor = (range / size) * (range / size);
@@ -691,7 +698,7 @@ void WritePointsAndLines(const Context &context, gpu::PushBuffer &push)
         PrintNoteOnce(NOTE_LINE_STIPPLE, "GL_LINE_STIPPLE is not drawn (the NV2A has no line stipple)");
     float width = std::clamp(lines.width, 0.125f, MAXIMUM_LINE_WIDTH);
     push.Method(NV097_SET_POINT_SMOOTH_ENABLE, Boolean(points.sprite))
-        .Method(NV097_SET_LINE_WIDTH, static_cast<uint32_t>(std::lround(width * 8.0f)))
+        .Method(NV097_SET_LINE_WIDTH, static_cast<uint32_t>(RoundToInteger(width * 8.0f)))
         .Method(NV097_SET_LINE_SMOOTH_ENABLE, Boolean(lines.smooth));
 }
 
@@ -858,7 +865,7 @@ void EndDrawPlan(Context &context, const DrawPlan &plan)
 {
     if (plan.spriteStageMove) {
         context.MarkDirty(Dirty::TEXTURE_UNITS);
-        context.MarkDirty(Dirty::COMBINERS);
+        InvalidateCombinerSetups(context);
     }
     bool overridden = std::any_of(plan.passes, plan.passes + plan.count, [](DrawPass pass) {
         return pass != DrawPass::WHOLE;

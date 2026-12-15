@@ -50,6 +50,7 @@ void SetUpResolveTexture(MultisampleBuffers &multisample, uint32_t samplesWide, 
     texture.magFilter = GL_LINEAR;
     texture.wrapS = GL_CLAMP_TO_EDGE;
     texture.wrapT = GL_CLAMP_TO_EDGE;
+    TextureParametersChanged(texture);
     TextureStorage &storage = texture.storage;
     storage.memory = multisample.color;
     storage.format = StorageOfColorFormat(gpu::GetColorFormat());
@@ -64,6 +65,7 @@ void SetUpResolveTexture(MultisampleBuffers &multisample, uint32_t samplesWide, 
     storage.bytes = storage.faceBytes;
     texture.levels[0][0] = TextureLevel{true, static_cast<GLsizei>(samplesWide), static_cast<GLsizei>(samplesHigh), 1, 0, GL_RGB8, BaseFormat::RGB,
                                         storage.format, false};
+    TextureImagesChanged();
 }
 
 }  // namespace
@@ -121,6 +123,7 @@ void ResolveMultisampleBuffers(Context &context)
     bool convolution = context.state.multisample.filterHint == GL_NICEST;
     gpu::ConvolutionKernel kernel = multisample.mode == gpu::Antialiasing::TWO_SAMPLES ? gpu::ConvolutionKernel::QUINCUNX : gpu::ConvolutionKernel::GAUSSIAN_3;
     multisample.resolveTexture.convolution = convolution ? std::optional(kernel) : std::nullopt;
+    TextureParametersChanged(multisample.resolveTexture);
 
     // The pass: the back buffer as the surface, the samples on unit 0 at texel coordinates.
     FramebufferObject *bound = framebuffers.bound;

@@ -225,6 +225,7 @@ Work top-down: whether the frame is over budget, which processor is the bottlene
 | title functions dominate the flame graph or the call tree's inclusive times | hot code | follow the call tree to the function whose self time ≈ its inclusive time; **CPU: title source lines** gives the line |
 | `glVertex*` and `AddVertex` in the CPU tables | immediate-mode submission | vertex buffer objects or display lists ([`PERFORMANCE.md`](../PERFORMANCE.md) section 5) |
 | many draws at ≥ 30 µs each; blend, combiners or texture stages sent by most draws | state thrashing between batches | sort by material: set each state once, then draw all its batches |
+| counter `combiner set-ups built a frame` high, with few distinct shaders | the set-ups' keys differ, often by texture base format (opaque DXT1 against DXT5) | one base format across the title's textures ([`PERFORMANCE.md`](../PERFORMANCE.md) section 7) |
 | client arrays staged every frame | per-draw copies of client arrays | vertex buffer objects for static geometry |
 | overdraw above 3x, or single draws writing millions of pixels | fill-rate bound | front-to-back opaque geometry, 16-bit colour, smaller effect targets, merged full-screen passes |
 | an expensive GPU draw writing few pixels | texture bandwidth or vertex program cost | compressed, mipmapped textures; a shorter vertex program |

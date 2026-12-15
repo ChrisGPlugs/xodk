@@ -44,6 +44,8 @@ void ResolveFixedFunctionDependencies(Context &context);
 
 void WriteTextureMatrices(const Context &context, gpu::PushBuffer &push);
 void WriteTextureGeneration(const Context &context, gpu::PushBuffer &push);
+// The lighting enable, specular colour, light control and two-sided lighting: what a vertex program changes.
+void WriteLightingSwitches(const Context &context, gpu::PushBuffer &push);
 void WriteLighting(const Context &context, gpu::PushBuffer &push);
 void WriteFog(const Context &context, gpu::PushBuffer &push);
 

@@ -513,6 +513,50 @@ void TestFullChain()
     CheckError("no error after the full chain", GL_NO_ERROR);
 }
 
+// Titles take turns between a few wirings and send each whole again before its draws: a wiring drawn before is
+// built from the set-up kept for it (with the constants as they are now), and fixed-function draws in between keep
+// theirs.
+void TestKeptWirings()
+{
+    BeginGroup("register combiner wirings taken in turn");
+    ResetState();
+    // Wiring A: spare 0 is constant colour 0. Wiring B: spare 0 is the primary colour.
+    auto wireConstant = []() {
+        SumInto(GL_COMBINER0_NV, GL_RGB, GL_CONSTANT_COLOR0_NV, GL_UNSIGNED_IDENTITY_NV, GL_ZERO, GL_UNSIGNED_IDENTITY_NV);
+        OutputSpareZero(GL_RGB);
+    };
+    auto wirePrimary = []() {
+        SumInto(GL_COMBINER0_NV, GL_RGB, GL_PRIMARY_COLOR_NV, GL_UNSIGNED_IDENTITY_NV, GL_ZERO, GL_UNSIGNED_IDENTITY_NV);
+        OutputSpareZero(GL_RGB);
+    };
+    const GLfloat constants[3][3] = {{0.8f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.8f}, {0.4f, 0.4f, 0.0f}};
+    float x = 20.0f;
+    for (int turn = 0; turn < 3; turn++) {
+        glEnable(GL_REGISTER_COMBINERS_NV);
+        wireConstant();
+        SetConstant(GL_CONSTANT_COLOR0_NV, constants[turn][0], constants[turn][1], constants[turn][2]);
+        glColor3f(0.0f, 0.6f, 0.0f);
+        Quad(x, 300.0f, 32.0f);
+        char name[64];
+        std::snprintf(name, sizeof(name), "turn %d: constant wiring takes the current constant", turn + 1);
+        CheckPixel(name, static_cast<int>(x) + 16, 316, static_cast<int>(constants[turn][0] * 255.0f + 0.5f),
+                   static_cast<int>(constants[turn][1] * 255.0f + 0.5f), static_cast<int>(constants[turn][2] * 255.0f + 0.5f), 2);
+        x += 40.0f;
+        wirePrimary();
+        Quad(x, 300.0f, 32.0f);
+        std::snprintf(name, sizeof(name), "turn %d: primary colour wiring", turn + 1);
+        CheckPixel(name, static_cast<int>(x) + 16, 316, 0, 153, 0, 2);
+        x += 40.0f;
+        glDisable(GL_REGISTER_COMBINERS_NV);
+        glColor3f(0.6f, 0.6f, 0.6f);
+        Quad(x, 300.0f, 32.0f);
+        std::snprintf(name, sizeof(name), "turn %d: fixed function in between", turn + 1);
+        CheckPixel(name, static_cast<int>(x) + 16, 316, 153, 153, 153, 2);
+        x += 40.0f;
+    }
+    CheckError("no error after the wirings in turn", GL_NO_ERROR);
+}
+
 void TestCombinerBasics()
 {
     BeginGroup("register combiner arithmetic");
@@ -1362,6 +1406,7 @@ int main()
     TestCombinerState();
     TestCombinerBasics();
     TestFullChain();
+    TestKeptWirings();
     TestSwitchingCombiners();
     TestDot3BumpMapping();
     TestPerPixelSpecular();

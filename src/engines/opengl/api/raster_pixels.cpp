@@ -94,6 +94,7 @@ void DrawPixelsNow(Context &context, GLsizei width, GLsizei height, GLenum forma
     texture.magFilter = GL_NEAREST;
     texture.wrapS = GL_CLAMP_TO_EDGE;
     texture.wrapT = GL_CLAMP_TO_EDGE;
+    TextureParametersChanged(texture);
     ImageSpecification image{0, 0, GL_RGBA8, *internal, width, height, 1, 0};
     if (!DefineImage(context, texture, image))
         return;

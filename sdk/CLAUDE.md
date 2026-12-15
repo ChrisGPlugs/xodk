@@ -338,9 +338,12 @@ change it and verify the gain without anyone at the console.
    accounts for most of its total: that function holds the cost, and its `lines` give the source lines.
    `cpu.titleLines` gives, per thread, the title source lines carrying the time (inclusive); `cpu.hottestLines` the
    lines where execution was (self). Then capture `--draws` for 2 seconds: `draws.perFrame` and `averageMicroseconds`
-   (above 20 µs per draw is state emission), `groupsSent` (blend, combiners, texture stages or transform near 1.0
-   indicate state thrashing: sort by material), `stagedKilobytesPerFrame` (static geometry staged every frame: use vertex
-   buffer objects), and `draws.bySite`: draws per call site with their CPU cost and the state groups they send.
+   (above 20 µs per draw is state emission), `parts` (ten parts that add up to a draw's time: which state, staging, the
+   draw's checks, vertex setup, the push buffer block, the rest), `groupsSent` (blend, combiners, texture stages or
+   transform near 1.0 indicate state thrashing: sort by material), `stagedKilobytesPerFrame` (static geometry staged
+   every frame: use vertex buffer objects), and `draws.bySite`: draws per call site with their CPU cost and the state
+   groups they send. The counters `combiner set-ups ... a frame` say how the combiner set-ups came: many built a frame
+   means their keys differ (mixed texture base formats, section 5 here), many replayed means set-up changes to cut.
 5. **GPU-bound:** capture `--frame`: `capturedFrame.overdraw` (above 3x is excess fill), `costliest` (per-draw GPU time,
    pixels written, call site), `bySite` (GPU time per call site), `gpu.passes`. Then `--frame --pictures` and
    `bin/xodk profile pictures FILE FOLDER` to inspect the images after the most expensive draws (the frame-replay frame
@@ -362,7 +365,9 @@ change it and verify the gain without anyone at the console.
    functions are resolved; line numbers come from the `main.exe` of the running build.
 9. **Fix and verify:** change one thing, rebuild, capture `after.xprof` with the same options, and run
    `bin/xodk profile compare before.xprof after.xprof --json`. The targeted metric must improve and frame times must not
-   regress. Differences under 5% are within run-to-run noise: take two more captures before claiming them.
+   regress. Differences under 5% are within run-to-run noise: take two more captures before claiming them. Code layout
+   alone moves copy-bound timings by up to 20% between builds: compare builds in interleaved runs (A, B, A, B) and judge
+   by the parts the change touches (PERFORMANCE.md section 1).
 10. **Report** before and after figures, the change and its rationale, and the `.xprof` files (VS Code opens them in the
     profile view; **Compare with…** shows both side by side).
 
@@ -604,6 +609,9 @@ pictures (`docs/effects.md`), not left flat.
   ```
   DXT1 is an eighth of 32-bit. Other tools' DDS files load too; `bin/texture_compressor` runs by hand for cube maps
   (`--cube-map +X -X +Y -Y +Z -Z OUT.dds`). Pixels made at run time: `image::Compress` on a worker thread.
+- **One base format across the title's textures where the art allows:** RGB and RGBA textures (opaque DXT1 against
+  DXT5) make every combiner set-up twice. Opaque DXT1 uploaded as `GL_COMPRESSED_RGBA_S3TC_DXT1_EXT` took the Quake3 port
+  from 38.9 to 41.7 fps (PERFORMANCE.md section 7, with the `GL_REPLACE` caveat).
 - **Power-of-two sides** (swizzled, mipmapped, fastest). Other sizes are linear, unmipmapped and clamped.
 - Grey pictures as `GL_LUMINANCE`/`GL_LUMINANCE_ALPHA`, not RGBA. Render targets made as `GL_BGRA`.
 - Big surfaces (floors, terrain): split into a grid of tiles with small texture coordinates, not one huge quad repeating
@@ -619,6 +627,15 @@ font.
 since the last, so the number of draws and state changes matters more than the number of vertices:
 - Group draws by kind (golden rule 8), few combiner setups, never interleaved batch by batch; draw all dynamic lights'
   passes after the scene, each only over the surfaces it reaches and scissored to its sphere on screen.
+- What the GL makes cheap (PERFORMANCE.md section 5): state set again to the value it holds (a matrix, viewport,
+  enable, combiner input) sends nothing; a few register combiner wirings and texture environments taken in turn are
+  kept and replayed, so set a shader's wiring once and change only its constant colours per draw; a model's
+  program-lit stage and its fixed-function stages on the same matrix send the matrices once. Draws' blocks start the
+  GPU in batches.
+- The Quake3 port went from 34.9 to 40.4 fps on a 1.6 (draws a frame about 230 to 186, the worst frame 248 to 112 ms)
+  by putting effect surfaces of one shader from several entities in one batch, folding glows into the bump pass,
+  merging 4-stage shaders into one combiner pass, drawing per-batch world lights in the shared light pass, and storing
+  its archives' models, skins, shader scripts and maps uncompressed.
 - Merge passes into the combiners (a detail texture as a fourth unit, bloom added in the final copy) instead of
   blending more passes; fewer stages cost less fill.
 - Buffer objects or display lists for anything that does not change every frame; 16-bit indices with

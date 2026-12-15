@@ -18,6 +18,7 @@
 #include <cglm/cglm.h>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <new>
 #include <source_location>
@@ -72,6 +73,9 @@ enum class Dirty : uint64_t {
     // function's fog and colour sum, a texture unit turned on or off or given a texture read another way): a set-up
     // built earlier for the same mode and textures is sent again (CombinerSetupCache).
     COMBINER_MODE = 1ull << 19,
+    // Draws went back from a vertex program to the fixed function: its transform mode, viewport and lighting switches
+    // are sent again, its matrices and lights only when TRANSFORM or LIGHTS is dirty too (VertexProgramModeChanged).
+    FIXED_FUNCTION_MODE = 1ull << 20,
     // The fixed-function groups (emit/fixed_function.cpp), from bit 40 on.
     CLIP_PLANES = 1ull << 40,
     LOGIC_OPERATION = 1ull << 41,
@@ -276,12 +280,27 @@ struct TextureEnvironment {
     bool operator==(const TextureEnvironment &) const = default;
 };
 
+// A hash of an environment's words (its fields are all 4 bytes, so it has no padding).
+[[nodiscard]] inline uint32_t EnvironmentHash(const TextureEnvironment &environment)
+{
+    static_assert(sizeof(TextureEnvironment) % sizeof(uint32_t) == 0);
+    uint32_t words[sizeof(TextureEnvironment) / sizeof(uint32_t)];
+    std::memcpy(words, &environment, sizeof(words));
+    uint32_t hash = 2166136261u;
+    for (uint32_t word : words)
+        hash = (hash ^ word) * 16777619u;
+    return hash;
+}
+
 // A texture unit: its enabled targets (a bit per TextureTarget), the texture bound to each target (never null: the
 // default texture while 0 is bound) and its environment.
 struct TextureUnit {
     uint8_t enabledTargets = 0;
     TextureObject *bound[TEXTURE_TARGETS] = {};
     TextureEnvironment environment;
+    // A hash of environment, worked out when glTexEnv changes it (CombinerSetupCache::Key). A value left stale by
+    // another writer costs a cache miss, never a wrong set-up: a match is confirmed on the environments themselves.
+    uint32_t environmentHash = 0;
 };
 
 // A palette of EXT_paletted_texture: up to 256 A8R8G8B8 colours in GPU memory, for one texture or shared.
@@ -551,17 +570,67 @@ struct ProfileFrameMarks {
 // register combiners, then fixed function, and so on), so that switching back sends the one built before instead of
 // building it again: each is kept with the mode and the stages' textures (their signatures) it was built for. Any change
 // marked COMBINERS forgets them all (emit/emitter.cpp).
-struct CombinerSetupCache {
+// The register combiner wirings a title takes turns between, each with a serial number a combiner set-up's key holds
+// (CombinerSetupCache::Key::wiring): glCombinerInputNV and the other wiring calls then change the set-up to build
+// without making the kept ones stale. Allocated when a title first draws with the register combiners.
+struct CombinerWirings {
     static constexpr int ENTRIES = 8;
     struct Entry {
-        bool known = false;
-        uint8_t mode = 0;
-        StageSignature signatures[TEXTURE_UNITS];
-        shader::PixelSetup setup;
+        uint32_t serial = 0;
+        uint32_t hash = 0;  // CombinerWiringHash of state
+        RegisterCombinerState state;
     };
     Entry entries[ENTRIES];
     int next = 0;
+    uint32_t nextSerial = 1;
 };
+
+// The kept combiner set-ups' methods as PixelSetup::Write writes them, entry by entry (CombinerSetupCache): a draw that
+// takes a kept set-up again sends these words in one copy instead of encoding the set-up again. On the heap, apart from
+// the context, so that the context's layout stays as it is.
+struct CombinerSetupWords {
+    static constexpr int ENTRIES = 32;
+    uint32_t words[ENTRIES][shader::PixelSetup::BIND_WORDS];
+    uint16_t counts[ENTRIES] = {};
+};
+
+struct CombinerSetupCache {
+    // A title takes turns between a few dozen set-ups (the Quake3 port's shaders).
+    static constexpr int ENTRIES = 32;
+    // What a lookup compares, kept apart from the set-ups so a lookup reads 3 KB, not the 40 KB of the whole cache
+    // (the Pentium III's level 1 data cache holds 16 KB). An entry counts only while its generation is the cache's.
+    struct Key {
+        uint32_t generation = 0;
+        uint8_t mode = 0;
+        StageSignature signatures[TEXTURE_UNITS];
+        // The units' environment hashes (TextureUnit::environmentHash); the entry holds the environments in full:
+        // glTexEnv changes them without making the cache stale, so the set-ups of the environments a title takes
+        // turns between stay.
+        uint32_t environmentHashes[TEXTURE_UNITS] = {};
+        // The register combiners' wiring (CombinerWirings), 0 while they are off.
+        uint32_t wiring = 0;
+    };
+    struct Entry {
+        TextureEnvironment environments[TEXTURE_UNITS];
+        shader::PixelSetup setup;
+    };
+    Key keys[ENTRIES];
+    Entry entries[ENTRIES];
+    int next = 0;
+    std::unique_ptr<CombinerWirings> wirings;
+    std::unique_ptr<CombinerSetupWords> encoded = std::make_unique<CombinerSetupWords>();
+    // The entry whose set-up the GPU holds (context.combiners, with the constants applied since), -1 when none is known:
+    // a draw that picks it again sends only constants that changed (the Quake3 port took the same set-up again for
+    // most draws that marked the combiners).
+    int appliedIndex = -1;
+    // The serial number of the current wiring, 0 when a wiring call changed it since it was last looked up.
+    uint32_t currentWiring = 0;
+    // Advanced by InvalidateCombinerSetups (another input than the texture environments, the stage textures and the
+    // mode changed): every entry is forgotten at once. 0 is never a live generation.
+    uint32_t generation = 1;
+};
+
+static_assert(CombinerSetupWords::ENTRIES == CombinerSetupCache::ENTRIES);
 
 // --- The surface: the framebuffer draws, clears and reads go to (framebuffer/framebuffers.h)
 
@@ -667,6 +736,29 @@ struct Context {
         dirty &= ~static_cast<uint64_t>(group);
     }
 };
+
+// A register combiner wiring call changed the wiring: the combiners are built again, from a kept set-up when one was
+// built for this wiring before.
+inline void CombinerWiringChanged(Context &context)
+{
+    context.MarkDirty(Dirty::COMBINERS);
+    context.combinerSetups.currentWiring = 0;
+}
+
+// The combiners must be built again from something other than the texture environments, the stage textures or the
+// mode (register combiner state, texture images and parameters, clip planes, the point sprite stage): marks them dirty
+// and makes every kept set-up stale (CombinerSetupCache).
+inline void InvalidateCombinerSetups(Context &context)
+{
+    context.MarkDirty(Dirty::COMBINERS);
+    CombinerSetupCache &cache = context.combinerSetups;
+    cache.appliedIndex = -1;
+    cache.generation = cache.generation == UINT32_MAX ? 1 : cache.generation + 1;
+    if (cache.generation == 1) {
+        for (CombinerSetupCache::Key &key : cache.keys)
+            key.generation = 0;
+    }
+}
 
 // The current context (null: none), set by MakeCurrent.
 [[nodiscard]] Context *CurrentContext();

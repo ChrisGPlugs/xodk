@@ -503,6 +503,39 @@ void DrawWithProgramSwitch(int draw)
     DrawCube();
 }
 
+// One of three register combiner wirings, sent whole as titles send them before each pass: the texture times the
+// primary colour, the texture alone, or the texture times the constant.
+void WireCombiners(int wiring)
+{
+    static const GLenum SECOND_INPUTS[3] = {GL_PRIMARY_COLOR_NV, GL_ZERO, GL_CONSTANT_COLOR0_NV};
+    glCombinerParameteriNV(GL_NUM_GENERAL_COMBINERS_NV, 2);
+    GLenum mapping = SECOND_INPUTS[wiring] == GL_ZERO ? GL_UNSIGNED_INVERT_NV : GL_UNSIGNED_IDENTITY_NV;
+    glCombinerInputNV(GL_COMBINER0_NV, GL_RGB, GL_VARIABLE_A_NV, GL_TEXTURE0_ARB, GL_UNSIGNED_IDENTITY_NV, GL_RGB);
+    glCombinerInputNV(GL_COMBINER0_NV, GL_RGB, GL_VARIABLE_B_NV, SECOND_INPUTS[wiring], mapping, GL_RGB);
+    glCombinerOutputNV(GL_COMBINER0_NV, GL_RGB, GL_SPARE0_NV, GL_DISCARD_NV, GL_DISCARD_NV, GL_NONE, GL_NONE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glCombinerInputNV(GL_COMBINER1_NV, GL_RGB, GL_VARIABLE_A_NV, GL_SPARE0_NV, GL_UNSIGNED_IDENTITY_NV, GL_RGB);
+    glCombinerInputNV(GL_COMBINER1_NV, GL_RGB, GL_VARIABLE_B_NV, GL_CONSTANT_COLOR0_NV, GL_UNSIGNED_IDENTITY_NV, GL_RGB);
+    glCombinerInputNV(GL_COMBINER1_NV, GL_RGB, GL_VARIABLE_C_NV, GL_CONSTANT_COLOR1_NV, GL_UNSIGNED_IDENTITY_NV, GL_RGB);
+    glCombinerInputNV(GL_COMBINER1_NV, GL_RGB, GL_VARIABLE_D_NV, GL_ZERO, GL_UNSIGNED_INVERT_NV, GL_RGB);
+    glCombinerOutputNV(GL_COMBINER1_NV, GL_RGB, GL_DISCARD_NV, GL_DISCARD_NV, GL_SPARE0_NV, GL_NONE, GL_NONE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glFinalCombinerInputNV(GL_VARIABLE_D_NV, GL_SPARE0_NV, GL_UNSIGNED_IDENTITY_NV, GL_RGB);
+    glFinalCombinerInputNV(GL_VARIABLE_G_NV, GL_PRIMARY_COLOR_NV, GL_UNSIGNED_IDENTITY_NV, GL_ALPHA);
+}
+
+// A title's passes in turn: three register combiner wirings, each sent whole, and a fixed-function draw between them.
+void DrawCombinerWirings(int draw)
+{
+    LoadCellMatrix(draw);
+    int pass = draw % 4;
+    if (pass == 3) {
+        glDisable(GL_REGISTER_COMBINERS_NV);
+    } else {
+        glEnable(GL_REGISTER_COMBINERS_NV);
+        WireCombiners(pass);
+    }
+    DrawCube();
+}
+
 void DrawWithCombinerConstants(int draw)
 {
     LoadCellMatrix(draw);
@@ -594,6 +627,22 @@ void DrawProgramFixedAlternate(int draw)
         glDisable(GL_VERTEX_PROGRAM_ARB);
         glDisable(GL_REGISTER_COMBINERS_NV);
         LoadCellMatrix(draw);
+        glBindTexture(GL_TEXTURE_2D, textures[draw % 4]);
+    }
+    PointAlternateArrays(program);
+    DrawCube();
+}
+
+// A model's stages as a title draws them: a program-lit first stage, then a fixed-function stage on the same matrix.
+void DrawProgramFixedStages(int draw)
+{
+    bool program = draw % 2 == 0;
+    if (program) {
+        LoadCellMatrix(draw / 2);
+        glEnable(GL_VERTEX_PROGRAM_ARB);
+        glBindProgramARB(GL_VERTEX_PROGRAM_ARB, stateMatrixProgram);
+    } else {
+        glDisable(GL_VERTEX_PROGRAM_ARB);
         glBindTexture(GL_TEXTURE_2D, textures[draw % 4]);
     }
     PointAlternateArrays(program);
@@ -822,8 +871,10 @@ const Pattern PATTERNS[] = {
     {"program_state_matrix", BeginStateMatrixProgram, DrawWithMatrix, EndProgram, DRAWS, 36},
     {"program_switch", BeginProgramConstants, DrawWithProgramSwitch, EndProgram, DRAWS, 36},
     {"combiner_constants", BeginCombinerPattern, DrawWithCombinerConstants, EndCombinerPattern, DRAWS, 36},
+    {"combiner_wirings", BeginCombinerPattern, DrawCombinerWirings, EndCombinerPattern, DRAWS, 36},
     {"title_mix", BeginTitleMix, DrawTitleMix, EndTitleMix, DRAWS, 36},
     {"program_fixed_alternate", BeginProgramFixedAlternate, DrawProgramFixedAlternate, EndProgramFixedAlternate, DRAWS, 36},
+    {"program_fixed_stages", BeginProgramFixedAlternate, DrawProgramFixedStages, EndProgramFixedAlternate, DRAWS, 36},
     {"immediate_quad", BeginImmediate, DrawImmediateQuad, EndFixedFunction, DRAWS, 4},
     {"client_arrays", BeginClientArrays, DrawClientArrays, EndFixedFunction, DRAWS, 36},
     {"buffer_arrays", BeginBufferArrays, DrawBufferArrays, EndFixedFunction, DRAWS, 36},

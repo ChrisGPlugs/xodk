@@ -13,7 +13,8 @@ namespace xodk::graphics::gl {
 
 // The most words each group writes.
 inline constexpr size_t TEXTURE_UNITS_WORDS = 4 * 18 + 2;
-inline constexpr size_t COMBINERS_WORDS = shader::PixelSetup::BIND_WORDS + PIXEL_PIPELINE_WORDS;
+// A kept set-up's words go with its constants after them (emit/emitter.cpp).
+inline constexpr size_t COMBINERS_WORDS = shader::PixelSetup::BIND_WORDS + shader::PixelSetup::CONSTANT_WORDS + PIXEL_PIPELINE_WORDS;
 
 // A unit's texture matrix as its stage takes it: GL's, times the scale to texels of a 2D texture kept linearly and, for a
 // depth texture the stage compares (ARB_shadow), the scale of r to the depth buffer's units (emit/fixed_function.cpp

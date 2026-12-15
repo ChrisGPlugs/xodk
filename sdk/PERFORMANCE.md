@@ -44,6 +44,11 @@ port, the video player) taught about speed and memory on the original Xbox: a 73
 - **Measure a controlled scene, not a match.** Freeze what moves on its own (bots, physics), put the thing measured in
   view, change one thing at a time, and take a screenshot through the debugger (`bin/xodk screenshot`) to prove what was
   on screen: a measurement of a model that was not in view led to a wrong conclusion once.
+- **Code and memory layout alone move copy-bound timings by up to 20%:** a change in one part of a build shifts where
+  everything else lands. In `tests/gl_draw_cost` on a 1.4, the draws that copy 43 KB of vertices took between 84 and
+  101 microseconds across builds whose changes never ran in those draws, while each build repeated its own figure within
+  0.4. Judge an A/B by what the change runs, from interleaved runs of both builds (A, B, A, B: the console's own drift
+  stays under 0.3%), several of each, and treat a shift in an untouched path as layout, not as the change.
 - **A wait inside a draw call is not always the push buffer's:** a staging ring too small for a frame's client arrays
   (section 11) makes the CPU wait for the GPU inside `glDrawRangeElements`. The frame statistics' line shows it as
   "staging waits" (`gl::GetStagingStatistics`), beside the push buffer's.
@@ -257,9 +262,26 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
   combiner or texture environment call changes one. A draw taking turns between a program with combiners and a
   fixed-function draw (`program_fixed_alternate`, four textures) went from 43 to 32 microseconds on a 1.4. It still
   sends about 110 words at each switch, so grouping by mode is still worth doing.
+  Framebuffer and texture completeness are also kept between draws (worked out again only when an attachment, image or
+  storage changes): checking them on every draw took 1 ms a frame of the Quake3 port's CPU samples, and keeping them took
+  its frame from 29.6 to 27.1 ms on a 1.6 (205 draws a frame, 61.5 to 51.8 microseconds of CPU a draw).
 - **`glBindTexture`** sends only that unit's stage (about 670 cycles a stage on a 1.4), and rebuilds the combiners
   only when the texture differs in target, base format, depth compare or (linear textures) size. Turning a unit on or
-  off does the same.
+  off does the same. Each texture keeps its worked-out stage settings until one of its inputs changes, so a bind only
+  sends them: a draw after a bind went from 13.7 to 12.3 microseconds on a 1.4 (`texture_bind` in `tests/gl_draw_cost`).
+- **`glTexEnv` between draws** picks a kept combiner set-up when the units' environments, textures and mode match one
+  built before (32 kept), instead of building it again: a draw after an environment change went from 19.9 to 16.8
+  microseconds, a mix of state changes from 27.9 to 24, on a 1.4 (`texture_environment`, `title_mix`).
+- **Switching between a vertex program and the fixed function** sends only the mode's own words (transform mode,
+  viewport, lighting switches): the fixed function's matrices and lights stay on the GPU while a program runs, since
+  program constants load from c0 on, above them (`tests/gl_vertex_program`, "mode switches", on a 1.4). Draw a model's
+  program-lit stage and its fixed-function stages with the same matrix, and the matrices go once.
+- **Register combiner wirings** are kept the same way: up to 8 distinct wirings (inputs, outputs, final combiner, stage
+  count), each with its set-ups, so switching between them and fixed-function draws costs a lookup. Sending a whole
+  wiring again before each pass is cheap: a call that sets the value already there does nothing. Three wirings and a
+  fixed-function draw in turn went from 29.4 to 19.0 microseconds a draw on a 1.4 (`combiner_wirings`); a set-up the GPU
+  already holds is not sent again, and one kept earlier is sent as the words it was encoded to then. Change only the
+  constant colours between draws of one wiring.
 - **Vertex program constants:** only changed registers are sent; switching between a few resident programs reloads nothing.
 - **Buffer objects** are read in place; client arrays are copied into the staging ring every draw (about twice the cost for
   a small mesh). Display lists keep vertices in GPU memory too. Use buffer objects for anything not changing every frame.
@@ -280,7 +302,18 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
   they are) with `glDrawRangeElements` or an element array buffer, so the range is not scanned.
 - **Fewer, larger draws:** merge static geometry by material. RedBaboon went from 41 to a locked 60 fps on a 1.6 by baking
   static meshes' lighting, an unlit fast path, cheaper vertex programs, culling in chunks of about 1 000 triangles and
-  terrain LOD.
+  terrain LOD. The Quake3 port's fight went from 34.9 to 40.4 fps (about 230 to 186 draws a frame, the worst frame 248
+  to 112 ms) by batching effect surfaces of one shader from several entities, folding glows into the bump pass, merging
+  4-stage shaders into one combiner pass and drawing per-batch world lights in the shared light pass; storing its
+  archives' models, skins, shader scripts and maps uncompressed removed inflation during play.
+- **State set again to the value it holds costs nothing:** a matrix call, `glPopMatrix`, `glViewport`, `glDepthRange`,
+  an enable or a combiner input that leaves the state as it was marks nothing to send (the Quake3 port's draws that sent
+  the transform went from 61% to 37% once such calls stopped counting).
+- **Profile counters for the combiners:** `combiner set-ups on the GPU`, `replayed` and `built a frame` say how each
+  frame's set-ups came. Many built a frame are keys that differ (texture base formats, section 7), not too small a cache.
+- **Client arrays on the stack:** a draw whose range runs a stack array past the stack's top is skipped with
+  `GL_INVALID_OPERATION` and named on the debug output ("past the stack's top"): the range is larger than the array, or
+  the array pointer is on a frame that returned.
 
 ## 6. The push buffer
 
@@ -299,6 +332,18 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
     best mode.
   - `glTexImage2D` with an S3TC internal format compresses on upload, on the thread that calls it. `image::Compress` does
     the same work on any thread.
+- **Keep one base format across a title's textures where the art allows.** A texture's base format (RGB, RGBA,
+  LUMINANCE, ALPHA, ...) is part of the key of every combiner set-up: the same shader or texture environment over an RGB
+  and an RGBA texture is two set-ups, built and kept apart. Opaque DXT1 is RGB, DXT3 and DXT5 are RGBA, so a title mixing
+  them multiplies its set-ups. The Quake3 port (2 347 DXT1 and 832 DXT5 textures, DXT1 light maps) rebuilt up to 18
+  set-ups a frame; with its opaque DXT1 textures uploaded as `GL_COMPRESSED_RGBA_S3TC_DXT1_EXT` instead, combiners went
+  from 7.4 to 6.0 microseconds a draw and the fight timedemo from 38.9 to 41.7 fps on a 1.6 (a larger set-up cache
+  alone changed nothing: the misses were the keys).
+  - Opaque DXT1 goes up as RGBA DXT1 at no cost in memory or texels when no block uses the three-colour mode's
+    transparent index (3); a compressor fed opaque pictures can avoid that mode, and a tool can check existing files.
+  - RGBA reads alpha 1 from such a texture, where RGB leaves the fragment's own: the same under `GL_MODULATE`, not under
+    `GL_REPLACE` or `GL_DECAL`. Check those stages before switching.
+  - The same holds for uncompressed textures: RGB against RGBA, and LUMINANCE against LUMINANCE_ALPHA.
 - **Power-of-two textures** are swizzled with mipmaps and sample fastest; other sizes are linear, without mipmaps, clamped.
   Mipmap anything minified: faster as well as cleaner.
 - **Anisotropic filtering** costs texture reads; leave it off unless a surface needs it. 4x on the four units of the

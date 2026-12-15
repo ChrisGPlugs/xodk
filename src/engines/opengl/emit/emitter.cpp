@@ -13,6 +13,8 @@
 #include "engines/opengl/emit/emit_vertex_program.h"
 #include "engines/opengl/emit/fixed_function.h"
 #include "engines/opengl/framebuffer/framebuffers.h"
+#include "engines/opengl/state/rounding.h"
+#include "engines/opengl/state/same_words.h"
 #include "engines/opengl/sync/sync.h"
 #include <algorithm>
 #include <cmath>
@@ -155,6 +157,16 @@ void WriteViewport(const Context &context, gpu::PushBuffer &push)
         .SetViewportScale(1.0f, 1.0f, 1.0f, 1.0f);
 }
 
+// The fixed function's transform mode, without its matrices. It runs in the privileged range, as the GPU's start leaves
+// it and SDL's renderer, shader::UseFixedFunction and nxdk_pgraph_tests send it. xemu ignores the range; the 1.6 drew
+// nothing while the user range was sent (2026-11-26; tests/gl_hw_probe tells the two apart).
+void WriteTransformMode(const Context &context, gpu::PushBuffer &push)
+{
+    push.SetTransformMode(gpu::TransformMode::FIXED, gpu::TransformRange::PRIVATE)
+        .SetSkinMode(gpu::SkinMode::OFF)
+        .SetNormalizationEnabled(context.state.transform.normalize || context.state.fixedFunction.rescaleNormal);
+}
+
 // Fixed function: the model-view matrix and its inverse (for lighting and texture generation), and the composite
 // matrix = viewport x projection x model-view (ViewportMatrix; viewport x projection kept from the last time while they
 // stay the same).
@@ -168,7 +180,7 @@ void WriteTransform(Context &context, gpu::PushBuffer &push)
     glm_mat4_copy(const_cast<vec4 *>(transform.modelView.Top()), modelView);
     ViewportProjectionMemo &memo = context.viewportProjection;
     const mat4 &projection = transform.projection.Top();
-    if (!memo.known || std::memcmp(memo.viewport, viewport, sizeof(mat4)) != 0 || std::memcmp(memo.projection, projection, sizeof(mat4)) != 0) {
+    if (!memo.known || !SameWords(memo.viewport, viewport) || !SameWords(memo.projection, projection)) {
         glm_mat4_copy(viewport, memo.viewport);
         glm_mat4_copy(const_cast<vec4 *>(projection), memo.projection);
         glm_mat4_mul(viewport, memo.projection, memo.product);
@@ -179,12 +191,7 @@ void WriteTransform(Context &context, gpu::PushBuffer &push)
     mat4 inverse;
     glm_mat4_inv(modelView, inverse);
 
-    // Fixed function runs in the privileged range, as the GPU's start leaves it and SDL's renderer, shader::UseFixedFunction
-    // and nxdk_pgraph_tests send it. xemu ignores the range; the 1.6 drew nothing while the user range was sent
-    // (2026-11-26; tests/gl_hw_probe tells the two apart).
-    push.SetTransformMode(gpu::TransformMode::FIXED, gpu::TransformRange::PRIVATE)
-        .SetSkinMode(gpu::SkinMode::OFF)
-        .SetNormalizationEnabled(transform.normalize || context.state.fixedFunction.rescaleNormal);
+    WriteTransformMode(context, push);
     WriteTransposed(push, NV097_SET_MODEL_VIEW_MATRIX, modelView);
     // The inverse goes as it is: transposed twice, as the NV2A transforms normals with its transpose.
     push.SetInverseModelViewMatrix(0, &inverse[0][0]);
@@ -258,7 +265,7 @@ void WriteScissor(const Context &context, gpu::PushBuffer &push)
 uint32_t ChannelBits(GLfloat value, int bits)
 {
     float maximum = static_cast<float>((1u << bits) - 1);
-    return static_cast<uint32_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * maximum));
+    return static_cast<uint32_t>(RoundToInteger(std::clamp(value, 0.0f, 1.0f) * maximum));
 }
 
 // The clear colour in the surface's format.
@@ -278,7 +285,7 @@ uint32_t PackColor(uint32_t surfaceFormat, const GLfloat color[4])
 uint32_t PackDepthStencil(const Context &context, int stencil)
 {
     float maximum = context.surface.depthMaximum;
-    uint32_t depth = static_cast<uint32_t>(std::lround(std::clamp(context.state.depth.clearValue, 0.0f, 1.0f) * maximum));
+    uint32_t depth = static_cast<uint32_t>(RoundToInteger(std::clamp(context.state.depth.clearValue, 0.0f, 1.0f) * maximum));
     if (maximum <= static_cast<float>(0xFFFF))
         return depth;
     return (depth << 8) | (static_cast<uint32_t>(stencil) & 0xFF);
@@ -333,40 +340,101 @@ uint32_t ClearPlanes(const Context &context, GLbitfield mask)
 // since (COMBINER_MODE alone), else the texture environments' stages (their result in spare 0), then the fixed function's final combiner
 // (fog, colour sum) and the clip planes' stages among those the textures leave free; NV_register_combiners replaces
 // both, and the constant eye vector goes with them (emit/emit_combiners.cpp).
-void BuildCombiners(Context &context)
+// The serial number of the register combiners' current wiring (CombinerWirings), found or given one when a wiring call
+// changed it.
+uint32_t CurrentCombinerWiring(Context &context)
 {
     CombinerSetupCache &cache = context.combinerSetups;
-    if (context.IsDirty(Dirty::COMBINERS)) {
-        for (CombinerSetupCache::Entry &entry : cache.entries)
-            entry.known = false;
+    if (cache.currentWiring != 0)
+        return cache.currentWiring;
+    if (cache.wirings == nullptr)
+        cache.wirings = std::make_unique<CombinerWirings>();
+    CombinerWirings &wirings = *cache.wirings;
+    const RegisterCombinerState &state = context.state.registerCombiners;
+    uint32_t hash = CombinerWiringHash(state);
+    for (const CombinerWirings::Entry &entry : wirings.entries) {
+        if (entry.serial != 0 && entry.hash == hash && SameCombinerWiring(entry.state, state)) {
+            cache.currentWiring = entry.serial;
+            return entry.serial;
+        }
     }
+    // A new wiring takes the oldest slot and a serial no kept set-up holds.
+    CombinerWirings::Entry &entry = wirings.entries[wirings.next];
+    wirings.next = (wirings.next + 1) % CombinerWirings::ENTRIES;
+    entry.serial = wirings.nextSerial;
+    wirings.nextSerial = wirings.nextSerial == UINT32_MAX ? 1 : wirings.nextSerial + 1;
+    entry.hash = hash;
+    entry.state = state;
+    cache.currentWiring = entry.serial;
+    return entry.serial;
+}
+
+// How the draw's combiner set-up came (BuildCombiners).
+struct CombinerSetupChoice {
+    // The set-up is the one the GPU holds: only its constants may need sending.
+    bool onGpu = false;
+    // The kept entry it is (its encoded words), -1 for a set-up that is not kept.
+    int entry = -1;
+};
+
+// Puts the set-up the draw needs in context.combiners: kept, or built and kept.
+CombinerSetupChoice BuildCombiners(Context &context)
+{
+    CombinerSetupCache &cache = context.combinerSetups;
+    // Another client drew, or the GL's own passes did (only ALL_DIRTY marks VERTEX_SETUP): the GPU's set-up is unknown.
+    if (context.IsDirty(Dirty::VERTEX_SETUP))
+        cache.appliedIndex = -1;
+    const TextureUnit *units = context.state.texture.units;
     bool reusable = CombinerSetupReusable(context);
-    uint8_t mode = CombinerSetupMode(context);
-    StageSignature signatures[TEXTURE_UNITS];
+    CombinerSetupCache::Key key;
     if (reusable) {
+        key.generation = cache.generation;
+        key.mode = CombinerSetupMode(context);
         for (int unit = 0; unit < TEXTURE_UNITS; unit++)
-            signatures[unit] = StageSignatureOf(context, unit);
-        for (const CombinerSetupCache::Entry &entry : cache.entries) {
-            if (!entry.known || entry.mode != mode || !std::equal(std::begin(signatures), std::end(signatures), std::begin(entry.signatures)))
+            key.signatures[unit] = StageSignatureOf(context, unit);
+        for (int unit = 0; unit < TEXTURE_UNITS; unit++)
+            key.environmentHashes[unit] = units[unit].environmentHash;
+        key.wiring = context.state.registerCombiners.enabled ? CurrentCombinerWiring(context) : 0;
+        for (int index = 0; index < CombinerSetupCache::ENTRIES; index++) {
+            const CombinerSetupCache::Key &kept = cache.keys[index];
+            if (kept.generation != key.generation || kept.mode != key.mode || kept.wiring != key.wiring
+                || !SameWords(key.environmentHashes, kept.environmentHashes)
+                || !std::equal(std::begin(key.signatures), std::end(key.signatures), std::begin(kept.signatures)))
                 continue;
-            context.combiners = entry.setup;
+            const CombinerSetupCache::Entry &entry = cache.entries[index];
+            bool sameEnvironments = true;
+            for (int unit = 0; unit < TEXTURE_UNITS && sameEnvironments; unit++)
+                sameEnvironments = entry.environments[unit] == units[unit].environment;
+            if (!sameEnvironments)
+                continue;
+            bool onGpu = index == cache.appliedIndex;
+            if (!onGpu)
+                context.combiners = entry.setup;
+            cache.appliedIndex = index;
             NoteReusedCombinerSetup(context);
             // The register combiners' constants change without COMBINERS (COMBINER_CONSTANTS).
             static_cast<void>(ApplyRegisterCombinerConstants(context, context.combiners));
-            return;
+            return CombinerSetupChoice{onGpu, index};
         }
     }
     PrepareTextureCombiners(context);
     PrepareFixedFunctionCombiners(context);
     ApplyRegisterCombiners(context, context.combiners);
+    cache.appliedIndex = -1;
     if (!reusable)
-        return;
-    CombinerSetupCache::Entry &entry = cache.entries[cache.next];
+        return CombinerSetupChoice{};
+    int index = cache.next;
+    cache.appliedIndex = index;
     cache.next = (cache.next + 1) % CombinerSetupCache::ENTRIES;
-    entry.known = true;
-    entry.mode = mode;
-    std::copy(std::begin(signatures), std::end(signatures), std::begin(entry.signatures));
+    cache.keys[index] = key;
+    CombinerSetupCache::Entry &entry = cache.entries[index];
+    for (int unit = 0; unit < TEXTURE_UNITS; unit++)
+        entry.environments[unit] = units[unit].environment;
     entry.setup = context.combiners;
+    gpu::PushBuffer encoder(cache.encoded->words[index]);
+    context.combiners.Write(encoder);
+    cache.encoded->counts[index] = static_cast<uint16_t>(encoder.Cursor() - cache.encoded->words[index]);
+    return CombinerSetupChoice{false, index};
 }
 
 // The profiler's names for the dirty groups a draw sent (profile::DrawGroup bits).
@@ -383,7 +451,7 @@ uint16_t DrawGroupsOf(uint64_t dirty)
         return mask;
     };
     const Mapping mappings[] = {
-        {bits({Dirty::TRANSFORM}), profile::DrawGroup::TRANSFORM},
+        {bits({Dirty::TRANSFORM, Dirty::FIXED_FUNCTION_MODE}), profile::DrawGroup::TRANSFORM},
         {bits({Dirty::TEXTURE_MATRICES, Dirty::TEXTURE_GENERATION}), profile::DrawGroup::TEXTURE_MATRICES},
         {bits({Dirty::LIGHTS}), profile::DrawGroup::LIGHTS},
         {bits({Dirty::FOG}), profile::DrawGroup::FOG},
@@ -495,15 +563,23 @@ void WriteDirtyGroups(Context &context, gpu::PushBuffer &push)
         context.vertexSetup = VertexSetupCache{};
     if (context.IsDirty(Dirty::VIEWPORT))
         WriteViewport(context, push);
-    // A vertex program replaces the fixed-function transform (VertexProgramModeChanged marks it again when it ends).
-    if (context.IsDirty(Dirty::TRANSFORM) && !VertexProgramActive(context))
+    // A vertex program replaces the fixed-function transform: changes made meanwhile go when draws go back to it
+    // (VertexProgramModeChanged).
+    bool programActive = VertexProgramActive(context);
+    if (programActive && (context.IsDirty(Dirty::TRANSFORM) || context.IsDirty(Dirty::VIEWPORT)))
+        context.vertexProgram.transformChangedUnderProgram = true;
+    if (!programActive && context.IsDirty(Dirty::TRANSFORM))
         WriteTransform(context, push);
+    else if (!programActive && context.IsDirty(Dirty::FIXED_FUNCTION_MODE))
+        WriteTransformMode(context, push);
     if (context.IsDirty(Dirty::TEXTURE_MATRICES))
         WriteTextureMatrices(context, push);
     if (context.IsDirty(Dirty::TEXTURE_GENERATION))
         WriteTextureGeneration(context, push);
     if (context.IsDirty(Dirty::LIGHTS))
         WriteLighting(context, push);
+    else if (!programActive && context.IsDirty(Dirty::FIXED_FUNCTION_MODE))
+        WriteLightingSwitches(context, push);
     if (context.IsDirty(Dirty::FOG))
         WriteFog(context, push);
     uint64_t ignored = 0;
@@ -514,8 +590,17 @@ void WriteDirtyGroups(Context &context, gpu::PushBuffer &push)
         WriteReboundTextureStages(context, push);
     addLap(measure.stages);
     if (context.IsDirty(Dirty::COMBINERS) || context.IsDirty(Dirty::COMBINER_MODE)) {
-        BuildCombiners(context);
-        context.combiners.Write(push);
+        CombinerSetupChoice choice = BuildCombiners(context);
+        if (choice.onGpu) {
+            context.combiners.WriteConstants(push);
+        } else if (choice.entry >= 0) {
+            // The kept set-up's words, then its constants as they are now (the words hold them as they were kept).
+            const CombinerSetupWords &encoded = *context.combinerSetups.encoded;
+            push.Words(encoded.words[choice.entry], encoded.counts[choice.entry]);
+            context.combiners.WriteConstants(push);
+        } else {
+            context.combiners.Write(push);
+        }
         WritePixelPipeline(context, push);
     } else if (context.IsDirty(Dirty::COMBINER_CONSTANTS) && ApplyRegisterCombinerConstants(context, context.combiners)) {
         context.combiners.WriteConstants(push);

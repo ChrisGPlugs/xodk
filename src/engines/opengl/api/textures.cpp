@@ -550,6 +550,7 @@ void SetTextureParameter(GLenum target, GLenum name, const GLfloat *values)
         RecordError(*context, error);
         return;
     }
+    TextureParametersChanged(*texture);
     MarkTexturesDirty(*context);
 }
 
@@ -783,8 +784,10 @@ void SetEnvironment(GLenum target, GLenum name, const GLfloat *values)
     }
     // GL_TEXTURE_ENV's values are the combiners' alone (texture/environment.cpp); a value the unit has changes nothing.
     if (target == GL_TEXTURE_ENV) {
-        if (environment != before)
+        if (environment != before) {
             context->MarkDirty(Dirty::COMBINERS);
+            context->state.texture.units[context->state.transform.activeTextureUnit].environmentHash = EnvironmentHash(environment);
+        }
         return;
     }
     MarkTexturesDirty(*context);

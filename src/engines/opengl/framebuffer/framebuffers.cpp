@@ -445,7 +445,8 @@ void SurfaceChanged(Context &context)
         const Attachment &color = AttachmentAt(*bound, AttachmentPoint::COLOR);
         if (color.type == GL_TEXTURE && color.texture != nullptr)
             MakeStorageRenderable(context, *color.texture);
-        if (FramebufferStatus(*bound) == GL_FRAMEBUFFER_COMPLETE_EXT)
+        framebuffers.boundStatus = FramebufferStatus(*bound);
+        if (framebuffers.boundStatus == GL_FRAMEBUFFER_COMPLETE_EXT)
             context.surface = FramebufferSurface(*bound);
     }
     for (Dirty group : {Dirty::SURFACE, Dirty::VIEWPORT, Dirty::TRANSFORM, Dirty::SCISSOR, Dirty::RASTER, Dirty::STIPPLE, Dirty::TEXTURE_UNITS,
@@ -521,8 +522,8 @@ bool DrawIntoTexture(GLuint name, const std::function<void(uint32_t width, uint3
 
 bool IsSurfaceComplete(Context &context)
 {
-    const FramebufferObject *bound = context.framebuffers->bound;
-    if (bound == nullptr || FramebufferStatus(*bound) == GL_FRAMEBUFFER_COMPLETE_EXT)
+    const FramebufferState &framebuffers = *context.framebuffers;
+    if (framebuffers.bound == nullptr || framebuffers.boundStatus == GL_FRAMEBUFFER_COMPLETE_EXT)
         return true;
     RecordError(context, GL_INVALID_FRAMEBUFFER_OPERATION_EXT);
     return false;
