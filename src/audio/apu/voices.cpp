@@ -13,6 +13,7 @@
 
 #include "audio/apu/driver.h"
 
+#include <algorithm>
 #include <cmath>
 #include <xodk/audio/effects.hpp>
 #include <cstring>
@@ -52,10 +53,12 @@ void FreeVoice(uint32_t index)
     freeVoices[index / 32] |= 1u << (index % 32);
 }
 
-// The pitch word's value for a sample rate: 4096 * log2(rate / 48000).
+// The pitch word's value for a sample rate: 4096 * log2(rate / 48000), within the field's playable range (callers check
+// PlayableRate first; the clamp keeps a value that slipped through from trapping the APU).
 uint32_t PitchOf(float sampleRate)
 {
     auto pitch = static_cast<int32_t>(4096.0f * std::log2(sampleRate / 48000.0f));
+    pitch = std::clamp(pitch, -0x8000, 0x1FFF);
     return Field(PITCH_PITCH, static_cast<uint16_t>(static_cast<int16_t>(pitch)));
 }
 
@@ -202,6 +205,8 @@ void WriteVoiceMethods(const Voice &voice, std::initializer_list<std::pair<uint3
 
 Result CreateVoice(Voice &voice, const Format &format)
 {
+    if (!PlayableRate(static_cast<float>(format.sampleRate), 1.0f))
+        return Result::INVALID_PARAMETER;
     int32_t index = AllocateVoice(IsThreeD(format.type));
     if (index < 0)
         return Result::OUT_OF_VOICES;
@@ -361,7 +366,7 @@ Result RestartVoice(Voice &voice)
 
 Result SetFormat(Voice &voice, const Format &format)
 {
-    if (format.channels == 0)
+    if (format.channels == 0 || !PlayableRate(static_cast<float>(format.sampleRate), voice.pitch > 0.0f ? voice.pitch : 1.0f))
         return Result::INVALID_PARAMETER;
     if (voice.state != VoiceState::STOPPED)
         return Result::INVALID_STATE;
@@ -431,9 +436,15 @@ Result SetLooping(Voice &voice, bool looping)
 
 // The pitch method is written without changing the voice's copy of the pitch word, as the voice processor keeps the
 // voice list link in the same word.
+bool PlayableRate(float sampleRate, float pitch)
+{
+    float rate = sampleRate * pitch;
+    return rate >= MIN_PLAYBACK_RATE && rate <= MAX_PLAYBACK_RATE;
+}
+
 Result SetPitch(Voice &voice, float pitch)
 {
-    if (pitch <= 0.0f)
+    if (!PlayableRate(static_cast<float>(voice.format.sampleRate), pitch))
         return Result::INVALID_PARAMETER;
     voice.pitch = pitch;
     WriteVoiceMethods(voice, {{PIO_SET_VOICE_PITCH, PitchOf(static_cast<float>(voice.format.sampleRate) * pitch)}});

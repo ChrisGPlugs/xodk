@@ -41,6 +41,11 @@ extern "C" void xodk_debug_screen_print(const char *format, ...)
     va_end(arguments);
 }
 
+extern "C" void xodk_debug_screen_print_text(const char *text)
+{
+    xodk::debug::screen::PrintText(text);
+}
+
 extern "C" void xodk_debug_screen_clear(void)
 {
     screen::Clear();

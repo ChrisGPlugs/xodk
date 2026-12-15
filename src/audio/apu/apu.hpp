@@ -225,7 +225,17 @@ inline constexpr uint32_t STOP_WAIT_MICROSECONDS = 20000;
 // Looping a static buffer.
 [[nodiscard]] Result SetLooping(Voice &voice, bool looping);
 
-// Pitch as a multiple of the sample rate (1 the original).
+// The playback rates (sample rate x pitch) the APU plays: its pitch field holds -8 to just under +2 octaves around
+// 48 kHz. A higher rate makes the APU's front end trap and the console hang (observed on a 1.4 at exactly 4 x 48 kHz),
+// so CreateVoice, SetFormat, SetPitch and PlaySound refuse rates outside these with INVALID_PARAMETER.
+inline constexpr float MIN_PLAYBACK_RATE = 187.5f;
+inline constexpr float MAX_PLAYBACK_RATE = 191967.6f;
+
+// Whether the APU plays sampleRate x pitch.
+[[nodiscard]] bool PlayableRate(float sampleRate, float pitch);
+
+// Pitch as a multiple of the sample rate (1 the original); INVALID_PARAMETER when sample rate x pitch is outside
+// MIN_PLAYBACK_RATE to MAX_PLAYBACK_RATE.
 [[nodiscard]] Result SetPitch(Voice &voice, float pitch);
 
 // The envelopes, or null to turn one off; turning one on or off needs a stopped voice, changing it does not.

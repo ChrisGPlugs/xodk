@@ -161,6 +161,17 @@ int main()
     }
     Result("SetPitch on a playing voice", pitchCycles, VOICES * FRAMES);
 
+    // The APU traps on a playback rate of 4 x 48 kHz or more (192 kHz): a pitch reaching it is refused, nothing written.
+    apu::Voice *first = apu::GetPoolVoice(pool, 0);
+    // Just under the limit (sample rate x pitch rounds; the exact limit itself may come out a hair above it).
+    apu::Result atLimit = apu::SetPitch(*first, 191000.0f / SAMPLE_RATE);
+    apu::Result pastLimit = apu::SetPitch(*first, 192000.0f / SAMPLE_RATE);
+    apu::Result belowLimit = apu::SetPitch(*first, 150.0f / SAMPLE_RATE);
+    std::snprintf(detail, sizeof(detail), "at 191 kHz %s, at 192 kHz %s, at 150 Hz %s", apu::DescribeResult(atLimit), apu::DescribeResult(pastLimit), apu::DescribeResult(belowLimit));
+    Report(atLimit == apu::Result::SUCCESS && pastLimit == apu::Result::INVALID_PARAMETER && belowLimit == apu::Result::INVALID_PARAMETER,
+           "pitches outside the APU's playback rates are refused", detail);
+    static_cast<void>(apu::SetPitch(*first, 1.0f));
+
     // One-shot sounds on the full pool, as a title starts them: four a frame (16 ms apart). Each stops the oldest sound and
     // plays on a spare; then the same back to back, where the spares run out and each start waits for a stop.
     constexpr uint32_t SHOTS = 200;

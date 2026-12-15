@@ -123,6 +123,11 @@ void PrintArguments(const char *format, va_list arguments)
 {
     char message[MESSAGE_BYTES];
     vsnprintf(message, sizeof(message), format, arguments);
+    PrintText(message);
+}
+
+void PrintText(const char *message)
+{
     graphics::video::FramebufferUse use;
     Screen screen = CurrentScreen(use);
     if (screen.pixels == nullptr)

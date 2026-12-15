@@ -57,7 +57,7 @@ bool ValidSound(const Sound &sound, const PlayParameters &parameters)
 {
     if (sound.format.type != VoiceType::STATIC_2D || sound.buffer.data == nullptr || sound.buffer.bytes == 0)
         return false;
-    if (!(parameters.pitch > 0.0f) || !(parameters.gain >= 0.0f && parameters.gain <= 2.0f))
+    if (!PlayableRate(static_cast<float>(sound.format.sampleRate), parameters.pitch) || !(parameters.gain >= 0.0f && parameters.gain <= 2.0f))
         return false;
     return parameters.reverbSend >= 0.0f && parameters.reverbSend <= 2.0f && parameters.pan >= -1.0f && parameters.pan <= 1.0f;
 }

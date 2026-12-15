@@ -175,15 +175,17 @@ void UnlinkIdleVoice(uint32_t idleVoice)
     }
 }
 
-// A front-end trap the driver did not ask for: a bad method. Shown and stopped at, for debugging.
+// A front-end trap the driver did not ask for: a bad method. Shown and stopped at, for debugging. It runs in the
+// interrupt service routine, so it formats with the kernel's RtlSnprintf: the C library's snprintf reaches thread-local
+// state, which bug checked (0xA at IRQL 21) where the interrupted context had none.
 [[noreturn]] void ReportFrontEndTrap(uint32_t reason, uint32_t control, uint32_t method, uint32_t parameter)
 {
     char report[200];
-    snprintf(report, sizeof(report),
+    RtlSnprintf(report, sizeof(report),
              "\n=== APU FRONT-END TRAP ===\nReason      : 0x%08x\nFECTL       : 0x%08x\nFailed METH : 0x%08x\nFailed PARAM: 0x%08x\n"
              "==========================\n",
              static_cast<unsigned>(reason), static_cast<unsigned>(control), static_cast<unsigned>(method), static_cast<unsigned>(parameter));
-    debug::screen::Print("%s", report);
+    debug::screen::PrintText(report);
     DbgPrint("%s", report);
     for (;;) {
         // Stops here: the APU cannot go on.

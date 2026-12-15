@@ -37,6 +37,9 @@ if (apu::SetPoolSoundGainAndPan(effects, channel.sound, gain, pan) == apu::Resul
 ```
 - A voice that played the same `Sound` last replays it from the start without mapping its buffer again. Keep `Sound`s
   alive while they play (static, or with the assets).
+- Playback rate (sample rate x pitch) is limited to `MIN_PLAYBACK_RATE` (187.5 Hz) to `MAX_PLAYBACK_RATE` (just under
+  192 kHz): the APU traps at 4 x 48 kHz and the console stops, so `SetPitch`, `SetFormat`, `CreateVoice` and `PlaySound`
+  return `INVALID_PARAMETER` outside that range. Clamp computed pitches (Doppler) before setting them.
 - A pool is for one thread (the main loop). C: `xodk/audio/voice_pool.h`.
 
 Stopping takes a moment: `StopVoice` leaves the voice `STOPPING` until the voice processor takes the stop at its next

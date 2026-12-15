@@ -512,8 +512,14 @@ must too. Each was found on a console; xemu checks none.
 ## 10. Audio and video: free on the CPU when the hardware does them
 
 - **APU voices** mix, pitch, envelope and position sounds (HRTF 3D) in hardware: use voices (`xodk::audio::apu`, or
-  SDL_mixer on SDL's audio), not CPU mixing. The Quake3 port's software mixer took 1.7 ms/frame (5% of CPU) in a fight
-  on a 1.6.
+  SDL_mixer on SDL's audio), not CPU mixing. The Quake3 port's software mixer took 1.8 to 2.2 ms/frame (9 to 10% of
+  CPU samples) in a fight on a 1.6; with one pool voice per channel (10 to 33 busy), the same fight timedemo went from
+  41.4 to 44.0 fps with the profiler recording.
+- **The APU's playback rate limit:** a voice's rate (sample rate x pitch) must stay below 4 x 48 kHz (192 kHz). At
+  exactly 192 kHz the APU's front end traps on SET_VOICE_PITCH and the console stops (a 1.4 probe; a Doppler scale of
+  about 19 on a 22 050 Hz sound did it on a 1.6). `CreateVoice`, `SetFormat`, `SetPitch` and `PlaySound` return
+  `INVALID_PARAMETER` outside `MIN_PLAYBACK_RATE` (187.5 Hz) to `MAX_PLAYBACK_RATE` and write nothing: check their
+  results, and clamp computed pitches such as Doppler.
 - **Per-voice update cost** (1.4, `tests/apu_voice_updates`): `SetPoolSoundGainAndPan` 1.8 µs per call, 0.17 to 0.22
   ms/frame for 96 voices (separate `SetChannelGains` and `SetMasterGain` calls: 0.34 ms/frame); `SetPitch` 1.3 to 1.8
   µs; `PlaySound` on a free voice 22 µs.
