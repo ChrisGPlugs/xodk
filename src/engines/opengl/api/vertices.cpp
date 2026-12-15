@@ -333,8 +333,9 @@ extern "C" void APIENTRY glGetPointervEXT(GLenum name, void **values)
     glGetPointerv(name, values);
 }
 
-// EXT_compiled_vertex_array: a draw of locked client arrays copied in blocks reads the copies the previous draw of the
-// same arrays made (geometry/arrays.cpp); the range itself is kept for glGet.
+// EXT_compiled_vertex_array: the locked range is kept for glGet; draws stage their client arrays as without a lock.
+// Reusing a locked draw's copies for the next draw saved too little for multi-pass renderers that refill their
+// per-stage arrays (9% of the bytes in the Quake3 port) and measured slower on a 1.6.
 extern "C" void APIENTRY glLockArraysEXT(GLint first, GLsizei count)
 {
     Context *context = ContextForCommand();
@@ -346,7 +347,6 @@ extern "C" void APIENTRY glLockArraysEXT(GLint first, GLsizei count)
     }
     context->state.arrays.lockedFirst = first;
     context->state.arrays.lockedCount = count;
-    context->staging.locked.known = false;
 }
 
 extern "C" void APIENTRY glUnlockArraysEXT()
@@ -356,7 +356,6 @@ extern "C" void APIENTRY glUnlockArraysEXT()
         return;
     context->state.arrays.lockedFirst = 0;
     context->state.arrays.lockedCount = 0;
-    context->staging.locked.known = false;
 }
 
 // --- Drawing from the arrays

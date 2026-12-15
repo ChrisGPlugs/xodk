@@ -237,7 +237,7 @@ void DrawSeparateArrays()
     DrawSeparateRange();
 }
 
-// Three draws of the same arrays inside glLockArraysEXT: the second and third read the vertices the first copied.
+// Three draws of the same arrays inside glLockArraysEXT give the same image as unlocked draws.
 void DrawLockedPasses()
 {
     PointAtSeparateArrays(separateColors);
@@ -256,6 +256,39 @@ void DrawLockedThenRepointed()
     PointAtSeparateArrays(invertedColors);
     DrawSeparateRange();
     glUnlockArraysEXT();
+}
+
+// A multi-pass renderer's arrays (a shader's stages): the positions locked with glLockArraysEXT, then the colours
+// enabled and written again into one buffer for each pass, pointed at the same address each time. Only arrays enabled
+// at the lock are locked (EXT_compiled_vertex_array), so each pass must read its own colours. Float colours, as the
+// GPU reads them as they are: such arrays are copied in blocks a locked draw can reuse (byte RGBA ones are converted).
+std::vector<float> passPositions;
+std::vector<float> passColors;
+
+void DrawPassesRefillingColors(bool locked)
+{
+    if (passPositions.empty()) {
+        for (const Vertex &vertex : gridVertices)
+            passPositions.insert(passPositions.end(), vertex.position, vertex.position + 3);
+        passColors.resize(gridVertices.size() * 4);
+    }
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, passPositions.data());
+    if (locked)
+        glLockArraysEXT(0, VERTICES);
+    glEnableClientState(GL_COLOR_ARRAY);
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t index = 0; index < gridVertices.size(); index++) {
+            for (int channel = 0; channel < 4; channel++) {
+                uint8_t value = gridVertices[index].color[channel];
+                passColors[index * 4 + channel] = static_cast<float>(pass == 0 || channel == 3 ? value : 255 - value) / 255.0f;
+            }
+        }
+        glColorPointer(4, GL_FLOAT, 0, passColors.data());
+        glDrawArrays(GL_TRIANGLES, 0, VERTICES);
+    }
+    if (locked)
+        glUnlockArraysEXT();
 }
 
 GLuint vertexBuffer = 0;
@@ -708,6 +741,17 @@ int main()
         char detail[64];
         std::snprintf(detail, sizeof(detail), "hash %08X, unlocked %08X", repointed, inverted);
         Report(repointed == inverted && inverted != reference, "a colour array pointed elsewhere inside a lock is read anew", detail);
+        // The second pass's colours, written into the same buffer after the lock, must be the ones drawn.
+        BeginScene();
+        DrawPassesRefillingColors(false);
+        DisableArrays();
+        uint32_t unlockedPasses = HashScene();
+        BeginScene();
+        DrawPassesRefillingColors(true);
+        DisableArrays();
+        uint32_t lockedPasses = HashScene();
+        std::snprintf(detail, sizeof(detail), "hash %08X, unlocked %08X", lockedPasses, unlockedPasses);
+        Report(lockedPasses == unlockedPasses && unlockedPasses != reference, "a colour array enabled after the lock is read anew for each pass", detail);
     }
     CheckPath("buffer object (glDrawArrays)", DrawBufferArrays);
     CheckPath("buffer objects (glDrawElements)", DrawBufferElements);

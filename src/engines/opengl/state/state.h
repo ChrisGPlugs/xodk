@@ -218,7 +218,7 @@ struct VertexArrayState {
     ClientArray edgeFlag{false, 1, GL_BOOL, 0, nullptr, 0};
     // The unit glTexCoordPointer and the texture coordinate array's enable work on (glClientActiveTexture).
     int clientActiveUnit = 0;
-    // EXT_compiled_vertex_array's locked range (glLockArraysEXT); the draws do not depend on it.
+    // EXT_compiled_vertex_array's locked range (glLockArraysEXT), kept for glGet; draws stage the arrays as without it.
     GLint lockedFirst = 0;
     GLsizei lockedCount = 0;
     // The generic attributes' arrays (glVertexAttribPointerARB, by number), and whether they are in use: while vertex
@@ -410,22 +410,6 @@ inline constexpr size_t STAGING_GRANULE = 64 * 1024;
 inline constexpr size_t MINIMUM_STAGING_BYTES = 64 * 1024;
 inline constexpr size_t MAXIMUM_STAGING_BYTES = 16 * 1024 * 1024;
 
-// The blocks of client memory a draw inside glLockArraysEXT copied (geometry/arrays.cpp): the next draw of the same
-// locked arrays and elements reads the copies again, while they are in the segment the head is in (its fence then
-// comes after that draw too). Locking and unlocking forget it.
-struct LockedCopies {
-    bool known = false;
-    int blockCount = 0;
-    const uint8_t *lows[ATTRIBUTES] = {};
-    const uint8_t *highs[ATTRIBUTES] = {};
-    uint32_t strides[ATTRIBUTES] = {};
-    uint8_t *copies[ATTRIBUTES] = {};
-    GLint first = 0;
-    uint32_t count = 0;
-    size_t segment = 0;
-    uint32_t lap = 0;
-};
-
 struct Staging {
     uint8_t *memory = nullptr;
     size_t bytes = 0;
@@ -440,7 +424,6 @@ struct Staging {
     uint32_t laps = 0;
     uint64_t waits = 0;
     uint64_t waitCycles = 0;
-    LockedCopies locked;
 };
 
 // --- Objects: textures, buffers, display lists (texture/textures.h, geometry/buffers.h, state/display_lists.h)

@@ -462,69 +462,6 @@ size_t BlockBytes(const StagingPlan &plan, int number, uint32_t count)
     return (bytes + STAGING_ALIGNMENT - 1) & ~(STAGING_ALIGNMENT - 1);
 }
 
-// Whether a draw stages every client array of set in blocks of plan inside glLockArraysEXT (only those can read the
-// copies of an earlier draw).
-bool AllInBlocks(const ArraySet &set, const StagingPlan &plan, const Elements &elements)
-{
-    if (elements.indices != nullptr || plan.blockCount == 0)
-        return false;
-    for (uint32_t index = 0; index < ATTRIBUTES; index++) {
-        if ((set.enabled & MaskOf(static_cast<Attribute>(index))) != 0 && DirectBuffer(set, index, false) == nullptr && plan.block[index] < 0)
-            return false;
-    }
-    return true;
-}
-
-// The segment of the staging ring the byte at address is in.
-size_t SegmentOf(const Staging &staging, const uint8_t *address)
-{
-    return static_cast<size_t>(address - staging.memory) / (staging.bytes / STAGING_SEGMENTS);
-}
-
-// Takes the copies an earlier draw of the same locked arrays and elements made into copies, when they are still where
-// the head is; false otherwise.
-bool ReuseLockedCopies(Context &context, const ArraySet &set, const StagingPlan &plan, const Elements &elements, uint8_t *(&copies)[ATTRIBUTES])
-{
-    const LockedCopies &locked = context.staging.locked;
-    if (!locked.known || context.state.arrays.lockedCount == 0 || !AllInBlocks(set, plan, elements) || locked.blockCount != plan.blockCount
-        || locked.first != elements.first || locked.count != elements.count || locked.segment != context.staging.segment
-        || locked.lap != context.staging.laps)
-        return false;
-    for (int number = 0; number < plan.blockCount; number++) {
-        const StagedBlock &block = plan.blocks[number];
-        if (locked.lows[number] != block.low || locked.highs[number] != block.high || locked.strides[number] != block.stride)
-            return false;
-    }
-    std::copy(std::begin(locked.copies), std::end(locked.copies), std::begin(copies));
-    return true;
-}
-
-// Keeps a locked draw's copies, from start to end in the staging ring, for the next draw (ReuseLockedCopies).
-void NoteLockedCopies(Context &context, const ArraySet &set, const StagingPlan &plan, const Elements &elements, uint8_t *const (&copies)[ATTRIBUTES],
-                      const uint8_t *start, const uint8_t *end)
-{
-    Staging &staging = context.staging;
-    LockedCopies &locked = staging.locked;
-    locked.known = false;
-    if (context.state.arrays.lockedCount == 0 || !AllInBlocks(set, plan, elements) || start == nullptr || end <= start)
-        return;
-    // Only copies wholly in the head's segment: an earlier segment's fence goes before the next draw.
-    if (SegmentOf(staging, start) != staging.segment || SegmentOf(staging, end - 1) != staging.segment)
-        return;
-    locked.known = true;
-    locked.blockCount = plan.blockCount;
-    for (int number = 0; number < plan.blockCount; number++) {
-        locked.lows[number] = plan.blocks[number].low;
-        locked.highs[number] = plan.blocks[number].high;
-        locked.strides[number] = plan.blocks[number].stride;
-    }
-    std::copy(std::begin(copies), std::end(copies), std::begin(locked.copies));
-    locked.first = elements.first;
-    locked.count = elements.count;
-    locked.segment = staging.segment;
-    locked.lap = staging.laps;
-}
-
 // Sets up the arrays for elements: buffers in place (offset by elements.first elements when rebase), the others staged
 // (all of them for a gathered draw); false (with the error recorded) when the staging ring cannot hold them.
 bool SetUpArraysUnmeasured(Context &context, const ArraySet &set, const Elements &elements, bool rebase, VertexSetup &setup)
@@ -532,9 +469,8 @@ bool SetUpArraysUnmeasured(Context &context, const ArraySet &set, const Elements
     bool gathered = elements.indices != nullptr;
     StagingPlan plan = PlanStaging(context, set, gathered);
     uint8_t *blockCopies[ATTRIBUTES] = {};
-    bool reused = ReuseLockedCopies(context, set, plan, elements, blockCopies);
     size_t stagedBytes = 0;
-    for (int number = 0; number < plan.blockCount && !reused; number++) {
+    for (int number = 0; number < plan.blockCount; number++) {
         if (BlockUsed(plan, number))
             stagedBytes += BlockBytes(plan, number, elements.count);
     }
@@ -554,8 +490,7 @@ bool SetUpArraysUnmeasured(Context &context, const ArraySet &set, const Elements
         }
     }
     // The blocks first, each in one copy.
-    uint8_t *blocksStart = staging;
-    for (int number = 0; number < plan.blockCount && !reused; number++) {
+    for (int number = 0; number < plan.blockCount; number++) {
         if (!BlockUsed(plan, number))
             continue;
         const StagedBlock &block = plan.blocks[number];
@@ -564,8 +499,6 @@ bool SetUpArraysUnmeasured(Context &context, const ArraySet &set, const Elements
         blockCopies[number] = staging;
         staging += BlockBytes(plan, number, elements.count);
     }
-    if (!reused)
-        NoteLockedCopies(context, set, plan, elements, blockCopies, blocksStart, staging);
     setup.carried = 0;
     for (uint32_t index = 0; index < ATTRIBUTES; index++) {
         auto attribute = static_cast<Attribute>(index);
