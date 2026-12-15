@@ -215,7 +215,8 @@ inline constexpr uint32_t STOP_WAIT_MICROSECONDS = 20000;
 // The voice's format; only on a stopped voice.
 [[nodiscard]] Result SetFormat(Voice &voice, const Format &format);
 
-// Gain 0 (muted) to 1 (full); up to 2 overdrives, which may clip with many voices.
+// Gain 0 (muted) to 1 (full), linear amplitude: the voice is attenuated by -20 log10(gain) dB in the APU's 1/64 dB steps,
+// muted below about -64 dB. The APU only attenuates, so 1 to 2 (accepted) play as 1.
 [[nodiscard]] Result SetMasterGain(Voice &voice, float gain);
 
 // The six channel gains of a 2D voice (combined with the master gain).

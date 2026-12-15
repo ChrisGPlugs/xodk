@@ -175,7 +175,8 @@ void CheckPoolStealing()
 {
     status::Begin("voice pool: stopping the oldest voice");
     apu::VoicePool *pool = apu::CreateVoicePool(2, apu::WhenPoolFull::STOP_OLDEST);
-    Report(pool != nullptr, "a pool of 2 voices that stops its oldest", Format("%u voices", apu::GetPoolVoiceCount(pool)));
+    Report(pool != nullptr && apu::GetPoolVoiceCount(pool) == 2 + apu::POOL_SPARE_VOICES, "a pool of 2 voices that stops its oldest, with spares",
+           Format("%u voices", apu::GetPoolVoiceCount(pool)));
     if (pool == nullptr)
         return;
     uint32_t first = 0;
@@ -186,10 +187,15 @@ void CheckPoolStealing()
     Clock::time_point start = Clock::now();
     apu::Result result = apu::PlaySound(pool, shortSound, {}, &third);
     double microseconds = MicrosecondsSince(start);
-    Report(result == apu::Result::SUCCESS && first == 0 && second == 1 && third == 0, "a third sound takes the voice started first",
+    // The full pool stops the sound started first and plays the third on a spare, without waiting for the stop.
+    Report(result == apu::Result::SUCCESS && first == 0 && second == 1 && third == 2, "a third sound plays on a spare voice, the first one stopped",
            Format("%s, voices %u %u %u, PlaySound took %.0f us", apu::DescribeResult(result), first, second, third, microseconds));
     result = apu::PlaySound(pool, shortSound, {}, &third);
-    Report(result == apu::Result::SUCCESS && third == 1, "a fourth takes the other, now the oldest", Format("voice %u", third));
+    // The fourth goes to any stopped voice: the next spare, or voice 0 once its stop has finished.
+    Report(result == apu::Result::SUCCESS && third != 1 && third != 2, "a fourth plays on a stopped voice, the second one stopped",
+           Format("voice %u", third));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    Report(apu::CountBusyPoolVoices(pool) == 2, "the full pool plays at most its 2 sounds", Format("%u busy after 20 ms", apu::CountBusyPoolVoices(pool)));
 
     // The parameters, read back from the voice.
     apu::PlayParameters parameters{.gain = 0.5f, .pitch = 1.25f, .pan = 0.5f, .reverbSend = 0.25f, .looping = true};
@@ -214,7 +220,8 @@ void CheckPoolStealing()
     xodk_audio_voice_pool *cPool = reinterpret_cast<xodk_audio_voice_pool *>(pool);
     uint32_t number = 0;
     xodk_audio_result cResult = xodk_audio_play_sound(cPool, reinterpret_cast<const xodk_audio_sound *>(&shortSound), nullptr, &number);
-    Report(cResult == XODK_AUDIO_SUCCESS && number < 2, "xodk_audio_play_sound with default parameters", xodk_audio_describe_result(cResult));
+    Report(cResult == XODK_AUDIO_SUCCESS && number < xodk_audio_get_pool_voice_count(cPool), "xodk_audio_play_sound with default parameters",
+           xodk_audio_describe_result(cResult));
     apu::DestroyVoicePool(pool);
 }
 

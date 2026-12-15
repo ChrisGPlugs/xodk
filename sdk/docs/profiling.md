@@ -389,11 +389,12 @@ code or pointers into the stack (`--sample-words`, `--sample-scan`), without sto
 sample with the unwind tables in `main.exe` (titles are built with them; they are stripped from the XBE). 96% of
 `neon_alley`'s samples on a 1.4 unwind to the thread entry point; at 21 000 cycles per retained sample, sampling at
 1000 Hz costs about 2% of CPU for a title idle a third of the time, about 3% for one that never idles. A stack that
-cannot be fully unwound ends in `(deeper than the sample)`: the sampler scans about 640 bytes of stack, so code below
-large frames (big local arrays, deep call chains) loses its callers. In the Quake3 port 87% of the main thread's samples
-ended there, and the draw path's inclusive time read about half of what `--draws` measured: take a draw's cost from the
-`--draws` parts, and samples for self time and shallow code. Kernel time appears as `(kernel)`; the idle thread is
-excluded.
+cannot be fully unwound ends in `(deeper than the sample)`. The scan covers 16 KB of stack above esp by default;
+`--sample-depth KB` raises it to up to 64 KB, which titles with large stack frames need. Quake3 port, main thread: with an
+oxos_gdb whose scan did not keep return addresses first, 87% of samples were truncated; with return addresses first and
+a 32 KB scan, 14%, and inclusive time under the draw calls matched `--draws` (7.4 against 7.1 ms/frame).
+`--walk-report FILE` writes where and why each short walk stopped, and `--raw-samples FILE` the sampler's records.
+Kernel time appears as `(kernel)`; the idle thread is excluded.
 
 **Allocations** (`--allocations`): the C heap's `malloc`, `free`, `calloc`, `realloc` and aligned variants (and with
 them C++ `new` and `delete`) record each allocation made while recording, with a 488-byte stack copy, in a hash table of

@@ -17,10 +17,24 @@ static_cast<void>(apu::PlaySound(effects, jump, {.gain = 0.8f, .pitch = 1.1f, .p
 ```
 
 - `PlayParameters`: gain, pitch, pan (-1 left to 1 right), reverb send, looping. Each sound may have its own 2D format.
-- A full pool fails (`WhenPoolFull::FAIL`, `OUT_OF_VOICES`) or stops the voice started longest ago and plays on it
-  (`STOP_OLDEST`).
-- `PlaySound` gives the voice's number; `GetPoolVoice` gives the voice, for fading it (`SetMasterGain`) or stopping a looped
-  sound (`StopVoice`).
+- A full pool fails (`WhenPoolFull::FAIL`, `OUT_OF_VOICES`) or steals its oldest voice (`STOP_OLDEST`): the stop is
+  issued asynchronously and the sound starts on one of `POOL_SPARE_VOICES` (4) spare voices, 15 to 19 µs per
+  `PlaySound` on a 1.4 against 730 µs when it waited for the stop. More than four steals within one stop's latency
+  (about 0.5 ms) block again.
+- `PlaySound` returns the voice number; `GetPoolSound` returns a handle (`PoolSound`: voice number and play serial).
+  `SetPoolSoundGainAndPan` sets gain and pan in one register write (1.8 µs on a 1.4; 96 voices updated per frame cost
+  0.17 to 0.22 ms). `GetPoolSoundVoice` returns the voice for `SetPitch`, `SetMasterGain`, `StopVoice` and
+  `GetVoiceState` (a finished voice is no longer `PLAYING`). Both reject a handle whose voice has been stolen
+  (`INVALID_STATE`, null), so a stale handle cannot modify the new sound.
+
+```cpp
+uint32_t number = apu::NO_POOL_VOICE;
+if (apu::PlaySound(effects, rocket, {.looping = true}, &number) == apu::Result::SUCCESS)
+    channel.sound = apu::GetPoolSound(effects, number);
+// Each frame, gain and pan from the title's own spatialisation (distance attenuation, direction to the listener):
+if (apu::SetPoolSoundGainAndPan(effects, channel.sound, gain, pan) == apu::Result::INVALID_STATE)
+    channel.sound = {};  // the voice was stolen for a newer sound
+```
 - A voice that played the same `Sound` last replays it from the start without mapping its buffer again. Keep `Sound`s
   alive while they play (static, or with the assets).
 - A pool is for one thread (the main loop). C: `xodk/audio/voice_pool.h`.

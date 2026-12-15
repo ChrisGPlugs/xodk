@@ -512,7 +512,15 @@ must too. Each was found on a console; xemu checks none.
 ## 10. Audio and video: free on the CPU when the hardware does them
 
 - **APU voices** mix, pitch, envelope and position sounds (HRTF 3D) in hardware: use voices (`xodk::audio::apu`, or
-  SDL_mixer on SDL's audio), not CPU mixing.
+  SDL_mixer on SDL's audio), not CPU mixing. The Quake3 port's software mixer took 1.7 ms/frame (5% of CPU) in a fight
+  on a 1.6.
+- **Per-voice update cost** (1.4, `tests/apu_voice_updates`): `SetPoolSoundGainAndPan` 1.8 µs per call, 0.17 to 0.22
+  ms/frame for 96 voices (separate `SetChannelGains` and `SetMasterGain` calls: 0.34 ms/frame); `SetPitch` 1.3 to 1.8
+  µs; `PlaySound` on a free voice 22 µs.
+- **Voice stealing without a stall:** a `STOP_OLDEST` pool issues the stop for its oldest voice asynchronously and starts
+  the new sound on one of four spare voices: 15 to 19 µs per `PlaySound` at four starts a frame, against 730 µs when it
+  waited for the stop. More than four steals within one stop's latency (about 0.5 ms) block again (about 680 µs each):
+  size the pool for the peak number of starts per frame.
 - **DSP effects** run on the GP DSP, budget about 88 800 cycles a 32-sample frame. Measured on a 1.6: I3DL2 reverb 26 100,
   chorus or flanger 7 200, distortion 4 400, echo 2 500, equaliser 2 200, compressor and gargle 1 100 each, each running
   submix chain 520, the program itself 1 600. `GetEffectStatistics` reports the load; in xemu effects are heard only with

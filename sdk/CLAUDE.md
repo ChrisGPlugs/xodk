@@ -376,10 +376,11 @@ change it and verify the gain without anyone at the console.
   stack copy per allocation plus 4 MB of heap for tracking. Compare only captures taken with the same options.
 - `overwritten` above 0: the event ring overflowed; shorten the capture or pass `--ring-bytes 8388608`.
 - Reading the capture pauses the title for about two seconds; a long frame at the very end belongs to the capture.
-- `(deeper than the sample)` at the top of a stack: the unwind stopped early. The sampler scans about 640 bytes of
-  stack, so code that runs below large frames (big local arrays, deep call chains) loses its callers: 87% of the Quake3
-  port's main-thread samples ended there, and inclusive times of the draw path read about half of what `--draws`
-  measured. For a draw's cost, use the `--draws` parts; use samples for self time and for shallow code.
+- `(deeper than the sample)` at the top of a stack: the unwind stopped early, so inclusive times above that point are
+  undercounted. Titles with large stack frames need `--sample-depth 32` (32 KB scanned instead of 16). Quake3 port, main
+  thread: 87% of samples truncated with an oxos_gdb whose scan did not keep return addresses first, 14% with one that
+  does and a 32 KB scan, where inclusive draw time matched `--draws` (7.4 against 7.1 ms/frame). Check the truncated
+  share before ranking by inclusive time; take per-draw cost from the `--draws` parts.
   `(kernel)`: time in the kernel; its callers are below it in the tree.
 - A title that presents frames without the SDK's swap (its own push buffer) must call `xodk::profile::EndFrame()` once
   per frame, or the capture contains no frames.
@@ -689,7 +690,7 @@ indices stay below 65 536 per draw.
 
 | Need | Use | Read |
 |---|---|---|
-| sound effects, music | SDL_mixer on SDL audio, or APU voices directly (`xodk::audio::apu`: hardware mixing, pitch, envelopes, HRTF 3D); one-shot effects on a voice pool (`<xodk/audio/voice_pool.hpp>`: `CreateVoicePool`, `PlaySound`), loops restarted with `RestartVoice`; balance them (gain staging in `docs/audio.md`) | [`docs/audio.md`](docs/audio.md), `samples/audio/` |
+| sound effects, music | SDL_mixer on SDL audio, or APU voices directly (`xodk::audio::apu`: hardware mixing, pitch, envelopes, HRTF 3D); one-shot effects on a voice pool (`<xodk/audio/voice_pool.hpp>`: `CreateVoicePool`, `PlaySound`; voice stealing without a stall; per-voice gain and pan through `PoolSound` handles at 1.8 µs per call, PERFORMANCE.md section 10), loops restarted with `RestartVoice`; a ported engine's software mixer is replaced by one pool voice per channel; balance them (gain staging in `docs/audio.md`) | [`docs/audio.md`](docs/audio.md), `samples/audio/` |
 | reverb and effects | the DSP (`xodk::audio::apu`, `<xodk/audio/effects.hpp>`): I3DL2 reverb, chains; costs in PERFORMANCE.md section 10 | [`docs/audio.md`](docs/audio.md) |
 | controllers | SDL3 gamepads (rumble, hot-plug), `xodk::input::gamepad` for button presses and releases without SDL (menus, tools), or `xodk::input::xid` for every Xbox input device | `samples/input/`, [`docs/ui.md`](docs/ui.md) |
 | menus, options, dialogs, text entry, tool screens | `xodk::ui` on the canvas, in a theme the title sets (`ui::SetTheme`); text boxes typed on its on-screen keyboard (SDL's layouts) | [`docs/ui.md`](docs/ui.md), `samples/ui/ui_gallery` |

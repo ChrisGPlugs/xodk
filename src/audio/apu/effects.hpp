@@ -233,7 +233,7 @@ enum class Send : uint32_t {
     SUBMIX_4,
 };
 
-// Sends the voice to send at gain (0 to 1, 2 overdrives; master gain applies), besides its speakers or HRTF. A 2D voice
+// Sends the voice to send at gain (0 to 1; the APU only attenuates, so 1 to 2 play as 1; master gain applies), besides its speakers or HRTF. A 2D voice
 // has one send: setting another moves it there. A 3D voice has a reverb send and one submix send. Gain 0 turns a send
 // off.
 [[nodiscard]] Result SetVoiceSend(Voice &voice, Send send, float gain);
