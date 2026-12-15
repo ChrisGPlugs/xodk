@@ -16,6 +16,18 @@
 
 namespace xodk::graphics::gl {
 
+// The time stamp a part of a measured draw starts at (0 while no draw is measured), and the part's cycles added at its end.
+[[nodiscard]] inline uint64_t DrawLapStart(const Context &context)
+{
+    return context.drawMeasure.on ? __builtin_ia32_rdtsc() : 0;
+}
+
+inline void DrawLapEnd(Context &context, uint64_t start, uint64_t DrawMeasure::*part)
+{
+    if (context.drawMeasure.on) [[unlikely]]
+        context.drawMeasure.*part += __builtin_ia32_rdtsc() - start;
+}
+
 // Measures a draw call for the profiler while it records draws (profile::RecordsDraws): one record when the outermost
 // call ends (a draw split in parts calls itself), and none for a call that drew nothing.
 class DrawMeasureScope {
@@ -49,7 +61,8 @@ public:
         uint32_t drawEvent = profile::RecordDraw(profile::DrawRecord{cycles(__builtin_ia32_rdtsc() - measure.start), measure.elements, cycles(measure.state),
                                                 cycles(measure.program), cycles(measure.stages), cycles(measure.combiners),
                                                 cycles(measure.arrays), measure.stagedBytes, measure.groups,
-                                                profile::detail::drawCallSite});
+                                                profile::detail::drawCallSite, cycles(measure.checks), cycles(measure.claim),
+                                                cycles(measure.vertexSetup), cycles(measure.block)});
         EndCapturedDraw(context, drawEvent);
         TakeDrawPicture(context, drawEvent);
     }

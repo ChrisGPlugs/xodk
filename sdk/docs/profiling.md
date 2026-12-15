@@ -366,8 +366,9 @@ written with non-temporal stores to keep the title's working set in cache. The P
 in `main.exe` and reads it with debugger memory reads.
 
 **Draw calls** (`--draws`): every draw path (client arrays, buffer objects, display lists, `glBegin`/`glEnd`) records
-its CPU time split into other state emission, vertex program and constants, texture stages, register combiners and
-client-array staging (the parts add up to the draw's time, less the call's own work); the state groups sent; the client-array bytes staged; and the call site. A draw is attributed to
+its CPU time split into other state emission, vertex program and constants, texture stages, register combiners,
+client-array staging, the draw's checks, the GPU claim and texture bindings, vertex setup and the push buffer block, with
+the rest of the draw call (index writing and the passes' own words) as what none of them covers; the state groups sent; the client-array bytes staged; and the call site. A draw is attributed to
 the innermost open span on its thread. When not recording, draws run the same code as without the profiler
 (`tests/gl_draw_cost`).
 
@@ -388,7 +389,10 @@ code or pointers into the stack (`--sample-words`, `--sample-scan`), without sto
 sample with the unwind tables in `main.exe` (titles are built with them; they are stripped from the XBE). 96% of
 `neon_alley`'s samples on a 1.4 unwind to the thread entry point; at 21 000 cycles per retained sample, sampling at
 1000 Hz costs about 2% of CPU for a title idle a third of the time, about 3% for one that never idles. A stack that
-cannot be fully unwound ends in `(deeper than the sample)`. Kernel time appears as `(kernel)`; the idle thread is
+cannot be fully unwound ends in `(deeper than the sample)`: the sampler scans about 640 bytes of stack, so code below
+large frames (big local arrays, deep call chains) loses its callers. In the Quake3 port 87% of the main thread's samples
+ended there, and the draw path's inclusive time read about half of what `--draws` measured: take a draw's cost from the
+`--draws` parts, and samples for self time and shallow code. Kernel time appears as `(kernel)`; the idle thread is
 excluded.
 
 **Allocations** (`--allocations`): the C heap's `malloc`, `free`, `calloc`, `realloc` and aligned variants (and with

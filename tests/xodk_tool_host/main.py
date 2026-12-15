@@ -145,7 +145,7 @@ check(abs(report["waits"]["swap"]["milliseconds"] - 2.0) < 1e-6 and report["gpu"
 check(report["counters"]["n"]["last"] == 4 and report["marks"]["m"] == 1, "profile report: counters and marks")
 draws = report["draws"]
 check(draws["count"] == 1 and abs(draws["averageMicroseconds"] - 2000.0) < 1e-6 and draws["elementsPerDraw"] == 6
-      and [round(value, 2) for value in draws["parts"].values()] == [0.1, 0.2, 0.3, 0.4, 0.16]
+      and [round(value, 2) for value in draws["parts"].values()] == [0.1, 0.2, 0.3, 0.4, 0.16, 0, 0, 0, 0, 1998.84]
       and draws["groupsSent"] == {"transform": 1.0, "blend": 1.0} and list(draws["bySpan"]) == ["inner"]
       and abs(draws["stagedKilobytesPerFrame"] - 128 / 1024) < 1e-9, f"profile report: a draw's parts, state and span ({draws})")
 # The stack walker on a made-up title: outer (0x1000) calls inner (0x1100) with E8 at 0x1010 (returning to 0x1015);

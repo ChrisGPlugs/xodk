@@ -583,8 +583,8 @@ uint32_t RecordDraw(const DrawRecord &record)
 {
     if (!detail::recordingDraws.load(std::memory_order_relaxed))
         return NO_EVENT;
-    // Three places claimed at once, so that the draw's events stay together whatever other threads write.
-    uint32_t index = xodk_profile_state.written.fetch_add(3, std::memory_order_relaxed);
+    // Four places claimed at once, so that the draw's events stay together whatever other threads write.
+    uint32_t index = xodk_profile_state.written.fetch_add(4, std::memory_order_relaxed);
     auto field = [](uint32_t cycles) {
         return static_cast<uint64_t>(std::min<uint32_t>(cycles, 0xFFFF));
     };
@@ -597,6 +597,9 @@ uint32_t RecordDraw(const DrawRecord &record)
     detail::WriteAt(index + 1, EventType::DRAW_PARTS, nullptr, static_cast<int64_t>(parts), arrays);
     auto copied = static_cast<uint16_t>(std::min<uint32_t>((record.stagedBytes + 63) / 64, 0xFFFF));
     detail::WriteAt(index + 2, EventType::DRAW_STATE, nullptr, record.groups, copied);
+    uint64_t setup = field(record.checkCycles) | (field(record.claimCycles) << 16) | (field(record.setupCycles) << 32)
+                     | (field(record.blockCycles) << 48);
+    detail::WriteAt(index + 3, EventType::DRAW_SETUP, nullptr, static_cast<int64_t>(setup), 0);
     return index;
 }
 

@@ -2015,7 +2015,8 @@ PROFILE_DRAW_GROUPS = ("transform", "texture matrices", "lights", "fog", "textur
                        "blend", "depth", "stencil", "scissor", "vertex program", "program constants", "viewport", "other")
 PROFILE_EVENT_TYPES = {1: "start", 2: "begin", 3: "end", 4: "mark", 5: "count", 6: "frame", 7: "wait_begin", 8: "wait_end",
                        9: "gpu_frame", 10: "gpu_pass", 11: "draw", 12: "draw_parts", 13: "draw_state", 14: "draw_gpu",
-                       15: "snapshot", 16: "resource", 17: "resource_shape", 18: "file_begin", 19: "file_end", 20: "draw_picture"}
+                       15: "snapshot", 16: "resource", 17: "resource_shape", 18: "file_begin", 19: "file_end", 20: "draw_picture",
+                       21: "draw_setup"}
 # The events whose name field holds a draw's sequence number, not a name's address.
 PROFILE_DRAW_LINKS = (14, 20)
 # The events whose name field holds the address of code: a draw's call site, the call that made a resource.
@@ -2103,6 +2104,10 @@ class TitleCode:
         self.function_starts = [address for address, _ in listed]
         self.function_names = [re.sub(r"@\d+$", "", text if text else name.lstrip("_")) for (_, name), text in
                                zip(listed, demangled + [""] * (len(listed) - len(demangled)))]
+        # The functions a thread starts in (the runtime's StartThread, which the kernel calls): a walk that reaches one has
+        # the whole stack; its return address is the kernel's, which samples need not hold.
+        self.outermost = {address for address, name in zip(self.function_starts, self.function_names)
+                          if name == "StartThread" or name.endswith("::StartThread")}
         # The code's bytes, from the PE file's section table (Microsoft's PE format: the COFF header at e_lfanew + 4, the
         # image base at offset 28 of the 32-bit optional header, then 40-byte section headers).
         self.text_start, self.text = 0, b""
@@ -2227,13 +2232,16 @@ class TitleCode:
     # walk's last frame when the stack went on past the words the sample holds.
     DEEPER = -1
 
-    def walk(self, eip, esp, ebp, words, from_title):
+    def walk(self, eip, esp, ebp, words, from_title, stops=None):
         """The stack of a sample, innermost first: addresses in the title's code, None for a stretch in the kernel (or code
         without unwind rows) that was skipped by finding the next return address into the title on the stack, and DEEPER
         last when the next frame's return address lies past the stack words the sample holds. words are the stack words
-        from esp up: a list, or a map from a word's index (from esp) to its value when the sample holds only some."""
+        from esp up: a list, or a map from a word's index (from esp) to its value when the sample holds only some. stops,
+        when given, takes a record of why a walk ended at DEEPER (xodk profile capture --walk-report)."""
+        dense = len(words) if isinstance(words, list) else None
         if isinstance(words, list):
             words = dict(enumerate(words))
+        ebp_from = "sample"
         indexes = sorted(words)
         frames, base, lookup = [], esp, eip
         if from_title and self.in_code(eip):
@@ -2259,11 +2267,23 @@ class TitleCode:
             _, _, register, offset, saved = row
             frame_base = (esp if register == "ESP" else ebp) + offset
             slot = (frame_base - 4 - base) // 4
+            starts = bisect.bisect_right(self.function_starts, lookup) - 1
+            if starts >= 0 and self.function_starts[starts] in getattr(self, "outermost", ()):
+                break
             if slot not in words:
                 frames.append(self.DEEPER)
+                if stops is not None:
+                    stops.append({"function": f"{lookup + 1:08x}", "rule": f"CFA={register}{offset:+d}, return address at CFA-4",
+                                  "ebp": f"{ebp:08x}", "ebpFrom": ebp_from, "frameBase": f"{frame_base:08x}",
+                                  "slotOffset": frame_base - 4 - base, "frames": len(frames) - 1,
+                                  "slotIn": "below esp" if slot < 0 else "dense words" if dense is not None and slot < dense
+                                  else "past the held words"})
                 break
             if "EBP" in saved and (frame_base - saved["EBP"] - base) // 4 in words:
                 ebp = words[(frame_base - saved["EBP"] - base) // 4]
+                ebp_from = f"saved at CFA-{saved['EBP']}"
+            elif "EBP" in saved:
+                ebp_from = f"saved at CFA-{saved['EBP']}, slot not held"
             eip, esp = words[slot], frame_base
             if not self.in_code(eip):
                 break
@@ -2313,8 +2333,11 @@ class CpuSampler:
     """OXOS's CPU sampler (oxos_gdb 1.2.3 on; OXOS-SAMPLE and OXOS-SAMPLES? on UDP 2161, nothing stopped): started at HZ
     with WORDS stack words a sample, read on a thread of its own while a capture runs, stopped and read to its end."""
 
-    def __init__(self, address, port, hz, words, scan=0, code_range=None):
+    def __init__(self, address, port, hz, words, scan=0, code_range=None, depth=0):
         self.address, self.port, self.hz, self.words = address, port, hz, words
+        # How far up the stack the scan reads, in KB (oxos_gdb's depth=, 16 to 64; 0: the debugger's default).
+        self.depth = depth
+        self.start_line = None
         # The scan of the rest of the stack (oxos_gdb's scan=N code=START-END): up to N words that return into the
         # title's code (code_range) or point into the stack, so a walk reaches the stack's top past WORDS.
         self.scan, self.code_range = scan, code_range
@@ -2372,7 +2395,8 @@ class CpuSampler:
     def start(self):
         line = None
         if self.scan and self.code_range:
-            line = self.command(f"start {self.hz} {self.words} title scan={self.scan} code={self.code_range[0]:x}-{self.code_range[1]:x}")
+            depth = f" depth={self.depth}" if self.depth else ""
+            line = self.command(f"start {self.hz} {self.words} title scan={self.scan} code={self.code_range[0]:x}-{self.code_range[1]:x}{depth}")
             if line is not None and "error" in line:
                 # A debugger from before the scan (oxos_gdb 1.2.3's first builds): the stack words alone, more of them.
                 self.scan, self.words = 0, 64
@@ -2407,7 +2431,42 @@ class CpuSampler:
         return line
 
 
-def profile_cpu_stacks(samples, code, words, frame_table, scanned=False):
+def write_raw_samples(path, sampler, code):
+    """The sampler's start line and each sample's record as it came (flags, stack words read, the scan's kept and left-out
+    counts and its entries), each entry classed as title code, a stack address, the kernel's image or another value, with
+    its distance from its own stack slot: for checking what fills a sample's scan (xodk profile capture --raw-samples)."""
+    text_end = code.text_start + len(code.text)
+    records = []
+    for record in sampler.samples:
+        stamp, eip, esp, ebp, thread, where, irql, read, flags = SAMPLE.unpack_from(record)
+        entry = {"thread": thread, "where": where, "eip": f"{eip:08x}", "esp": f"{esp:08x}", "flags": flags, "read": read}
+        if sampler.scan:
+            entries_at = SAMPLE.size + 4 * sampler.words
+            kept, left_out = SAMPLE_SCAN_COUNTS.unpack_from(record, entries_at)
+            classes = {"code": 0, "kernel": 0, "stack": 0, "other": 0}
+            listed = []
+            for index in range(kept):
+                offset, value = SAMPLE_SCAN_ENTRY.unpack_from(record, entries_at + SAMPLE_SCAN_COUNTS.size + index * SAMPLE_SCAN_ENTRY.size)
+                # A stack address: from esp up to the scan's 16 KB reach. Its distance from its own slot (esp + 4 x offset)
+                # tells a saved frame pointer (pointing up) from a pointer to a local below it.
+                slot = esp + 4 * offset
+                if code.text_start <= value < text_end:
+                    kind = "code"
+                elif esp <= value < esp + 0x4000:
+                    kind = "stack"
+                elif value >= 0x80010000:
+                    kind = "kernel"
+                else:
+                    kind = "other"
+                classes[kind] += 1
+                listed.append([offset, f"{value:08x}", kind, value - slot])
+            entry.update({"kept": kept, "leftOut": left_out, "classes": classes, "entries": listed})
+        records.append(entry)
+    pathlib.Path(path).write_text(json.dumps({"start": sampler.start_line, "words": sampler.words, "scan": sampler.scan,
+                                              "code": [f"{code.text_start:08x}", f"{text_end:08x}"], "samples": records}) + "\n")
+
+
+def profile_cpu_stacks(samples, code, words, frame_table, scanned=False, stops=None):
     """The samples' stacks walked with the title's unwind rows and looked up in its line tables: (stacks as lists of
     frame_table indexes innermost first, inlined functions included, samples as [time stamp, thread, stack index]).
     scanned: the samples carry a scan of the stack after their words."""
@@ -2421,7 +2480,9 @@ def profile_cpu_stacks(samples, code, words, frame_table, scanned=False):
             for entry in range(count):
                 offset, value = SAMPLE_SCAN_ENTRY.unpack_from(record, entries_at + SAMPLE_SCAN_COUNTS.size + entry * SAMPLE_SCAN_ENTRY.size)
                 stack_words[offset] = value
-        walked.append((stamp, thread, where, code.walk(eip, esp, ebp, stack_words, where == SAMPLE_WHERE_TITLE)))
+        walked.append((stamp, thread, where, code.walk(eip, esp, ebp, stack_words, where == SAMPLE_WHERE_TITLE, stops)))
+        if stops and "thread" not in stops[-1]:
+            stops[-1].update({"thread": thread, "esp": f"{esp:08x}", "denseWords": read, "scanEntries": len(stack_words) - read})
     # Every address looked up at once: the first frame is where the processor was, the others return addresses.
     code.locate({(frame - 1 if position else frame) for _, _, _, frames in walked for position, frame in enumerate(frames)
                  if frame is not None and frame != TitleCode.DEEPER})
@@ -2530,11 +2591,15 @@ def profile_capture(arguments):
             fail(f"{host}: {error}")
         words = arguments.sample_words or (16 if arguments.sample_scan else 64)
         sampler = CpuSampler(sample_address, xemu_debugger_discovery_port(console) or DISCOVERY_PORT, arguments.samples, words, arguments.sample_scan,
-                             (code.text_start, code.text_start + len(code.text)))
+                             (code.text_start, code.text_start + len(code.text)), arguments.sample_depth)
         line = sampler.start()
+        sampler.start_line = line
         if line is None or "error" in line:
             fail(f"the debugger at {host} does not sample ({line or 'no answer to OXOS-SAMPLE'}): CPU samples need oxos_gdb 1.2.3 or later")
-        say(f"sampling at {arguments.samples} Hz, {sampler.words} stack words a sample" + (f" and a scan of up to {sampler.scan} more" if sampler.scan else ""))
+        scan = f" and a scan of up to {sampler.scan} more" if sampler.scan else ""
+        depth = re.search(r"depth=(\d+)", line or "")
+        scan += f", {depth.group(1)} KB up the stack" if sampler.scan and depth else ""
+        say(f"sampling at {arguments.samples} Hz, {sampler.words} stack words a sample{scan}")
     started = profile_session(host, port, ask_to_record)
     say("the title was recording already" if not started else "asked the title to record (it starts at its next frame)")
     time.sleep(arguments.seconds)
@@ -2673,8 +2738,18 @@ def profile_capture(arguments):
         capture["pictures"] = {"format": "RGB565", "items": items}
         sizes = sorted({f"{item[1]} x {item[2]}" for item in items})
         say(f"{len(items)} pictures of the frame's draws ({', '.join(sizes)})")
+    if sampler and arguments.raw_samples:
+        write_raw_samples(arguments.raw_samples, sampler, code)
+        say(f"the sampler's raw records in {arguments.raw_samples}")
     if sampler:
-        stacks, samples = profile_cpu_stacks(sampler.samples, code, sampler.words, frame_table, sampler.scan > 0)
+        stops = [] if arguments.walk_report else None
+        stacks, samples = profile_cpu_stacks(sampler.samples, code, sampler.words, frame_table, sampler.scan > 0, stops)
+        if stops is not None:
+            for stop in stops:
+                located = code.describe(int(stop["function"], 16), False)
+                stop["functionName"] = f"{located[0][0]} ({located[0][1]})" if located else "?"
+            pathlib.Path(arguments.walk_report).write_text(json.dumps(stops, default=str) + "\n")
+            say(f"{len(stops)} walks that stopped short, why, in {arguments.walk_report}")
         # stacks: the functions' names (as before code frames); frameStacks: the same frames with their lines.
         capture["cpuSamples"] = {"hz": arguments.samples, "words": sampler.words, "scan": sampler.scan, "dropped": sampler.dropped,
                                  "stacks": [[name_of(frame_table.frames[index][0]) for index in stack] for stack in stacks],
@@ -2710,7 +2785,7 @@ def profile_site_label(described):
 def profile_event_value(event):
     """An event's value as the capture file keeps it: a draw's four packed parts as a list of four numbers (the packed
     64 bits are more than a JSON reader's double holds exactly), any other value as it is."""
-    if PROFILE_EVENT_TYPES.get(event["type"]) in ("draw_parts", "resource_shape"):
+    if PROFILE_EVENT_TYPES.get(event["type"]) in ("draw_parts", "resource_shape", "draw_setup"):
         return [(event["value"] >> shift) & 0xFFFF for shift in (0, 16, 32, 48)]
     if event["type"] == PROFILE_DRAW_GPU:
         # The draw's sequence number, the GPU's nanoseconds for it, the pixels it wrote.
@@ -2794,13 +2869,16 @@ def profile_report_data(capture):
         elif kind == "draw":
             open_spans = stacks.get(thread) or []
             last_draw[thread] = {"cycles": value & 0xFFFFFFFF, "elements": value >> 32, "span": open_spans[-1][0] if open_spans else "",
-                                 "site": name or "(the SDK's own)", "parts": [0, 0, 0, 0, 0], "groups": 0, "stagedBytes": 0,
+                                 "site": name or "(the SDK's own)", "parts": [0] * 9, "groups": 0, "stagedBytes": 0,
                                  "at": (time_ - first_time) / cycles}
             draws.append(last_draw[thread])
             draws_by_sequence[sequence] = last_draw[thread]
         elif kind == "draw_parts" and thread in last_draw:
             fields = value if isinstance(value, list) else [(value >> shift) & 0xFFFF for shift in (0, 16, 32, 48)]
-            last_draw[thread]["parts"] = list(fields) + [extra * 16]
+            last_draw[thread]["parts"][0:5] = list(fields) + [extra * 16]
+        elif kind == "draw_setup" and thread in last_draw:
+            fields = value if isinstance(value, list) else [(value >> shift) & 0xFFFF for shift in (0, 16, 32, 48)]
+            last_draw[thread]["parts"][5:9] = list(fields)
         elif kind == "draw_state" and thread in last_draw:
             last_draw[thread]["groups"] = value
             last_draw[thread]["stagedBytes"] = extra * 64
@@ -3162,9 +3240,11 @@ def profile_draw_summary(draws, cycles, frames):
         return {"count": 0}
     count = len(draws)
     microseconds = lambda total: total / count / cycles * 1000.0  # noqa: E731
-    parts = [sum(draw["parts"][index] for draw in draws) for index in range(5)]
+    parts = [sum(draw["parts"][index] for draw in draws) for index in range(9)]
     # The console times the program, texture stages and combiners inside the state it sends: the rest is "other state".
     parts[0] = max(0, parts[0] - parts[1] - parts[2] - parts[3])
+    # What no part covers: the call's argument checks, index writing and the passes' own words.
+    rest = max(0, sum(draw["cycles"] for draw in draws) - sum(parts))
     groups = {name: sum(1 for draw in draws if draw["groups"] & (1 << bit)) / count for bit, name in enumerate(PROFILE_DRAW_GROUPS)}
     spans, sites = {}, {}
     for draw in draws:
@@ -3183,7 +3263,9 @@ def profile_draw_summary(draws, cycles, frames):
         "count": count, "perFrame": count / frames, "averageMicroseconds": microseconds(sum(draw["cycles"] for draw in draws)),
         "elementsPerDraw": sum(draw["elements"] for draw in draws) / count,
         "parts": {"other state": microseconds(parts[0]), "vertex program": microseconds(parts[1]), "texture stages": microseconds(parts[2]),
-                  "combiners": microseconds(parts[3]), "client-array staging": microseconds(parts[4])},
+                  "combiners": microseconds(parts[3]), "client-array staging": microseconds(parts[4]), "draw checks": microseconds(parts[5]),
+                  "GPU claim and texture bindings": microseconds(parts[6]), "vertex setup": microseconds(parts[7]),
+                  "push buffer block": microseconds(parts[8]), "rest of the draw call": microseconds(rest)},
         "stagedKilobytesPerFrame": sum(draw["stagedBytes"] for draw in draws) / frames / 1024.0,
         "groupsSent": dict(sorted(((name, share) for name, share in groups.items() if share > 0), key=lambda item: -item[1])),
         "bySpan": {name: {"draws": entry["draws"] / frames, "averageMicroseconds": entry["cycles"] / entry["draws"] / cycles * 1000.0}
@@ -5172,6 +5254,12 @@ def main():
                                 help="record each OpenGL draw's cost by part and the state it sent (about 1.7 microseconds a draw more on a 1.4)")
     capture_parser.add_argument("--samples", type=int, nargs="?", const=1000, default=0, metavar="HZ",
                                 help="also sample where the processor is, HZ times a second (1000 without HZ; OXOS's sampler, oxos_gdb 1.2.3)")
+    capture_parser.add_argument("--sample-depth", type=int, default=0, metavar="KB",
+                                help="how far up the stack the sampler's scan reads, 16 to 64 KB (oxos_gdb's depth=; its default is 16)")
+    capture_parser.add_argument("--walk-report", metavar="FILE",
+                                help="also write, for each sample whose stack walk stopped short, where and why it stopped, as JSON")
+    capture_parser.add_argument("--raw-samples", metavar="FILE",
+                                help="also write the sampler's records as they came (its scan's entries, classed) to FILE as JSON")
     capture_parser.add_argument("--sample-words", type=int, default=0, metavar="WORDS",
                                 help="stack words a sample (up to 128; 16 with a scan, 64 without)")
     capture_parser.add_argument("--sample-scan", type=int, default=160, metavar="N",

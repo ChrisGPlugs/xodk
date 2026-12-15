@@ -73,6 +73,9 @@ enum class EventType : uint8_t {
     // A draw's picture (Settings::pictures): name holds the DRAW event's sequence number; value: the picture's offset in the
     // pictures' memory (low 32 bits) and 1 in bit 32 when its rows run bottom to top (a framebuffer object's).
     DRAW_PICTURE = 20,
+    // value: cycles in four 16-bit fields: the draw's checks, the GPU claim and texture bindings, the vertex setup, the
+    // push buffer block (DrawRecord); follows DRAW_STATE.
+    DRAW_SETUP = 21,
 };
 
 enum class FileOperation : uint16_t {
@@ -125,6 +128,10 @@ struct DrawRecord {
     uint32_t stagedBytes;
     uint16_t groups;           // the state groups sent (DrawGroup bits)
     uint32_t callSite;         // where the GL was called from (detail::drawCallSite when the draw started)
+    uint32_t checkCycles;      // the draw's checks: arrays found, surface, index range, passes planned
+    uint32_t claimCycles;      // the GPU claimed and the texture bindings resolved
+    uint32_t setupCycles;      // the vertex formats, offsets and current values
+    uint32_t blockCycles;      // the push buffer block reserved and ended
 };
 
 // Whether the GL should measure its draws for RecordDraw (recording with Settings::draws).
@@ -159,7 +166,7 @@ private:
     bool owner = false;
 };
 
-// The GL's draw records (three events: DRAW, DRAW_PARTS, DRAW_STATE); returns the DRAW event's index (for
+// The GL's draw records (four events: DRAW, DRAW_PARTS, DRAW_STATE, DRAW_SETUP); returns the DRAW event's index (for
 // RecordDrawGpu), or NO_EVENT when draws are not recorded.
 inline constexpr uint32_t NO_EVENT = 0xFFFFFFFF;
 uint32_t RecordDraw(const DrawRecord &record);

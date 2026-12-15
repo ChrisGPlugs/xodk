@@ -634,7 +634,9 @@ private:
 DrawWriter BeginDraw(Context &context, const VertexSetup &setup, AttributeMask unused, size_t bodyWords)
 {
     size_t room = std::min(bodyWords, CHUNK_WORDS);
+    uint64_t lap = DrawLapStart(context);
     gpu::PushBuffer push = gpu::Reserve(DirtyStateWords(context) + DRAW_SETUP_WORDS + room);
+    DrawLapEnd(context, lap, &DrawMeasure::block);
     if (!context.drawMeasure.on) [[likely]] {
         WriteDirtyState(context, push);
     } else {
@@ -642,6 +644,7 @@ DrawWriter BeginDraw(Context &context, const VertexSetup &setup, AttributeMask u
         WriteDirtyState(context, push);
         context.drawMeasure.state += __builtin_ia32_rdtsc() - stateStart;
     }
+    lap = DrawLapStart(context);
     MarkTexturesUsed(context);
     MarkAttachmentsUsed(context);
     NoteStencilWrites(context);
@@ -661,6 +664,7 @@ DrawWriter BeginDraw(Context &context, const VertexSetup &setup, AttributeMask u
     WriteVertexSetup(context, push, formats, offsets, offsetSlots, context.state.current, setup.carried, unused);
     // The vertex cache is keyed by index, and draws start at index 0 again (the NV2A keeps it from one draw to the next).
     WriteVertexCacheBreak(push);
+    DrawLapEnd(context, lap, &DrawMeasure::vertexSetup);
     return DrawWriter(push, room);
 }
 
@@ -680,7 +684,9 @@ void DrawInPasses(Context &context, gpu::Primitive primitive, const VertexSetup 
         writer.Room(2).End();
     }
     EndDrawPlan(context, plan);
+    uint64_t lap = DrawLapStart(context);
     writer.Finish();
+    DrawLapEnd(context, lap, &DrawMeasure::block);
 }
 
 // NV097_DRAW_ARRAYS words for vertices start to start + count, several under each header.
@@ -926,13 +932,17 @@ void DrawIndexed(Context &context, GLenum mode, const ArraySet &set, const uint8
         DrawIndexedInParts(context, mode, set, indices, type, count);
         return;
     }
+    uint64_t lap = DrawLapStart(context);
     bool rebase = StagesAny(set) || highest >= gpu::VERTEX_INDEX_LIMIT;
     uint32_t base = rebase ? lowest : 0;
     uint32_t vertices = highest - base + 1;
     DrawPlan plan = PlanDraw(context, mode);
     if (plan.count == 0)
         return;
+    DrawLapEnd(context, lap, &DrawMeasure::checks);
+    lap = DrawLapStart(context);
     ClaimGpu(context);
+    DrawLapEnd(context, lap, &DrawMeasure::claim);
     VertexSetup setup;
     if (!SetUpArrays(context, set, Elements{static_cast<GLint>(base), vertices}, rebase, setup))
         return;
@@ -949,6 +959,7 @@ namespace {
 
 void DrawArraysUnmeasured(Context &context, GLenum mode, GLint first, GLsizei count)
 {
+    uint64_t lap = DrawLapStart(context);
     std::optional<gpu::Primitive> primitive = ToPrimitive(mode);
     auto vertices = static_cast<uint32_t>(count);
     ArraySet set = FindArrays(context);
@@ -974,7 +985,10 @@ void DrawArraysUnmeasured(Context &context, GLenum mode, GLint first, GLsizei co
     DrawPlan plan = PlanDraw(context, mode);
     if (plan.count == 0)
         return;
+    DrawLapEnd(context, lap, &DrawMeasure::checks);
+    lap = DrawLapStart(context);
     ClaimGpu(context);
+    DrawLapEnd(context, lap, &DrawMeasure::claim);
     VertexSetup setup;
     if (!SetUpArrays(context, set, Elements{first, vertices}, rebase, setup))
         return;
@@ -1000,6 +1014,7 @@ namespace {
 
 void DrawElementsUnmeasured(Context &context, GLenum mode, GLsizei count, GLenum type, const void *indices, GLuint start, GLuint end)
 {
+    uint64_t lap = DrawLapStart(context);
     std::optional<gpu::Primitive> primitive = ToPrimitive(mode);
     auto indexCount = static_cast<uint32_t>(count);
     ArraySet set = FindArrays(context);
@@ -1019,6 +1034,7 @@ void DrawElementsUnmeasured(Context &context, GLenum mode, GLsizei count, GLenum
         range = BufferIndexRange(*elements, reinterpret_cast<uintptr_t>(indices), type, indexCount);
     else if (end < start)
         range = IndexRange(indexData, type, indexCount);
+    DrawLapEnd(context, lap, &DrawMeasure::checks);
     DrawIndexed(context, mode, set, indexData, type, indexCount, range.first, range.second);
 }
 

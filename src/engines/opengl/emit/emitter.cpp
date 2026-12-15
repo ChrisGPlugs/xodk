@@ -375,6 +375,8 @@ struct CombinerSetupChoice {
     bool onGpu = false;
     // The kept entry it is (its encoded words), -1 for a set-up that is not kept.
     int entry = -1;
+    // A kept set-up taken again (false: built now).
+    bool replayed = false;
 };
 
 // Puts the set-up the draw needs in context.combiners: kept, or built and kept.
@@ -414,7 +416,7 @@ CombinerSetupChoice BuildCombiners(Context &context)
             NoteReusedCombinerSetup(context);
             // The register combiners' constants change without COMBINERS (COMBINER_CONSTANTS).
             static_cast<void>(ApplyRegisterCombinerConstants(context, context.combiners));
-            return CombinerSetupChoice{onGpu, index};
+            return CombinerSetupChoice{onGpu, index, true};
         }
     }
     PrepareTextureCombiners(context);
@@ -434,7 +436,7 @@ CombinerSetupChoice BuildCombiners(Context &context)
     gpu::PushBuffer encoder(cache.encoded->words[index]);
     context.combiners.Write(encoder);
     cache.encoded->counts[index] = static_cast<uint16_t>(encoder.Cursor() - cache.encoded->words[index]);
-    return CombinerSetupChoice{false, index};
+    return CombinerSetupChoice{false, index, false};
 }
 
 // The profiler's names for the dirty groups a draw sent (profile::DrawGroup bits).
@@ -591,6 +593,13 @@ void WriteDirtyGroups(Context &context, gpu::PushBuffer &push)
     addLap(measure.stages);
     if (context.IsDirty(Dirty::COMBINERS) || context.IsDirty(Dirty::COMBINER_MODE)) {
         CombinerSetupChoice choice = BuildCombiners(context);
+        CombinerSetupCache &setups = context.combinerSetups;
+        if (choice.onGpu)
+            setups.onGpuCount++;
+        else if (choice.entry >= 0 && choice.replayed)
+            setups.replayedCount++;
+        else
+            setups.builtCount++;
         if (choice.onGpu) {
             context.combiners.WriteConstants(push);
         } else if (choice.entry >= 0) {

@@ -73,7 +73,9 @@ test('a draw: its cost by part, the state it sent, its span', () => {
     assert.equal(draws.averageMicroseconds, 2000);
     assert.equal(draws.elementsPerDraw, 6);
     assert.deepEqual(draws.parts.map((part) => [part.name, Math.round(part.microseconds * 100) / 100]),
-        [['other state', 0.1], ['vertex program', 0.2], ['texture stages', 0.3], ['combiners', 0.4], ['client-array staging', 0.16]]);
+        [['other state', 0.1], ['vertex program', 0.2], ['texture stages', 0.3], ['combiners', 0.4], ['client-array staging', 0.16],
+            ['draw checks', 0], ['GPU claim and texture bindings', 0], ['vertex setup', 0], ['push buffer block', 0],
+            ['rest of the draw call', 1998.84]]);
     assert.deepEqual(draws.groupsSent, [{ name: 'transform', share: 1 }, { name: 'blend', share: 1 }]);
     assert.deepEqual(draws.bySpan, [{ name: 'inner', perFrame: 1, averageMicroseconds: 2000 }]);
     assert.equal(draws.stagedKilobytesPerFrame, 128 / 1024);

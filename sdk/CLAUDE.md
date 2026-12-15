@@ -376,7 +376,10 @@ change it and verify the gain without anyone at the console.
   stack copy per allocation plus 4 MB of heap for tracking. Compare only captures taken with the same options.
 - `overwritten` above 0: the event ring overflowed; shorten the capture or pass `--ring-bytes 8388608`.
 - Reading the capture pauses the title for about two seconds; a long frame at the very end belongs to the capture.
-- `(deeper than the sample)` at the top of a stack: the unwind stopped early (rare with oxos_gdb's stack scan).
+- `(deeper than the sample)` at the top of a stack: the unwind stopped early. The sampler scans about 640 bytes of
+  stack, so code that runs below large frames (big local arrays, deep call chains) loses its callers: 87% of the Quake3
+  port's main-thread samples ended there, and inclusive times of the draw path read about half of what `--draws`
+  measured. For a draw's cost, use the `--draws` parts; use samples for self time and for shallow code.
   `(kernel)`: time in the kernel; its callers are below it in the tree.
 - A title that presents frames without the SDK's swap (its own push buffer) must call `xodk::profile::EndFrame()` once
   per frame, or the capture contains no frames.

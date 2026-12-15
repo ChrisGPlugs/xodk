@@ -207,8 +207,8 @@ int main()
     Frame(statistics, FRAMES);
     uint64_t drawEvents = profile::GetStatistics().events - beforeDraws;
     std::snprintf(detail, sizeof(detail), "%llu events for a frame of 10 draws", static_cast<unsigned long long>(drawEvents));
-    // Three a draw, besides the frame's own.
-    Report(drawEvents >= 30 + 8, "each draw recorded as three events", detail);
+    // Four a draw, besides the frame's own.
+    Report(drawEvents >= 40 + 8, "each draw recorded as four events", detail);
     {
         // A glBegin/glEnd batch goes the immediate path, which the GL's own passes draw with too.
         uint64_t before = profile::GetStatistics().events;
@@ -219,7 +219,7 @@ int main()
         glEnd();
         uint64_t immediateEvents = profile::GetStatistics().events - before;
         std::snprintf(detail, sizeof(detail), "%llu events", static_cast<unsigned long long>(immediateEvents));
-        Report(immediateEvents == 3, "a glBegin/glEnd draw recorded", detail);
+        Report(immediateEvents == 4, "a glBegin/glEnd draw recorded", detail);
     }
     {
         // What recording draws adds to a draw: the scene's 10 draws timed 20 times with draws recorded, then without.

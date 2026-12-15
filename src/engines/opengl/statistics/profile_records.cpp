@@ -106,14 +106,22 @@ void RecordFrameForProfile(Context &context)
     const Staging &staging = context.staging;
     uint64_t stagingBytes = static_cast<uint64_t>(staging.laps - marks.stagingLaps) * staging.bytes + staging.head - marks.stagingHead;
     uint64_t pushWords = gpu::GetPushBufferStatistics().words;
+    const CombinerSetupCache &setups = context.combinerSetups;
     if (marks.known) {
         profile::Count("staging bytes a frame", static_cast<int64_t>(stagingBytes));
         profile::Count("push buffer bytes a frame", static_cast<int64_t>((pushWords - marks.pushBufferWords) * 4));
+        // How the frame's combiner set-ups came: the one the GPU held, a kept one sent again, one built.
+        profile::Count("combiner set-ups on the GPU a frame", setups.onGpuCount - marks.combinersOnGpu);
+        profile::Count("combiner set-ups replayed a frame", setups.replayedCount - marks.combinersReplayed);
+        profile::Count("combiner set-ups built a frame", setups.builtCount - marks.combinersBuilt);
     }
     marks.known = true;
     marks.stagingHead = staging.head;
     marks.stagingLaps = staging.laps;
     marks.pushBufferWords = pushWords;
+    marks.combinersOnGpu = setups.onGpuCount;
+    marks.combinersReplayed = setups.replayedCount;
+    marks.combinersBuilt = setups.builtCount;
     uint32_t snapshot = profile::GetSnapshotNumber();
     if (snapshot == marks.snapshotNumber)
         return;

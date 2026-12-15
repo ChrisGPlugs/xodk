@@ -537,6 +537,13 @@ struct DrawMeasure {
     uint64_t stages = 0;
     uint64_t combiners = 0;
     uint64_t arrays = 0;
+    // The draw path's own work: its checks (arrays found, surface, index range, passes planned), the GPU claimed and
+    // the texture bindings resolved, the vertex formats, offsets and current values, and the push buffer block reserved
+    // and ended.
+    uint64_t checks = 0;
+    uint64_t claim = 0;
+    uint64_t vertexSetup = 0;
+    uint64_t block = 0;
     uint32_t stagedBytes = 0;
     uint16_t groups = 0;
 };
@@ -564,12 +571,11 @@ struct ProfileFrameMarks {
     uint32_t stagingLaps = 0;
     uint64_t pushBufferWords = 0;
     uint32_t snapshotNumber = 0;
+    uint32_t combinersOnGpu = 0;
+    uint32_t combinersReplayed = 0;
+    uint32_t combinersBuilt = 0;
 };
 
-// The combiner set-ups the COMBINERS group built for the modes the draws take turns between (a vertex program with
-// register combiners, then fixed function, and so on), so that switching back sends the one built before instead of
-// building it again: each is kept with the mode and the stages' textures (their signatures) it was built for. Any change
-// marked COMBINERS forgets them all (emit/emitter.cpp).
 // The register combiner wirings a title takes turns between, each with a serial number a combiner set-up's key holds
 // (CombinerSetupCache::Key::wiring): glCombinerInputNV and the other wiring calls then change the set-up to build
 // without making the kept ones stale. Allocated when a title first draws with the register combiners.
@@ -594,6 +600,10 @@ struct CombinerSetupWords {
     uint16_t counts[ENTRIES] = {};
 };
 
+// The combiner set-ups the COMBINERS group built for the modes the draws take turns between (a vertex program with
+// register combiners, then fixed function, and so on), so that switching back sends the one built before instead of
+// building it again: each is kept with the mode, the stages' textures (their signatures), the texture environments and
+// the register combiner wiring it was built for. InvalidateCombinerSetups forgets them all (emit/emitter.cpp).
 struct CombinerSetupCache {
     // A title takes turns between a few dozen set-ups (the Quake3 port's shaders).
     static constexpr int ENTRIES = 32;
@@ -623,6 +633,11 @@ struct CombinerSetupCache {
     // a draw that picks it again sends only constants that changed (the Quake3 port took the same set-up again for
     // most draws that marked the combiners).
     int appliedIndex = -1;
+    // How the draws' set-ups came since the context was made, for the profiler's counters: the one the GPU held, a kept
+    // one sent again, one built.
+    uint32_t onGpuCount = 0;
+    uint32_t replayedCount = 0;
+    uint32_t builtCount = 0;
     // The serial number of the current wiring, 0 when a wiring call changed it since it was last looked up.
     uint32_t currentWiring = 0;
     // Advanced by InvalidateCombinerSetups (another input than the texture environments, the stage textures and the

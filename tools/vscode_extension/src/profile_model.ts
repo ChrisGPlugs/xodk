@@ -99,7 +99,7 @@ export interface Cpu {
 export const EVENT = {
     START: 1, BEGIN: 2, END: 3, MARK: 4, COUNT: 5, FRAME: 6, WAIT_BEGIN: 7, WAIT_END: 8, GPU_FRAME: 9, GPU_PASS: 10,
     DRAW: 11, DRAW_PARTS: 12, DRAW_STATE: 13, DRAW_GPU: 14, SNAPSHOT: 15, RESOURCE: 16, RESOURCE_SHAPE: 17,
-    FILE_BEGIN: 18, FILE_END: 19, DRAW_PICTURE: 20,
+    FILE_BEGIN: 18, FILE_END: 19, DRAW_PICTURE: 20, DRAW_SETUP: 21,
 } as const;
 
 const FILE_OPERATIONS = ['open', 'read', 'write', 'seek'];
@@ -183,9 +183,11 @@ export interface Memory {
 export const DRAW_GROUPS = ['transform', 'texture matrices', 'lights', 'fog', 'texture stages', 'combiners', 'combiner constants', 'raster',
     'blend', 'depth', 'stencil', 'scissor', 'vertex program', 'program constants', 'viewport', 'other'];
 
-// The parts of a draw's time (DRAW_PARTS, then the arrays' time). The console times the program, texture stages and
-// combiners inside the state it sends; the model takes them out of it, so the parts add up ("other state").
-export const DRAW_PARTS = ['other state', 'vertex program', 'texture stages', 'combiners', 'client-array staging'];
+// The parts of a draw's time (DRAW_PARTS, then the arrays' time, then DRAW_SETUP's). The console times the program,
+// texture stages and combiners inside the state it sends; the model takes them out of it, so the parts add up ("other
+// state"), and what none covers is the rest of the draw call.
+export const DRAW_PARTS = ['other state', 'vertex program', 'texture stages', 'combiners', 'client-array staging', 'draw checks',
+    'GPU claim and texture bindings', 'vertex setup', 'push buffer block'];
 
 export interface Draw {
     time: number;          // when the call ended
@@ -450,7 +452,7 @@ export function buildModel(capture: Capture): ProfileModel {
             const cycles = value % 0x100000000;
             const draw: Draw = { time: at(time), thread, span: open.length > 0 ? open[open.length - 1].name : '', site: name || "(the SDK's own)",
                 milliseconds: cycles / cyclesPerMillisecond,
-                elements: Math.floor(value / 0x100000000), parts: [0, 0, 0, 0, 0], groups: 0, stagedBytes: 0 };
+                elements: Math.floor(value / 0x100000000), parts: new Array(DRAW_PARTS.length).fill(0), groups: 0, stagedBytes: 0 };
             draws.push(draw);
             lastDraw.set(thread, draw);
             drawsBySequence.set(sequence, draw);
@@ -528,7 +530,16 @@ export function buildModel(capture: Capture): ProfileModel {
             if (draw && Array.isArray(fields)) {
                 const [state, program, stages, combiners] = fields;
                 const other = Math.max(0, state - program - stages - combiners);
-                draw.parts = [other, program, stages, combiners, extra * 16].map((cycles) => cycles / cyclesPerMillisecond);
+                const timed = [other, program, stages, combiners, extra * 16].map((cycles) => cycles / cyclesPerMillisecond);
+                draw.parts.splice(0, timed.length, ...timed);
+            }
+            break;
+        }
+        case EVENT.DRAW_SETUP: {
+            const draw = lastDraw.get(thread);
+            const fields = event[5];
+            if (draw && Array.isArray(fields)) {
+                draw.parts.splice(5, 4, ...fields.map((cycles: number) => cycles / cyclesPerMillisecond));
             }
             break;
         }
@@ -843,7 +854,9 @@ function summarizeDraws(draws: Draw[], frameCount: number): DrawSummary {
         perFrame: count / frames,
         averageMicroseconds: perDraw(draws.reduce((sum, draw) => sum + draw.milliseconds, 0)),
         elementsPerDraw: count > 0 ? draws.reduce((sum, draw) => sum + draw.elements, 0) / count : 0,
-        parts: DRAW_PARTS.map((name, index) => ({ name, microseconds: perDraw(draws.reduce((sum, draw) => sum + draw.parts[index], 0)) })),
+        parts: [...DRAW_PARTS.map((name, index) => ({ name, microseconds: perDraw(draws.reduce((sum, draw) => sum + draw.parts[index], 0)) })),
+            { name: 'rest of the draw call', microseconds: perDraw(draws.reduce((sum, draw) => sum + Math.max(0, draw.milliseconds
+                - draw.parts.reduce((total, part) => total + part, 0)), 0)) }],
         stagedKilobytesPerFrame: draws.reduce((sum, draw) => sum + draw.stagedBytes, 0) / frames / 1024,
         groupsSent: DRAW_GROUPS.map((name, bit) => ({ name, share: count > 0 ? draws.filter((draw) => (draw.groups & (1 << bit)) !== 0).length / count : 0 }))
             .filter((entry) => entry.share > 0).sort((a, b) => b.share - a.share),
