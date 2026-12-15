@@ -403,6 +403,10 @@ must too. Each was found on a console; xemu checks none.
 17. The flip stall does not keep the GPU off the buffer on screen when every other buffer holds a frame waiting for a
     vertical blank: with three buffers and two frames waiting, the next frame drew into the picture on screen (a test
     drawing faster than the display blinked). XODK lets one frame wait with three buffers (`gpu::FinishFrame`).
+18. In cull mode (SET_ZMIN_MAX_CONTROL), fragments whose window depth lies outside [CLIP_MIN, CLIP_MAX] are discarded,
+    and window depth is z / w in single precision: equal bounds (glDepthRange(n, n), a far-plane sky) discard nearly
+    every fragment (0 of 307,200 pixels on a 1.4 for n = 1, 0.99999 and 0.5). XODK widens a depth range narrower than
+    1/32768 of the buffer's range to a margin either side (`WindowDepthRange` in the OpenGL engine; `tests/gl_depth_culling`).
 
 ## 10. Audio and video: free on the CPU when the hardware does them
 

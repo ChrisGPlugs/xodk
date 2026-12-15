@@ -86,6 +86,47 @@ SurfaceRectangle BoxRectangle(const Context &context, const GLint box[4])
 
 // --- The groups
 
+// The depth range in the depth buffer's units: the window depths of the near and far planes, for the viewport
+// transform, and the cull bounds. The GPU discards fragments whose window depth lies outside the cull bounds
+// (SET_ZMIN_MAX_CONTROL in cull mode), which is how GL's near and far clipping is done. Depths are computed in single
+// precision (z / w after the composite matrix), with errors of a few depth units, so a zero-width range (glDepthRange(1, 1),
+// used to draw skies at the far plane) would discard an arbitrary part of each primitive (seen on a 1.6, where
+// glDepthRange(0.999, 0.9999) drew whole). A range narrower than 2 x DEPTH_RANGE_MARGIN keeps its depth but gets cull bounds
+// DEPTH_RANGE_MARGIN either side, moved inwards with the depth itself at 0 and at the buffer's maximum so the bounds stay
+// representable. Wider ranges are sent as they are.
+struct WindowDepth {
+    float zNear;
+    float zFar;
+    float cullMinimum;
+    float cullMaximum;
+};
+
+// DEPTH_RANGE_MARGIN, as a share of the depth buffer's range, and at least this many units (Z16).
+constexpr float DEPTH_RANGE_MARGIN_SHARE = 1.0f / 65536.0f;
+constexpr float DEPTH_RANGE_MARGIN_UNITS = 4.0f;
+
+WindowDepth WindowDepthRange(const Context &context)
+{
+    const float maximum = context.surface.depthMaximum;
+    const GLfloat *range = context.state.transform.depthRange;
+    WindowDepth depth{range[0] * maximum, range[1] * maximum, 0.0f, 0.0f};
+    float low = std::min(depth.zNear, depth.zFar);
+    float high = std::max(depth.zNear, depth.zFar);
+    float margin = std::max(maximum * DEPTH_RANGE_MARGIN_SHARE, DEPTH_RANGE_MARGIN_UNITS);
+    if (high - low >= 2.0f * margin) {
+        depth.cullMinimum = low;
+        depth.cullMaximum = high;
+        return depth;
+    }
+    float middle = (low + high) / 2.0f;
+    float shift = std::clamp(middle, margin, maximum - margin) - middle;
+    depth.zNear += shift;
+    depth.zFar += shift;
+    depth.cullMinimum = std::max(low + shift - margin, 0.0f);
+    depth.cullMaximum = std::min(high + shift + margin, maximum);
+    return depth;
+}
+
 // A cglm matrix (columns) as the NV2A takes it (rows).
 void WriteTransposed(gpu::PushBuffer &push, uint32_t method, const mat4 &matrix)
 {
@@ -94,21 +135,20 @@ void WriteTransposed(gpu::PushBuffer &push, uint32_t method, const mat4 &matrix)
     push.Matrix4x4(method, &rows[0][0]);
 }
 
-// The depth buffer's control and the depth range as clip bounds, in the depth buffer's units. The viewport transform
-// itself is all in the composite matrix (WriteTransform), so the viewport offset and scale are neutral.
+// The depth buffer's control and the depth range as cull bounds, in the depth buffer's units (WindowDepthRange). The
+// viewport transform itself is all in the composite matrix (WriteTransform), so the viewport offset and scale are
+// neutral.
 void WriteViewport(const Context &context, gpu::PushBuffer &push)
 {
-    const TransformState &transform = context.state.transform;
-    float zNear = std::min(transform.depthRange[0], transform.depthRange[1]) * context.surface.depthMaximum;
-    float zFar = std::max(transform.depthRange[0], transform.depthRange[1]) * context.surface.depthMaximum;
+    WindowDepth depth = WindowDepthRange(context);
     // Stencil writes and perspective-correct texturing; fixed-point Z depth (not W), as GL has it; no YCbCr conversion
     // (the NV2A converts YUY2 and UYVY textures to RGB only when CONTROL0 asks). Depth compression stays on: it applies
     // only to depth buffers in tiles with compression tags (gpu::AllocateDepthBuffer).
     push.SetControl0(true, false, false, true, false)
         .Method(NV097_SET_ZMIN_MAX_CONTROL, 1)
         .Method(NV097_SET_COMPRESS_ZBUFFER_EN, 1)
-        .SetClipMin(zNear)
-        .SetClipMax(zFar)
+        .SetClipMin(depth.cullMinimum)
+        .SetClipMax(depth.cullMaximum)
         .SetViewportOffset(0.0f, 0.0f, 0.0f, 0.0f)
         .SetViewportScale(1.0f, 1.0f, 1.0f, 1.0f);
 }
@@ -336,8 +376,9 @@ void ViewportMatrix(const Context &context, mat4 viewport)
     auto y = static_cast<float>(transform.viewport[1]);
     auto width = static_cast<float>(transform.viewport[2]);
     auto height = static_cast<float>(transform.viewport[3]);
-    float zNear = transform.depthRange[0] * context.surface.depthMaximum;
-    float zFar = transform.depthRange[1] * context.surface.depthMaximum;
+    WindowDepth depth = WindowDepthRange(context);
+    float zNear = depth.zNear;
+    float zFar = depth.zFar;
     glm_mat4_identity(viewport);
     viewport[0][0] = width / 2.0f;
     viewport[2][2] = (zFar - zNear) / 2.0f;
