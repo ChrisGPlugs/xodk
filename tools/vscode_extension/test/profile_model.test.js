@@ -149,6 +149,21 @@ test('thread switch records give exact run lanes and split each span', () => {
     assert.equal(workerSpan.pauses, undefined);
 });
 
+test('sampled run lanes from --sample-idle (sampler mode all) are the fallback', () => {
+    const sampled = buildModel({
+        ...capture,
+        threads: [[0x100, 'thread 00000100', 2, 0, 10, 5], [7, 'main', 2, 8, 50, 20], [9, 'worker', 5, 8, 20, 3]],
+        cpuSamples: { ...capture.cpuSamples, mode: 'all', samples: [[1 * million, 0x100, 0], [2 * million, 7, 0],
+            [4 * million, 9, 0], [5 * million, 7, 0]] },
+    });
+    assert.deepEqual(sampled.runs, []);
+    assert.deepEqual(sampled.sampledRuns, [
+        { thread: 0x100, name: 'idle', intervals: [{ start: 1, end: 2 }], sampled: true },
+        { thread: 7, name: 'main', intervals: [{ start: 2, end: 4 }, { start: 5, end: 13 }], sampled: true },
+        { thread: 9, name: 'worker', intervals: [{ start: 4, end: 5 }], sampled: true },
+    ]);
+});
+
 test('vertical blank marks place on the frames row by their event time', () => {
     const blanked = { ...capture, events: [...capture.events, [16, 8 * million, 7, 23, 0, 0, 0]] };
     assert.deepEqual(buildModel(blanked).vblanks, [8]);

@@ -272,6 +272,7 @@ end.
 | `--frame` (**GPU frame capture**) | per-draw GPU time and pixels written for one frame, overdraw | that frame only |
 | `--pictures` (**Frame replay**) | the render target after each draw of one frame | that frame stalls on the GPU after every draw |
 | `--samples [HZ]` (**CPU samples**) | sampled call stacks, 1000 Hz by default: call tree, flame graph, source lines | 1–3% of CPU, more for deep stacks |
+| `--sample-idle` | with `--samples`, sampler mode `all`: every 1 ms tick, idle included, giving one sampled run lane per thread as the fallback when the debugger has no exact switch records | the same sampler cost |
 | `--counters PRESET\|EVENT,EVENT` | two Pentium III hardware counters into the samples, every frame (`FRAME_COUNTERS`) and every `XODK_PROFILE_COUNTER_SCOPE` span (`SCOPE_COUNTERS`), for the report's `cpu.counters`; `bin/xodk profile counters` lists the events and presets (`cache`, `branches`, `ipc`, `stalls`, `float`, `bus`) | the counters are read with `rdpmc` at each frame end and around each counter scope: 260 cycles (0.35 µs) more a span on a 1.4 (measured in `tests/profile`'s probe), so counter scopes are opt-in |
 | `--kernel-symbols FILE` | names kernel functions in CPU samples from the console's `oxoskrnl.elf` (checked against `kernel=` in the debugger's status line; on a mismatch it warns and keeps the kernel level labels without names); or set `XODK_KERNEL_SYMBOLS` in the environment or `local.mk` (VS Code: `xodk.kernelSymbols`) | none |
 | always | the title's debug output lines (`printf`, `OutputDebugStringA`, `xodk::debug::output::Print`) into a 64 KB text ring: the view's Log row and Log table | a copy per line and one event |
@@ -288,6 +289,9 @@ Other commands:
 ```sh
 bin/xodk profile report FILE [--json]          # text report, or JSON
 bin/xodk profile compare BEFORE AFTER [--json] # metric-by-metric comparison of two captures
+bin/xodk profile check FILE [--max-frame-ms MS] [--p99-ms MS] [--max-over-budget N] [--span NAME=MS] [--counter NAME=VALUE]
+                                               # pass/fail against limits: prints failed limits as JSON, exit 1 on failure
+bin/xodk profile export FILE --format chrome|speedscope|folded [--out FILE]   # Chrome/Perfetto trace, speedscope or folded stacks
 bin/xodk profile pictures FILE FOLDER          # export a frame replay as PNG files with an index
 bin/xodk profile live HOST --symbols build/bin/main.exe --json-lines   # follow frames and span totals while it runs
 ```
@@ -347,6 +351,49 @@ options to capture with, the order in which to read the keys, thresholds, verifi
 
 `bin/xodk profile compare BEFORE AFTER --json` returns rows of `section`, `name`, `a`, `b` and `unit`; check the metric a
 change targeted, and that frame times did not regress, before reporting a gain.
+
+## Noise, pitfalls and capture errors
+
+- **Noise:** differences under 5% are run-to-run noise; take two more captures before claiming a change. Code and
+  data layout alone move copy-bound timings by up to 20% between builds: compare builds in interleaved runs (A, B, A,
+  B) and judge the parts the change touches. Compare only captures taken with the same options (overheads differ:
+  `--draws` about 1.7 µs a draw, `--samples` about 2% of CPU, `--allocations` a 512-byte stack copy and a lock per
+  allocation and free plus 4 MB of heap, blocking waits a stack copy each, two atomics per heap allocation and free
+  while recording, and a snapshot's heap walk).
+- **Outliers and overflow:** `overwritten` above 0 means the event ring wrapped: shorten the capture or pass
+  `--ring-bytes`; `gaps` names stretches a streaming capture could not fetch in time. A long frame at the very end
+  belongs to the capture (the end of recording and its reads).
+- **Sampling:** at 1 ms the frames are statistical; check `(deeper than the sample)` counts before ranking inclusive
+  time and use `--sample-depth 32` for large frames. Kernel time appears under the level frames `(kernel, passive or
+  APC)`, `(kernel, dispatch)`, `(kernel, above dispatch)` and `(kernel)`, with `--kernel-symbols` naming kernel
+  functions under them.
+- **Blocking waits** only record a contended lock, a sleep or a wait that blocks; a zero-timeout poll writes nothing.
+
+| Message | Cause and fix |
+|---|---|
+| `no profiler state at ... (the symbols are not the running title's)` | `main.exe`/`--symbols` does not match the running build (profile directly after `make run`) |
+| no `xodk_profile_state` in `main.exe` | the symbols are from a title built before the profiler; rebuild with XODK |
+| `the title has not recorded: it ends no frames through XODK (SDL_GL_SwapWindow, the canvas, SDL's renderer) or xodk::profile::EndFrame` | the title never presented a frame through the SDK or calls `profile::EndFrame()` itself |
+| `the ring holds no events: the title ended no frame while recording` | recording started, but no frame ended before the read stopped (a stalled title, or a custom presenter without `EndFrame`) |
+| `the title was built with an XODK whose profiler does not record allocations` / `has no rolling-buffer trigger` / `has no frame summary ring: rebuild it` | the title's recorder state block is older than the option needs; rebuild with the current XODK |
+| `--from-ring cannot be used with --stream, --trigger-frame-ms or --samples` / `--from-ring cannot be used with --counters` / `--stream and --trigger-frame-ms cannot be used together` | conflicting capture options |
+| `... does not sample (...)` or `oxos_gdb 1.2.3 or later is required for CPU samples` | the debugger has no `OXOS-SAMPLE` or is older; update OXOS/oxos_gdb (`xodk doctor` says which) |
+| `no usable hardware counters on this machine (OXOS-FEATURES reports pmc=0)` / `oxos_gdb 1.3.2 or later is required for hardware counters` / `OXOS-PMC error` | xemu or a console whose counters do not work, or an older debugger, or `OXOS-PMC` was off; `xodk profile counters` lists events |
+| `no frame longer than N ms ended within T s` | the trigger timeout passed without a frame over the threshold, or the title stopped recording |
+| `thread switches were not started (...)` | the debugger or kernel has no switch hook (`switch=1`) or its ring could not be allocated; the capture goes on without exact lanes |
+| `could not read the thread list` / `could not read the kernel's memory figures` | the debugger has no `OXOS-THREADS?`/`OXOS-MEMORY?` or the query failed; those optional tables are left out |
+| `kernel symbols from FILE (kernel X)...` mismatch warning | the `oxoskrnl.elf` version differs from the console's `kernel=`; kernel samples keep their level frames |
+| `the debugger at HOST:PORT does not answer ...` | wrong address, debugger off, or an old OXOS; update OXOS/oxos_gdb (`xodk doctor`) |
+
+**What each graphics API records today:**
+
+| API | Frames and waits | Spans and GPU passes | Draw records | Notes |
+|---|---|---|---|---|
+| OpenGL (through SDL) | yes | yes, with `gl::BeginPass` GPU passes, frame capture, replay pictures, draw records (`--draws`) | full per-draw parts, state groups, staging bytes, call site | the SDK's full profiler support |
+| SDL renderer | frame ends and swap wait, counters, resources | frame boundary spans only | no (until `src/graphics/gpu/` records draws) | software surface presented through SDL |
+| XODK UI and canvas | frame ends and waits, the `ui` span | canvas/UI spans | no | widgets on the canvas |
+| video player (`xodk::media::video`) | frames and waits | `video: decode picture`, `video: sound`, `video: draw picture` spans | no | |
+| a title writing the push buffer itself | only what the title records with `profile::Scope`/`Count`/`Mark`; it must call `profile::EndFrame()` once a frame | title's own | no | no SDK frame-end hook |
 
 ## Instrumenting title code
 

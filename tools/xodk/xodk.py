@@ -3293,8 +3293,10 @@ class CpuSampler:
     """OXOS's CPU sampler (oxos_gdb 1.2.3 on; OXOS-SAMPLE and OXOS-SAMPLES? on UDP 2161, nothing stopped): started at HZ
     with WORDS stack words a sample, read on a thread of its own while a capture runs, stopped and read to its end."""
 
-    def __init__(self, address, port, hz, words, scan=0, code_range=None, depth=0, keep_seconds=0.0, pmc=False):
+    def __init__(self, address, port, hz, words, scan=0, code_range=None, depth=0, keep_seconds=0.0, pmc=False, mode="title"):
         self.address, self.port, self.hz, self.words = address, port, hz, words
+        # title: samples only threads in the title's code (OXOS skips idle); all: every tick, idle included (--sample-idle).
+        self.mode = mode
         # How far up the stack the scan reads, in KB (oxos_gdb's depth=, 16 to 64; 0: the debugger's default).
         self.depth = depth
         self.start_line = None
@@ -3378,18 +3380,21 @@ class CpuSampler:
         pmc = " pmc" if self.pmc else ""
         if self.scan and self.code_range:
             depth = f" depth={self.depth}" if self.depth else ""
-            line = self.command(f"start {self.hz} {self.words} title scan={self.scan} code={self.code_range[0]:x}-{self.code_range[1]:x}{depth}{pmc}")
+            line = self.command(f"start {self.hz} {self.words} {self.mode} scan={self.scan} code={self.code_range[0]:x}-{self.code_range[1]:x}{depth}{pmc}")
             if line is not None and "error" in line and not self.pmc:
                 # A debugger from before the scan (oxos_gdb 1.2.3's first builds): the stack words alone, more of them.
                 self.scan, self.words = 0, 64
                 line = None
         if line is None:
-            line = self.command(f"start {self.hz} {self.words} title{pmc}")
+            line = self.command(f"start {self.hz} {self.words} {self.mode}{pmc}")
         if line is None or not line.split()[1:2] or line.split()[1] not in ("on", "starting"):
             return line
         rate = re.search(r"tsc_khz=(\d+)", line)
         if rate:
             self.tsc_khz = int(rate.group(1))
+        started_mode = re.search(r"mode=(\w+)", line)
+        if started_mode:
+            self.mode = started_mode.group(1)
         self.position = None
 
         def read():
@@ -4027,7 +4032,7 @@ def profile_capture(arguments):
         keep_seconds = arguments.seconds if arguments.trigger_frame_ms else 0.0
         sampler = CpuSampler(sample_address, xemu_debugger_discovery_port(console) or DISCOVERY_PORT, arguments.samples, words, arguments.sample_scan,
                              (code.text_start, code.text_start + len(code.text)), arguments.sample_depth, keep_seconds=keep_seconds,
-                             pmc=counter_names is not None)
+                             pmc=counter_names is not None, mode="all" if arguments.sample_idle else "title")
         line = sampler.start()
         sampler.start_line = line
         if line is None or "error" in line:
@@ -4345,7 +4350,8 @@ def profile_capture(arguments):
             pathlib.Path(arguments.walk_report).write_text(json.dumps(stops, default=str) + "\n")
             say(f"{len(stops)} walks that stopped short, why, in {arguments.walk_report}")
         # stacks: the functions' names (as before code frames); frameStacks: the same frames with their lines.
-        capture["cpuSamples"] = {"hz": arguments.samples, "words": sampler.words, "scan": sampler.scan, "dropped": sampler.dropped,
+        capture["cpuSamples"] = {"hz": arguments.samples, "words": sampler.words, "scan": sampler.scan, "mode": sampler.mode,
+                                 "dropped": sampler.dropped,
                                  "stacks": [[name_of(frame_table.frames[index][0]) for index in stack] for stack in stacks],
                                  "frameStacks": stacks, "samples": samples, "levels": levels}
         if counter_names is not None:
@@ -4358,6 +4364,11 @@ def profile_capture(arguments):
     out.write_text(json.dumps(capture, separators=(",", ":")) + "\n")
     say(f"{len(events)} events ({state['frames']} frames) in {out}" + (f"; {capture['overwritten']} older events were overwritten"
                                                                         if capture["overwritten"] else ""))
+    if has_check_limits(arguments):
+        failures = profile_check_failures(profile_report_data(capture, arguments.budget_ms), arguments)
+        print(json.dumps(failures))
+        if failures:
+            sys.exit(1)
 
 
 def profile_live(arguments):
@@ -5719,6 +5730,227 @@ def profile_compare(arguments):
         if row["a"] is not None and row["b"] is not None:
             change = f"{row['b'] - row['a']:+.2f}" + (f" ({(row['b'] - row['a']) / row['a'] * 100:+.0f}%)" if row["a"] else "")
         print(f"  {row['name']}: {shown[0]} -> {shown[1]}  {change}")
+
+
+def profile_check_failures(report, arguments):
+    """The limits a capture fails (X1.9): --max-frame-ms on frames.longestMilliseconds, --p99-ms on
+    frames.p99Milliseconds, --max-over-budget on frames.overBudget, --span NAME=MS on a span's inclusive milliseconds a
+    frame, and --counter NAME=VALUE on a counter's last value. Each failure is a dict for the JSON output."""
+    failures = []
+    frames = report["frames"]
+
+    def over(limit, actual, maximum, name=None, unit=None):
+        item = {"limit": limit, "actual": actual, "maximum": maximum}
+        if name is not None:
+            item["name"] = name
+        if unit is not None:
+            item["unit"] = unit
+        failures.append(item)
+
+    if arguments.max_frame_ms is not None and frames["longestMilliseconds"] > arguments.max_frame_ms:
+        over("max-frame-ms", frames["longestMilliseconds"], arguments.max_frame_ms, unit="ms")
+    if arguments.p99_ms is not None and frames["p99Milliseconds"] > arguments.p99_ms:
+        over("p99-ms", frames["p99Milliseconds"], arguments.p99_ms, unit="ms")
+    if arguments.max_over_budget is not None and frames["overBudget"] > arguments.max_over_budget:
+        over("max-over-budget", frames["overBudget"], arguments.max_over_budget)
+    frame_count = max(frames["count"], 1)
+    for spec in arguments.span or []:
+        name, equals, raw = spec.rpartition("=")
+        if not equals or not name:
+            fail(f"span limit {spec!r}: give NAME=MS")
+        try:
+            maximum = float(raw)
+        except ValueError:
+            fail(f"span limit {spec!r}: {raw!r} is not a number of milliseconds")
+        entry = report["spans"].get(name)
+        if entry is None:
+            failures.append({"limit": "span", "name": name, "actual": None, "maximum": maximum, "unit": "ms/frame"})
+            continue
+        actual = entry["milliseconds"] / frame_count
+        if actual > maximum:
+            over("span", actual, maximum, name=name, unit="ms/frame")
+    for spec in arguments.counter or []:
+        name, equals, raw = spec.rpartition("=")
+        if not equals or not name:
+            fail(f"counter limit {spec!r}: give NAME=VALUE")
+        try:
+            maximum = float(raw)
+        except ValueError:
+            fail(f"counter limit {spec!r}: {raw!r} is not a number")
+        entry = report["counters"].get(name)
+        if entry is None:
+            failures.append({"limit": "counter", "name": name, "actual": None, "maximum": maximum})
+            continue
+        actual = entry["last"]
+        if actual > maximum:
+            over("counter", actual, maximum, name=name)
+    return failures
+
+
+def has_check_limits(arguments):
+    return any([arguments.max_frame_ms is not None, arguments.p99_ms is not None, arguments.max_over_budget is not None,
+                arguments.span, arguments.counter])
+
+
+def profile_check(arguments):
+    """Prints the limits a capture fails as a JSON list on standard output; exit status 0 when all pass, 1 otherwise."""
+    report = profile_report_data(read_profile_capture(arguments.capture), getattr(arguments, "budget_ms", None))
+    failures = profile_check_failures(report, arguments)
+    print(json.dumps(failures))
+    if failures:
+        sys.exit(1)
+
+
+def profile_export_chrome(capture):
+    """The capture as Chrome trace events (also opened by Perfetto's viewer): span and wait begin/end events per thread,
+    counter events, instant mark events, and thread name metadata, times in microseconds from the capture's start."""
+    events = capture.get("events") or []
+    cycles_per_second = capture.get("cyclesPerSecond") or 1
+    first = events[0][1] if events else 0
+
+    def microseconds(time_):
+        return round((time_ - first) / cycles_per_second * 1000000.0)
+
+    names = capture.get("names") or []
+    label = profile_thread_labeler(capture, profile_thread_names(capture))
+    threads, thread_ids = [], {}
+
+    def tid(thread):
+        if thread not in thread_ids:
+            thread_ids[thread] = len(thread_ids) + 1
+            threads.append(thread)
+        return thread_ids[thread]
+
+    trace = []
+    stacks = {}
+    for event in events:
+        sequence, time_, thread, kind, name_index, value, extra = event
+        kind_name = PROFILE_EVENT_TYPES.get(kind, "?")
+        name = names[name_index] if 0 <= name_index < len(names) else ""
+        if kind_name in ("begin", "wait_begin", "block_begin"):
+            if kind_name == "block_begin":
+                name = "blocked: " + (PROFILE_BLOCK_KINDS[extra] if 0 <= extra < len(PROFILE_BLOCK_KINDS) else "other")
+            stacks.setdefault(thread, []).append((name, time_, "wait" if kind_name == "wait_begin" else
+                                                  "block" if kind_name == "block_begin" else "span"))
+        elif kind_name in ("end", "wait_end", "block_end"):
+            stack = stacks.get(thread)
+            if not stack:
+                continue
+            opened, started, category = stack.pop()
+            args = {"category": category}
+            if kind_name == "end" and value:
+                args["value"] = value
+            trace.append({"name": opened, "cat": category, "ph": "B", "ts": microseconds(started), "pid": 0, "tid": tid(thread),
+                          "args": args})
+            trace.append({"name": opened, "cat": category, "ph": "E", "ts": microseconds(time_), "pid": 0, "tid": tid(thread)})
+        elif kind_name == "count":
+            trace.append({"name": name, "cat": "counter", "ph": "C", "ts": microseconds(time_), "pid": 0, "tid": tid(thread),
+                          "args": {name: value}})
+        elif kind_name == "mark":
+            trace.append({"name": name, "cat": "mark", "ph": "i", "s": "t", "ts": microseconds(time_), "pid": 0, "tid": tid(thread),
+                          "args": {"value": value}})
+    for thread in profile_thread_names(capture).keys():
+        if thread not in thread_ids:
+            tid(thread)
+    metadata = [{"name": "process_name", "ph": "M", "pid": 0, "args": {"name": capture.get("title") or "XODK"}}]
+    for thread in threads:
+        metadata.append({"name": "thread_name", "ph": "M", "pid": 0, "tid": thread_ids[thread], "args": {"name": label(thread)}})
+    trace.sort(key=lambda item: (item["ts"], 0 if item["ph"] in ("M", "B") else 1))
+    return json.dumps({"traceEvents": metadata + trace, "displayTimeUnit": "ms"}, indent=1)
+
+
+def profile_stack_frames(capture, stack_index):
+    """A sample's stack as [(function, location)] innermost first, from frameStacks/codeFrames when present else stacks."""
+    cpu = capture.get("cpuSamples") or {}
+    names = capture.get("names") or []
+    if cpu.get("frameStacks") is not None and capture.get("codeFrames") is not None:
+        result = []
+        for code_index in cpu["frameStacks"][stack_index]:
+            function_index, location_index, _kind = capture["codeFrames"][code_index]
+            result.append((names[function_index] if function_index < len(names) else "?",
+                           names[location_index] if location_index < len(names) else ""))
+        return result
+    return [(names[index] if index < len(names) else "?", "") for index in cpu["stacks"][stack_index]]
+
+
+def profile_export_speedscope(capture):
+    """The CPU samples as speedscope's sampled-profile JSON: one profile per thread, frames with function and source
+    line, stacks from root (outermost) to leaf, weights 1000 / hz milliseconds."""
+    cpu = capture.get("cpuSamples")
+    if not cpu or not cpu.get("samples"):
+        fail("the capture has no CPU samples: capture with --samples")
+    samples = cpu["samples"]
+    weight = 1000.0 / cpu.get("hz", 1000) if cpu.get("hz", 1000) > 0 else 1.0
+    frames, frame_ids = [], {}
+
+    def frame_id(function, location):
+        file_name, line = "", None
+        if location:
+            prefix, sep, suffix = location.rpartition(":")
+            if sep and suffix.isdigit():
+                file_name, line = prefix, int(suffix)
+            else:
+                file_name = location
+        key = (function, file_name, line)
+        if key not in frame_ids:
+            frame = {"name": function}
+            if file_name:
+                frame["file"] = file_name
+            if line is not None:
+                frame["line"] = line
+            frame_ids[key] = len(frames)
+            frames.append(frame)
+        return frame_ids[key]
+
+    label = profile_thread_labeler(capture, profile_thread_names(capture))
+    per_thread = {}
+    order = []
+    for _time, thread, stack_index in samples:
+        if thread not in per_thread:
+            per_thread[thread] = []
+            order.append(thread)
+        stack = profile_stack_frames(capture, stack_index)
+        per_thread[thread].append([frame_id(function, location) for function, location in reversed(stack)])
+    profiles = []
+    for thread in order:
+        stacks = per_thread[thread]
+        profiles.append({"type": "sampled", "name": label(thread), "unit": "milliseconds", "startValue": 0,
+                         "endValue": len(stacks) * weight, "samples": stacks, "weights": [weight] * len(stacks)})
+    return json.dumps({"$schema": "https://www.speedscope.app/file-format-schema.json",
+                       "shared": {"frames": frames}, "profiles": profiles, "activeProfileIndex": 0,
+                       "exporter": "xodk profile export"}, indent=1)
+
+
+def profile_export_folded(capture):
+    """One line per stack with its sample count, for flame-graph tools: frames from root (outermost) to leaf, separated
+    by semicolons, as `function (file:line)`."""
+    cpu = capture.get("cpuSamples")
+    if not cpu or not cpu.get("samples"):
+        fail("the capture has no CPU samples: capture with --samples")
+    counts = {}
+    for _time, _thread, stack_index in cpu["samples"]:
+        labels = []
+        for function, location in reversed(profile_stack_frames(capture, stack_index)):
+            labels.append(f"{function} ({location})" if location else function)
+        text = ";".join(labels)
+        counts[text] = counts.get(text, 0) + 1
+    return "".join(f"{text} {count}\n" for text, count in sorted(counts.items()))
+
+
+def profile_export(arguments):
+    """Writes a capture as Chrome trace JSON, speedscope JSON or folded stacks."""
+    capture = read_profile_capture(arguments.capture)
+    if arguments.format == "chrome":
+        text = profile_export_chrome(capture)
+    elif arguments.format == "speedscope":
+        text = profile_export_speedscope(capture)
+    else:
+        text = profile_export_folded(capture)
+    if arguments.out:
+        pathlib.Path(arguments.out).write_text(text)
+        say(f"exported {arguments.format} to {arguments.out}")
+    else:
+        sys.stdout.write(text + ("" if text.endswith("\n") else "\n"))
 
 
 def profile_report(arguments):
@@ -7686,6 +7918,16 @@ def load_isonator():
     return module
 
 
+def add_check_limits(parser):
+    parser.add_argument("--max-frame-ms", type=float, metavar="MS", help="fail when the longest frame is over MS milliseconds")
+    parser.add_argument("--p99-ms", type=float, metavar="MS", help="fail when the 99th-percentile frame is over MS milliseconds")
+    parser.add_argument("--max-over-budget", type=int, metavar="N", help="fail when more than N frames are over budget")
+    parser.add_argument("--span", action="append", metavar="NAME=MS",
+                        help="fail when span NAME's inclusive time a frame is over MS milliseconds (repeatable)")
+    parser.add_argument("--counter", action="append", metavar="NAME=VALUE",
+                        help="fail when counter NAME's last value is over VALUE (repeatable)")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="xodk", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -7742,6 +7984,8 @@ def main():
                                 help="record each OpenGL draw's cost by part and the state it sent (about 1.7 microseconds a draw more on a 1.4)")
     capture_parser.add_argument("--samples", type=int, nargs="?", const=1000, default=0, metavar="HZ",
                                 help="also sample where the processor is, HZ times a second (1000 without HZ; OXOS's sampler, oxos_gdb 1.2.3)")
+    capture_parser.add_argument("--sample-idle", action="store_true",
+                                help="sample every tick including idle (sampler mode all), for per-thread run lanes at 1 ms resolution")
     capture_parser.add_argument("--sample-depth", type=int, default=0, metavar="KB",
                                 help="how far up the stack the sampler's scan reads, 16 to 64 KB (oxos_gdb's depth=; its default is 16)")
     capture_parser.add_argument("--walk-report", metavar="FILE",
@@ -7763,6 +8007,7 @@ def main():
                                      "was allocated (each allocation copies 500 bytes of its stack)")
     capture_parser.add_argument("--budget-ms", type=float, metavar="MS",
                                 help="the frame budget in milliseconds to judge frames against (default: the display's frame period from the title's refresh rate)")
+    add_check_limits(capture_parser)
     capture_parser.set_defaults(run=profile_capture)
     report_parser = profile_commands.add_parser("report", help="what a .xprof capture says: frames, spans, waits, the GPU, counters")
     report_parser.add_argument("capture", help="a .xprof file from `xodk profile capture`")
@@ -7787,6 +8032,16 @@ def main():
     compare_parser.add_argument("second", help="the capture after")
     compare_parser.add_argument("--json", action="store_true", help="the rows as JSON")
     compare_parser.set_defaults(run=profile_compare)
+    export_parser = profile_commands.add_parser("export", help="write a capture as Chrome trace JSON, speedscope JSON or folded stacks")
+    export_parser.add_argument("capture", help="a .xprof file from `xodk profile capture`")
+    export_parser.add_argument("--format", required=True, choices=("chrome", "speedscope", "folded"), help="the output format")
+    export_parser.add_argument("--out", metavar="FILE", help="write to FILE instead of standard output")
+    export_parser.set_defaults(run=profile_export)
+    check_parser = profile_commands.add_parser("check", help="pass or fail a capture against limits; prints the failed limits as JSON")
+    check_parser.add_argument("capture", help="a .xprof file from `xodk profile capture`")
+    check_parser.add_argument("--budget-ms", type=float, metavar="MS", help="the frame budget in milliseconds (default: the capture's)")
+    add_check_limits(check_parser)
+    check_parser.set_defaults(run=profile_check)
 
     screenshot_parser = commands.add_parser("screenshot", help="save the console's screen as a PNG (through the debugger)")
     screenshot_parser.add_argument("places", nargs="+", metavar="[HOST[:PORT]] OUT.png", help="the debugger, then the PNG to write")

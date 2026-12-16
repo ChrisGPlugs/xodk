@@ -876,7 +876,52 @@ check(log_marks is not None and len(log_marks) == 10 and log_marks[0] == {"posit
       and log_marks[1] == {"position": 47, "time": 0x13749180E} and log_marks[-1] == {"position": 356, "time": 0x2CDDF12C4}
       and console_lines == [[0x133557854, "kernel: first line"], [0x13749180E, "kernel: second line"]],
       f"profile log times: OXOS-LOGTIMES marks and the text at their positions ({log_marks}, {console_lines})")
-# The debugger's features: OXOS-FEATURES? in any token order,, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,
+# Pass/fail limits (X1.9): max frame, p99, frames over budget, span average inclusive ms/frame, counter last value.
+class CheckLimits:
+    def __init__(self, max_frame_ms=None, p99_ms=None, max_over_budget=None, span=None, counter=None):
+        self.max_frame_ms, self.p99_ms, self.max_over_budget = max_frame_ms, p99_ms, max_over_budget
+        self.span, self.counter = span or [], counter or []
+
+
+check(xodk.profile_check_failures(report, CheckLimits(10, 10, 0, ["inner=3"], ["n=4"])) == [],
+      "profile check: limits that pass give no failures")
+check_failures = xodk.profile_check_failures(report, CheckLimits(9, 9, 0, ["inner=2", "missing=1"], ["n=3", "nope=1"]))
+check([item["limit"] for item in check_failures] == ["max-frame-ms", "p99-ms", "span", "span", "counter", "counter"]
+      and check_failures[0]["actual"] == 10 and check_failures[2]["name"] == "inner" and check_failures[2]["actual"] == 3
+      and check_failures[3]["actual"] is None and check_failures[4]["actual"] == 4,
+      f"profile check: failed limits as JSON-ready dicts ({check_failures})")
+check_file = pathlib.Path(tempfile.mkdtemp(prefix="xodk_check_")) / "check.xprof"
+check_file.write_text(json.dumps(capture))
+check_result = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "check", str(check_file), "--max-frame-ms", "5"],
+                              capture_output=True, text=True, timeout=60)
+check(check_result.returncode == 1 and json.loads(check_result.stdout)[0]["limit"] == "max-frame-ms"
+      and subprocess.run([sys.executable, "-I", str(TOOL), "profile", "check", str(check_file), "--max-frame-ms", "10"],
+                         capture_output=True, text=True, timeout=60).returncode == 0,
+      f"profile check: exit status and JSON on standard output ({check_result.returncode}, {check_result.stdout.strip()})")
+# Exports (X1.10): Chrome trace events, speedscope sampled profiles and folded stacks.
+chrome_export = json.loads(xodk.profile_export_chrome(capture))["traceEvents"]
+chrome_meta = {entry["args"]["name"] for entry in chrome_export if entry.get("ph") == "M" and entry.get("name") == "thread_name"}
+outer_begin = [entry for entry in chrome_export if entry.get("ph") == "B" and entry.get("name") == "outer" and entry["ts"] == 1000]
+outer_end = [entry for entry in chrome_export if entry.get("ph") == "E" and entry.get("name") == "outer" and entry["ts"] == 6000]
+swap_begin = [entry for entry in chrome_export if entry.get("ph") == "B" and entry.get("name") == "swap" and entry.get("cat") == "wait"]
+count_event = [entry for entry in chrome_export if entry.get("ph") == "C" and entry.get("name") == "n"]
+mark_event = [entry for entry in chrome_export if entry.get("ph") == "i" and entry.get("name") == "m"]
+check(outer_begin and outer_end and outer_begin[0]["tid"] == outer_end[0]["tid"] and outer_begin[0]["ts"] == 1000
+      and outer_end[0]["ts"] == 6000 and len(swap_begin) == 1 and swap_begin[0]["ts"] == 7000
+      and count_event and count_event[0]["args"] == {"n": 4} and count_event[0]["ts"] == 10000
+      and mark_event and mark_event[0]["ts"] == 10000 and "main thread" in chrome_meta and "thread 00000009" in chrome_meta,
+      f"profile export: Chrome trace begin/end spans, waits, counters, marks and thread names ({len(chrome_export)} events)")
+speedscope = json.loads(xodk.profile_export_speedscope(lined))
+profiles = speedscope["profiles"]
+frames_labels = [(frame["name"], frame.get("file"), frame.get("line")) for frame in speedscope["shared"]["frames"]]
+check(len(profiles) == 1 and profiles[0]["type"] == "sampled" and profiles[0]["name"] == "main thread"
+      and frames_labels == [("main", "main.cpp", 200), ("Work", "main.cpp", 30)]
+      and profiles[0]["samples"] == [[0, 1], [0, 1]] and profiles[0]["weights"] == [1.0, 1.0]
+      and profiles[0]["endValue"] == 2.0,
+      f"profile export: speedscope sampled profiles, root-to-leaf stacks and source lines ({frames_labels}, {profiles})")
+folded = xodk.profile_export_folded(lined)
+check(folded == "main (main.cpp:200);Work (main.cpp:30) 2\n", f"profile export: folded stacks ({folded!r})")
+# The debugger's features: OXOS-FEATURES? in any token order,,,, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,
 # and no answer.
 def feature_exchange(replies):
     asked = []

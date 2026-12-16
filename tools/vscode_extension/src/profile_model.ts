@@ -24,8 +24,8 @@ export interface Capture {
     // CPU samples (xodk profile capture --samples): the stacks, each a list of name indexes innermost first, and the
     // samples as [time in cycles, thread, stack index].
     // frameStacks: the same stacks as codeFrames indexes, with their lines (captures since lines were recorded).
-    cpuSamples?: { hz: number; words: number; dropped: number; stacks: number[][]; frameStacks?: number[][]; samples: number[][];
-        levels?: number[]; counters?: { events: [string, string]; deltas: number[][] } };
+    cpuSamples?: { hz: number; words: number; scan?: number; mode?: string; dropped: number; stacks: number[][]; frameStacks?: number[][];
+        samples: number[][]; levels?: number[]; counters?: { events: [string, string]; deltas: number[][] } };
     // Counter totals without CPU samples (capture --counters without --samples): two OXOS-PMC info reads.
     pmc?: { events: [string, string]; totals: [number, number]; seconds: number };
     pictures?: { format: string; items: [number, number, number, string][] };  // [offset, width, height, base64]
@@ -351,6 +351,7 @@ export interface ThreadRunLane {
     thread: number;
     name: string;
     intervals: RunInterval[];
+    sampled?: boolean;  // from 1 ms CPU samples in sampler mode all (capture --sample-idle)
 }
 
 export interface Track {
@@ -427,6 +428,7 @@ export interface ProfileModel {
     frames: Frame[];
     tracks: Track[];
     runs: ThreadRunLane[];  // exact per-thread run lanes from the switch records (empty without them)
+    sampledRuns: ThreadRunLane[];  // fallback run lanes from 1 ms CPU samples (mode all, --sample-idle)
     threadNames: Record<number, string>;  // NameThread names by thread id, disambiguated
     counterEvents: string[];  // the two hardware counter events (--counters), empty without them
     counters: Counter[];
@@ -834,6 +836,34 @@ export function buildModel(capture: Capture): ProfileModel {
             }
         }
     }
+    const sampledRuns: ThreadRunLane[] = [];
+    if (switchRecords.length === 0 && capture.cpuSamples?.mode === 'all' && (capture.cpuSamples.samples?.length ?? 0) > 1) {
+        const points = capture.cpuSamples!.samples.slice().sort((a, b) => a[0] - b[0]);
+        const sampleRuns = new Map<number, RunInterval[]>();
+        const sampledOrder: number[] = [];
+        const addSampled = (thread: number, start: number, end: number): void => {
+            const first = Math.max(0, start);
+            const last = Math.min(captureEndMs, end);
+            if (last <= first)
+                return;
+            const list = sampleRuns.get(thread) ?? [];
+            const previous = list[list.length - 1];
+            if (previous && Math.abs(previous.end - first) < 1e-9)
+                previous.end = last;
+            else
+                list.push({ start: first, end: last });
+            sampleRuns.set(thread, list);
+            if (!sampledOrder.includes(thread))
+                sampledOrder.push(thread);
+        };
+        for (let index = 0; index < points.length; index++) {
+            const time = at(points[index][0]);
+            const next = index + 1 < points.length ? at(points[index + 1][0]) : captureEndMs;
+            addSampled(points[index][1], time, next);
+        }
+        for (const thread of sampledOrder)
+            sampledRuns.push({ thread, name: nameOfThread(thread), intervals: sampleRuns.get(thread)!, sampled: true });
+    }
     const seconds = captureEndMs / 1000;
     const budgetMs = capture.budgetMs ?? (refreshMilliHz > 0 ? Math.round(1000000 / refreshMilliHz * 10) / 10 : 16.7);
     const log: LogEntry[] = [];
@@ -860,6 +890,7 @@ export function buildModel(capture: Capture): ProfileModel {
         frames,
         tracks,
         runs,
+        sampledRuns,
         threadNames,
         counterEvents: capture.cpuSamples?.counters?.events ?? capture.pmc?.events ?? [],
         counters: [...counters.values()],

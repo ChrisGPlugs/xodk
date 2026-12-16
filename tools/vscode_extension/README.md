@@ -12,11 +12,13 @@ Debug XODK titles on original Xbox consoles and in xemu through OXOS's debugger 
   Show activity, Screenshot, Profile, Reboot, Power Off (an xemu: Start Xemu, Power Off); on a title or an XBE: Launch; on a dev build in the deploy folder: Delete too;
   on another title folder: Set as Deploy Folder. One action at a time per console: another one
   waits until the first ends.
-- **Profile** (on a console): records the running title for a few seconds (`xodk profile capture`, the title's
-  `xodk::profile` spans and the SDK's frames, waits and GPU times) and opens the capture in XODK's profile view:
-  a timeline of the frames, the GPU, each thread's spans and waits, counters and marks (wheel to zoom, drag to move,
-  double-click for everything, hover for details), and tables of the slowest frames (click one to go to it), spans by
-  self time, waits, GPU passes and counters. `.xprof` files open in the same view. Captures go to the workspace's
+- **Profile** (on a console or xemu): records the running title for a few seconds (`xodk profile capture`) and opens
+  the `.xprof` capture in XODK's profile view: the timeline (frames and budget, GPU passes, each thread's spans, GPU
+  waits, blocking waits, file calls, run lanes, interrupts/DPCs, audio, counters, log, vertical blanks), the memory map
+  bar, the frame-time histogram, the flame graph and call tree, frame replay, and tables of slowest frames, spans,
+  waits, draws, the captured frame, CPU source lines and functions, file I/O, allocations, memory, resources and
+  counters. **Compare with…** shows a second capture beside it, the search box filters tables and dims the timeline, and
+  **Profile Live** follows a running title. `.xprof` files open in the same view. Captures go to the workspace's
   `build/profiles/`; the title's symbols are its newest `build/bin/main.exe`. End a debug session first.
 - **Virtual Controller** (on a console or a running xemu, its game-pad button, or the command palette): one panel with an
   Xbox pad that drives the active console and follows it when another is made active (an xemu's port 1, or a real

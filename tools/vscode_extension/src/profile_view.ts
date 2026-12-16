@@ -548,11 +548,13 @@ function layout() {
         rows.push({ top: top, height: height, kind: 'track', label: track.label, track: track, drawLane: drawLane });
         top += height + TRACK_GAP;
     }
-    for (const lane of model.runs) {
-        rows.push({ top: top, height: RUN_ROW, kind: 'runs', label: lane.name, lane: lane });
+    const runLanes = model.runs.length > 0 ? model.runs : model.sampledRuns;
+    for (const lane of runLanes) {
+        const label = lane.sampled ? lane.name + ' (1 ms)' : lane.name;
+        rows.push({ top: top, height: RUN_ROW, kind: 'runs', label: label, lane: lane });
         top += RUN_ROW + 3;
     }
-    if (model.runs.length > 0)
+    if (runLanes.length > 0)
         top += TRACK_GAP - 3;
     if (model.audio) {
         rows.push({ top: top, height: AUDIO_ROW, kind: 'audio', label: 'Audio' });
@@ -854,7 +856,8 @@ function drawTimeline() {
                 const x1 = Math.max(x(interval.end), x0 + 1);
                 context.fillRect(x0, row.top + 2, x1 - x0, row.height - 4);
                 hits.push({ x0: x0, x1: x1, y0: row.top, y1: row.top + row.height,
-                    text: row.lane.name + ' running ' + milliseconds(interval.start) + ' to ' + milliseconds(interval.end) });
+                    text: row.lane.name + ' running ' + milliseconds(interval.start) + ' to ' + milliseconds(interval.end)
+                        + (row.lane.sampled ? ' (sampled at 1 ms)' : '') });
             }
             context.globalAlpha = 1;
         } else if (row.kind === 'audio') {
