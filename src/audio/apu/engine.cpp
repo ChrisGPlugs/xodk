@@ -12,6 +12,7 @@
 
 #include "audio/apu/ac97.h"
 #include "audio/apu/driver.h"
+#include "audio/apu/effects.hpp"
 
 #include <array>
 #include <cassert>
@@ -21,6 +22,7 @@
 #include <initializer_list>
 #include <xodk/debug/output.hpp>
 #include <xodk/debug/screen.hpp>
+#include <xodk/profile/profile.hpp>
 #include <thread>
 
 namespace xodk::audio::apu {
@@ -697,8 +699,28 @@ VOID NTAPI StopAtShutdown(PHAL_SHUTDOWN_REGISTRATION)
 }
 
 // Stops the APU and frees its memory.
+// The profiler's per-frame audio counts: the hardware voices in use and, when the DSP's idle figure can be read, its
+// load (the instruction cycles a frame it did not spend waiting for the next one, of its cycle budget).
+void ProvideProfileAudioStatistics(xodk::profile::AudioStatistics *statistics)
+{
+    PioSection section;
+    uint32_t free = 0;
+    for (uint32_t word : freeVoices)
+        free += static_cast<uint32_t>(__builtin_popcount(word));
+    statistics->voicesInUse = MAX_VOICES - free;
+    statistics->voicesTotal = MAX_VOICES;
+    EffectStatistics effects{};
+    if (GetEffectStatistics(&effects) == Result::SUCCESS && effects.running && effects.idleCycles > 0 && effects.cycleBudget > 0) {
+        uint32_t busy = effects.idleCycles <= effects.cycleBudget ? effects.cycleBudget - effects.idleCycles : 0;
+        uint64_t permille = static_cast<uint64_t>(busy) * 1000 / effects.cycleBudget;
+        statistics->dspLoadPermille = static_cast<uint32_t>(permille > 1000 ? 1000 : permille);
+        statistics->dspLoadValid = 1;
+    }
+}
+
 void Stop()
 {
+    xodk::profile::SetAudioStatisticsProvider(nullptr);
     StopEffects();
     if (!StopHardware())
         debug::output::Print("APU: an AC97 bus master reset did not finish at stop\n");
@@ -761,6 +783,7 @@ Result Start()
     ConfirmOutput();
     if (!StartEffects())
         debug::output::Print("APU: the GP DSP's program did not start; no effects\n");
+    xodk::profile::SetAudioStatisticsProvider(ProvideProfileAudioStatistics);
     return Result::SUCCESS;
 }
 

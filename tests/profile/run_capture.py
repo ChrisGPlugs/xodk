@@ -88,6 +88,25 @@ def main():
             check(blocks.get("count", 0) > 0 and blocks.get("bySite") and blocks.get("byThread") and blocks.get("byObject"),
                   f"blocking waits: {blocks.get('count')} waits, longest {blocks.get('longest', 0):.2f} ms, kinds {list(blocks.get('byKind', {}))}, "
                   f"top site {blocks.get('bySite', [{}])[0].get('site')}")
+            memory_map = report.get("memoryMap") or {}
+            memory_blocks = {block["name"]: block["bytes"] for block in memory_map.get("blocks", [])}
+            check(memory_map.get("totalBytes") == 64 * 1024 * 1024 and memory_blocks.get("free", 0) > 0
+                  and memory_blocks.get("title image", 0) > 0 and memory_blocks.get("GPU memory", 0) > 0
+                  and memory_map.get("heapUsedBytes", 0) > 0 and memory_map.get("profilerBytes", 0) > 0
+                  and memory_map.get("change", {}).get("details", {}).get("heapUsedBytes") is not None
+                  and sum(memory_map["fragmentation"]["heap"]["histogram"]) == memory_map.get("heapFreeBlocks", -1),
+                  f"memory map: {memory_blocks}, heap {memory_map.get('heapUsedBytes', 0) / 1024:.0f} KB, profiler "
+                  f"{memory_map.get('profilerBytes', 0) / 1024:.0f} KB, change {memory_map.get('change', {}).get('details')}, "
+                  f"heap free blocks {memory_map.get('fragmentation', {}).get('heap', {}).get('histogram')}")
+            churn = (report.get("allocations") or {}).get("churn") or {}
+            check(churn.get("frames", 0) > 0 and churn.get("allocations", 0) > 0 and churn.get("perFrame", {}).get("allocations", 0) > 0
+                  and churn.get("bytesAllocated", 0) > 0,
+                  f"allocation churn: {churn.get('allocations')} allocations, {churn.get('frees')} frees, "
+                  f"{churn.get('perFrame', {}).get('allocations', 0):.1f} a frame, {churn.get('bytesAllocated', 0) / 1024:.0f} KB allocated")
+            files_by_device = report.get("files", {}).get("byDevice", {})
+            check("disc" in files_by_device and files_by_device["disc"].get("readBytes", 0) > 0
+                  and any(call.get("offset") is not None for call in report.get("files", {}).get("slowest", [])),
+                  f"file I/O by device: {files_by_device}")
             names = set((report.get("threadNames") or {}).values())
             check({"main", "worker"} <= names, f"thread names from NameThread: {report.get('threadNames')}")
             log_lines = [text for _, text in json.loads(capture.read_text()).get("log", [])]

@@ -236,7 +236,7 @@ compared = [[row["section"], row["name"], round(row["a"], 6)] for row in xodk.pr
 check(compared == [["frames", "average", 10], ["frames", "longest", 10], ["frames", "GPU average", 4], ["GPU passes", "pass", 3],
                    ["spans (self, ms/frame)", "inner", 3], ["spans (self, ms/frame)", "outer", 3], ["GPU waits (ms/frame)", "swap", 2],
                    ["draws", "per frame", 1], ["draws", "CPU per draw", 2000], ["CPU self time", "Work", 100], ["files", "total time", 0.5],
-                   ["files", "bytes read", 4]]
+                   ["files", "bytes read", 4], ["resources", "texture", 21.333008]]
       and all(row["a"] == row["b"] for row in xodk.profile_compare_rows(report, report)), f"profile compare: the rows of two captures ({compared})")
 pictures = report["pictures"]
 check(pictures["count"] == 1 and pictures["draws"][0]["picture"] == 0 and pictures["draws"][0]["width"] == 2 and pictures["draws"][0]["upsideDown"]
@@ -710,7 +710,173 @@ plain_report = xodk.profile_report_data(plain_capture)
 check({entry["thread"]: entry["milliseconds"] for entry in plain_report["switches"]["cpu"]} == {"main": 14, "worker": 4, "idle": 2}
       and "counters" not in plain_report["cpu"],
       f"profile switches: records without counter snapshots ({plain_report['switches']['cpu']})")
-# The debugger's features: OXOS-FEATURES? in any token order, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,
+# OXOS-MEMORY? (contract C6): the exact xemu line from OXOS, key=value tokens parsed as integers.
+memory_answer = bytes.fromhex(
+    "4f584f532d4d454d4f525920746f74616c3d313633383420667265653d3135373831206b65726e656c3d31303620657874656e73696f6e733d333420"
+    "657874656e73696f6e5f72696e67733d352063616368653d313620706f6f6c3d3520737461636b733d373720696d6167653d3430207669727475616c"
+    "3d313620636f6e746967756f75733d3430322073797374656d3d3434207469746c655f706167657461626c65733d3120756e6c69737465643d3020"
+    "73617665645f646973706c61793d333031")
+memory_server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+memory_server.bind(("127.0.0.1", 0))
+memory_server.settimeout(2)
+
+
+def answer_memory():
+    try:
+        question, sender = memory_server.recvfrom(128)
+    except OSError:
+        return
+    if question == b"OXOS-MEMORY?":
+        memory_server.sendto(memory_answer, sender)
+
+
+memory_thread = threading.Thread(target=answer_memory)
+memory_thread.start()
+parsed_memory = xodk.debugger_memory("127.0.0.1", memory_server.getsockname()[1], timeout=1.0)
+memory_thread.join(3)
+memory_server.close()
+check(parsed_memory.get("total") == 16384 and parsed_memory.get("free") == 15781 and parsed_memory.get("kernel") == 106
+      and parsed_memory.get("extensions") == 34 and parsed_memory.get("extension_rings") == 5
+      and parsed_memory.get("saved_display") == 301 and memory_answer.decode().startswith("OXOS-MEMORY total=16384"),
+      f"profile memory: OXOS-MEMORY? parsed ({parsed_memory})")
+
+# Memory snapshots and the resource snapshots of one capture: the memory map, its change, the free-block histograms,
+# the snapshot diff, and the OXOS-MEMORY? blocks when the debugger gave them.
+snapshot_capture = {
+    "format": "xodk-profile", "version": 1, "cyclesPerSecond": 1000 * million,
+    "names": ["", "OpenGL", "texture", "buffer", "renderbuffer"],
+    "events": [
+        [1, 0, 7, 15, 1, 2, 1], [2, 0, 7, 16, 2, 100 + 3 * 2 ** 32, 1], [3, 0, 7, 17, 0, [64, 64, 1, 0x8058], 1],
+        [4, 0, 7, 16, 3, 200 + 4 * 2 ** 32, 1],
+        [5, 10 * million, 7, 15, 1, 3, 2], [6, 10 * million, 7, 16, 2, 150 + 3 * 2 ** 32, 1],
+        [7, 10 * million, 7, 16, 3, 50 + 4 * 2 ** 32, 1], [8, 10 * million, 7, 16, 4, 25 + 5 * 2 ** 32, 1],
+    ],
+    "memorySnapshots": [
+        {"time": 1 * million, "snapshot": 1, "frame": 1, "titleImageBytes": 4096, "heapUsedBytes": 1000, "heapFreeBytes": 500,
+         "heapLargestFreeBytes": 300, "heapFreeBlocks": 4, "gpuHeapUsedBytes": 200, "gpuHeapReservedBytes": 400,
+         "gpuHeapLargestFreeBytes": 150, "gpuHeapAllocations": 2, "gpuHeapRegions": 1, "profilerBytes": 100,
+         "freeMemoryBytes": 10000, "totalMemoryBytes": 16384, "heapHistogram": [1, 2, 1, 0, 0, 0, 0, 0],
+         "gpuHistogram": [0, 0, 1, 0, 0, 0, 0, 0]},
+        {"time": 9 * million, "snapshot": 2, "frame": 10, "titleImageBytes": 4096, "heapUsedBytes": 1200, "heapFreeBytes": 300,
+         "heapLargestFreeBytes": 200, "heapFreeBlocks": 3, "gpuHeapUsedBytes": 250, "gpuHeapReservedBytes": 400,
+         "gpuHeapLargestFreeBytes": 100, "gpuHeapAllocations": 3, "gpuHeapRegions": 1, "profilerBytes": 100,
+         "freeMemoryBytes": 9700, "totalMemoryBytes": 16384, "heapHistogram": [0, 1, 2, 0, 0, 0, 0, 0],
+         "gpuHistogram": [0, 1, 0, 0, 0, 0, 0, 0]},
+    ],
+}
+snapshot_report = xodk.profile_report_data(snapshot_capture)
+memory_map = snapshot_report["memoryMap"]
+blocks = {block["name"]: block["bytes"] for block in memory_map["blocks"]}
+check(blocks == {"free": 9700, "title image": 4096, "heap used": 1100, "profiler": 100, "GPU memory": 400,
+                 "kernel and extensions": 988}
+      and memory_map["at"] == 9.0 and memory_map["resourcesByKind"]["texture"] == {"count": 1, "bytes": 150}
+      and memory_map["resourcesByKind"]["renderbuffer"] == {"count": 1, "bytes": 25}
+      and memory_map["fragmentation"]["heap"]["histogram"] == [0, 1, 2, 0, 0, 0, 0, 0]
+      and memory_map["fragmentation"]["gpu"]["freeBlocks"] == 1
+      and memory_map["change"]["details"]["heapUsedBytes"] == 200 and memory_map["change"]["details"]["freeBytes"] == -300
+      and memory_map["change"]["blocks"]["free"] == -300,
+      f"profile memory map: blocks, details, histograms and the change over the capture ({memory_map})")
+diff = snapshot_report["snapshotDiff"]["resources"]
+check([(entry["kind"], entry["bytes"]) for entry in diff["added"]] == [("renderbuffer", 25)]
+      and diff["removed"] == [] and [(entry["kind"], entry["deltaBytes"]) for entry in diff["grown"]] == [("texture", 50)]
+      and diff["grownBytes"] == 50, f"profile snapshot diff: resources added, removed and grown ({diff})")
+with_oxos = json.loads(json.dumps(snapshot_capture))
+with_oxos["oxosMemory"] = {"total": 4, "free": 1, "kernel": 1, "extensions": 1, "extension_rings": 0, "image": 0,
+                           "virtual": 0, "title_pagetables": 0, "contiguous": 1, "unlisted": 0}
+oxos_map = xodk.profile_report_data(with_oxos)["memoryMap"]
+oxos_blocks = {block["name"]: block["bytes"] for block in oxos_map["blocks"]}
+check(oxos_blocks == {"free": 4096, "kernel": 4096, "extensions": 4096, "GPU memory": 4096}
+      and oxos_map["kernelAndExtensionsBytes"] == 8192 and oxos_map["oxos"]["total"] == 4,
+      f"profile memory map: OXOS-MEMORY? blocks and the kernel and extensions share ({oxos_map})")
+
+# Audio hardware counts and stream marks (X6.5), and allocation churn counts and call sites (X6.1).
+audio_capture = json.loads(json.dumps(capture))
+for name, value, time_, kind in (("audio voices in use", 3, 5.2 * million, 5), ("audio voices total", 256, 5.2 * million, 5),
+                                 ("audio stream buffered ms", 40, 5.2 * million, 5), ("audio dsp load", 120, 5.2 * million, 5),
+                                 ("audio stream dry", 1, 6.2 * million, 4)):
+    audio_capture["names"].append(name)
+    audio_capture["events"].append([60 + len(audio_capture["events"]), time_, 7, kind, len(audio_capture["names"]) - 1, value, 0])
+audio_report = xodk.profile_report_data(audio_capture)["audio"]
+check(audio_report["voicesInUse"]["max"] == 3 and audio_report["voicesTotal"] == 256
+      and audio_report["streamBufferedMilliseconds"]["max"] == 40 and audio_report["dspLoadPermille"]["max"] == 120
+      and audio_report["dryMarks"] == 1, f"profile audio: voices, buffered ms, DSP load and dry marks ({audio_report})")
+churn_capture = json.loads(json.dumps(lined))
+for name, frames_values in (("allocations a frame", [2, 3]), ("frees a frame", [1, 2]),
+                            ("allocated bytes a frame", [100, 60]), ("freed bytes a frame", [50, 40])):
+    churn_capture["names"].append(name)
+    for index, value in enumerate(frames_values):
+        churn_capture["events"].append([80 + len(churn_capture["events"]), (14 + index) * million, 7, 5,
+                                        len(churn_capture["names"]) - 1, value, 0])
+churn_capture["allocations"]["churn"] = [[5, 160, 3, 90, 1]]
+churn = xodk.profile_report_data(churn_capture)["allocations"]["churn"]
+check(churn["frames"] == 2 and churn["allocations"] == 5 and churn["frees"] == 3 and churn["bytesAllocated"] == 160
+      and churn["bytesFreed"] == 90 and abs(churn["perFrame"]["allocations"] - 2.5) < 1e-9
+      and churn["bySite"][0]["site"] == "KeepBuffer (main.cpp:120)" and churn["bySite"][0]["allocations"] == 5
+      and churn["bySite"][0]["bytes"] == 160 and churn["bySite"][0]["frees"] == 3,
+      f"profile allocations: churn counts and call sites ({churn})")
+
+# File calls' positions (FILE_OFFSET), seek distances within a file, throughput and device split (X6.6).
+file_capture = json.loads(json.dumps(capture))
+for text in ("D:\\open", "D:\\read", "D:\\seek"):
+    pass
+file_capture["events"].extend([
+    [41, 3.0 * million, 7, 18, 9, 0, 0], [42, 3.1 * million, 7, 19, 9, 0, 0], [43, 3.1 * million, 7, 28, 9, 0, 0],
+    [44, 4.5 * million, 7, 28, 9, 4096, 1],
+    [45, 4.8 * million, 7, 18, 9, 0, 3], [46, 5.0 * million, 7, 19, 9, 65536, 3], [47, 5.0 * million, 7, 28, 9, 65536, 3],
+    [48, 5.2 * million, 7, 18, 9, 0, 1], [49, 5.3 * million, 7, 19, 9, 1024, 1], [50, 5.3 * million, 7, 28, 9, 66560, 1],
+])
+file_report = xodk.profile_report_data(file_capture)["files"]
+file_entry = file_report["byPath"]["D:\\data.bin"]
+check(file_entry["device"] == "disc" and file_entry["seekDistanceBytes"] == 61440 and file_entry["largestSeekBytes"] == 61440
+      and abs(file_entry["readBytesPerSecond"] - 5120 / 0.6 * 1000) < 1e-3
+      and file_report["byDevice"]["disc"]["seekDistanceBytes"] == 61440
+      and xodk.profile_path_device("D:\\x") == "disc" and xodk.profile_path_device("E:\\x") == "hard disk"
+      and xodk.profile_path_device("X:\\x") == "cache" and xodk.profile_path_device("\\Device\\Harddisk0\\Partition4\\x") == "cache",
+      f"profile files: positions, seek distance, throughput and devices ({file_entry}, {file_report.get('byDevice')})")
+# OXOS-LOGTIMES? (contract C5): the exact console answer from OXOS (10 marks), paged to an empty page, and the pieces
+# of text read over OXOS-LOG? at the marked positions in a time window.
+logtimes_answer = bytes.fromhex(
+    "4f584f532d4c4f4754494d45532066726f6d3d30206e6578743d31302064726f707065643d302073697a653d31320a"
+    "0000000054785533010000002f0000000e184937010000006200000002167f410100000094000000c7d98a4101000000"
+    "c2000000fe748b4101000000dc0000002eeb8b4101000000f70000009caa17440100000039010000d2d7864501000000"
+    "51010000a3ea4b490100000064010000c412dfcd02000000")
+log_server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+log_server.bind(("127.0.0.1", 0))
+log_server.settimeout(0.05)
+log_stop = threading.Event()
+
+
+def serve_console_log():
+    while not log_stop.is_set():
+        try:
+            question, sender = log_server.recvfrom(256)
+        except OSError:
+            continue
+        if question == b"OXOS-LOGTIMES? 0":
+            log_server.sendto(logtimes_answer, sender)
+        elif question == b"OXOS-LOGTIMES? 10":
+            log_server.sendto(b"OXOS-LOGTIMES from=10 next=10 dropped=0 size=12\n", sender)
+        elif question == b"OXOS-LOG? 0":
+            text = b"kernel: first line\n"
+            log_server.sendto(f"OXOS-LOG from=0 next={len(text)} dropped=0\n".encode() + text, sender)
+        elif question == b"OXOS-LOG? 47":
+            text = b"kernel: second line\n"
+            log_server.sendto(f"OXOS-LOG from=47 next={47 + len(text)} dropped=0\n".encode() + text, sender)
+
+
+log_thread = threading.Thread(target=serve_console_log, daemon=True)
+log_thread.start()
+log_marks = xodk.debugger_logtimes("127.0.0.1", log_server.getsockname()[1], timeout=0.5)
+console_lines = xodk.debugger_console_log("127.0.0.1", log_server.getsockname()[1],
+                                          0x0000000133557854, 0x000000013749180E)
+log_stop.set()
+log_thread.join(2)
+log_server.close()
+check(log_marks is not None and len(log_marks) == 10 and log_marks[0] == {"position": 0, "time": 0x133557854}
+      and log_marks[1] == {"position": 47, "time": 0x13749180E} and log_marks[-1] == {"position": 356, "time": 0x2CDDF12C4}
+      and console_lines == [[0x133557854, "kernel: first line"], [0x13749180E, "kernel: second line"]],
+      f"profile log times: OXOS-LOGTIMES marks and the text at their positions ({log_marks}, {console_lines})")
+# The debugger's features: OXOS-FEATURES? in any token order,, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,
 # and no answer.
 def feature_exchange(replies):
     asked = []

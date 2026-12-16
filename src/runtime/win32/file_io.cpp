@@ -173,6 +173,15 @@ bool SetPositionUnrecorded(HANDLE file, LARGE_INTEGER position)
     return true;
 }
 
+// The file's current position after a call, for the profiler (-1 when it cannot be read).
+int64_t CurrentPosition(HANDLE file)
+{
+    FILE_POSITION_INFORMATION information;
+    IO_STATUS_BLOCK ioStatus;
+    NTSTATUS status = NtQueryInformationFile(file, &ioStatus, &information, sizeof(information), FilePositionInformation);
+    return NT_SUCCESS(status) ? information.CurrentByteOffset.QuadPart : -1;
+}
+
 // Moves the file's position, recorded as a seek while the profiler records.
 bool SetPosition(HANDLE file, LARGE_INTEGER position)
 {
@@ -182,6 +191,8 @@ bool SetPosition(HANDLE file, LARGE_INTEGER position)
     xodk::profile::BeginFile(xodk::profile::FileOperation::SEEK, path);
     bool moved = SetPositionUnrecorded(file, position);
     xodk::profile::EndFile(xodk::profile::FileOperation::SEEK, path, moved ? position.QuadPart : -1);
+    if (moved)
+        xodk::profile::RecordFileOffset(xodk::profile::FileOperation::SEEK, path, position.QuadPart);
     return moved;
 }
 
@@ -196,6 +207,11 @@ BOOL TransferRecorded(Direction direction, HANDLE file, void *buffer, DWORD size
     xodk::profile::BeginFile(operation, path);
     BOOL done = TransferFile(direction, file, buffer, size, transferred, overlapped);
     xodk::profile::EndFile(operation, path, done && transferred != nullptr ? static_cast<int64_t>(*transferred) : -1);
+    if (done && transferred != nullptr) {
+        int64_t position = overlapped == nullptr ? CurrentPosition(file) : -1;
+        if (position >= 0)
+            xodk::profile::RecordFileOffset(operation, path, position);
+    }
     return done;
 }
 
@@ -265,8 +281,10 @@ extern "C" HANDLE CreateFileA(LPCSTR path, DWORD access, DWORD shareMode, LPSECU
     HANDLE handle = OpenFile(path, access, shareMode, disposition, flagsAndAttributes, templateFile);
     DWORD error = GetLastError();
     xodk::profile::EndFile(xodk::profile::FileOperation::OPEN, kept, handle == INVALID_HANDLE_VALUE ? -1 : 0);
-    if (handle != INVALID_HANDLE_VALUE)
+    if (handle != INVALID_HANDLE_VALUE) {
         xodk::profile::RememberFile(handle, kept);
+        xodk::profile::RecordFileOffset(xodk::profile::FileOperation::OPEN, kept, 0);
+    }
     // The profiler's calls leave the open's last error as it was.
     SetLastError(error);
     return handle;

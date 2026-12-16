@@ -341,6 +341,9 @@ change it and verify the gain without anyone at the console.
    - `threadsTable`, `switches`, `blocks`: the debugger's thread table (state, priority, switches, kernel ms); with
      the kernel's switch hook, exact CPU time by thread, who preempted whom and ready time; and every blocking wait
      (sleep, contended lock, object wait, thread join) by kind, call site, object and thread.
+   - `memoryMap`, `audio`, `allocations.churn`: the memory map (blocks, fragmentation histograms, change over the
+     capture), voices/stream/DSP audio figures and a stream's dry marks, and allocation churn a frame (by call site
+     with `--allocations`).
 4. **CPU-bound:** `spans` by `selfMilliseconds` (divide by `frames.count`) identify the subsystem; `spans[].value` sums
    the numbers a title attaches with `Scope::SetValue` (bytes loaded, items handled). In `cpu.callTree`
    (main thread, ms/frame), descend the child with the largest `totalMilliseconds` until a node's `selfMilliseconds`
@@ -368,16 +371,21 @@ change it and verify the gain without anyone at the console.
    `bin/xodk profile pictures FILE FOLDER` to inspect the images after the most expensive draws (the frame-replay frame
    is slow by design; ignore its duration).
 6. **Outliers:** `frames.slowest[].at` gives the time (ms into the capture); `files.slowest[]` entries near it are that
-   frame's file calls, with `from` as the call site; `files.bySite` aggregates I/O per call site with its caller
-   `stack`. Reads, seeks or opens during gameplay are loads to move out of the frame. In the view, N on the slowest frame
-   shows its spans, waits and marks.
+   frame's file calls, with `from` as the call site, `offset` and `seekDistanceBytes`; `files.bySite` aggregates I/O per
+   call site with its caller `stack`, and `files.byDevice` splits disc, hard disk and cache. Reads, seeks or opens
+   during gameplay are loads to move out of the frame. In the view, N on the slowest frame shows its spans, waits and
+   marks.
 7. **Memory:** `counters["free memory"]` with `last` at `lowest` and well below `highest`, together with
    `counters["heap used"]` with `last` at `highest`, indicate a leak in a steady scene. Capture again with
    `--allocations`: `allocations.bySite` lists outstanding allocations (made during the capture, not freed) per call site
    with `stack`, `count`, `bytes` and the frame range. A site allocating throughout the capture grows without bound; one
-   allocating once at the start is more likely a cache. `memory` gives high-water marks; `resources.largest` lists the
-   largest textures and buffers with their creation site (`madeAt`): RGBA8 textures, or textures with `levels` 1, are
-   candidates for DXT1 with mipmaps.
+   allocating once at the start is more likely a cache. `memory` gives high-water marks; `memoryMap` gives the blocks
+   that fill physical memory (heap used/free and largest free block, GPU heap, title image, profiler memory, and with
+   `OXOS-MEMORY?` the kernel and extensions), the heap's and GPU heap's free-block histograms (a large free total
+   spread over small blocks is fragmentation), and the change since the recording's first snapshot;
+   `allocations.churn` gives allocations and frees a frame and, with `--allocations`, the call sites that churn;
+   `resources.largest` lists the largest textures and buffers with their creation site (`madeAt`): RGBA8 textures, or
+   textures with `levels` 1, are candidates for DXT1 with mipmaps.
 8. **Root cause:** every finding resolves to `function (file:line)`, title files relative to its folder. Read the line
    and its surrounding code before changing anything, and state in the change why that line has the measured cost. An
    SDK line (`text.cpp:117`) means the title calls that SDK function; find the caller among the title lines. Inlined
@@ -392,7 +400,8 @@ change it and verify the gain without anyone at the console.
 
 **Pitfalls:**
 - Overhead differs by option: `--draws` about 1.7 µs per draw, `--samples` about 2% of CPU, `--allocations` a 500-byte
-  stack copy per allocation plus 4 MB of heap for tracking. Compare only captures taken with the same options.
+  stack copy and a spin lock per allocation and free, 4 MB of heap for tracking and the call-site table. Compare only
+  captures taken with the same options.
 - `overwritten` above 0: the event ring overflowed; shorten the capture or pass `--ring-bytes 8388608`.
 - With `oxos_gdb` 1.3.1 or later the capture's memory reads and request words use the debugger's memory service
   (`OXOS-MEM?`/`OXOS-MEMW`), so the title is not stopped; an older debugger pauses it for about two seconds at the end.

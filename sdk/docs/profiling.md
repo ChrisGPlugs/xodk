@@ -130,10 +130,16 @@ search box and **Compare with…**.
 | main thread, thread 1, … | spans, nested by depth and coloured by name; GPU waits in red (push buffer, staging ring, swap); file calls in blue; blocking waits in purple; with **Draw calls**, a tick per draw under the spans, height proportional to its CPU cost |
 | run lanes | with the debugger's thread switch records (`oxos_gdb` 1.3.4 on, console `switch=1`), one row per thread with the exact times it ran; each span's tooltip gives the time its thread ran and did not, and the red strip along the top of a span marks where another thread took over |
 | interrupts/DPCs | samples taken at dispatch level or above (the title's or kernel's DPCs and interrupt routines), each a tick coloured by level, the innermost function in the tooltip |
+| Audio | hardware voices in use (line scaled to the total), the SDL stream's buffered milliseconds (blue), and red ticks where a stream ran dry |
 | counters | one graph per counter with its range: free memory, heap, GPU heap, staging and push buffer bytes per frame, and title counters |
-| Log | a tick per debug output line written while recording, its text in the tooltip; the Log table jumps to a line's time |
+| Log | a tick per debug output line written while recording (the title's own, and kernel and extension lines from the console's log times), its text in the tooltip; the Log table jumps to a line's time |
 
 Marks (`profile::Mark`) are triangles on their thread's track. Hovering any element shows its details.
+
+**Memory bar** (under the timeline, when the capture has a recorder state block of version 9 or later): one stacked bar
+over total physical memory at the latest memory snapshot, with the blocks (free, title image, heap used, profiler, GPU
+memory, kernel and extensions, and with `OXOS-MEMORY?` the kernel's own breakdown), the heap's and GPU heap's largest
+free block and free-block counts, and the change since the recording's first snapshot.
 
 | Input | Action |
 |---|---|
@@ -260,7 +266,7 @@ end.
 
 | Option (VS Code) | Records | Overhead while recording |
 |---|---|---|
-| none (always) | frames, spans, GPU waits, GPU passes, counters, memory high-water marks, the resource inventory at the end with texture creation sites, file calls with call stacks, blocking waits (sleeps, contended locks, object waits, thread joins) with call stacks; the thread table from the debugger (`oxos_gdb` 1.3.3 on) | about 0.7 µs per span; a 500-byte stack copy per file call and per wait that blocks |
+| none (always) | frames, spans, GPU waits, GPU passes, counters, memory high-water marks, memory snapshots (first frame and each `Snapshot`: system free/total, title image, C heap used/free/largest and free-block histogram, GPU heap use/largest/histogram, profiler memory), the resource inventory at the end with texture creation sites, file calls with call stacks and positions, blocking waits (sleeps, contended locks, object waits, thread joins) with call stacks, allocations/frees/bytes a frame; the thread table from the debugger (`oxos_gdb` 1.3.3 on); kernel and extension log lines (`logtimes=1`); the kernel's memory line (`memory=1`) | about 0.7 µs per span; a 500-byte stack copy per file call and per wait that blocks; two atomics per heap allocation or free while recording; a heap walk per snapshot (at the first frame and each snapshot request) |
 | thread switches (automatic) | with `oxos_gdb` 1.3.4 on a kernel with the switch hook (`switch=1`): per-thread run lanes, each span split into running and not running, CPU time by thread, preemptions and ready time in the report's `switches`; with `--counters`, counter snapshots in the records so other threads' counts are subtracted from preempted `XODK_PROFILE_COUNTER_SCOPE` spans | 80–82 cycles a switch plain, 209–246 with counter snapshots, measured by OXOS on a console |
 | `--draws` (**Draw calls**) | per-draw CPU cost breakdown, state groups sent, client-array bytes staged, call site | about 1.7 µs per draw |
 | `--frame` (**GPU frame capture**) | per-draw GPU time and pixels written for one frame, overdraw | that frame only |
@@ -269,7 +275,7 @@ end.
 | `--counters PRESET\|EVENT,EVENT` | two Pentium III hardware counters into the samples, every frame (`FRAME_COUNTERS`) and every `XODK_PROFILE_COUNTER_SCOPE` span (`SCOPE_COUNTERS`), for the report's `cpu.counters`; `bin/xodk profile counters` lists the events and presets (`cache`, `branches`, `ipc`, `stalls`, `float`, `bus`) | the counters are read with `rdpmc` at each frame end and around each counter scope: 260 cycles (0.35 µs) more a span on a 1.4 (measured in `tests/profile`'s probe), so counter scopes are opt-in |
 | `--kernel-symbols FILE` | names kernel functions in CPU samples from the console's `oxoskrnl.elf` (checked against `kernel=` in the debugger's status line; on a mismatch it warns and keeps the kernel level labels without names); or set `XODK_KERNEL_SYMBOLS` in the environment or `local.mk` (VS Code: `xodk.kernelSymbols`) | none |
 | always | the title's debug output lines (`printf`, `OutputDebugStringA`, `xodk::debug::output::Print`) into a 64 KB text ring: the view's Log row and Log table | a copy per line and one event |
-| `--allocations` (**Allocations**) | every heap allocation (`new`, `malloc`) with a stack copy; outstanding allocations by call site | a 500-byte stack copy per allocation; 4 MB of heap for tracking records |
+| `--allocations` (**Allocations**) | every heap allocation (`new`, `malloc`) with a stack copy; outstanding allocations by call site; an allocation call-site table with counts, bytes, frees, freed bytes and one kept stack per site (`allocations.churn.bySite`) | a 500-byte stack copy per allocation, a spin lock per allocation and free, 4 MB of heap for tracking records and the call-site table |
 | `--seconds N` | capture length (default 5) | |
 | `--budget-ms MS` | the frame budget to judge frames against (default: the display's frame period from the title's refresh rate) | |
 | `--stream` | follow the event ring while the title runs, so a capture can be longer than the ring; a stretch the host could not fetch in time is recorded as `gaps`; with `--draws` and a high event rate, draws are recorded in every Nth frame (`drawFrameInterval`) chosen from the first second's rate | |
@@ -320,6 +326,11 @@ options to capture with, the order in which to read the keys, thresholds, verifi
 | `cpu.titleLines`, `cpu.hottestLines` | per-thread title source lines (inclusive) and hottest lines (self): `line`, `thread`, `milliseconds` per frame, `share` of the thread | the first entries are the lines to change |
 | `cpu.self`, `cpu.total`, `cpu.bySpan`, `cpu.threads` | functions by self and inclusive share, top functions per span, samples per thread (by `NameThread` name when given) | hot functions and their threads |
 | `cpu.counters` | `--counters`: `events`, `totals`, `seconds`, `perSecond`, `rates` (the other event per 1,000 instructions when `INST_RETIRED` is one of the pair, else counts per millisecond), `functions` (self and total counts from the samples' deltas), `frames` (`average` and `highest` per frame from `FRAME_COUNTERS`) and `spans` (totals and averages from `SCOPE_COUNTERS`; with switch records carrying counter snapshots, the other threads' counts during preemptions are subtracted and `spanPreemptionsSubtracted` gives how many spans were adjusted) | cache misses, branch mispredictions, instructions per cycle and stalls |
+| `audio` | per-frame audio COUNTER events: `voicesInUse` (min, max, average, last), `voicesTotal`, `streamBufferedMilliseconds` (min, max, average, last), `dryMarks` and, when the hardware DSP exposes its idle polls, `dspLoadPermille` (min, max, average, last) | voices against the 256 hardware voices, how far ahead the SDL stream is, underruns, DSP load |
+| `memoryMap` | latest memory snapshot: `blocks` (the stacked-bar segments), `totalBytes`, `freeBytes`, `kernelAndExtensionsBytes`, title image, heap used/free/largest/free blocks, GPU heap used/reserved/largest/allocations/regions, `profilerBytes`, `resourcesByKind`, `fragmentation.heap` and `fragmentation.gpu` (8-bucket histogram, largest free block, free block count), `oxos` from `OXOS-MEMORY?` when present, and `change` (first to latest snapshot deltas of the details and blocks) | what fills the 64 MB and what grew over the capture; with `memory=1` OXOS's kernel, extensions and rest-of-memory blocks, without it one computed `kernel and extensions` block |
+| `snapshotDiff` | with two or more resource snapshots in one capture: `fromAt`, `toAt` and `resources` (`added`, `removed`, `grown` with kind, GL name and bytes, plus `addedBytes`, `removedBytes`, `grownBytes`) | resources added, removed or grown between snapshots |
+| `allocations.churn` | allocations, frees and bytes per frame from the `COUNT` events, and with `--allocations` `bySite` (call site, allocations, bytes, frees, freed bytes, stack) | allocation churn per frame and the call sites that allocate and free |
+| `files` (details) | per path: `device` (disc, hard disk, cache), read/write milliseconds, `readBytesPerSecond`, `writeBytesPerSecond`, `seekDistanceBytes`, `largestSeekBytes`; per call `offset` and `seekDistanceBytes`; `byDevice` totals | throughput, seek distances and which device the I/O went to |
 | `blocks` | blocking waits: `count`, `milliseconds`, `longest`, `byKind`, `bySite` (with `stack`), `byObject` (kind and address) and `byThread` | sleeps, contended locks, object waits and thread joins, with the line that made them |
 | `threadsTable` | with the debugger's thread list: per thread `thread`, `name`, `state`, `priority`, `switches`, `kernelMilliseconds` over the capture | which threads exist, their state and kernel time |
 | `switches` | with the thread switch records: `count`, `cpu` (per thread `milliseconds` and `share` of the capture window), `preemptions` (who took over from whom: `from`, `to`, `count`, `milliseconds`), `ready` (time each thread spent ready but not running) | exact CPU time by thread, preemptions and waiting for the processor |
@@ -407,6 +418,10 @@ The capture file's layout is documented in [`profiling_format.md`](profiling_for
 | GPU time per frame and per pass | frame statistics (`<xodk/graphics/gl/frame_statistics.hpp>`, `gl::BeginPass`) |
 | the GL's internal passes as spans (`OpenGL: clear drawn as a quad`, `OpenGL: multisample resolve`, `OpenGL: glDrawPixels`) | OpenGL |
 | blocking waits (`BLOCK_BEGIN`/`BLOCK_END`, with the blocked object, kind and call stack) | Win32 `Sleep`/`SleepEx`, `WaitForSingleObjectEx`/`WaitForMultipleObjectsEx`, contended `EnterCriticalSection`, the wait queue, C11 `mtx_lock`/`mtx_timedlock`/`thrd_join`, C++ `sleep_for` and `nanosleep` |
+| allocation churn (`COUNT`: allocations, frees, allocated and freed bytes a frame) | the C heap's `malloc`/`free`/`realloc` wrappers, while recording |
+| file positions (`FILE_OFFSET`) | the file layer, after each open, read, write and seek |
+| memory snapshots (system image, heap and GPU heap, fragmentation, profiler memory) | the recorder's `EndFrame` at a recording's first frame and after each `Snapshot` request |
+| audio figures (`COUNT`: voices in use and total, stream buffered ms, DSP load; `MARK`: `audio stream dry`) | the APU engine (voices and DSP), SDL audio (stream buffering and underruns) |
 
 **Recorder:** a ring of 32-byte events in title memory, 2 MB by default (`profile::Settings::ringBytes`,
 `--ring-bytes`), allocated when recording first starts. A span costs about 500 cycles while recording; events are
@@ -485,6 +500,8 @@ staging ring and the framebuffers, with sizes, dimensions, mip levels and format
 | `--sample-depth KB` | the same | `oxos_gdb` 1.2.3 or later with the scan's `depth=`; first builds of 1.2.3 without it fall back to stack words only | yes |
 | thread table (automatic) | the same | `oxos_gdb` 1.3.3 or later (`OXOS-FEATURES?` `threads=1`) | with a debugger that has it |
 | thread switches (automatic) | the same | `oxos_gdb` 1.3.4 or later on a kernel with the switch hook (`OXOS-FEATURES?` `switch=1`); without it the capture has no `switches` | only with a kernel/debugger that has `switch=1` |
+| memory map, churn, audio (automatic) | rebuilt with an XODK whose recorder state block is version 9 or later (memory snapshots, allocation call sites) | the same; `memory=1` (`oxos_gdb` 1.3.5) adds the kernel's memory breakdown, without it the map has one computed `kernel and extensions` block | yes (the audio counts come from the title's APU/SDL use) |
+| console log lines (automatic) | the same | `logtimes=1` (`oxos_gdb` 1.3.5) for kernel and extension lines from `OXOS-LOGTIMES?`/`OXOS-LOG?` | with a debugger that has `logtimes=1` |
 
 `--ring-bytes`, `--keep-recording`, `--symbols`, `--out`, `--seconds`, `--sample-words`, `--sample-scan`,
 `--walk-report` and `--raw-samples` change what is read or where it is written, not what the console or the title needs.

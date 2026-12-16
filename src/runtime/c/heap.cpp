@@ -10,6 +10,7 @@
 #include <malloc.h>
 #include <stddef.h>
 #include <xodk/profile/profile.hpp>
+#include "runtime/c/heap_statistics.hpp"
 
 extern "C" {
 void *dlmalloc(size_t bytes);
@@ -25,27 +26,52 @@ int dlmallopt(int parameter, int value);
 int dlmalloc_trim(size_t pad);
 void dlmalloc_stats(void);
 size_t dlmalloc_usable_size(const void *memory);
+void dlmalloc_inspect_all(void (*handler)(void *start, void *end, size_t usedBytes, void *argument), void *argument);
 }
 
 namespace {
 
 namespace profile = xodk::profile;
 
-// An allocation just made, recorded while the profiler records allocations.
+// An allocation just made, recorded while the profiler records (the churn counts always, the outstanding records with
+// Settings::allocations).
 void *Allocated(void *memory, size_t bytes)
 {
-    if (memory != nullptr && profile::RecordsAllocations()) [[unlikely]]
+    if (memory != nullptr && profile::RecordsHeap()) [[unlikely]]
         profile::RecordAllocation(memory, bytes);
     return memory;
 }
 
-void Freeing(const void *memory)
+void Freeing(const void *memory, size_t bytes)
 {
-    if (memory != nullptr && profile::RecordsAllocations()) [[unlikely]]
-        profile::RecordFree(memory);
+    if (memory != nullptr && profile::RecordsHeap()) [[unlikely]]
+        profile::RecordFree(memory, bytes);
+}
+
+void InspectFreeBlock(void *start, void *end, size_t usedBytes, void *argument)
+{
+    if (usedBytes != 0)
+        return;
+    auto *fragmentation = static_cast<xodk::runtime::heap::Fragmentation *>(argument);
+    size_t bytes = static_cast<uint8_t *>(end) - static_cast<uint8_t *>(start);
+    fragmentation->freeBytes += static_cast<uint32_t>(bytes);
+    if (bytes > fragmentation->largestFreeBlock)
+        fragmentation->largestFreeBlock = static_cast<uint32_t>(bytes);
+    fragmentation->freeBlocks++;
+    fragmentation->histogram[profile::detail::MemoryBucket(bytes)]++;
 }
 
 }  // namespace
+
+namespace xodk::runtime::heap {
+
+void GetFragmentation(Fragmentation *fragmentation)
+{
+    *fragmentation = Fragmentation{};
+    dlmalloc_inspect_all(InspectFreeBlock, fragmentation);
+}
+
+}  // namespace xodk::runtime::heap
 
 extern "C" void *malloc(size_t bytes)
 {
@@ -54,7 +80,11 @@ extern "C" void *malloc(size_t bytes)
 
 extern "C" void free(void *memory)
 {
-    Freeing(memory);
+    if (memory != nullptr && profile::RecordsHeap()) [[unlikely]] {
+        profile::RecordFree(memory, dlmalloc_usable_size(memory));
+        dlfree(memory);
+        return;
+    }
     dlfree(memory);
 }
 
@@ -66,9 +96,12 @@ extern "C" void *calloc(size_t count, size_t bytes)
 // A reallocation is the old block freed and a new one allocated, as the profiler counts them (the block may move).
 extern "C" void *realloc(void *memory, size_t bytes)
 {
+    size_t oldBytes = 0;
+    if (memory != nullptr && profile::RecordsHeap()) [[unlikely]]
+        oldBytes = dlmalloc_usable_size(memory);
     void *moved = dlrealloc(memory, bytes);
     if (moved != nullptr || bytes == 0)
-        Freeing(memory);
+        Freeing(memory, oldBytes);
     return Allocated(moved, bytes);
 }
 

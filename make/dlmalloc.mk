@@ -15,5 +15,5 @@ DLMALLOC_OBJECTS := $(call xodk_objects,$(DLMALLOC_SOURCES))
 $(DLMALLOC_OBJECTS): $(XODK)/make/dlmalloc.mk
 $(DLMALLOC_OBJECTS): EXTRA_FLAGS := -U_WIN32 -UWIN32 -DUSE_DL_PREFIX -DUSE_LOCKS=1 -DUSE_SPIN_LOCKS=1 -DHAVE_MORECORE=0 -DHAVE_MMAP=1 \
     -DMMAP_CLEARS=1 -Dmalloc_getpagesize=4096 -DDEFAULT_GRANULARITY=65536 -DLACKS_SYS_PARAM_H -include sched.h -D_POSIX_THREADS=1 \
-    -Dsched_yield=xodk_runtime_wait_for_heap_lock -DSTRUCT_MALLINFO_DECLARED=1 \
+    -Dsched_yield=xodk_runtime_wait_for_heap_lock -DSTRUCT_MALLINFO_DECLARED=1 -DMALLOC_INSPECT_ALL=1 \
     -ffreestanding -fno-builtin -w

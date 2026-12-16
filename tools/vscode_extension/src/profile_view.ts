@@ -410,6 +410,11 @@ header h1 { font-size: 1.2em; margin: 0 0 4px 0; }
 #steps canvas { image-rendering: pixelated; border: 1px solid var(--vscode-panel-border); }
 #steps input[type=range] { width: 100%; }
 #stepInfo { min-width: 320px; }
+#memory { padding: 8px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+#memory h2 { font-size: 1em; margin: 0 0 6px 0; }
+#memoryBar { display: flex; width: 100%; height: 20px; overflow: hidden; border: 1px solid var(--vscode-panel-border); }
+#memoryBar div { height: 100%; }
+#memoryText { margin-top: 4px; opacity: 0.85; }
 #tables { display: flex; flex-wrap: wrap; gap: 24px; padding: 8px 12px 24px 12px; }
 #tables section { min-width: 280px; }
 #tables h2 { font-size: 1em; margin: 8px 0 4px 0; }
@@ -430,6 +435,7 @@ tr.go:hover { background: var(--vscode-list-hoverBackground); }
 <div class="controls"><input id="search" type="search" placeholder="Search spans, functions, files (/)"><button id="compare">Compare with…</button>
 <span id="compared"></span></div></header>
 <div id="timeline"><canvas id="canvas"></canvas><div id="tip"></div></div>
+<section id="memory" style="display:none"><h2 id="memoryHeading"></h2><div id="memoryBar"></div><div id="memoryText"></div></section>
 <div id="help">Wheel or W/S: zoom. Drag or A/D: pan. Double-click or 0: full capture. N/P: next/previous slowest frame.
 Click a row in Slowest frames to jump to it.</div>
 <div id="histogram"><h2 id="histHeading"></h2><canvas id="histCanvas"></canvas><div id="histTip"></div></div>
@@ -459,6 +465,7 @@ const COUNTER_ROW = 38;
 const LOG_ROW = 14;
 const DRAW_LANE = 12;
 const RUN_ROW = 12;
+const AUDIO_ROW = 22;
 const TRACK_GAP = 8;
 let model = null;
 let view = { start: 0, end: 1 };
@@ -547,6 +554,10 @@ function layout() {
     }
     if (model.runs.length > 0)
         top += TRACK_GAP - 3;
+    if (model.audio) {
+        rows.push({ top: top, height: AUDIO_ROW, kind: 'audio', label: 'Audio' });
+        top += AUDIO_ROW + TRACK_GAP;
+    }
     if (model.cpu.interrupts.length > 0) {
         rows.push({ top: top, height: LOG_ROW, kind: 'interrupts', label: 'interrupts/DPCs' });
         top += LOG_ROW + TRACK_GAP;
@@ -568,6 +579,51 @@ function draw() {
     drawTimeline();
     drawFlame();
     drawHistogram();
+    drawMemory();
+}
+
+function kilobytes(value) {
+    const size = Math.abs(value);
+    return size >= 1024 * 1024 ? (value / 1024 / 1024).toFixed(2) + ' MB' : (value / 1024).toFixed(0) + ' KB';
+}
+
+// The memory map at the latest snapshot: one stacked bar over total physical memory, its blocks, and the change since
+// the recording's first snapshot.
+function drawMemory() {
+    const section = document.getElementById('memory');
+    const map = model.memoryMap;
+    if (!map || !map.blocks || map.blocks.length === 0) {
+        section.style.display = 'none';
+        return;
+    }
+    section.style.display = 'block';
+    document.getElementById('memoryHeading').textContent = 'Memory at ' + milliseconds(map.at) + ' (' + kilobytes(map.freeBytes) +
+        ' free of ' + kilobytes(map.totalBytes) + ', heap ' + kilobytes(map.heapUsedBytes) + ' used / ' + kilobytes(map.heapFreeBytes) +
+        ' free, GPU heap ' + kilobytes(map.gpuHeapUsedBytes) + ' of ' + kilobytes(map.gpuHeapReservedBytes) +
+        ', profiler ' + kilobytes(map.profilerBytes) + ')';
+    const bar = document.getElementById('memoryBar');
+    bar.innerHTML = '';
+    const total = map.totalBytes || map.blocks.reduce(function (sum, block) { return sum + block.bytes; }, 0) || 1;
+    const colors = palette();
+    map.blocks.forEach(function (block, index) {
+        const segment = document.createElement('div');
+        segment.style.width = Math.max(block.bytes / total * 100, 0.2) + '%';
+        segment.style.background = colors[index % colors.length];
+        segment.title = block.name + ': ' + kilobytes(block.bytes);
+        bar.appendChild(segment);
+    });
+    let text = map.blocks.map(function (block) { return block.name + ' ' + kilobytes(block.bytes); }).join(', ');
+    if (map.change) {
+        const parts = [];
+        for (const key of Object.keys(map.change.details)) {
+            if (map.change.details[key])
+                parts.push(key.replace(/Bytes$/, '').replace(/([A-Z])/g, ' $1').toLowerCase() + ' ' +
+                    (map.change.details[key] > 0 ? '+' : '') + kilobytes(map.change.details[key]));
+        }
+        if (parts.length > 0)
+            text += ' — since ' + milliseconds(map.change.fromAt) + ': ' + parts.join(', ');
+    }
+    document.getElementById('memoryText').textContent = text;
 }
 
 function drawTimeline() {
@@ -801,6 +857,54 @@ function drawTimeline() {
                     text: row.lane.name + ' running ' + milliseconds(interval.start) + ' to ' + milliseconds(interval.end) });
             }
             context.globalAlpha = 1;
+        } else if (row.kind === 'audio') {
+            const voices = model.counters.find(function (counter) { return counter.name === 'audio voices in use'; });
+            const totals = model.counters.find(function (counter) { return counter.name === 'audio voices total'; });
+            const buffered = model.counters.find(function (counter) { return counter.name === 'audio stream buffered ms'; });
+            const voiceTotal = totals ? Math.max(totals.highest, totals.lowest, 1) : 256;
+            const drawPoints = function (counter, maximum, color, label) {
+                context.strokeStyle = color;
+                context.fillStyle = color;
+                context.lineWidth = 1.5;
+                context.beginPath();
+                let started = false;
+                for (const point of counter.points) {
+                    if (!visible(point[0], point[0]))
+                        continue;
+                    const px = x(point[0]);
+                    const py = row.top + row.height - 2 - Math.max(0, point[1]) / maximum * (row.height - 5);
+                    if (started)
+                        context.lineTo(px, py);
+                    else {
+                        context.moveTo(px, py);
+                        started = true;
+                    }
+                }
+                context.stroke();
+                context.lineWidth = 1;
+                for (const point of counter.points) {
+                    if (!visible(point[0], point[0]))
+                        continue;
+                    const px = x(point[0]);
+                    const py = row.top + row.height - 2 - Math.max(0, point[1]) / maximum * (row.height - 5);
+                    context.fillRect(px - 1, py - 1, 2, 2);
+                    hits.push({ x0: px - 2, x1: px + 3, y0: row.top, y1: row.top + row.height,
+                        text: label + ' ' + point[1] + ' at ' + milliseconds(point[0]) });
+                }
+            };
+            if (voices)
+                drawPoints(voices, voiceTotal, runColor, 'voices in use of ' + voiceTotal);
+            if (buffered)
+                drawPoints(buffered, Math.max(buffered.highest, 1), themeColor('--vscode-charts-blue', '#3794ff'), 'stream buffered ms');
+            for (const mark of model.marks) {
+                if (mark.name !== 'audio stream dry' || !visible(mark.time, mark.time))
+                    continue;
+                const position = x(mark.time);
+                context.fillStyle = slow;
+                context.fillRect(position, row.top + 2, 2, row.height - 4);
+                hits.push({ x0: position - 2, x1: position + 4, y0: row.top, y1: row.top + row.height,
+                    text: 'stream dry (' + mark.value + ') at ' + milliseconds(mark.time) });
+            }
         } else if (row.kind === 'interrupts') {
             for (const entry of model.cpu.interrupts) {
                 if (!visible(entry.time, entry.time))

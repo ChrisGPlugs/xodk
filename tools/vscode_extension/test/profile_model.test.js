@@ -157,6 +157,10 @@ test('vertical blank marks place on the frames row by their event time', () => {
 test('debug output lines place on the timeline by their event', () => {
     const model = buildModel({ ...capture, log: [[17, 'profile: log line 90']] });
     assert.deepEqual(model.log, [{ time: 9, text: 'profile: log line 90' }]);
+    const console_ = buildModel({ ...capture, log: [[17, 'profile: log line 90']],
+        consoleLog: [[4 * million, 'kernel: boot'], [14 * million, 'extension: done']] });
+    assert.deepEqual(console_.log, [{ time: 4, text: 'kernel: boot' }, { time: 9, text: 'profile: log line 90' },
+        { time: 14, text: 'extension: done' }]);
 });
 
 test('a span value from Scope::SetValue: on the span and summed per name', () => {
@@ -221,7 +225,7 @@ test('two captures compared: the rows `xodk profile compare` gives', () => {
     assert.deepEqual(rows.map((row) => [row.section, row.name, Math.round(row.a * 1e6) / 1e6]), [['frames', 'average', 10], ['frames', 'longest', 10],
         ['frames', 'GPU average', 4], ['GPU passes', 'pass', 3], ['spans (self, ms/frame)', 'inner', 3], ['spans (self, ms/frame)', 'outer', 3],
         ['GPU waits (ms/frame)', 'swap', 2], ['draws', 'per frame', 1], ['draws', 'CPU per draw', 2000], ['CPU self time', 'Work', 100],
-        ['files', 'total time', 0.5], ['files', 'bytes read', 4]]);
+        ['files', 'total time', 0.5], ['files', 'bytes read', 4], ['resources', 'texture', 21.333008]]);
     assert.ok(rows.every((row) => row.a === row.b));
 });
 
@@ -256,6 +260,45 @@ test('where costs come from: draw sites, file call stacks, outstanding allocatio
         [2, 500, 'KeepBuffer (main.cpp:120)', 2, 0, 1]);
     assert.deepEqual([model.cpu.titleLines[0].line, model.cpu.titleLines[0].samples], ['Work (main.cpp:30)', 2]);
     assert.deepEqual(model.cpu.lines[0], ['main.cpp:30', 'main.cpp:200']);
+});
+
+test('memory map, free-block histograms and audio figures', () => {
+    const counted = {
+        format: 'xodk-profile', version: 1, cyclesPerSecond: 1000 * million, names: ['', 'OpenGL', 'texture', 'audio voices in use',
+            'audio voices total', 'audio stream buffered ms', 'audio stream dry'],
+        events: [
+            [1, 0, 7, 15, 1, 1, 2], [2, 0, 7, 16, 2, 150 + 3 * 2 ** 32, 1],
+            [3, 5 * million, 7, 5, 3, 4, 0], [4, 5 * million, 7, 5, 4, 256, 0], [5, 5 * million, 7, 5, 5, 42, 0],
+            [6, 6 * million, 7, 4, 6, 1, 0],
+        ],
+        memorySnapshots: [
+            { time: 1 * million, snapshot: 1, frame: 1, titleImageBytes: 4096, heapUsedBytes: 1000, heapFreeBytes: 500,
+                heapLargestFreeBytes: 300, heapFreeBlocks: 4, gpuHeapUsedBytes: 200, gpuHeapReservedBytes: 400,
+                gpuHeapLargestFreeBytes: 150, gpuHeapAllocations: 2, gpuHeapRegions: 1, profilerBytes: 100,
+                freeMemoryBytes: 10000, totalMemoryBytes: 16384, heapHistogram: [1, 2, 1, 0, 0, 0, 0, 0],
+                gpuHistogram: [0, 0, 1, 0, 0, 0, 0, 0] },
+            { time: 9 * million, snapshot: 2, frame: 10, titleImageBytes: 4096, heapUsedBytes: 1200, heapFreeBytes: 300,
+                heapLargestFreeBytes: 200, heapFreeBlocks: 3, gpuHeapUsedBytes: 250, gpuHeapReservedBytes: 400,
+                gpuHeapLargestFreeBytes: 100, gpuHeapAllocations: 3, gpuHeapRegions: 1, profilerBytes: 100,
+                freeMemoryBytes: 9700, totalMemoryBytes: 16384, heapHistogram: [0, 1, 2, 0, 0, 0, 0, 0],
+                gpuHistogram: [0, 1, 0, 0, 0, 0, 0, 0] },
+        ],
+    };
+    const model = buildModel(counted);
+    assert.equal(model.memoryMap.at, 9);
+    assert.deepEqual(model.memoryMap.blocks, [
+        { name: 'free', bytes: 9700 }, { name: 'title image', bytes: 4096 }, { name: 'heap used', bytes: 1100 },
+        { name: 'profiler', bytes: 100 }, { name: 'GPU memory', bytes: 400 }, { name: 'kernel and extensions', bytes: 988 },
+    ]);
+    assert.equal(model.memoryMap.change.details.heapUsedBytes, 200);
+    assert.equal(model.memoryMap.change.details.freeBytes, -300);
+    assert.deepEqual(model.memoryMap.fragmentation.heap.histogram, [0, 1, 2, 0, 0, 0, 0, 0]);
+    assert.equal(model.memoryMap.resourcesByKind.texture.bytes, 150);
+    assert.equal(model.memoryMap.fragmentation.gpu.freeBlocks, 1);
+    assert.equal(model.audio.voicesInUse.max, 4);
+    assert.equal(model.audio.voicesTotal, 256);
+    assert.equal(model.audio.streamBufferedMilliseconds.max, 42);
+    assert.equal(model.audio.dryMarks, 1);
 });
 
 test('another file or another version is refused', () => {

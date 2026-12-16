@@ -92,6 +92,9 @@ enum class EventType : uint8_t {
     // stack copied at the start (RecordStack; 0: none); extra: the BlockKind.
     BLOCK_BEGIN = 26,
     BLOCK_END = 27,
+    // A file call's position after it (RecordFileOffset): name: its path (BeginFile's); value: the new position in bytes
+    // from the file's start (-1 unknown); extra: the FileOperation.
+    FILE_OFFSET = 28,
 };
 
 // What a thread is blocked on (BLOCK_BEGIN and BLOCK_END's extra).
@@ -294,6 +297,13 @@ inline void EndFile(FileOperation operation, const char *keptPath, int64_t bytes
         detail::Write(EventType::FILE_CALL_END, keptPath, bytes, static_cast<uint16_t>(operation));
 }
 
+// The file's position after a call, for throughput and seek distances in the report (-1: unknown, nothing written).
+inline void RecordFileOffset(FileOperation operation, const char *keptPath, int64_t position)
+{
+    if (position >= 0 && detail::recording.load(std::memory_order_relaxed))
+        detail::Write(EventType::FILE_OFFSET, keptPath, position, static_cast<uint16_t>(operation));
+}
+
 // --- Allocations (Settings::allocations): the C library's heap records each allocation with its stack while recording,
 // and forgets it when it is freed, so the PC reads back the outstanding allocations (made during the capture, not freed),
 // with where each piece was allocated.
@@ -303,8 +313,18 @@ inline bool RecordsAllocations()
     return detail::recordingAllocations.load(std::memory_order_relaxed);
 }
 
+// Whether the heap's allocations and frees are being counted while recording (always while recording; the call-site
+// table with Settings::allocations).
+inline bool RecordsHeap()
+{
+    return detail::recording.load(std::memory_order_relaxed);
+}
+
+// Called for every heap allocation and free while recording: keeps the per-frame counts and bytes (COUNT events the
+// PC sums into allocations.churn), and with Settings::allocations the outstanding table and its call-site table. The
+// free takes the block's bytes (malloc_usable_size), for the bytes-freed count.
 void RecordAllocation(const void *memory, size_t bytes);
-void RecordFree(const void *memory);
+void RecordFree(const void *memory, size_t bytes);
 
 // --- Resource inventories
 
@@ -509,6 +529,19 @@ private:
     const char *name;
     int64_t value = 0;
 };
+
+// The audio hardware's figures for the per-frame COUNT events (EndFrame): the APU fills them through its provider
+// while it runs; the stream driver sets the buffered milliseconds (-1 when no stream is open). dspLoadPermille is valid
+// only when the DSP's idle figure was read (dspLoadValid != 0).
+struct AudioStatistics {
+    uint32_t voicesInUse = 0;
+    uint32_t voicesTotal = 0;
+    uint32_t dspLoadPermille = 0;
+    uint32_t dspLoadValid = 0;
+};
+using AudioStatisticsProvider = void (*)(AudioStatistics *statistics);
+void SetAudioStatisticsProvider(AudioStatisticsProvider provider);
+void SetAudioStreamBufferedMilliseconds(int32_t milliseconds);
 
 // A span that also records the hardware counters' deltas (SCOPE_COUNTERS) while counters are on. It reads the counters
 // at both ends: about 260 cycles more than Scope, measured on a 1.4 with the counters running, so it is opt-in per span

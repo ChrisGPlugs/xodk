@@ -40,6 +40,9 @@ Code extension's profile view read it. Profiles ([`profiling.md`](profiling.md))
 | `log` | array | title with the debug output ring | `[eventIndex, text]`: each `LOG` event's line read from the text ring |
 | `switches` | array | capture with the debugger's thread switch records | `[time, oldThread, newThread, oldState, waitReason]`, with `[counter0, counter1]` appended when captured with counter snapshots (see `switches`) |
 | `switchDropped` | number | when any | switch records the debugger's ring lost before the host read them |
+| `memorySnapshots` | array | capture with a recorder state block of version 9 or later | memory maps taken at the recording's first frame and at each `Snapshot` request (see `memorySnapshots`) |
+| `oxosMemory` | object | debugger answered `OXOS-MEMORY?` | the kernel's and extensions' memory in 4 KB pages: `total`, `free`, `kernel`, `extensions`, `extension_rings` and the extension's extras (`cache`, `pool`, `stacks`, `image`, `virtual`, `contiguous`, `system`, `title_pagetables`, `unlisted`, `saved_display`) |
+| `consoleLog` | array | console debugger has `logtimes=1` and lines arrived during the capture | `[time, text]`: kernel and extension lines from `OXOS-LOGTIMES?` and `OXOS-LOG?`, in TSC ticks on the capture's clock (title lines already in `log` are left out) |
 
 Times on the event timeline are time-stamp counter ticks. To get milliseconds, subtract the first event's `time` and
 divide by `cyclesPerSecond / 1000`. The time-stamp counter is one clock for both XODK's recorder and OXOS's sampler: CPU
@@ -95,6 +98,7 @@ or a slot being written when the capture read it. The main thread is the thread 
 | `scope_counters` | 25 | span name | `[counter0, counter1]` deltas over the span (`XODK_PROFILE_COUNTER_SCOPE`) | 0 |
 | `block_begin` | 26 | the blocked object's address (0: none) | the stack's index in `callStacks` plus 1 (1-based); 0 for none | the `BlockKind`: 0 sleep, 1 critical section, 2 event, 3 semaphore, 4 mutex, 5 thread join, 6 other |
 | `block_end` | 27 | the blocked object's address (0: none) | 0 | the `BlockKind` |
+| `file_offset` | 28 | path | the file position after the call, in bytes from the file's start (-1 unknown) | operation, as `file_begin` |
 
 Details of the value encodings:
 
@@ -120,6 +124,9 @@ Details of the value encodings:
   stack's index in `callStacks` plus 1, the call site of the wait. `name` is the blocked object's address, not an index
   into `names`; `block_end`'s name and kind match the matching `block_begin`'s. The recorder takes the stack copy only
   when the wait is about to block (an uncontended critical section or a zero-timeout poll writes nothing).
+- **`file_offset`**: follows its `file_call_end` on the same thread; the value is the position after the read, write,
+  seek or open (from `FilePositionInformation`, or a seek's new position). A file call without one (an overlapped
+  transfer, a failed call, an older recorder) has no `offset` in the report.
 
 ## Stacks and code frames
 
@@ -167,7 +174,8 @@ bottom to top (a framebuffer object's) and the readers flip them.
 
 ```
 "allocations": {"made": 10, "untracked": 0, "bytesMade": 5000, "records": 100,
-                "outstanding": [[bytes, frame, callStacksIndex], ...]}
+                "outstanding": [[bytes, frame, callStacksIndex], ...],
+                "churn": [[allocations, bytes, frees, freedBytes, callStacksIndex], ...]}
 ```
 
 | Key | Meaning |
@@ -177,6 +185,26 @@ bottom to top (a framebuffer object's) and the readers flip them.
 | `bytesMade` | bytes those allocations asked for |
 | `records` | tracking records (slots) the table held |
 | `outstanding` | allocations made while recording and not freed by its end: bytes, the frame they were made in, and the `callStacks` index of their stack |
+| `churn` | `--allocations` only: the allocation call-site table (state block version 9), each entry the site's allocations and bytes, the frees and freed bytes of blocks allocated at it, and the `callStacks` index of the site's first stack. The always-on per-frame counts are `COUNT` events named `allocations a frame`, `frees a frame`, `allocated bytes a frame` and `freed bytes a frame`. |
+
+## `memorySnapshots`
+
+```
+"memorySnapshots": [{"time": TSC, "snapshot": 1, "frame": 1, "titleImageBytes": ..., "heapUsedBytes": ...,
+                     "heapFreeBytes": ..., "heapLargestFreeBytes": ..., "heapFreeBlocks": ...,
+                     "gpuHeapUsedBytes": ..., "gpuHeapReservedBytes": ..., "gpuHeapLargestFreeBytes": ...,
+                     "gpuHeapAllocations": ..., "gpuHeapRegions": ..., "profilerBytes": ...,
+                     "freeMemoryBytes": ..., "totalMemoryBytes": ..., "heapHistogram": [8 counts],
+                     "gpuHistogram": [8 counts]}, ...]
+```
+
+The recorder's memory map at its first frame of a recording and at each `Snapshot` (`profile::Snapshot()` or the PC's
+snapshot request), oldest first, from the state block's memory-snapshot ring. `titleImageBytes` is the title image's
+committed pages (`MmQueryStatistics`), `heapUsedBytes`/`heapFreeBytes`/`heapLargestFreeBytes`/`heapFreeBlocks` the C
+heap, `gpuHeap*` the GPU heap, `profilerBytes` the recorder's rings and tables, `freeMemoryBytes`/`totalMemoryBytes`
+the system's free and total physical memory, and the histograms the counts of free blocks in the eight buckets of
+`src/profile/memory_buckets.hpp` (at most 256 B, 1 KB, 4 KB, 16 KB, 64 KB, 256 KB, 1 MB, above). The `snapshot` number
+matches the `extra` of the `snapshot` event that inventoried the resources at the same `Snapshot`.
 
 ## `threads`
 
@@ -225,6 +253,17 @@ reason when it was waiting. With `--counters`, each record also holds the free-r
 counters at the switch, so the host can subtract other threads' counts from a preempted `XODK_PROFILE_COUNTER_SCOPE`
 span. A switch record's running interval is from its `time` to the next record's; the host clamps the timeline to the
 capture's event window.
+
+## `consoleLog`
+
+```
+"consoleLog": [[time, text], ...]
+```
+
+The console's debug output lines (kernel and extension `DbgPrint`/extension logs) written while recording, from
+`OXOS-LOGTIMES?` marks in the capture's window (`time` is the mark's time-stamp counter, the same clock as events) and
+the `OXOS-LOG?` text at the marks' positions. Lines whose text the title already logged in `log` are left out. The key
+is absent when the debugger has no log times (`logtimes=1`), no lines arrived, or the capture read an existing ring.
 
 ## Version history
 

@@ -18,9 +18,12 @@
 #include <new>
 #include <thread>
 #include <xmmintrin.h>
+#include <xodk/graphics/gpu.hpp>
 #include <xodk/graphics/video.hpp>
 #include <xodk/runtime/memory.hpp>
 
+#include "profile/memory_buckets.hpp"
+#include "runtime/c/heap_statistics.hpp"
 #include "runtime/kernel/kernel.h"
 
 // The state the PC reads (and writes the request word of), at a fixed layout that tools/xodk/xodk.py mirrors. In C
@@ -28,9 +31,10 @@
 extern "C" {
 struct xodk_profile_state_block {
     uint32_t magic = 0x46525058;          // "XPRF"
-    uint32_t version = 8;                 // the format's version (2: the pictures after requestedOptions; 3: the stacks and
+    uint32_t version = 9;                 // the format's version (2: the pictures after requestedOptions; 3: the stacks and
                                           // allocations after them; 4: the thread names table; 5: the debug output ring; 6: the
-                                          // rolling-buffer trigger; 7: the frame summary ring; 8: the draw frame interval)
+                                          // rolling-buffer trigger; 7: the frame summary ring; 8: the draw frame interval; 9: the
+                                          // allocation call sites and the memory snapshots)
     uint32_t eventBytes = xodk::profile::EVENT_BYTES;
     uint32_t capacity = 0;                // events in the ring (a power of two); 0 before the first Start
     uint32_t ring = 0;                    // the ring's address
@@ -68,6 +72,11 @@ struct xodk_profile_state_block {
     std::atomic<uint32_t> frameSummaryWritten{0};  // frames summarised since Start (record N is in slot (N - 1) % slots)
     uint32_t drawFrameInterval = 1;       // draws are recorded in every Nth frame (1: every frame)
     uint32_t requestedDrawFrameInterval = 1;  // with a start request: the interval (0 or 1: every frame)
+    uint32_t allocationSites = 0;         // the allocation call-site table (Settings::allocations): its address
+    uint32_t allocationSiteSlots = 0;     // its entries (ALLOCATION_SITE_BYTES each; a key of 0 is a free one)
+    uint32_t memorySnapshots = 0;         // the memory snapshots' ring: its address
+    uint32_t memorySnapshotSlots = 0;     // its entries (MEMORY_SNAPSHOT_BYTES each)
+    std::atomic<uint32_t> memorySnapshotWritten{0};  // snapshots written since Start (record N is in slot (N - 1) % slots)
 };
 xodk_profile_state_block xodk_profile_state;
 
@@ -102,7 +111,10 @@ static_assert(offsetof(xodk_profile_state_block, frameSummaries) == 140 && offse
               && offsetof(xodk_profile_state_block, frameSummaryWritten) == 148);
 static_assert(offsetof(xodk_profile_state_block, drawFrameInterval) == 152
               && offsetof(xodk_profile_state_block, requestedDrawFrameInterval) == 156);
-static_assert(sizeof(xodk_profile_state_block) == 160);
+static_assert(offsetof(xodk_profile_state_block, allocationSites) == 160 && offsetof(xodk_profile_state_block, allocationSiteSlots) == 164
+              && offsetof(xodk_profile_state_block, memorySnapshots) == 168 && offsetof(xodk_profile_state_block, memorySnapshotSlots) == 172
+              && offsetof(xodk_profile_state_block, memorySnapshotWritten) == 176);
+static_assert(sizeof(xodk_profile_state_block) == 184);
 static_assert(sizeof(xodk_profile_thread_name_entry) == 32 && sizeof(xodk_profile_thread_names) == 1028);
 
 namespace xodk::profile {
@@ -131,6 +143,7 @@ constexpr uint32_t REQUEST_STOP = 2;
 constexpr uint32_t REQUEST_SNAPSHOT = 3;
 constexpr uint32_t REQUEST_TRIGGER = 4;
 constexpr uint32_t REQUEST_DRAW_INTERVAL = 5;
+constexpr uint32_t REQUEST_FREEZE = 6;
 // The frames between two counts of the heap.
 constexpr uint32_t HEAP_COUNT_FRAMES = 60;
 // The smallest ring: 2048 events.
@@ -209,6 +222,10 @@ struct WaitSlot {
 WaitSlot waitSlots[WAIT_SLOTS];
 std::atomic<uint64_t> frameWaitCycles{0};
 std::atomic<uint32_t> frameDraws{0};
+// The audio hardware's figures (AudioStatisticsProvider, set by the APU while it runs) and the stream's buffered
+// milliseconds (set by the audio stream driver; -1 when no stream is open).
+std::atomic<AudioStatisticsProvider> audioProvider{nullptr};
+std::atomic<int32_t> audioStreamBufferedMilliseconds{-1};
 // Whether draws are being recorded (Settings::draws) and in which frames (drawFrameInterval): frames are selected in
 // EndFrame so that the GL takes its fast path on the others.
 bool recordingDrawsEnabled = false;
@@ -252,12 +269,63 @@ struct AllocationSlot {
     uint32_t bytes;
     uint32_t next;     // the next record on its chain, plus 1 (0: the end)
     uint32_t frame;    // the frame it was allocated in (frames since Start)
+    uint32_t site;     // the call site's entry, plus 1 (0: none)
     StackCopy copy;
 };
-static_assert(sizeof(AllocationSlot) == 520);
+static_assert(sizeof(AllocationSlot) == 524);
 AllocationSlot *allocationSlots = nullptr;
 uint32_t *allocationBuckets = nullptr;
 uint32_t allocationBucketMask = 0;
+// The allocation call sites (X6.1, Settings::allocations): one entry per call site, keyed by a hash of the return
+// addresses near the top of the stack copy, with the allocations and frees made there and its first stack copy.
+constexpr size_t ALLOCATION_SITE_BYTES = 528;
+constexpr uint32_t ALLOCATION_SITE_SLOTS = 512;
+struct AllocationSite {
+    uint32_t key;         // the stack's hash; 0: not in use
+    uint32_t allocations; // allocations made at the site this recording
+    uint32_t bytes;       // bytes those allocations asked for
+    uint32_t frees;       // frees of blocks allocated at the site this recording
+    uint32_t freedBytes;  // bytes those blocks held (the allocations' bytes)
+    uint32_t spare;
+    StackCopy copy;       // the first allocation's stack at the site
+};
+static_assert(sizeof(AllocationSite) == ALLOCATION_SITE_BYTES);
+AllocationSite *allocationSites = nullptr;
+uint32_t allocationImageEnd = 0;  // the end of the title's image (its return addresses lie in [0x10000, end))
+// Per-frame heap churn counts (X6.1): COUNT events at each EndFrame.
+std::atomic<uint32_t> frameAllocations{0};
+std::atomic<uint32_t> frameFrees{0};
+std::atomic<uint64_t> frameAllocatedBytes{0};
+std::atomic<uint64_t> frameFreedBytes{0};
+// The memory snapshots (X6.2, X6.3): a ring of the last MEMORY_SNAPSHOT_SLOTS snapshots, the first frame of a recording
+// and each Snapshot request.
+constexpr size_t MEMORY_SNAPSHOT_BYTES = 136;
+constexpr uint32_t MEMORY_SNAPSHOT_SLOTS = 16;
+struct MemorySnapshot {
+    uint64_t time;                    // EndFrame's time-stamp counter reading
+    uint32_t snapshot;                // the Snapshot number
+    uint32_t frame;
+    uint32_t titleImageBytes;
+    uint32_t heapUsedBytes;
+    uint32_t heapFreeBytes;
+    uint32_t heapLargestFree;
+    uint32_t heapFreeBlocks;
+    uint32_t gpuHeapUsedBytes;
+    uint32_t gpuHeapReservedBytes;
+    uint32_t gpuHeapLargestFree;
+    uint32_t gpuHeapAllocations;
+    uint32_t gpuHeapRegions;
+    uint32_t profilerBytes;
+    uint32_t freeMemoryBytes;
+    uint32_t totalMemoryBytes;
+    uint32_t heapHistogram[detail::MEMORY_BUCKETS];
+    uint32_t gpuHistogram[detail::MEMORY_BUCKETS];
+    uint32_t spare;
+};
+static_assert(sizeof(MemorySnapshot) == MEMORY_SNAPSHOT_BYTES);
+MemorySnapshot memorySnapshotEntries[MEMORY_SNAPSHOT_SLOTS];
+bool memorySnapshotRecorded = false;
+uint32_t lastMemorySnapshot = 0;
 uint32_t freeAllocationSlots = 0;  // the first unused record, plus 1
 uint32_t outstandingAllocations = 0;  // the records in use
 std::atomic_flag allocationLock;
@@ -358,6 +426,16 @@ void MakeAllocationRecords(const Settings &settings)
     allocationBucketMask = buckets - 1;
     state.allocations = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(allocationSlots));
     state.allocationSlots = slots;
+    allocationSites = new (std::nothrow) AllocationSite[ALLOCATION_SITE_SLOTS]();
+    if (allocationSites != nullptr) {
+        std::memset(static_cast<void *>(allocationSites), 0, sizeof(AllocationSite) * ALLOCATION_SITE_SLOTS);
+        state.allocationSites = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(allocationSites));
+        state.allocationSiteSlots = ALLOCATION_SITE_SLOTS;
+    }
+    MM_STATISTICS mm = {};
+    mm.Length = sizeof(mm);
+    if (NT_SUCCESS(MmQueryStatistics(&mm)))
+        allocationImageEnd = 0x10000 + mm.ImagePagesCommitted * 4096;
 }
 
 // Gives the allocation records back, once nothing records into them.
@@ -369,10 +447,140 @@ void FreeAllocationRecords()
     uint32_t *buckets = allocationBuckets;
     allocationSlots = nullptr;
     allocationBuckets = nullptr;
+    AllocationSite *sites = allocationSites;
+    allocationSites = nullptr;
     xodk_profile_state.allocations = xodk_profile_state.allocationSlots = 0;
+    xodk_profile_state.allocationSites = xodk_profile_state.allocationSiteSlots = 0;
     UnlockAllocations();
     delete[] slots;
     delete[] buckets;
+    delete[] sites;
+}
+
+// A call site's key: the first return addresses near the top of the stack copy (words that point into the title's
+// image), hashed; with none found, the copy's own return address and first words.
+uint32_t HashAllocationSite(const StackCopy &copy)
+{
+    uint32_t hash = 2166136261u;
+    uint32_t found = 0;
+    for (uint32_t index = 0; index < copy.words && found < 4; index++) {
+        uint32_t word = copy.stack[index];
+        if (word >= 0x10000 && word < allocationImageEnd) {
+            hash = (hash ^ word) * 16777619u;
+            found++;
+        }
+    }
+    if (found == 0) {
+        hash = (hash ^ copy.eip) * 16777619u;
+        for (uint32_t index = 0; index < copy.words && index < 4; index++)
+            hash = (hash ^ copy.stack[index]) * 16777619u;
+    }
+    return hash != 0 ? hash : 1;
+}
+
+// Finds the call site's entry (called with the allocation lock held) and counts the allocation in it; 0 when the table
+// is full or off.
+uint32_t FindOrCreateAllocationSite(const StackCopy &copy, uint32_t bytes)
+{
+    if (allocationSites == nullptr)
+        return 0;
+    uint32_t slots = xodk_profile_state.allocationSiteSlots;
+    if (slots == 0)
+        return 0;
+    uint32_t key = HashAllocationSite(copy);
+    uint32_t index = key & (slots - 1);
+    for (uint32_t probes = 0; probes < slots; probes++) {
+        AllocationSite &site = allocationSites[index];
+        if (site.key == 0) {
+            site.key = key;
+            site.allocations = 0;
+            site.bytes = 0;
+            site.frees = 0;
+            site.freedBytes = 0;
+            site.spare = 0;
+            site.copy = copy;
+        }
+        if (site.key == key) {
+            site.allocations++;
+            site.bytes += bytes;
+            return index + 1;
+        }
+        index = (index + 1) & (slots - 1);
+    }
+    return 0;
+}
+
+// The profiler's own memory: the rings and tables it allocated from the heap or holds in its state.
+uint32_t ProfilerMemoryBytes()
+{
+    const xodk_profile_state_block &state = xodk_profile_state;
+    uint64_t bytes = 0;
+    if (ring != nullptr)
+        bytes += static_cast<uint64_t>(state.capacity) * EVENT_BYTES;
+    if (stackSlots != nullptr)
+        bytes += static_cast<uint64_t>(state.stackSlots) * sizeof(StackSlot);
+    if (allocationSlots != nullptr) {
+        bytes += static_cast<uint64_t>(state.allocationSlots) * sizeof(AllocationSlot);
+        bytes += static_cast<uint64_t>(allocationBucketMask + 1) * sizeof(uint32_t);
+    }
+    if (allocationSites != nullptr)
+        bytes += static_cast<uint64_t>(state.allocationSiteSlots) * sizeof(AllocationSite);
+    if (pictureMemory != nullptr)
+        bytes += state.pictureBytes;
+    if (logRing != nullptr)
+        bytes += LOG_RING_BYTES;
+    if (frameSummaries != nullptr)
+        bytes += static_cast<uint64_t>(FRAME_SUMMARY_SLOTS) * FRAME_SUMMARY_BYTES;
+    if (fileNames != nullptr)
+        bytes += sizeof(FileNames);
+    if (runtimeNames != nullptr)
+        bytes += sizeof(RuntimeNames);
+    return static_cast<uint32_t>(std::min<uint64_t>(bytes, 0xFFFFFFFF));
+}
+
+// Records a snapshot of the memory's use (X6.2, X6.3): the system's image, heap and GPU heap, the heap's and GPU heap's
+// largest free blocks and free-block histograms, and the profiler's own memory.
+void RecordMemorySnapshot(uint32_t snapshot)
+{
+    xodk_profile_state_block &state = xodk_profile_state;
+    uint32_t slots = state.memorySnapshotSlots;
+    if (slots == 0)
+        return;
+    uint32_t written = state.memorySnapshotWritten.load(std::memory_order_relaxed);
+    MemorySnapshot &entry = memorySnapshotEntries[written % slots];
+    MM_STATISTICS mm = {};
+    mm.Length = sizeof(mm);
+    if (!NT_SUCCESS(MmQueryStatistics(&mm)))
+        mm = MM_STATISTICS{};
+    struct mallinfo heapInfo = mallinfo();
+    runtime::heap::Fragmentation fragmentation = {};
+    runtime::heap::GetFragmentation(&fragmentation);
+    graphics::gpu::MemoryStatistics gpu = graphics::gpu::GetMemoryStatistics();
+    auto clamp = [](size_t value) -> uint32_t {
+        return static_cast<uint32_t>(std::min<size_t>(value, 0xFFFFFFFF));
+    };
+    entry.time = __builtin_ia32_rdtsc();
+    entry.snapshot = snapshot;
+    entry.frame = state.frames;
+    entry.titleImageBytes = clamp(static_cast<size_t>(mm.ImagePagesCommitted) * 4096);
+    entry.heapUsedBytes = clamp(heapInfo.uordblks);
+    entry.heapFreeBytes = fragmentation.freeBytes;
+    entry.heapLargestFree = fragmentation.largestFreeBlock;
+    entry.heapFreeBlocks = fragmentation.freeBlocks;
+    entry.gpuHeapUsedBytes = clamp(gpu.usedBytes);
+    entry.gpuHeapReservedBytes = clamp(gpu.reservedBytes);
+    entry.gpuHeapLargestFree = clamp(gpu.largestFreeBlock);
+    entry.gpuHeapAllocations = gpu.allocationCount;
+    entry.gpuHeapRegions = gpu.regionCount;
+    entry.profilerBytes = ProfilerMemoryBytes();
+    entry.freeMemoryBytes = clamp(static_cast<size_t>(mm.AvailablePages) * 4096);
+    entry.totalMemoryBytes = clamp(static_cast<size_t>(mm.TotalPhysicalPages) * 4096);
+    entry.spare = 0;
+    for (uint32_t bucket = 0; bucket < detail::MEMORY_BUCKETS; bucket++) {
+        entry.heapHistogram[bucket] = fragmentation.histogram[bucket];
+        entry.gpuHistogram[bucket] = bucket < 8 ? gpu.freeBlockHistogram[bucket] : 0;
+    }
+    state.memorySnapshotWritten.store(written + 1, std::memory_order_release);
 }
 
 }  // namespace
@@ -645,6 +853,15 @@ StartResult Start(const Settings &settings)
     }
     frameWaitCycles.store(0);
     frameDraws.store(0);
+    frameAllocations.store(0);
+    frameFrees.store(0);
+    frameAllocatedBytes.store(0);
+    frameFreedBytes.store(0);
+    state.memorySnapshots = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(memorySnapshotEntries));
+    state.memorySnapshotSlots = MEMORY_SNAPSHOT_SLOTS;
+    state.memorySnapshotWritten.store(0);
+    memorySnapshotRecorded = false;
+    lastMemorySnapshot = 0;
     for (WaitSlot &slot : waitSlots) {
         slot.thread.store(0);
         slot.start.store(0);
@@ -798,6 +1015,9 @@ void EndFrame()
             state.drawFrameInterval = interval;
             if (detail::recording.load(std::memory_order_relaxed))
                 detail::recordingDraws.store(recordingDrawsEnabled && state.frames % interval == 0, std::memory_order_relaxed);
+        } else if (request == REQUEST_FREEZE) {
+            if (detail::recording.load(std::memory_order_relaxed))
+                Freeze();
         }
     }
     if (!detail::recording.load(std::memory_order_relaxed))
@@ -853,6 +1073,33 @@ void EndFrame()
         summary.frame = state.frames;
         uint32_t written = state.frameSummaryWritten.load(std::memory_order_relaxed);
         state.frameSummaryWritten.store(written + 1, std::memory_order_release);
+    }
+    // The heap's allocations and frees this frame, and the audio hardware's figures.
+    detail::Write(EventType::COUNT, "allocations a frame", static_cast<int64_t>(frameAllocations.exchange(0, std::memory_order_relaxed)));
+    detail::Write(EventType::COUNT, "frees a frame", static_cast<int64_t>(frameFrees.exchange(0, std::memory_order_relaxed)));
+    detail::Write(EventType::COUNT, "allocated bytes a frame",
+                  static_cast<int64_t>(frameAllocatedBytes.exchange(0, std::memory_order_relaxed)));
+    detail::Write(EventType::COUNT, "freed bytes a frame", static_cast<int64_t>(frameFreedBytes.exchange(0, std::memory_order_relaxed)));
+    AudioStatisticsProvider provider = audioProvider.load(std::memory_order_relaxed);
+    if (provider != nullptr) {
+        AudioStatistics audio{};
+        provider(&audio);
+        if (audio.voicesTotal != 0) {
+            detail::Write(EventType::COUNT, "audio voices in use", audio.voicesInUse);
+            detail::Write(EventType::COUNT, "audio voices total", audio.voicesTotal);
+        }
+        int32_t buffered = audioStreamBufferedMilliseconds.load(std::memory_order_relaxed);
+        if (buffered >= 0)
+            detail::Write(EventType::COUNT, "audio stream buffered ms", buffered);
+        if (audio.dspLoadValid != 0)
+            detail::Write(EventType::COUNT, "audio dsp load", audio.dspLoadPermille);
+    }
+    // The memory snapshot: the first frame of a recording, and whenever a Snapshot was asked for.
+    uint32_t currentSnapshot = snapshotNumber.load(std::memory_order_relaxed);
+    if (!memorySnapshotRecorded || currentSnapshot != lastMemorySnapshot) {
+        RecordMemorySnapshot(currentSnapshot);
+        memorySnapshotRecorded = true;
+        lastMemorySnapshot = currentSnapshot;
     }
     // The rolling-buffer trigger: a frame over the threshold arms it; framesAfter frames later recording freezes.
     bool freeze = false;
@@ -1019,7 +1266,7 @@ uint32_t GetSnapshotNumber()
 void BeginSnapshot(const char *owner, uint32_t resources)
 {
     if (detail::recording.load(std::memory_order_relaxed))
-        detail::Write(EventType::SNAPSHOT, owner, resources);
+        detail::Write(EventType::SNAPSHOT, owner, resources, static_cast<uint16_t>(snapshotNumber.load(std::memory_order_relaxed)));
 }
 
 void RecordResource(const Resource &resource)
@@ -1112,9 +1359,13 @@ uint32_t RecordStack()
 
 void RecordAllocation(const void *memory, size_t bytes)
 {
+    frameAllocations.fetch_add(1, std::memory_order_relaxed);
+    frameAllocatedBytes.fetch_add(bytes, std::memory_order_relaxed);
+    if (!detail::recordingAllocations.load(std::memory_order_relaxed))
+        return;
     xodk_profile_state_block &state = xodk_profile_state;
     LockAllocations();
-    if (allocationSlots == nullptr || !detail::recordingAllocations.load(std::memory_order_relaxed)) {
+    if (allocationSlots == nullptr) {
         UnlockAllocations();
         return;
     }
@@ -1133,6 +1384,7 @@ void RecordAllocation(const void *memory, size_t bytes)
     slot.bytes = static_cast<uint32_t>(bytes);
     slot.frame = state.frames;
     CopyStack(slot.copy);
+    slot.site = FindOrCreateAllocationSite(slot.copy, static_cast<uint32_t>(bytes));
     uint32_t &bucket = allocationBuckets[BucketOf(address)];
     slot.next = bucket;
     bucket = index;
@@ -1140,19 +1392,34 @@ void RecordAllocation(const void *memory, size_t bytes)
     UnlockAllocations();
 }
 
-void RecordFree(const void *memory)
+void RecordFree(const void *memory, size_t bytes)
 {
+    frameFrees.fetch_add(1, std::memory_order_relaxed);
+    if (!detail::recordingAllocations.load(std::memory_order_relaxed)) {
+        frameFreedBytes.fetch_add(bytes, std::memory_order_relaxed);
+        return;
+    }
     LockAllocations();
     if (allocationSlots == nullptr) {
+        frameFreedBytes.fetch_add(bytes, std::memory_order_relaxed);
         UnlockAllocations();
         return;
     }
     auto address = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(memory));
+    size_t freed = bytes;
     // Its record, if it was allocated while recording: taken off its bucket's chain and put on the unused one.
     uint32_t *link = &allocationBuckets[BucketOf(address)];
     while (*link != 0) {
         AllocationSlot &slot = allocationSlots[*link - 1];
         if (slot.address == address) {
+            freed = slot.bytes;
+            if (slot.site != 0 && allocationSites != nullptr && slot.site <= xodk_profile_state.allocationSiteSlots) {
+                AllocationSite &site = allocationSites[slot.site - 1];
+                if (site.key != 0) {
+                    site.frees++;
+                    site.freedBytes += slot.bytes;
+                }
+            }
             uint32_t index = *link;
             *link = slot.next;
             slot.address = 0;
@@ -1163,7 +1430,18 @@ void RecordFree(const void *memory)
         }
         link = &slot.next;
     }
+    frameFreedBytes.fetch_add(freed, std::memory_order_relaxed);
     UnlockAllocations();
+}
+
+void SetAudioStatisticsProvider(AudioStatisticsProvider provider)
+{
+    audioProvider.store(provider, std::memory_order_release);
+}
+
+void SetAudioStreamBufferedMilliseconds(int32_t milliseconds)
+{
+    audioStreamBufferedMilliseconds.store(milliseconds, std::memory_order_relaxed);
 }
 
 }  // namespace xodk::profile

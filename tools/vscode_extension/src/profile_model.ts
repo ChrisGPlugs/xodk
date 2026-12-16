@@ -47,6 +47,18 @@ export interface Capture {
     log?: [number, string][];
     // The frame budget in milliseconds (xodk profile capture --budget-ms, else the display's frame period).
     budgetMs?: number;
+    // The memory snapshots of the recorder (state block version 9): time, snapshot, frame, image, heap, GPU heap,
+    // profiler and free/total memory, and the heap's and GPU heap's free-block histograms.
+    memorySnapshots?: {
+        time: number; snapshot: number; frame: number; titleImageBytes: number; heapUsedBytes: number; heapFreeBytes: number;
+        heapLargestFreeBytes: number; heapFreeBlocks: number; gpuHeapUsedBytes: number; gpuHeapReservedBytes: number;
+        gpuHeapLargestFreeBytes: number; gpuHeapAllocations: number; gpuHeapRegions: number; profilerBytes: number;
+        freeMemoryBytes: number; totalMemoryBytes: number; heapHistogram: number[]; gpuHistogram: number[];
+    }[];
+    // OXOS-MEMORY? (contract C6): the memory the kernel and extensions hold, in 4 KB pages.
+    oxosMemory?: Record<string, number>;
+    // The console's debug output lines from OXOS-LOGTIMES?/OXOS-LOG? (contract C5): [time in cycles, text].
+    consoleLog?: [number, string][];
 }
 
 // The kinds of code a frame is in: the C and C++ libraries, the runtime and the profiler; the SDK's and other libraries';
@@ -85,6 +97,46 @@ export interface Allocations {
     untracked: number;
     // The outstanding ones by where they were allocated, most bytes first.
     bySite: { site: string; count: number; bytes: number; firstFrame: number; lastFrame: number; stack: string[] }[];
+    // The allocations and frees a frame (COUNT events), and with --allocations the churn by call site.
+    churn?: {
+        frames: number; allocations: number; frees: number; bytesAllocated: number; bytesFreed: number;
+        perFrame: { allocations: number; frees: number; bytesAllocated: number; bytesFreed: number };
+        bySite: { site: string; allocations: number; bytes: number; frees: number; freedBytes: number; stack: string[] }[];
+    };
+}
+
+export interface AudioSummary {
+    voicesInUse: { min: number; max: number; average: number; last: number; samples: number } | null;
+    voicesTotal: number | null;
+    streamBufferedMilliseconds: { min: number; max: number; average: number; last: number; samples: number } | null;
+    dryMarks: number;
+    dspLoadPermille: { min: number; max: number; average: number; last: number; samples: number } | null;
+}
+
+export interface MemoryMap {
+    snapshot: number;
+    frame: number;
+    at: number;  // milliseconds from the capture's start
+    totalBytes: number;
+    freeBytes: number;
+    kernelAndExtensionsBytes: number;
+    titleImageBytes: number;
+    heapUsedBytes: number;
+    heapFreeBytes: number;
+    heapLargestFreeBytes: number;
+    heapFreeBlocks: number;
+    gpuHeapUsedBytes: number;
+    gpuHeapReservedBytes: number;
+    gpuHeapLargestFreeBytes: number;
+    gpuHeapAllocations: number;
+    gpuHeapRegions: number;
+    profilerBytes: number;
+    resourcesByKind: Record<string, { count: number; bytes: number }>;
+    blocks: { name: string; bytes: number }[];
+    fragmentation: { heap: { histogram: number[]; largestBytes: number; freeBlocks: number; bounds: string[] };
+        gpu: { histogram: number[]; largestBytes: number; freeBlocks: number; bounds: string[] } };
+    oxos: Record<string, number> | null;
+    change?: { fromAt: number; toAt: number; details: Record<string, number>; blocks: Record<string, number> };
 }
 
 export interface CpuSample {
@@ -385,6 +437,8 @@ export interface ProfileModel {
     drawGroups: string[];  // DRAW_GROUPS, for the view's page
     cpu: Cpu;
     pictures: Pictures;
+    audio: AudioSummary | null;
+    memoryMap: MemoryMap | null;
     summary: Summary;
 }
 
@@ -790,6 +844,11 @@ export function buildModel(capture: Capture): ProfileModel {
                 log.push({ time: at(event[1] as number), text: String(entry[1]) });
         }
     }
+    for (const entry of capture.consoleLog ?? []) {
+        if (Array.isArray(entry) && entry.length >= 2)
+            log.push({ time: at(entry[0]), text: String(entry[1]) });
+    }
+    log.sort((a, b) => a.time - b.time);
     return {
         title: capture.title ?? '',
         titleFolder: capture.titleFolder ?? '',
@@ -811,6 +870,8 @@ export function buildModel(capture: Capture): ProfileModel {
         drawGroups: DRAW_GROUPS,
         cpu: buildCpu(capture, at, spansByThread, mainThread ?? 0, codeFrames, Math.max(frames.length, 1)),
         pictures: picturesOf(capture, draws),
+        audio: summarizeAudio(counters, marks),
+        memoryMap: summarizeMemoryMap(capture, snapshots, at),
         summary: summarize(frames, spanTotals, waitTotals, draws, screenPixels, counters, snapshots, fileCalls,
             summarizeAllocations(capture, framesOf, Math.max(frames.length, 1))),
     };
@@ -1126,6 +1187,102 @@ function summarizeDraws(draws: Draw[], frameCount: number): DrawSummary {
     };
 }
 
+const MEMORY_BOUND_LABELS = ['<= 256 B', '<= 1 KB', '<= 4 KB', '<= 16 KB', '<= 64 KB', '<= 256 KB', '<= 1 MB', '> 1 MB'];
+
+function summarizeAudio(counters: Map<string, Counter>, marks: MarkPoint[]): AudioSummary | null {
+    const values = (name: string): number[] => (counters.get(name)?.points ?? []).map((point) => point[1]);
+    const describe = function (list: number[]) {
+        if (list.length === 0)
+            return null;
+        return { min: Math.min(...list), max: Math.max(...list), average: list.reduce((sum, value) => sum + value, 0) / list.length,
+            last: list[list.length - 1], samples: list.length };
+    };
+    const voices = values('audio voices in use');
+    const totals = values('audio voices total');
+    const buffered = values('audio stream buffered ms');
+    const dsp = values('audio dsp load');
+    const dry = marks.filter((mark) => mark.name === 'audio stream dry').length;
+    if (voices.length === 0 && totals.length === 0 && buffered.length === 0 && dsp.length === 0 && dry === 0)
+        return null;
+    return { voicesInUse: describe(voices), voicesTotal: totals.length > 0 ? Math.max(...totals) : null,
+        streamBufferedMilliseconds: describe(buffered), dryMarks: dry, dspLoadPermille: describe(dsp) };
+}
+
+function summarizeMemoryMap(capture: Capture, snapshots: Map<string, { at: number; resources: Resource[] }>,
+    at: (time: number) => number): MemoryMap | null {
+    const memorySnapshots = capture.memorySnapshots;
+    if (!memorySnapshots || memorySnapshots.length === 0)
+        return null;
+    const oxos = capture.oxosMemory ?? null;
+    const page = 4096;
+    const kinds: Record<string, { count: number; bytes: number }> = {};
+    for (const snapshot of snapshots.values()) {
+        for (const resource of snapshot.resources) {
+            const entry = kinds[resource.kind] ?? { count: 0, bytes: 0 };
+            entry.count++;
+            entry.bytes += resource.bytes;
+            kinds[resource.kind] = entry;
+        }
+    }
+    const entries: MemoryMap[] = memorySnapshots.map((memory) => {
+        const blocks: { name: string; bytes: number }[] = [];
+        let kernelAndExtensions = 0;
+        if (oxos) {
+            const mapping: [string, string][] = [['free', 'free'], ['kernel', 'kernel'], ['extensions', 'extensions'],
+                ['extension rings', 'extension_rings'], ['title image', 'image'], ['virtual memory', 'virtual'],
+                ['title page tables', 'title_pagetables'], ['GPU memory', 'contiguous'], ['unlisted', 'unlisted']];
+            for (const [label, key] of mapping) {
+                if ((oxos[key] ?? 0) * page > 0)
+                    blocks.push({ name: label, bytes: oxos[key] * page });
+            }
+            kernelAndExtensions = ((oxos.kernel ?? 0) + (oxos.extensions ?? 0) + (oxos.extension_rings ?? 0)) * page;
+        } else {
+            const image = memory.titleImageBytes, heap = memory.heapUsedBytes;
+            const profiler = Math.min(memory.profilerBytes, heap), gpu = memory.gpuHeapReservedBytes;
+            const free = memory.freeMemoryBytes, total = memory.totalMemoryBytes;
+            const other = Math.max(0, total - free - image - heap - gpu);
+            const parts: [string, number][] = [['free', free], ['title image', image], ['heap used', Math.max(0, heap - profiler)],
+                ['profiler', profiler], ['GPU memory', gpu], ['kernel and extensions', other]];
+            for (const [label, bytes] of parts) {
+                if (bytes > 0)
+                    blocks.push({ name: label, bytes });
+            }
+            kernelAndExtensions = other;
+        }
+        return {
+            snapshot: memory.snapshot, frame: memory.frame, at: Math.max(0, at(memory.time)),
+            totalBytes: memory.totalMemoryBytes, freeBytes: memory.freeMemoryBytes, kernelAndExtensionsBytes: kernelAndExtensions,
+            titleImageBytes: memory.titleImageBytes, heapUsedBytes: memory.heapUsedBytes, heapFreeBytes: memory.heapFreeBytes,
+            heapLargestFreeBytes: memory.heapLargestFreeBytes, heapFreeBlocks: memory.heapFreeBlocks,
+            gpuHeapUsedBytes: memory.gpuHeapUsedBytes, gpuHeapReservedBytes: memory.gpuHeapReservedBytes,
+            gpuHeapLargestFreeBytes: memory.gpuHeapLargestFreeBytes, gpuHeapAllocations: memory.gpuHeapAllocations,
+            gpuHeapRegions: memory.gpuHeapRegions, profilerBytes: memory.profilerBytes, resourcesByKind: kinds, blocks,
+            fragmentation: {
+                heap: { histogram: memory.heapHistogram, largestBytes: memory.heapLargestFreeBytes, freeBlocks: memory.heapFreeBlocks, bounds: MEMORY_BOUND_LABELS },
+                gpu: { histogram: memory.gpuHistogram, largestBytes: memory.gpuHeapLargestFreeBytes,
+                    freeBlocks: memory.gpuHistogram.reduce((sum, count) => sum + count, 0), bounds: MEMORY_BOUND_LABELS },
+            },
+            oxos,
+        };
+    });
+    const latest = entries[entries.length - 1];
+    if (entries.length > 1) {
+        const first = entries[0];
+        const keys = ['titleImageBytes', 'heapUsedBytes', 'heapFreeBytes', 'gpuHeapUsedBytes', 'gpuHeapReservedBytes', 'profilerBytes', 'freeBytes'];
+        const details: Record<string, number> = {};
+        for (const key of keys)
+            details[key] = (latest[key as keyof MemoryMap] as number) - (first[key as keyof MemoryMap] as number);
+        const firstBlocks = new Map(first.blocks.map((block) => [block.name, block.bytes] as [string, number]));
+        const lastBlocks = new Map(latest.blocks.map((block) => [block.name, block.bytes] as [string, number]));
+        const names = [...new Set([...firstBlocks.keys(), ...lastBlocks.keys()])].sort();
+        const blocks: Record<string, number> = {};
+        for (const name of names)
+            blocks[name] = (lastBlocks.get(name) ?? 0) - (firstBlocks.get(name) ?? 0);
+        latest.change = { fromAt: first.at, toAt: latest.at, details, blocks };
+    }
+    return latest;
+}
+
 function summarize(frames: Frame[], spanTotals: Map<string, Totals>, waitTotals: Map<string, Totals>, draws: Draw[],
     screenPixels: number, counters: Map<string, Counter>, snapshots: Map<string, { at: number; resources: Resource[] }>,
     fileCalls: FileCall[], allocations: Allocations): Summary {
@@ -1226,5 +1383,11 @@ export function compareModels(first: ProfileModel, second: ProfileModel): Compar
         add('files', 'total time', first.summary.files.milliseconds, second.summary.files.milliseconds, 'ms');
         add('files', 'bytes read', first.summary.files.readBytes / 1024, second.summary.files.readBytes / 1024, 'KB');
     }
+    both(first.summary.resources.byKind.map((entry) => ({ name: entry.kind, value: entry.bytes / 1024 })),
+        second.summary.resources.byKind.map((entry) => ({ name: entry.kind, value: entry.bytes / 1024 })),
+        (entry) => entry.name, (entry) => entry.value, 'resources', 'KB');
+    both(first.summary.allocations.bySite.map((entry) => ({ name: entry.site, value: entry.bytes / 1024 })),
+        second.summary.allocations.bySite.map((entry) => ({ name: entry.site, value: entry.bytes / 1024 })),
+        (entry) => entry.name, (entry) => entry.value, 'outstanding allocations by site', 'KB');
     return rows;
 }

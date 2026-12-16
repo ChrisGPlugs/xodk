@@ -375,6 +375,8 @@ struct MemoryStatistics {
     size_t largestFreeBlock;
     uint32_t allocationCount;
     uint32_t regionCount;
+    uint32_t freeBlockCount;
+    uint32_t freeBlockHistogram[8];  // free blocks by size, the bucket bounds of src/profile/memory_buckets.hpp
 };
 
 [[nodiscard]] MemoryStatistics GetMemoryStatistics();

@@ -1980,6 +1980,130 @@ def profile_merge_threads(name_table, start_snapshot, end_snapshot, code, kernel
     return entries
 
 
+MEMORY_LINE = re.compile(rb"OXOS-MEMORY ([^\n]*)")
+
+
+def debugger_memory(address, port, timeout=0.5):
+    """The memory OXOS holds outside the title through OXOS-MEMORY? on UDP (contract C6): the line's key=value tokens as
+    a dict of integers (total, free, kernel, extensions, extension_rings and the extras)."""
+    question = b"OXOS-MEMORY?"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.settimeout(timeout)
+        for _ in range(3):
+            try:
+                probe.sendto(question, (address, port))
+            except OSError:
+                break
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                try:
+                    reply, _ = probe.recvfrom(2048)
+                except OSError:
+                    break
+                if reply.startswith(b"OXOS-MEMORY error"):
+                    raise ConnectionError(reply.decode(errors="replace").strip())
+                match = MEMORY_LINE.match(reply)
+                if not match:
+                    continue
+                values = {}
+                for token in match.group(1).decode(errors="replace").split():
+                    key, equals, raw = token.partition("=")
+                    if equals:
+                        try:
+                            values[key] = int(raw)
+                        except ValueError:
+                            pass
+                return values
+        raise ConnectionError("no answer to OXOS-MEMORY?")
+
+
+LOGTIMES_HEADER = re.compile(rb"OXOS-LOGTIMES from=(\d+) next=(\d+) dropped=(\d+) size=(\d+)\n")
+LOG_MARK = struct.Struct("<III")  # position in the OXOS-LOG? stream, time-stamp counter low and high words
+
+
+def debugger_logtimes(address, port, timeout=0.5):
+    """The debug text's time stamps through OXOS-LOGTIMES? on UDP (contract C5): [{position, time}] for the marks kept
+    (position in the OXOS-LOG? stream and its TSC), pages followed by next until no marks remain; None when the debugger
+    does not answer."""
+    marks = []
+    position = 0
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.settimeout(timeout)
+        for _ in range(16):
+            question = f"OXOS-LOGTIMES? {position}".encode()
+            reply = None
+            for _ in range(3):
+                try:
+                    probe.sendto(question, (address, port))
+                except OSError:
+                    break
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    try:
+                        answer, _ = probe.recvfrom(4096)
+                    except OSError:
+                        break
+                    if answer.startswith(b"OXOS-LOGTIMES error"):
+                        raise ConnectionError(answer.decode(errors="replace").strip())
+                    match = LOGTIMES_HEADER.match(answer)
+                    if match:
+                        reply = (match, answer)
+                        break
+                if reply is not None:
+                    break
+            if reply is None:
+                return None if not marks else marks
+            match, answer = reply
+            first, following = int(match.group(1)), int(match.group(2))
+            body = answer[match.end():]
+            count = 0
+            offset = 0
+            while offset + LOG_MARK.size <= len(body):
+                mark_position, low, high = LOG_MARK.unpack_from(body, offset)
+                marks.append({"position": mark_position, "time": low | (high << 32)})
+                offset += LOG_MARK.size
+                count += 1
+            if count == 0 or following <= max(first, position):
+                break
+            position = following
+            if count < following - first:
+                # A short answer (a page boundary that lost records); ask from where it ended.
+                position = first + count
+    return marks
+
+
+def debugger_console_log(address, port, first_time, last_time):
+    """The debug text pieces whose OXOS-LOGTIMES? marks fall in [first_time, last_time] (TSC ticks): [[time, text], ...]
+    read over OXOS-LOG?; None when the debugger has no log times."""
+    try:
+        marks = debugger_logtimes(address, port)
+    except (OSError, ConnectionError):
+        return None
+    if not marks:
+        return []
+    entries = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.settimeout(0.5)
+        for index, mark in enumerate(marks):
+            if not (first_time <= mark["time"] <= last_time):
+                continue
+            following = marks[index + 1]["position"] if index + 1 < len(marks) else None
+            answer = ask_log(probe, address, mark["position"], port)
+            if not answer:
+                continue
+            start, following_position, dropped, text = answer
+            if dropped or start != mark["position"]:
+                continue
+            limit = len(text)
+            if following is not None and following > mark["position"]:
+                limit = min(limit, following - mark["position"])
+            piece = text[:limit].decode(errors="replace")
+            for line in piece.splitlines():
+                if line:
+                    entries.append([mark["time"], line])
+    return entries
+
+
 class PmcControl:
     """OXOS-PMC on the debugger's UDP port (contract C3): programs, reads and clears the Pentium III performance
     counters. `set` returns the masked selects and the counters' readings; `info` reads them without changing them."""
@@ -2590,15 +2714,28 @@ PROFILE_FRAME_SUMMARIES = 1024
 PROFILE_DRAW_INTERVAL = struct.Struct("<II")
 PROFILE_REQUESTED_DRAW_INTERVAL_OFFSET = 156
 PROFILE_REQUEST_DRAW_INTERVAL = 5
+# Version 9 adds the allocation call sites (address, entries of 528 bytes) and the memory snapshots ring (address,
+# entries of 136 bytes, snapshots written).
+PROFILE_PHASE6 = struct.Struct("<5I")
 # A stack copy (StackCopy): the return address, the stack pointer then, the frame pointer, the words copied, then the words.
 PROFILE_STACK_COPY = struct.Struct("<IIIHH")
 PROFILE_STACK_WORDS = 122
 PROFILE_STACK_SLOT_BYTES = 512   # a stack's number and a spare word, then its copy
 PROFILE_ALLOCATION_SLOT_BYTES = 520  # address (0: unused), bytes, next, frame, then the copy
+PROFILE_ALLOCATION_SLOT_BYTES_V9 = 524  # then also the call site's entry plus 1
+# An allocation call site (528 bytes): key (0: unused), allocations, bytes, frees, freed bytes, spare, then its stack copy.
+PROFILE_ALLOCATION_SITE = struct.Struct("<6I")
+PROFILE_ALLOCATION_SITE_BYTES = 528
+# A memory snapshot (136 bytes): time, snapshot, frame, title image, heap used/free/largest/free blocks, GPU heap
+# used/reserved/largest/allocs/regions, profiler, free/total memory, heap and GPU free-block histograms (8 each), spare.
+PROFILE_MEMORY_SNAPSHOT = struct.Struct("<QII13I8I8II")
+PROFILE_MEMORY_SNAPSHOT_BYTES = 136
+MEMORY_BUCKET_LABELS = ("<= 256 B", "<= 1 KB", "<= 4 KB", "<= 16 KB", "<= 64 KB", "<= 256 KB", "<= 1 MB", "> 1 MB")
 PROFILE_STATE_MAGIC = 0x46525058
 PROFILE_EVENT = struct.Struct("<QIIIBBHq")  # time, sequence, thread, name, type, check, extra, value (32 bytes)
 PROFILE_REQUEST_OFFSET = 24
 PROFILE_REQUESTED_BYTES_OFFSET = 28
+PROFILE_REQUEST_FREEZE = 6  # stop recording but keep allocation records and pictures for the capture's read (state v9)
 PROFILE_REQUESTED_OPTIONS_OFFSET = 52
 PROFILE_OPTION_DRAWS = 1
 PROFILE_OPTION_CAPTURE_FRAME = 2
@@ -2613,10 +2750,11 @@ PROFILE_EVENT_TYPES = {1: "start", 2: "begin", 3: "end", 4: "mark", 5: "count", 
                        9: "gpu_frame", 10: "gpu_pass", 11: "draw", 12: "draw_parts", 13: "draw_state", 14: "draw_gpu",
                        15: "snapshot", 16: "resource", 17: "resource_shape", 18: "file_begin", 19: "file_end", 20: "draw_picture",
                        21: "draw_setup", 22: "log", 23: "vblank", 24: "frame_counters", 25: "scope_counters",
-                       26: "block_begin", 27: "block_end"}
+                       26: "block_begin", 27: "block_end", 28: "file_offset"}
 PROFILE_VBLANK_EVENT = 23
 PROFILE_FRAME_COUNTERS = 24
 PROFILE_SCOPE_COUNTERS = 25
+PROFILE_FILE_OFFSET = 28
 PROFILE_BLOCK_BEGIN = 26
 PROFILE_BLOCK_END = 27
 # The events whose name field holds an object address (not a names index or a string): BLOCK_BEGIN and BLOCK_END.
@@ -3387,7 +3525,7 @@ def read_profile_state(read, address):
     extra = ((PROFILE_PICTURES.size if state["version"] >= 2 else 0) + (PROFILE_STACKS.size if state["version"] >= 3 else 0)
              + (PROFILE_THREADS.size if state["version"] >= 4 else 0) + (PROFILE_LOG.size if state["version"] >= 5 else 0)
              + (PROFILE_TRIGGER.size if state["version"] >= 6 else 0) + (PROFILE_FRAME_RING.size if state["version"] >= 7 else 0)
-             + (PROFILE_DRAW_INTERVAL.size if state["version"] >= 8 else 0))
+             + (PROFILE_DRAW_INTERVAL.size if state["version"] >= 8 else 0) + (PROFILE_PHASE6.size if state["version"] >= 9 else 0))
     data = read(address + PROFILE_STATE.size, extra) if extra else b""
     if len(data) < extra:
         raise ConnectionError(f"could not read the profiler state at 0x{address:08x} ({len(data)} of {extra} extra bytes)")
@@ -3428,6 +3566,11 @@ def read_profile_state(read, address):
         draw_interval = PROFILE_DRAW_INTERVAL.unpack_from(data, offset)
         offset += PROFILE_DRAW_INTERVAL.size
     state.update(zip(("drawFrameInterval", "requestedDrawFrameInterval"), draw_interval))
+    phase6 = (0, 0, 0, 0, 0)
+    if state["version"] >= 9:
+        phase6 = PROFILE_PHASE6.unpack_from(data, offset)
+        offset += PROFILE_PHASE6.size
+    state.update(zip(("allocationSites", "allocationSiteSlots", "memorySnapshots", "memorySnapshotSlots", "memorySnapshotWritten"), phase6))
     return state
 
 
@@ -3502,9 +3645,19 @@ def profile_read_auxiliary(read, state):
     if state["stacks"] and state["stackWritten"]:
         stack_data = checked(state["stacks"], min(state["stackWritten"], state["stackSlots"]) * PROFILE_STACK_SLOT_BYTES)
     allocation_data = b""
+    slot_bytes = PROFILE_ALLOCATION_SLOT_BYTES_V9 if state["version"] >= 9 else PROFILE_ALLOCATION_SLOT_BYTES
     if state["allocations"] and state["allocationSlots"]:
-        allocation_data = checked(state["allocations"], state["allocationSlots"] * PROFILE_ALLOCATION_SLOT_BYTES)
+        allocation_data = checked(state["allocations"], state["allocationSlots"] * slot_bytes)
     state["pictureData"], state["stackData"], state["allocationData"] = pictures, stack_data, allocation_data
+    allocation_site_data = b""
+    if state["version"] >= 9 and state.get("allocationSites") and state.get("allocationSiteSlots"):
+        allocation_site_data = checked(state["allocationSites"], state["allocationSiteSlots"] * PROFILE_ALLOCATION_SITE_BYTES)
+    state["allocationSiteData"] = allocation_site_data
+    memory_snapshot_data = b""
+    if state["version"] >= 9 and state.get("memorySnapshots") and state.get("memorySnapshotSlots") and state.get("memorySnapshotWritten"):
+        count = min(state["memorySnapshotWritten"], state["memorySnapshotSlots"])
+        memory_snapshot_data = checked(state["memorySnapshots"], count * PROFILE_MEMORY_SNAPSHOT_BYTES)
+    state["memorySnapshotData"] = memory_snapshot_data
     thread_table = [] if state["version"] >= 4 else None
     if thread_table is not None and state["threadNames"] and state["threadNameSlots"]:
         size = 4 + state["threadNameSlots"] * PROFILE_THREAD_NAME.size
@@ -3652,6 +3805,23 @@ def profile_read_capture(host, port, features, mem, address, started, arguments)
             if not state["recording"] and state["capacity"] == 0:
                 raise ConnectionError("the title has not recorded: it ends no frames through XODK (SDL_GL_SwapWindow, the canvas, "
                                       "SDL's renderer) or xodk::profile::EndFrame")
+            # Freeze first (state block version 9): recording stops, the ring and the allocation tables keep their contents,
+            # and the events, tables and snapshots read below are from the same end of the recording. The stop request
+            # afterwards frees the tables.
+            frozen = False
+            if started and not arguments.keep_recording and state["recording"] and state.get("version", 0) >= 9:
+                try:
+                    profile_request(host, port, features, mem, address, PROFILE_REQUEST_FREEZE)
+                    deadline = time.monotonic() + 1.0
+                    while time.monotonic() < deadline:
+                        time.sleep(0.01)
+                        frozen_state = read_profile_state(mem.read, address)
+                        if not frozen_state["recording"]:
+                            state = frozen_state
+                            frozen = True
+                            break
+                except (OSError, ConnectionError):
+                    pass
             # A few events behind the title's write pointer while it records: the newest may not have reached memory yet.
             end = max(0, state["written"] - STREAM_GUARD_EVENTS) if state["recording"] else state["written"]
             events, names, lost = profile_mem_events(mem, state, last=end)
@@ -4016,12 +4186,20 @@ def profile_capture(arguments):
             walked_stacks[number] = walk_copy(data, offset + 8)
     held = []
     data = state.get("allocationData") or b""
-    for offset in range(0, len(data) - PROFILE_ALLOCATION_SLOT_BYTES + 1, PROFILE_ALLOCATION_SLOT_BYTES):
+    slot_bytes = PROFILE_ALLOCATION_SLOT_BYTES_V9 if state["version"] >= 9 else PROFILE_ALLOCATION_SLOT_BYTES
+    copy_offset = 20 if state["version"] >= 9 else 16
+    for offset in range(0, len(data) - slot_bytes + 1, slot_bytes):
         held_address, held_bytes, _, frame = struct.unpack_from("<4I", data, offset)
         if held_address:
-            held.append((held_bytes, frame, walk_copy(data, offset + 16)))
-    code.locate({frame - 1 for frames in list(walked_stacks.values()) + [entry[2] for entry in held] for frame in frames
-                 if frame is not None and frame != TitleCode.DEEPER})
+            held.append((held_bytes, frame, walk_copy(data, offset + copy_offset)))
+    churn_sites = []
+    data = state.get("allocationSiteData") or b""
+    for offset in range(0, len(data) - PROFILE_ALLOCATION_SITE_BYTES + 1, PROFILE_ALLOCATION_SITE_BYTES):
+        key, allocations, allocated_bytes, frees, freed_bytes, _ = PROFILE_ALLOCATION_SITE.unpack_from(data, offset)
+        if key:
+            churn_sites.append((allocations, allocated_bytes, frees, freed_bytes, walk_copy(data, offset + PROFILE_ALLOCATION_SITE.size)))
+    code.locate({frame - 1 for frames in list(walked_stacks.values()) + [entry[2] for entry in held]
+                 + [entry[4] for entry in churn_sites] for frame in frames if frame is not None and frame != TitleCode.DEEPER})
     stack_numbers = {}
     for number, frames in walked_stacks.items():
         stack_numbers[number] = len(call_stacks) + 1
@@ -4076,12 +4254,33 @@ def profile_capture(arguments):
         if switch_recorder.dropped:
             capture["switchDropped"] = switch_recorder.dropped
         say(f"{len(switch_recorder.records)} thread switches" + (f", {switch_recorder.dropped} dropped" if switch_recorder.dropped else ""))
+    memory_snapshots = []
+    data = state.get("memorySnapshotData") or b""
+    for offset in range(0, len(data) - PROFILE_MEMORY_SNAPSHOT_BYTES + 1, PROFILE_MEMORY_SNAPSHOT_BYTES):
+        values = PROFILE_MEMORY_SNAPSHOT.unpack_from(data, offset)
+        if values[0] == 0:
+            continue
+        keys = ("time", "snapshot", "frame", "titleImageBytes", "heapUsedBytes", "heapFreeBytes", "heapLargestFreeBytes",
+                "heapFreeBlocks", "gpuHeapUsedBytes", "gpuHeapReservedBytes", "gpuHeapLargestFreeBytes", "gpuHeapAllocations",
+                "gpuHeapRegions", "profilerBytes", "freeMemoryBytes", "totalMemoryBytes")
+        entry = dict(zip(keys, values[:16]))
+        entry["heapHistogram"] = list(values[16:24])
+        entry["gpuHistogram"] = list(values[24:32])
+        memory_snapshots.append(entry)
+    if memory_snapshots:
+        memory_snapshots.sort(key=lambda entry: entry["time"])
+        capture["memorySnapshots"] = memory_snapshots
     if held or state.get("allocations"):
         capture["allocations"] = {"made": state["allocationsMade"], "untracked": state["allocationsUntracked"],
                                   "bytesMade": state["allocationBytesMade"], "records": state["allocationSlots"], "outstanding": []}
         for held_bytes, frame, frames in held:
             capture["allocations"]["outstanding"].append([held_bytes, frame, len(call_stacks)])
             call_stacks.append(frame_table.of_stack(code, frames))
+        if churn_sites:
+            capture["allocations"]["churn"] = []
+            for allocations, allocated_bytes, frees, freed_bytes, frames in churn_sites:
+                capture["allocations"]["churn"].append([allocations, allocated_bytes, frees, freed_bytes, len(call_stacks)])
+                call_stacks.append(frame_table.of_stack(code, frames))
         say(f"{state['allocationsMade']} allocations while recording, {len(held)} outstanding"
             + (f", {state['allocationsUntracked']} more with no record" if state["allocationsUntracked"] else ""))
     if state.get("pictureData"):
@@ -4114,6 +4313,25 @@ def profile_capture(arguments):
     merged_threads = profile_merge_threads(state.get("threadTable"), threads_start, threads_end, code, kernel_symbols)
     if merged_threads is not None:
         capture["threads"] = merged_threads
+    if features.supports("memory", 1) and not arguments.from_ring:
+        memory_address = thread_address or debugger_udp_address(host, port)
+        if memory_address is not None:
+            try:
+                oxos_memory = debugger_memory(*memory_address)
+            except (OSError, ConnectionError) as error:
+                say(f"warning: could not read the kernel's memory figures ({error})")
+            else:
+                if oxos_memory:
+                    capture["oxosMemory"] = oxos_memory
+    if features.supports("logtimes", 1) and not arguments.from_ring and events:
+        log_address = thread_address or debugger_udp_address(host, port)
+        if log_address is not None:
+            title_lines = {text for _, text in capture.get("log", [])}
+            console_log = debugger_console_log(*log_address, events[0]["time"], events[-1]["time"])
+            if console_log:
+                kept = [[time_, text] for time_, text in console_log if text not in title_lines]
+                if kept:
+                    capture["consoleLog"] = kept
     if sampler:
         stops = [] if arguments.walk_report else None
         stacks, samples, levels, deltas = profile_cpu_stacks(sampler.samples, code, sampler.words, frame_table, sampler.scan > 0, stops,
@@ -4369,8 +4587,11 @@ def profile_report_data(capture, budget_ms=None):
     frames, gpu_frames, gpu_passes, counters, marks = [], [], {}, {}, {}
     draws, last_draw, draws_by_sequence = [], {}, {}
     frame_counters, scope_counters = [], {}
-    snapshots, last_resource = {}, None
-    file_stacks, file_calls = {}, []
+    snapshots, last_resource = [], None
+    file_stacks, file_calls, last_file_call = {}, [], {}
+    count_series = {}
+    tracked_counters = {"allocations a frame", "frees a frame", "allocated bytes a frame", "freed bytes a frame",
+                        "audio voices in use", "audio voices total", "audio stream buffered ms", "audio dsp load"}
     span_intervals = {}
     spans, waits = {}, {}
     stacks, wait_stacks, threads = {}, {}, set()
@@ -4424,6 +4645,8 @@ def profile_report_data(capture, budget_ms=None):
             entry["lowest"] = min(entry["lowest"], value)
             entry["highest"] = max(entry["highest"], value)
             entry["last"] = value
+            if name in tracked_counters:
+                count_series.setdefault(name, []).append(value)
         elif kind == "mark":
             marks[name] = marks.get(name, 0) + 1
         elif kind in ("frame_counters", "scope_counters"):
@@ -4480,10 +4703,14 @@ def profile_report_data(capture, budget_ms=None):
                 call["from"] = profile_site_label(frames_)
                 call["stack"] = profile_stack_labels(frames_)
             file_calls.append(call)
+            last_file_call[thread] = call
+        elif kind == "file_offset":
+            call = last_file_call.get(thread)
+            if call is not None and call["path"] == name:
+                call["offset"] = value
         elif kind == "snapshot":
-            # A newer inventory of the same owner replaces the one before.
-            snapshots[name] = {"at": (time_ - first_time) / cycles, "resources": []}
-            last_resource = snapshots[name]["resources"]
+            snapshots.append({"owner": name, "at": (time_ - first_time) / cycles, "snapshot": extra, "resources": []})
+            last_resource = snapshots[-1]["resources"]
         elif kind == "resource" and last_resource is not None:
             last_resource.append({"kind": name, "name": value >> 32, "bytes": value & 0xFFFFFFFF, "levels": extra})
         elif kind == "resource_shape" and last_resource:
@@ -4559,7 +4786,8 @@ def profile_report_data(capture, budget_ms=None):
         "files": profile_file_summary(file_calls),
         "pictures": profile_picture_summary(capture, [draw for draw in draws if "picture" in draw], cycles),
         "cpu": cpu_summary,
-        "allocations": profile_allocation_summary(capture, code_frames, max(len(frames), 1)),
+        "allocations": profile_allocation_summary(capture, code_frames, max(len(frames), 1), count_series),
+        "audio": profile_audio_summary(count_series, marks),
         "memory": profile_memory_summary(counters),
         "resources": profile_resource_summary(snapshots),
         "capturedFrame": profile_captured_frame([draw for draw in draws if "gpuNanoseconds" in draw], cycles,
@@ -4578,6 +4806,14 @@ def profile_report_data(capture, budget_ms=None):
         report["threadsTable"] = thread_rows
     if switch_summary:
         report["switches"] = switch_summary
+    memory_map = profile_memory_map(capture, snapshots, cycles, first_time)
+    if memory_map:
+        report["memoryMap"] = memory_map
+    snapshot_diff = profile_snapshot_diff(snapshots)
+    if snapshot_diff:
+        report["snapshotDiff"] = snapshot_diff
+    if capture.get("oxosMemory"):
+        report["oxosMemory"] = capture["oxosMemory"]
     return report
 
 
@@ -5003,12 +5239,154 @@ def profile_stack_labels(frames, limit=12):
     return [profile_frame_label(frame) for frame in frames[start:start + limit] if not frame[0].startswith("(deeper")]
 
 
-def profile_allocation_summary(capture, code_frames, frames):
-    """The allocations (--allocations): how many were made while recording, and the outstanding ones (made while recording,
-    not freed by its end) by where they were allocated (the title's line, else the SDK's), with the stack above it."""
+def profile_audio_summary(count_series, marks):
+    """The audio hardware's figures from the per-frame COUNT events (X6.5): hardware voices in use out of the total,
+    streams' buffered milliseconds, the DSP's load when the hardware exposed it, and the marks of streams running dry."""
+    voices = count_series.get("audio voices in use", [])
+    totals = count_series.get("audio voices total", [])
+    buffered = count_series.get("audio stream buffered ms", [])
+    dsp = count_series.get("audio dsp load", [])
+    dry = marks.get("audio stream dry", 0)
+    if not voices and not totals and not buffered and not dsp and not dry:
+        return None
+
+    def describe(values):
+        if not values:
+            return None
+        return {"min": min(values), "max": max(values), "average": sum(values) / len(values), "last": values[-1], "samples": len(values)}
+    return {"voicesInUse": describe(voices), "voicesTotal": max(totals) if totals else None,
+            "streamBufferedMilliseconds": describe(buffered), "dryMarks": dry, "dspLoadPermille": describe(dsp)}
+
+
+def profile_memory_map(capture, snapshots, cycles, first_time):
+    """The memory map at the latest memory snapshot (X6.2, X6.3): the title's image, C heap, profiler and GPU heap, the
+    free-block histograms, and from OXOS-MEMORY? the kernel, extensions and the rest of the 64 MB (or, without memory=1,
+    one computed 'kernel and extensions' block). With two or more snapshots, change holds the first to last deltas."""
+    memory_snapshots = capture.get("memorySnapshots") or []
+    if not memory_snapshots:
+        return None
+    resources_by_snapshot = {}
+    for snapshot in snapshots:
+        resources_by_snapshot.setdefault(snapshot.get("snapshot", 0), []).extend(snapshot["resources"])
+    oxos = capture.get("oxosMemory")
+    page = 4096
+    entries = []
+    for memory in memory_snapshots:
+        resources = resources_by_snapshot.get(memory["snapshot"], [])
+        kinds = {}
+        for resource in resources:
+            entry = kinds.setdefault(resource["kind"], {"count": 0, "bytes": 0})
+            entry["count"] += 1
+            entry["bytes"] += resource["bytes"]
+        blocks = []
+        if oxos:
+            for label, key in (("free", "free"), ("kernel", "kernel"), ("extensions", "extensions"), ("extension rings", "extension_rings"),
+                               ("title image", "image"), ("virtual memory", "virtual"), ("title page tables", "title_pagetables"),
+                               ("GPU memory", "contiguous"), ("unlisted", "unlisted")):
+                if key in oxos and oxos[key] * page > 0:
+                    blocks.append({"name": label, "bytes": oxos[key] * page})
+            kernel_and_extensions = (oxos.get("kernel", 0) + oxos.get("extensions", 0) + oxos.get("extension_rings", 0)) * page
+        else:
+            image, heap = memory["titleImageBytes"], memory["heapUsedBytes"]
+            profiler = min(memory["profilerBytes"], heap)
+            gpu, free, total = memory["gpuHeapReservedBytes"], memory["freeMemoryBytes"], memory["totalMemoryBytes"]
+            other = max(0, total - free - image - heap - gpu)
+            for label, bytes_ in (("free", free), ("title image", image), ("heap used", max(0, heap - profiler)), ("profiler", profiler),
+                                  ("GPU memory", gpu), ("kernel and extensions", other)):
+                if bytes_ > 0:
+                    blocks.append({"name": label, "bytes": bytes_})
+            kernel_and_extensions = other
+        entry = {
+            "snapshot": memory["snapshot"], "frame": memory["frame"], "at": max(0.0, (memory["time"] - first_time) / cycles),
+            "totalBytes": memory["totalMemoryBytes"], "freeBytes": memory["freeMemoryBytes"],
+            "kernelAndExtensionsBytes": kernel_and_extensions, "titleImageBytes": memory["titleImageBytes"],
+            "heapUsedBytes": memory["heapUsedBytes"], "heapFreeBytes": memory["heapFreeBytes"],
+            "heapLargestFreeBytes": memory["heapLargestFreeBytes"], "heapFreeBlocks": memory["heapFreeBlocks"],
+            "gpuHeapUsedBytes": memory["gpuHeapUsedBytes"], "gpuHeapReservedBytes": memory["gpuHeapReservedBytes"],
+            "gpuHeapLargestFreeBytes": memory["gpuHeapLargestFreeBytes"], "gpuHeapAllocations": memory["gpuHeapAllocations"],
+            "gpuHeapRegions": memory["gpuHeapRegions"], "profilerBytes": memory["profilerBytes"],
+            "resourcesByKind": kinds, "blocks": blocks,
+            "fragmentation": {
+                "heap": {"histogram": memory["heapHistogram"], "largestBytes": memory["heapLargestFreeBytes"],
+                         "freeBlocks": memory["heapFreeBlocks"], "bounds": list(MEMORY_BUCKET_LABELS)},
+                "gpu": {"histogram": memory["gpuHistogram"], "largestBytes": memory["gpuHeapLargestFreeBytes"],
+                        "freeBlocks": sum(memory["gpuHistogram"]), "bounds": list(MEMORY_BUCKET_LABELS)}},
+            "oxos": oxos,
+        }
+        entries.append(entry)
+    latest = entries[-1]
+    if len(entries) > 1:
+        first = entries[0]
+        keys = ("titleImageBytes", "heapUsedBytes", "heapFreeBytes", "gpuHeapUsedBytes", "gpuHeapReservedBytes", "profilerBytes", "freeBytes")
+        first_blocks = {block["name"]: block["bytes"] for block in first["blocks"]}
+        last_blocks = {block["name"]: block["bytes"] for block in latest["blocks"]}
+        latest["change"] = {
+            "fromAt": first["at"], "toAt": latest["at"],
+            "details": {key: latest[key] - first[key] for key in keys},
+            "blocks": {name: last_blocks.get(name, 0) - first_blocks.get(name, 0) for name in sorted(set(first_blocks) | set(last_blocks))},
+        }
+    return latest
+
+
+def profile_resource_diff(before, after):
+    """Resources added, removed and grown between two resource lists: grouped by kind and GL name, bytes summed."""
+    def group(resources):
+        groups = {}
+        for resource in resources:
+            key = (resource["kind"], resource["name"])
+            item = groups.setdefault(key, {"kind": resource["kind"], "name": resource["name"], "bytes": 0, "count": 0})
+            item["bytes"] += resource["bytes"]
+            item["count"] += 1
+        return groups
+    first, second = group(before), group(after)
+    added = [dict(item) for key, item in second.items() if key not in first]
+    removed = [dict(item) for key, item in first.items() if key not in second]
+    grown = []
+    for key in first.keys() & second.keys():
+        old, new = first[key], second[key]
+        if new["bytes"] > old["bytes"]:
+            grown.append({"kind": new["kind"], "name": new["name"], "fromBytes": old["bytes"], "toBytes": new["bytes"],
+                          "deltaBytes": new["bytes"] - old["bytes"]})
+    added.sort(key=lambda item: -item["bytes"])
+    removed.sort(key=lambda item: -item["bytes"])
+    grown.sort(key=lambda item: -item["deltaBytes"])
+    return {"added": added, "removed": removed, "grown": grown,
+            "addedBytes": sum(item["bytes"] for item in added), "removedBytes": sum(item["bytes"] for item in removed),
+            "grownBytes": sum(item["deltaBytes"] for item in grown)}
+
+
+def profile_snapshot_diff(snapshots):
+    """Resources added, removed and grown between the first and last resource snapshot of a capture."""
+    if len(snapshots) < 2:
+        return None
+    return {"fromAt": snapshots[0]["at"], "toAt": snapshots[-1]["at"],
+            "resources": profile_resource_diff(snapshots[0]["resources"], snapshots[-1]["resources"])}
+
+
+def profile_allocation_summary(capture, code_frames, frames, count_series=None):
+    """The allocations: how many were made while recording, the outstanding ones (--allocations) by where they were
+    allocated, and the churn: allocations, frees and bytes a frame, with bySite from the --allocations call-site table."""
     allocations = capture.get("allocations")
+    series = count_series or {}
+    alloc_values = series.get("allocations a frame", [])
+    free_values = series.get("frees a frame", [])
+    allocated_bytes = series.get("allocated bytes a frame", [])
+    freed_bytes = series.get("freed bytes a frame", [])
+    churn = None
+    if allocations or alloc_values or free_values or allocated_bytes or freed_bytes:
+        churn_frames = len(alloc_values) or len(free_values) or len(allocated_bytes) or len(freed_bytes) or frames
+        churn = {"frames": churn_frames, "allocations": sum(alloc_values), "frees": sum(free_values),
+                 "bytesAllocated": sum(allocated_bytes), "bytesFreed": sum(freed_bytes),
+                 "perFrame": {"allocations": sum(alloc_values) / churn_frames if churn_frames else 0.0,
+                              "frees": sum(free_values) / churn_frames if churn_frames else 0.0,
+                              "bytesAllocated": sum(allocated_bytes) / churn_frames if churn_frames else 0.0,
+                              "bytesFreed": sum(freed_bytes) / churn_frames if churn_frames else 0.0},
+                 "bySite": []}
     if not allocations:
-        return {"made": 0, "outstanding": 0}
+        result = {"made": 0, "outstanding": 0}
+        if churn:
+            result["churn"] = churn
+        return result
     call_stacks = capture.get("callStacks") or []
     sites = {}
     for held_bytes, frame, stack in allocations["outstanding"]:
@@ -5021,20 +5399,57 @@ def profile_allocation_summary(capture, code_frames, frames):
         entry["firstFrame"] = min(entry["firstFrame"], frame)
         entry["lastFrame"] = max(entry["lastFrame"], frame)
     held_bytes = sum(entry[0] for entry in allocations["outstanding"])
-    return {"made": allocations["made"], "perFrame": allocations["made"] / frames, "bytesMade": allocations["bytesMade"],
-            "outstanding": len(allocations["outstanding"]), "outstandingBytes": held_bytes, "untracked": allocations["untracked"], "records": allocations["records"],
-            "bySite": sorted(sites.values(), key=lambda entry: -entry["bytes"])[:30]}
+    result = {"made": allocations["made"], "perFrame": allocations["made"] / frames, "bytesMade": allocations["bytesMade"],
+              "outstanding": len(allocations["outstanding"]), "outstandingBytes": held_bytes, "untracked": allocations["untracked"],
+              "records": allocations["records"], "bySite": sorted(sites.values(), key=lambda entry: -entry["bytes"])[:30]}
+    if churn is not None:
+        churn_sites = {}
+        for alloc_count, alloc_bytes, free_count, freed_bytes_, stack in allocations.get("churn", []):
+            frames_ = [code_frames[index] for index in call_stacks[stack]] if stack < len(call_stacks) else []
+            site = profile_site_label(frames_) if frames_ else "?"
+            entry = churn_sites.setdefault(site, {"site": site, "allocations": 0, "bytes": 0, "frees": 0, "freedBytes": 0,
+                                                  "stack": profile_stack_labels(frames_)})
+            entry["allocations"] += alloc_count
+            entry["bytes"] += alloc_bytes
+            entry["frees"] += free_count
+            entry["freedBytes"] += freed_bytes_
+        churn["bySite"] = sorted(churn_sites.values(), key=lambda entry: -entry["bytes"])[:30]
+        result["churn"] = churn
+    return result
+
+
+def profile_path_device(path):
+    """A file path's device: disc (D: or a CD-ROM device), hard disk (C:, E:, F:, G: and hard disk device paths),
+    cache (X:, Y:, Z: and partitions 3 to 5), or other."""
+    upper = path.upper()
+    if upper.startswith("D:") or upper.startswith("\\DEVICE\\CDROM"):
+        return "disc"
+    if upper.startswith(("X:", "Y:", "Z:")):
+        return "cache"
+    if upper.startswith(("C:", "E:", "F:", "G:")):
+        return "hard disk"
+    if upper.startswith("\\DEVICE\\HARDDISK"):
+        partition = re.search(r"PARTITION(\d+)", upper)
+        if partition and 3 <= int(partition.group(1)) <= 5:
+            return "cache"
+        return "hard disk"
+    return "other"
 
 
 def profile_file_summary(calls):
-    """File calls by path (opens, reads and writes with their bytes and time, seeks, failures), the totals, and the
-    slowest calls."""
+    """File calls by path and device (opens, reads and writes with their bytes and time, throughput, seeks, seek
+    distances within a file when the recorder gave the positions, failures), the totals, and the slowest calls."""
     if not calls:
         return {"calls": 0}
     paths = {}
+    positions = {}
+
+    def path_entry(path):
+        return paths.setdefault(path, {"opens": 0, "reads": 0, "readBytes": 0, "writes": 0, "writtenBytes": 0, "seeks": 0,
+                                       "failed": 0, "milliseconds": 0.0, "readMilliseconds": 0.0, "writeMilliseconds": 0.0,
+                                       "seekDistanceBytes": 0, "largestSeekBytes": 0, "device": profile_path_device(path)})
     for call in calls:
-        entry = paths.setdefault(call["path"], {"opens": 0, "reads": 0, "readBytes": 0, "writes": 0, "writtenBytes": 0, "seeks": 0, "failed": 0,
-                                                "milliseconds": 0.0})
+        entry = path_entry(call["path"])
         entry["milliseconds"] += call["milliseconds"]
         if call["bytes"] < 0:
             entry["failed"] += 1
@@ -5043,11 +5458,55 @@ def profile_file_summary(calls):
         elif call["operation"] == "read":
             entry["reads"] += 1
             entry["readBytes"] += max(call["bytes"], 0)
+            entry["readMilliseconds"] += call["milliseconds"]
         elif call["operation"] == "write":
             entry["writes"] += 1
             entry["writtenBytes"] += max(call["bytes"], 0)
+            entry["writeMilliseconds"] += call["milliseconds"]
         elif call["operation"] == "seek":
             entry["seeks"] += 1
+    # Seek distances within a file: from the previous position after the last call to this call's start (or new
+    # position for a seek), when the recorder gave the positions (FILE_OFFSET).
+    for call in sorted(calls, key=lambda item: item["at"]):
+        path = call["path"]
+        entry = paths[path]
+        previous = positions.get(path)
+        offset = call.get("offset")
+        distance = None
+        if call["operation"] == "open":
+            positions[path] = offset if isinstance(offset, int) and offset >= 0 else 0
+        elif isinstance(offset, int) and offset >= 0:
+            if call["operation"] in ("read", "write"):
+                moved = max(call["bytes"], 0)
+                start = max(0, offset - moved) if call["bytes"] >= 0 else offset
+                if previous is not None:
+                    distance = abs(start - previous)
+                positions[path] = offset
+            elif call["operation"] == "seek":
+                if previous is not None:
+                    distance = abs(offset - previous)
+                positions[path] = offset
+        elif call["operation"] == "seek" and call["bytes"] >= 0:
+            if previous is not None:
+                distance = abs(call["bytes"] - previous)
+            positions[path] = call["bytes"]
+        if distance is not None:
+            call["seekDistanceBytes"] = distance
+            entry["seekDistanceBytes"] += distance
+            entry["largestSeekBytes"] = max(entry["largestSeekBytes"], distance)
+    for entry in paths.values():
+        if entry["readMilliseconds"] > 0:
+            entry["readBytesPerSecond"] = entry["readBytes"] / entry["readMilliseconds"] * 1000.0
+        if entry["writeMilliseconds"] > 0:
+            entry["writeBytesPerSecond"] = entry["writtenBytes"] / entry["writeMilliseconds"] * 1000.0
+    devices = {}
+    for entry in paths.values():
+        device = devices.setdefault(entry["device"], {"paths": 0, "calls": 0, "milliseconds": 0.0, "readBytes": 0,
+                                                      "writtenBytes": 0, "seeks": 0, "seekDistanceBytes": 0, "failed": 0})
+        device["paths"] += 1
+        device["calls"] += entry["opens"] + entry["reads"] + entry["writes"] + entry["seeks"]
+        for key in ("milliseconds", "readBytes", "writtenBytes", "seeks", "seekDistanceBytes", "failed"):
+            device[key] += entry[key]
     sites = {}
     for call in calls:
         if "from" not in call:
@@ -5059,6 +5518,8 @@ def profile_file_summary(calls):
         entry["paths"].add(call["path"])
     return {"calls": len(calls), "milliseconds": sum(call["milliseconds"] for call in calls),
             "readBytes": sum(entry["readBytes"] for entry in paths.values()), "writtenBytes": sum(entry["writtenBytes"] for entry in paths.values()),
+            "seekDistanceBytes": sum(entry["seekDistanceBytes"] for entry in paths.values()),
+            "byDevice": dict(sorted(devices.items(), key=lambda item: -item[1]["milliseconds"])),
             "byPath": dict(sorted(paths.items(), key=lambda item: -item[1]["milliseconds"])),
             # Where the calls were made: the title's line that made them (else the SDK's), with the stack above the call.
             "bySite": [{"site": site, "calls": entry["calls"], "milliseconds": entry["milliseconds"], "bytes": entry["bytes"],
@@ -5085,7 +5546,10 @@ def profile_memory_summary(counters):
 
 def profile_resource_summary(snapshots):
     """The last resource inventory of each owner: totals by kind, and the largest resources."""
-    resources = [resource for snapshot in snapshots.values() for resource in snapshot["resources"]]
+    latest = {}
+    for snapshot in snapshots:
+        latest[snapshot["owner"]] = snapshot
+    resources = [resource for snapshot in latest.values() for resource in snapshot["resources"]]
     if not resources:
         return {"count": 0}
     kinds = {}
@@ -5094,7 +5558,7 @@ def profile_resource_summary(snapshots):
         entry["count"] += 1
         entry["bytes"] += resource["bytes"]
     return {"count": len(resources), "bytes": sum(resource["bytes"] for resource in resources),
-            "at": max(snapshot["at"] for snapshot in snapshots.values()),
+            "at": max(snapshot["at"] for snapshot in latest.values()),
             "byKind": dict(sorted(kinds.items(), key=lambda item: -item[1]["bytes"])),
             "largest": sorted(resources, key=lambda resource: -resource["bytes"])[:30]}
 
@@ -5219,6 +5683,11 @@ def profile_compare_rows(first, second):
     if first["files"]["calls"] or second["files"]["calls"]:
         add("files", "total time", first["files"].get("milliseconds", 0), second["files"].get("milliseconds", 0), "ms")
         add("files", "bytes read", first["files"].get("readBytes", 0) / 1024, second["files"].get("readBytes", 0) / 1024, "KB")
+    both([(kind, entry["bytes"] / 1024) for kind, entry in first["resources"].get("byKind", {}).items()],
+         [(kind, entry["bytes"] / 1024) for kind, entry in second["resources"].get("byKind", {}).items()], "resources", "KB")
+    both([(entry["site"], entry["bytes"] / 1024) for entry in first["allocations"].get("bySite", [])],
+         [(entry["site"], entry["bytes"] / 1024) for entry in second["allocations"].get("bySite", [])],
+         "outstanding allocations by site", "KB")
     return rows
 
 
@@ -5316,6 +5785,22 @@ def profile_report(arguments):
         print(f"counter {name}: {entry['lowest']} to {entry['highest']}, last {entry['last']}")
     for name, times in report["marks"].items():
         print(f"mark {name}: {times}")
+    audio = report.get("audio")
+    if audio:
+        parts = []
+        if audio.get("voicesInUse"):
+            voices = audio["voicesInUse"]
+            parts.append(f"voices in use max {voices['max']} of {audio.get('voicesTotal') or '?'} (average {voices['average']:.1f})")
+        if audio.get("streamBufferedMilliseconds"):
+            buffered = audio["streamBufferedMilliseconds"]
+            parts.append(f"stream buffered {buffered['min']} to {buffered['max']} ms (average {buffered['average']:.1f})")
+        if audio.get("dspLoadPermille"):
+            load = audio["dspLoadPermille"]
+            parts.append(f"DSP load max {load['max'] / 10:.1f}% (average {load['average'] / 10:.1f}%)")
+        if audio.get("dryMarks"):
+            parts.append(f"{audio['dryMarks']} stream dry marks")
+        if parts:
+            print("audio: " + ", ".join(parts))
     draws = report["draws"]
     if draws["count"]:
         print(f"draw calls: {draws['perFrame']:.1f}/frame, {draws['averageMicroseconds']:.1f} µs/draw CPU, {draws['elementsPerDraw']:.0f} elements/draw, "
@@ -5398,12 +5883,19 @@ def profile_report(arguments):
         print(f"files: {files['calls']} calls, {files['milliseconds']:.1f} ms, {files['readBytes'] / 1024:.0f} KB read, "
               f"{files['writtenBytes'] / 1024:.0f} KB written")
         for path, entry in list(files["byPath"].items())[:10]:
-            print(f"  {path}: {entry['milliseconds']:.1f} ms; {entry['opens']} opens, {entry['reads']} reads ({entry['readBytes'] / 1024:.0f} KB), "
+            print(f"  {path} [{entry['device']}]: {entry['milliseconds']:.1f} ms; {entry['opens']} opens, {entry['reads']} reads ({entry['readBytes'] / 1024:.0f} KB), "
                   f"{entry['writes']} writes ({entry['writtenBytes'] / 1024:.0f} KB), {entry['seeks']} seeks" + (f", {entry['failed']} failed"
-                                                                                                                 if entry["failed"] else ""))
+                                                                                                                 if entry["failed"] else "")
+                  + (f", seek distance {entry['seekDistanceBytes'] / 1024:.0f} KB" if entry.get("seekDistanceBytes") else "")
+                  + (f", read {entry['readBytesPerSecond'] / 1024 / 1024:.2f} MB/s" if entry.get("readBytesPerSecond") else ""))
+        if files.get("byDevice"):
+            print("  by device: " + ", ".join(f"{name} {entry['milliseconds']:.1f} ms, {entry['readBytes'] / 1024:.0f} KB read, "
+                                              f"{entry['writtenBytes'] / 1024:.0f} KB written" for name, entry in files["byDevice"].items()))
         print("  slowest file calls:")
         for call in files["slowest"][:5]:
             print(f"    {call['operation']} {call['path']}: {call['milliseconds']:.2f} ms, {call['bytes']} bytes at {call['at'] / 1000:.2f} s"
+                  + (f", offset {call['offset']}" if call.get("offset") is not None else "")
+                  + (f", seek {call['seekDistanceBytes']} bytes" if call.get("seekDistanceBytes") else "")
                   + (f", call site {call['from']}" if call.get("from") else ""))
         if files.get("bySite"):
             print("  file I/O by call site (calls, time, bytes; callers):")
@@ -5419,11 +5911,45 @@ def profile_report(arguments):
         for entry in allocations["bySite"][:8]:
             print(f"    {entry['count']}, {entry['bytes'] / 1024:.0f} KB, frames {entry['firstFrame']} to {entry['lastFrame']}: {entry['site']}")
             print(f"      {' <- '.join(entry['stack'][:6])}")
+    churn = allocations.get("churn")
+    if churn:
+        print(f"allocation churn: {churn['allocations']} allocations and {churn['frees']} frees a capture, "
+              f"{churn['perFrame']['allocations']:.1f} allocations, {churn['perFrame']['bytesAllocated'] / 1024:.1f} KB allocated, "
+              f"{churn['perFrame']['bytesFreed'] / 1024:.1f} KB freed per frame")
+        if churn["bySite"]:
+            print("  by call site (allocations, KB allocated, frees, KB freed; callers):")
+            for entry in churn["bySite"][:8]:
+                print(f"    {entry['allocations']}, {entry['bytes'] / 1024:.0f} KB, {entry['frees']} frees, {entry['freedBytes'] / 1024:.0f} KB: "
+                      f"{entry['site']}")
+                print(f"      {' <- '.join(entry['stack'][:6])}")
     memory = report["memory"]
     if memory["freeMemoryLowest"] is not None:
         parts = [("min free memory", "freeMemoryLowest"), ("peak heap", "heapUsedHighest"), ("peak GPU heap", "gpuHeapUsedHighest"),
                  ("peak staging per frame", "stagingBytesAFrameHighest"), ("peak push buffer per frame", "pushBufferBytesAFrameHighest")]
         print("memory: " + ", ".join(f"{label} {memory[key] / 1024:.0f} KB" for label, key in parts if memory[key] is not None))
+    memory_map = report.get("memoryMap")
+    if memory_map:
+        print("memory map at %.2f s: %s" % (memory_map["at"] / 1000, ", ".join(
+            f"{block['name']} {block['bytes'] / 1024:.0f} KB" for block in memory_map["blocks"])))
+        details = memory_map
+        print(f"  details: title image {details['titleImageBytes'] / 1024:.0f} KB, heap {details['heapUsedBytes'] / 1024:.0f} KB used / "
+              f"{details['heapFreeBytes'] / 1024:.0f} KB free (largest free {details['heapLargestFreeBytes'] / 1024:.0f} KB), "
+              f"GPU heap {details['gpuHeapUsedBytes'] / 1024:.0f} of {details['gpuHeapReservedBytes'] / 1024:.0f} KB used "
+              f"(largest free {details['gpuHeapLargestFreeBytes'] / 1024:.0f} KB), profiler {details['profilerBytes'] / 1024:.0f} KB, "
+              f"kernel and extensions {details['kernelAndExtensionsBytes'] / 1024:.0f} KB")
+        if details["change"]:
+            change = details["change"]
+            print("  change: " + ", ".join(f"{name} {delta / 1024:+.0f} KB" for name, delta in change["details"].items() if delta))
+    snapshot_diff = report.get("snapshotDiff")
+    if snapshot_diff:
+        resources = snapshot_diff["resources"]
+        print(f"snapshots {snapshot_diff['fromAt'] / 1000:.2f} s to {snapshot_diff['toAt'] / 1000:.2f} s: "
+              f"{len(resources['added'])} resources added ({resources['addedBytes'] / 1024:.0f} KB), "
+              f"{len(resources['removed'])} removed ({resources['removedBytes'] / 1024:.0f} KB), "
+              f"{len(resources['grown'])} grown (+{resources['grownBytes'] / 1024:.0f} KB)")
+        for label, key, amount in (("added", "added", "bytes"), ("removed", "removed", "bytes"), ("grown", "grown", "deltaBytes")):
+            for entry in resources[key][:5]:
+                print(f"  {label}: {entry['kind']}{' ' + str(entry['name']) if entry['name'] else ''} {entry[amount] / 1024:.0f} KB")
     resources = report["resources"]
     if resources["count"]:
         print(f"resources at {resources['at'] / 1000:.2f} s: {resources['count']}, {resources['bytes'] / 1024:.0f} KB")

@@ -30,6 +30,7 @@
 #include <vector>
 #include <xodk/debug/output.hpp>
 #include <xodk/profile/profile.hpp>
+#include "profile/memory_buckets.hpp"
 
 namespace xodk::graphics::gpu {
 
@@ -385,6 +386,11 @@ MemoryStatistics GetMemoryStatistics()
         statistics.largestFreeBlock = std::prev(heap.freeBySize.end())->first;
     statistics.allocationCount = static_cast<uint32_t>(heap.allocations.size());
     statistics.regionCount = static_cast<uint32_t>(heap.regions.size());
+    statistics.freeBlockCount = static_cast<uint32_t>(heap.freeBySize.size());
+    for (const auto &[bytes, address] : heap.freeBySize) {
+        static_cast<void>(address);
+        statistics.freeBlockHistogram[profile::detail::MemoryBucket(bytes)]++;
+    }
     return statistics;
 }
 
