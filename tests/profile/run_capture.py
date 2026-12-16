@@ -75,6 +75,15 @@ def main():
             frames = report.get("frames", {})
             spans = report.get("spans", {})
             check(frames.get("count", 0) >= 30, f"frames in 3 s: {frames.get('count')}, average {frames.get('averageMilliseconds', 0):.2f} ms")
+            check(frames.get("budgetMs") == 16.7 and sum(frames.get("histogram", [])) == frames.get("count", 0)
+                  and 0 <= frames.get("p50Milliseconds", -1) <= frames.get("p99Milliseconds", -1) <= frames.get("longestMilliseconds", -1) + 1e-9
+                  and frames.get("overBudget", -1) >= 0,
+                  f"the frame budget from the display mode: {frames.get('budgetMs')} ms, p50 {frames.get('p50Milliseconds', 0):.2f}, "
+                  f"p99 {frames.get('p99Milliseconds', 0):.2f}, over budget {frames.get('overBudget')} (longest run {frames.get('longestOverBudgetRun')}), "
+                  f"{len(frames.get('histogram', []))} buckets")
+            vblanks = [event for event in json.loads(capture.read_text())["events"] if event[3] == 23]
+            check(len(vblanks) >= frames.get("count", 0) // 2 and sum(frames.get("blanks", [])) == frames.get("count", 0),
+                  f"vertical blank marks: {len(vblanks)} blanks, frames by blanks {frames.get('blanks')}")
             names = set((report.get("threadNames") or {}).values())
             check({"main", "worker"} <= names, f"thread names from NameThread: {report.get('threadNames')}")
             log_lines = [text for _, text in json.loads(capture.read_text()).get("log", [])]
@@ -144,6 +153,68 @@ def main():
             check(pictures.get("count", 0) >= 10 and len(colours) > 1,
                   f"pictures of a frame's draws: {pictures.get('count')} ({', '.join(sizes)}), {len(colours)} colours in the last "
                   f"{pictures.get('failure', '')}")
+            # Streaming: 2 s with draws into a 64 KB ring (2,048 events) holds more events than the ring can keep, so the
+            # whole capture is only there if the host fetched events while the title ran.
+            streamed = work / "stream.xprof"
+            code, output = tool("profile", "capture", status["xodk.consoleAddress"], "--symbols", str(symbols),
+                                "--out", str(streamed), "--stream", "--seconds", "2", "--draws", "--ring-bytes", "65536",
+                                env={**os.environ, "XODK_XEMU_FOLDER": str(work)})
+            stream_data = json.loads(streamed.read_text()) if streamed.is_file() else {}
+            stream_report = {}
+            if code == 0:
+                code, output = tool("profile", "report", str(streamed), "--json")
+                stream_report = json.loads(output) if code == 0 else {}
+            stream_frames = stream_report.get("frames", {}).get("count", 0)
+            check(code == 0 and len(stream_data.get("events", [])) > 2048 and stream_frames >= 60
+                  and not stream_data.get("gaps"),
+                  f"streaming a capture longer than the ring: {len(stream_data.get('events', []))} events, {stream_frames} frames, "
+                  f"gaps {stream_data.get('gaps', [])} {'' if code == 0 else output.strip().splitlines()[-1:]}")
+            # The live view: frame summaries and once-a-second span totals without stopping the title.
+            live_env = {**os.environ, "XODK_XEMU_FOLDER": str(work)}
+            code, output = tool("profile", "live", status["xodk.consoleAddress"], "--symbols", str(symbols), "--seconds", "2",
+                                "--json-lines", env=live_env)
+            live_lines = []
+            for line in output.splitlines():
+                if line.startswith("{"):
+                    try:
+                        live_lines.append(json.loads(line))
+                    except ValueError:
+                        pass
+            live_start = next((line for line in live_lines if line.get("type") == "start"), {})
+            live_frames = [line for line in live_lines if line.get("type") == "frame"]
+            live_spans = [line for line in live_lines if line.get("type") == "spans"]
+            check(code == 0 and live_start.get("budgetMs") == 16.7 and len(live_frames) >= 40
+                  and live_frames[-1]["frame"] > live_frames[0]["frame"] and len(live_spans) >= 1
+                  and any("simulate" in line.get("spans", {}) for line in live_spans),
+                  f"the live view in JSON lines: {len(live_frames)} frames, {len(live_spans)} span seconds, "
+                  f"spans {[sorted(line.get('spans', {}))[:3] for line in live_spans[:2]]} {'' if code == 0 else output.strip().splitlines()[-1:]}")
+            # What the ring holds once live stopped recording: --from-ring reads it without starting a recording.
+            ring_file = work / "ring.xprof"
+            code, output = tool("profile", "capture", status["xodk.consoleAddress"], "--symbols", str(symbols), "--from-ring",
+                                "--out", str(ring_file), env=live_env)
+            ring_data = json.loads(ring_file.read_text()) if ring_file.is_file() else {}
+            code2, report_out = tool("profile", "report", str(ring_file), "--json") if code == 0 else (code, output)
+            ring_report = json.loads(report_out) if code2 == 0 else {}
+            check(code == 0 and len(ring_data.get("events", [])) > 100 and ring_report.get("frames", {}).get("count", 0) >= 30,
+                  f"reading the frozen ring with --from-ring: {len(ring_data.get('events', []))} events, "
+                  f"{ring_report.get('frames', {}).get('count')} frames {'' if code == 0 else output.strip().splitlines()[-1:]}")
+            # The rolling-buffer trigger: the title injects a 100 ms frame every five seconds; the capture arms the trigger,
+            # waits for it, and recording freezes after --after-frames frames.
+            triggered = work / "trigger.xprof"
+            code, output = tool("profile", "capture", status["xodk.consoleAddress"], "--symbols", str(symbols),
+                                "--out", str(triggered), "--trigger-frame-ms", "50", "--after-frames", "2", "--timeout", "15",
+                                "--samples", "--seconds", "1", env={**os.environ, "XODK_XEMU_FOLDER": str(work)})
+            capture_data = json.loads(triggered.read_text()) if triggered.is_file() else {}
+            frame_events = [event[1] for event in capture_data.get("events", []) if event[3] == 6]
+            cycles = capture_data.get("cyclesPerSecond", 1) / 1000.0
+            frame_ms = [(later - earlier) / cycles for earlier, later in zip(frame_events, frame_events[1:])]
+            slow_index = max(range(len(frame_ms)), key=lambda index: frame_ms[index]) if frame_ms else -1
+            frames_after = len(frame_ms) - 1 - slow_index if slow_index >= 0 else -1
+            check(code == 0 and slow_index >= 0 and frame_ms[slow_index] >= 80 and 0 <= frames_after <= 2
+                  and capture_data.get("cpuSamples", {}).get("samples"),
+                  f"the rolling-buffer trigger: slow frame {frame_ms[slow_index] if slow_index >= 0 else 0:.1f} ms, "
+                  f"{frames_after} frames after it, {len(capture_data.get('cpuSamples', {}).get('samples', []))} samples "
+                  f"{'' if code == 0 else output.strip().splitlines()[-1:]}")
             # CPU samples, where the debugger has OXOS's sampler (oxos_gdb 1.2.3): simulate's 2 ms a frame spin in Work.
             sampled = work / "samples.xprof"
             # The tool finds the xemu's forwarded UDP port (the sampler's queries) through the work folder's status.json.

@@ -25,6 +25,8 @@ typedef enum xodk_profile_start_result {
 xodk_profile_start_result xodk_profile_start(size_t ring_bytes);
 const char *xodk_profile_describe_start_result(xodk_profile_start_result result);
 void xodk_profile_stop(void);
+void xodk_profile_set_frame_trigger(uint32_t milliseconds, uint32_t frames_after);
+void xodk_profile_freeze(void);
 bool xodk_profile_is_recording(void);
 void xodk_profile_begin_scope(const char *name);
 void xodk_profile_end_scope(const char *name);

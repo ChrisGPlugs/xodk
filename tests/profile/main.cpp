@@ -246,6 +246,32 @@ int main()
         glFinish();
         status::Report(status::Verdict::INFO, "profile: a draw: %.0f cycles with draws recorded, %.0f without\n", recordedCycles, plainCycles);
     }
+    {
+        // Draws every second frame (Settings::drawFrameInterval): the first and third frames record their 10 draws,
+        // the frame between them only its span.
+        profile::Stop();
+        profile::Settings sparse;
+        sparse.draws = true;
+        sparse.drawFrameInterval = 2;
+        Report(profile::Start(sparse) == profile::StartResult::SUCCESS, "Start with draws in every second frame");
+        uint64_t beforeFirst = profile::GetStatistics().events;
+        DrawScene();
+        uint64_t firstDrawEvents = profile::GetStatistics().events - beforeFirst;
+        profile::EndFrame();
+        uint64_t beforeSecond = profile::GetStatistics().events;
+        DrawScene();
+        uint64_t secondDrawEvents = profile::GetStatistics().events - beforeSecond;
+        profile::EndFrame();
+        uint64_t beforeThird = profile::GetStatistics().events;
+        DrawScene();
+        uint64_t thirdDrawEvents = profile::GetStatistics().events - beforeThird;
+        std::snprintf(detail, sizeof(detail), "%llu, %llu and %llu events",
+                      static_cast<unsigned long long>(firstDrawEvents), static_cast<unsigned long long>(secondDrawEvents),
+                      static_cast<unsigned long long>(thirdDrawEvents));
+        Report(firstDrawEvents >= 40 && secondDrawEvents <= 4 && thirdDrawEvents >= 40,
+               "draws recorded in every second frame", detail);
+        profile::Stop();
+    }
 
     status::Begin("frame capture");
     profile::Stop();
@@ -374,5 +400,8 @@ int main()
             std::fflush(stdout);
         }
         status::DrawOverFrame();
+        // A slow frame every five seconds: the rolling-buffer trigger's test frame.
+        if (frame % 300 == 0)
+            Work(std::chrono::milliseconds(100));
     }
 }

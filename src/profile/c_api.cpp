@@ -28,6 +28,16 @@ extern "C" void xodk_profile_stop(void)
     profile::Stop();
 }
 
+extern "C" void xodk_profile_set_frame_trigger(uint32_t milliseconds, uint32_t frames_after)
+{
+    profile::SetFrameTrigger(milliseconds, frames_after);
+}
+
+extern "C" void xodk_profile_freeze(void)
+{
+    profile::Freeze();
+}
+
 extern "C" bool xodk_profile_is_recording(void)
 {
     return profile::IsRecording();

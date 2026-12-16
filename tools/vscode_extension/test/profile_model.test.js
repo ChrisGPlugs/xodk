@@ -75,6 +75,18 @@ test('thread names from NameThread label the tracks', () => {
     assert.deepEqual(shared.tracks.map((track) => track.label), ['same (00000007)', 'same (00000009)']);
 });
 
+test('the frame budget: the capture\'s, else the START event\'s refresh rate', () => {
+    assert.equal(buildModel(capture).budgetMs, 16.7);
+    assert.equal(buildModel({ ...capture, budgetMs: 12.5 }).budgetMs, 12.5);
+    const refreshed = { ...capture, events: capture.events.map((event) => event[0] === 1 ? [...event.slice(0, 6), 50000] : event) };
+    assert.equal(buildModel(refreshed).budgetMs, 20);
+});
+
+test('vertical blank marks place on the frames row by their event time', () => {
+    const blanked = { ...capture, events: [...capture.events, [16, 8 * million, 7, 23, 0, 0, 0]] };
+    assert.deepEqual(buildModel(blanked).vblanks, [8]);
+});
+
 test('debug output lines place on the timeline by their event', () => {
     const model = buildModel({ ...capture, log: [[17, 'profile: log line 90']] });
     assert.deepEqual(model.log, [{ time: 9, text: 'profile: log line 90' }]);

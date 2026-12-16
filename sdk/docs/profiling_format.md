@@ -28,6 +28,9 @@ Code extension's profile view read it. Profiles ([`profiling.md`](profiling.md))
 | `capturedAt` | string | always | the PC's local time, `YYYY-MM-DD HH:MM:SS` |
 | `titleFolder` | string | always | the title's folder on the PC that captured it, for the view's file links |
 | `overwritten` | number | always | events overwritten in the ring before the capture read it |
+| `lostEvents` | number | when any | events left out because they failed the sequence/check test twice (a live read) |
+| `gaps` | array | when any | `[fromSequence, toSequence]` (inclusive) of events a streaming capture could not fetch before the ring overwrote them |
+| `budgetMs` | number | captures since the budget became a value | the frame budget in milliseconds: `--budget-ms`, else the display's frame period from the `start` event's refresh rate |
 | `cpuSamples` | object | `--samples` | CPU samples and their walked stacks |
 | `pictures` | object | `--pictures` | the frame-replay pictures |
 | `codeFrames`, `callStacks` | arrays | when stacks were walked | resolved functions with source lines, and stacks of them |
@@ -62,7 +65,7 @@ or a slot being written when the capture read it. The main thread is the thread 
 
 | Type | Number | `name` | `value` | `extra` |
 |---|---|---|---|---|
-| `start` | 1 | 0 | `cyclesPerSecond` | 0 |
+| `start` | 1 | 0 | `cyclesPerSecond` | the display refresh rate in millihertz (0 when no mode was set) |
 | `begin` | 2 | span name | 0 | 0 |
 | `end` | 3 | span name | the span's value (`Scope::SetValue`), 0 when none | 0 |
 | `mark` | 4 | mark name | the mark's value | 0 |
@@ -84,6 +87,7 @@ or a slot being written when the capture read it. The main thread is the thread 
 | `draw_picture` | 20 | 0 | `[drawSequence, pictureOffset, upsideDown]` | 0 |
 | `draw_setup` | 21 | 0 | `[draw checks, GPU claim and texture bindings, vertex setup, push buffer block]` cycles | 0 |
 | `log` | 22 | 0 | `[position, length]` of the line in the debug output's 64 KB text ring | 0 |
+| `vblank` | 23 | 0 | 0; `time` is the vertical blank's time-stamp counter reading | 0 |
 
 Details of the value encodings:
 

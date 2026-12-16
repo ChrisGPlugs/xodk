@@ -39,7 +39,8 @@ inline constexpr size_t EVENT_BYTES = 32;
 
 // What an event records (the ring's format, which `xodk profile` reads; tools/xodk/xodk.py mirrors it).
 enum class EventType : uint8_t {
-    START = 1,        // recording started: value is the processor's clock in cycles a second
+    START = 1,        // recording started: value is the processor's clock in cycles a second; extra: the display refresh rate in
+                      // millihertz (0 when no mode was set)
     SCOPE_BEGIN = 2,  // a span starts on the thread
     SCOPE_END = 3,    // and ends
     MARK = 4,         // a moment, with value
@@ -79,6 +80,8 @@ enum class EventType : uint8_t {
     DRAW_SETUP = 21,
     // A line of the title's debug output: value: its position in the text ring (low 32 bits) and its length (high 32 bits).
     LOG = 22,
+    // A vertical blank at the GPU: time is the blank's time-stamp counter reading (written at the frame's EndFrame).
+    VBLANK = 23,
 };
 
 enum class FileOperation : uint16_t {
@@ -119,6 +122,12 @@ extern std::atomic<bool> capturingPictures;
 void Write(EventType type, const char *name, int64_t value, uint16_t extra = 0);
 // Copies debug output into the text ring and records one LOG event per line, while recording.
 void WriteLog(const char *text, size_t length);
+// The GPU waits' events, also counting their cycles for the frame summary ring.
+void BeginWaitEvent(const char *name);
+void EndWaitEvent(const char *name);
+// Records a vertical blank's time in a small ring for EndFrame to write as VBLANK events. Safe in the GPU's interrupt
+// and DPC: a clock read and plain stores only (no SSE state), no waiting.
+void RecordVerticalBlank();
 }  // namespace detail
 
 // One draw's detail, as the GL records it while Settings::draws is on.
@@ -295,6 +304,9 @@ struct Settings {
     // Each OpenGL draw's cost by part and the state it sent (three events a draw, so a busy frame fills the ring sooner,
     // and each draw takes about 1.7 microseconds more on a 1.4 while it is on).
     bool draws = false;
+    // Record draws in every Nth frame (1: every frame); for long captures whose event rate would outrun the PC's
+    // reads. The PC's streaming capture sets it by itself when the rate is high. Frame captures and pictures use every frame.
+    uint32_t drawFrameInterval = 1;
     // The frame after recording starts is captured: each draw's GPU time and pixels, besides its record (draws turns on
     // with it). Its draws take a report slot each (up to gpu::PROFILE_REPORT_SLOTS).
     bool captureFrame = false;
@@ -324,6 +336,15 @@ enum class StartResult : uint8_t {
 
 // Stops recording; the ring keeps what it holds until the next Start, for the PC to read.
 void Stop();
+
+// Arms the rolling-buffer trigger: when a frame lasts longer than milliseconds, recording goes on for framesAfter more
+// frames and then stops by itself (Freeze), the ring holding that frame and what came before it. 0 turns it off. The
+// PC's `xodk profile capture --trigger-frame-ms` sets the same trigger through the request word.
+void SetFrameTrigger(uint32_t milliseconds, uint32_t framesAfter);
+
+// Stops recording at once and keeps the ring, pictures and outstanding allocations for the PC to read: the trigger
+// calls it when its frames are done, and a title may call it when it has recorded enough.
+void Freeze();
 
 [[nodiscard]] bool IsRecording();
 
@@ -370,13 +391,13 @@ inline void Count(const char *name, int64_t value)
 inline void BeginWait(const char *name)
 {
     if (detail::recording.load(std::memory_order_relaxed))
-        detail::Write(EventType::WAIT_BEGIN, name, 0);
+        detail::BeginWaitEvent(name);
 }
 
 inline void EndWait(const char *name)
 {
     if (detail::recording.load(std::memory_order_relaxed))
-        detail::Write(EventType::WAIT_END, name, 0);
+        detail::EndWaitEvent(name);
 }
 
 // A frame ends: the SDK calls it at each swap; a title that presents frames another way calls it itself. It also starts

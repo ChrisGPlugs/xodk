@@ -19,7 +19,7 @@ import { ConsoleRegistry, ConsoleState, Title, TitleFolder, TitleXbe } from './r
 import { readXemuFolder, scanNetwork } from './discovery';
 import { DISPLAY_LINE, DisplayQuestion, readDisplayAnswer } from './display_answer';
 import { Helpers, planSession, SessionSettings, TitlePaths } from './session';
-import { PROFILE_VIEW_TYPE, ProfileEditorProvider } from './profile_view';
+import { openLiveProfile, PROFILE_VIEW_TYPE, ProfileEditorProvider } from './profile_view';
 import { lastJson, run } from './tool';
 import { ControllerAction, ControllerTarget, controllerFollows, showController } from './virtual_pad';
 import { bridgeLine, debuggerWentQuiet, SerialFacts, takeSerialLine, withSerialPort } from './transport';
@@ -428,6 +428,30 @@ async function captureProfile(target: Console): Promise<void> {
         return;
     }
     await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(out), PROFILE_VIEW_TYPE);
+}
+
+// Follows the title running on target without stopping it (`xodk profile live --json-lines`) in a live webview:
+// rolling frame graph with the budget line; Pause captures what the ring holds into a .xprof and opens it in the view.
+async function liveProfile(target: Console): Promise<void> {
+    if (!target.debuggerAddress) {
+        void vscode.window.showErrorMessage(`XODK: profiling needs ${target.name}'s debugger on the network`);
+        return;
+    }
+    if (sessionOn(target)) {
+        void vscode.window.showErrorMessage('XODK: end the debug session first: the profile is read through the same debugger');
+        return;
+    }
+    const symbols = await profileSymbols();
+    if (!symbols) {
+        return;
+    }
+    const environment: Record<string, string> = { ...debuggerNaming(target) };
+    const xemu = settings().get<string>('xemuPath', '');
+    if (xemu) {
+        environment.XODK_XEMU = xemu;
+    }
+    openLiveProfile({ debuggerAddress: target.debuggerAddress, symbols, out: profilePath(target), tool: helpers().tool,
+        cwd: context.globalStorageUri.fsPath, env: environment, title: target.name });
 }
 
 // --- Network or serial
@@ -1415,6 +1439,10 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     register('xodk.profile', (given?: ConsoleItem) => {
         const target = chosen(given, ConsoleItem)?.entry ?? selectedConsole();
         return target ? captureProfile(target) : vscode.window.showErrorMessage('XODK: pick a console first');
+    });
+    register('xodk.profileLive', (given?: ConsoleItem) => {
+        const target = chosen(given, ConsoleItem)?.entry ?? selectedConsole();
+        return target ? liveProfile(target) : vscode.window.showErrorMessage('XODK: pick a console first');
     });
     context.subscriptions.push(vscode.window.registerCustomEditorProvider(PROFILE_VIEW_TYPE, new ProfileEditorProvider(),
         { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: true }));

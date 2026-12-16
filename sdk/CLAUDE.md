@@ -326,8 +326,10 @@ change it and verify the gain without anyone at the console.
    the title allows, the same location each time, and no other debugger stops (screenshots) during the capture.
 3. **Capture and classify:** `bin/xodk profile capture HOST --seconds 5 --symbols build/bin/main.exe --samples --out
    before.xprof`, then `bin/xodk profile report before.xprof --json`. Read in this order:
-   - `frames`: `averageMilliseconds` and `longestMilliseconds` against the budget (16.7 ms at 60 fps). A maximum above
-     1.5x the average indicates outliers: step 6.
+   - `frames`: `averageMilliseconds` and `longestMilliseconds` against `budgetMs` (the display's frame period: 16.7 ms at
+     60 fps). `p50`, `p90`, `p95` and `p99` give the distribution, `overBudget` and `longestOverBudgetRun` the frames
+     above it by more than 3%, `histogram` the counts in 1 ms buckets, and `blanks` the frames by how many vertical
+     blanks they spanned (a frame with 0 missed a blank). A maximum above 1.5x the average indicates outliers: step 6.
    - `waits.swap.milliseconds / frames.count`: a long swap wait with on-budget frames is headroom; a long swap wait with
      over-budget frames, or `gpu.averageMilliseconds` close to the frame time, means GPU-bound (step 5); over-budget
      frames with little waiting mean CPU-bound (step 4).
@@ -377,7 +379,9 @@ change it and verify the gain without anyone at the console.
 - Overhead differs by option: `--draws` about 1.7 µs per draw, `--samples` about 2% of CPU, `--allocations` a 500-byte
   stack copy per allocation plus 4 MB of heap for tracking. Compare only captures taken with the same options.
 - `overwritten` above 0: the event ring overflowed; shorten the capture or pass `--ring-bytes 8388608`.
-- Reading the capture pauses the title for about two seconds; a long frame at the very end belongs to the capture.
+- With `oxos_gdb` 1.3.1 or later the capture's memory reads and request words use the debugger's memory service
+  (`OXOS-MEM?`/`OXOS-MEMW`), so the title is not stopped; an older debugger pauses it for about two seconds at the end.
+  A long frame at the very end belongs to the capture.
 - `(deeper than the sample)` at the top of a stack: the unwind stopped early, so inclusive times above that point are
   undercounted. Titles with large stack frames need `--sample-depth 32` (32 KB scanned instead of 16). Quake3 port, main
   thread: 87% of samples truncated with an oxos_gdb whose scan did not keep return addresses first, 14% with one that
@@ -386,8 +390,13 @@ change it and verify the gain without anyone at the console.
   `(kernel)`: time in the kernel; its callers are below it in the tree.
 - A title that presents frames without the SDK's swap (its own push buffer) must call `xodk::profile::EndFrame()` once
   per frame, or the capture contains no frames.
+- Following a running title without a capture: `bin/xodk profile live HOST --symbols build/bin/main.exe --json-lines`
+  prints a line per frame and once a second the span totals (`oxos_gdb` 1.3.1 or later; VS Code: Profile Live).
 - The capture file's `log` holds the title's debug output lines written while recording (the view's Log row and table);
   the JSON report does not include them.
+- Captures longer than the event ring: `--stream` fetches events while the title runs (the debugger's memory service
+  carries at most 1,000 queries a second, about 43 events each; with `--draws` the host records draws in every Nth
+  frame when the event rate is too high); `gaps` in the report names any stretch it could not fetch in time.
 
 ### Lights-off: building, playing and checking a title with no one at the console
 

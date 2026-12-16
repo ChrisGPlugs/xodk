@@ -18,6 +18,7 @@
 #include <new>
 #include <thread>
 #include <xmmintrin.h>
+#include <xodk/graphics/video.hpp>
 #include <xodk/runtime/memory.hpp>
 
 #include "runtime/kernel/kernel.h"
@@ -27,8 +28,9 @@
 extern "C" {
 struct xodk_profile_state_block {
     uint32_t magic = 0x46525058;          // "XPRF"
-    uint32_t version = 5;                 // the format's version (2: the pictures after requestedOptions; 3: the stacks and
-                                          // allocations after them; 4: the thread names table; 5: the debug output ring)
+    uint32_t version = 8;                 // the format's version (2: the pictures after requestedOptions; 3: the stacks and
+                                          // allocations after them; 4: the thread names table; 5: the debug output ring; 6: the
+                                          // rolling-buffer trigger; 7: the frame summary ring; 8: the draw frame interval)
     uint32_t eventBytes = xodk::profile::EVENT_BYTES;
     uint32_t capacity = 0;                // events in the ring (a power of two); 0 before the first Start
     uint32_t ring = 0;                    // the ring's address
@@ -57,6 +59,15 @@ struct xodk_profile_state_block {
     uint32_t logRing = 0;                 // the debug output's text ring: its address
     uint32_t logSize = 0;                 // its bytes
     std::atomic<uint32_t> logWritten{0};  // lines written since Start (positions count bytes, modulo logSize)
+    uint32_t triggered = 0;               // 1 once a frame longer than triggerFrameMs ended (SetFrameTrigger)
+    uint32_t triggerFrame = 0;            // the frame number of the frame that armed it
+    uint32_t triggerFrameMs = 0;          // frame time over which the trigger fires; 0: off
+    uint32_t triggerAfterFrames = 0;      // frames recorded after that one, then Freeze
+    uint32_t frameSummaries = 0;          // the frame summary ring: its address
+    uint32_t frameSummarySlots = 0;       // its records (FRAME_SUMMARY_BYTES each)
+    std::atomic<uint32_t> frameSummaryWritten{0};  // frames summarised since Start (record N is in slot (N - 1) % slots)
+    uint32_t drawFrameInterval = 1;       // draws are recorded in every Nth frame (1: every frame)
+    uint32_t requestedDrawFrameInterval = 1;  // with a start request: the interval (0 or 1: every frame)
 };
 xodk_profile_state_block xodk_profile_state;
 
@@ -84,7 +95,14 @@ static_assert(offsetof(xodk_profile_state_block, stacks) == 72 && offsetof(xodk_
 static_assert(offsetof(xodk_profile_state_block, threadNames) == 104 && offsetof(xodk_profile_state_block, threadNameSlots) == 108);
 static_assert(offsetof(xodk_profile_state_block, logRing) == 112 && offsetof(xodk_profile_state_block, logSize) == 116
               && offsetof(xodk_profile_state_block, logWritten) == 120);
-static_assert(sizeof(xodk_profile_state_block) == 128);
+static_assert(offsetof(xodk_profile_state_block, triggered) == 124 && offsetof(xodk_profile_state_block, triggerFrame) == 128
+              && offsetof(xodk_profile_state_block, triggerFrameMs) == 132
+              && offsetof(xodk_profile_state_block, triggerAfterFrames) == 136);
+static_assert(offsetof(xodk_profile_state_block, frameSummaries) == 140 && offsetof(xodk_profile_state_block, frameSummarySlots) == 144
+              && offsetof(xodk_profile_state_block, frameSummaryWritten) == 148);
+static_assert(offsetof(xodk_profile_state_block, drawFrameInterval) == 152
+              && offsetof(xodk_profile_state_block, requestedDrawFrameInterval) == 156);
+static_assert(sizeof(xodk_profile_state_block) == 160);
 static_assert(sizeof(xodk_profile_thread_name_entry) == 32 && sizeof(xodk_profile_thread_names) == 1028);
 
 namespace xodk::profile {
@@ -109,6 +127,8 @@ constexpr uint32_t OPTION_ALLOCATIONS = 8;
 constexpr uint32_t REQUEST_START = 1;
 constexpr uint32_t REQUEST_STOP = 2;
 constexpr uint32_t REQUEST_SNAPSHOT = 3;
+constexpr uint32_t REQUEST_TRIGGER = 4;
+constexpr uint32_t REQUEST_DRAW_INTERVAL = 5;
 // The frames between two counts of the heap.
 constexpr uint32_t HEAP_COUNT_FRAMES = 60;
 // The smallest ring: 2048 events.
@@ -155,6 +175,53 @@ constexpr const char *OTHER_NAMES = "(more names than the profiler keeps)";
 // The debug output's text ring (WriteLog): a power of two, allocated with recording and freed at Stop.
 constexpr size_t LOG_RING_BYTES = 64 * 1024;
 char *logRing = nullptr;
+// The rolling-buffer trigger (SetFrameTrigger): armed threshold in milliseconds, frames recorded after the slow frame,
+// and the countdown (negative while waiting for it). The last EndFrame time measures frame cycles.
+std::atomic<uint32_t> triggerMilliseconds{0};
+std::atomic<uint32_t> triggerAfterFrames{0};
+std::atomic<int32_t> triggerCountdown{-1};
+uint64_t lastFrameEnd = 0;
+// The frame summary ring: 64-byte records of the latest frames in a ring of 1,024, for the PC's live view (read a few
+// times a second), with the GPU waits' cycles counted in waitSlots and the recorded draws in frameDraws.
+constexpr size_t FRAME_SUMMARY_BYTES = 64;
+constexpr uint32_t FRAME_SUMMARY_SLOTS = 1024;
+struct FrameSummary {
+    uint64_t endTime;       // the frame's EndFrame time (rdtsc)
+    uint32_t frame;         // its number since Start
+    uint32_t eventIndex;    // state.written after the frame's events
+    uint32_t frameCycles;   // since the previous EndFrame (0 for the first)
+    uint32_t waitCycles;    // GPU wait cycles during the frame, all threads
+    uint32_t gpuNanoseconds;  // the frame's GPU time once known
+    uint32_t draws;         // draws recorded in the frame
+    uint32_t freeMemory;    // free bytes at the frame's end
+    uint32_t flags;         // bit 0: over budget (3% over the display's frame period)
+    uint32_t reserved[6];
+};
+static_assert(sizeof(FrameSummary) == FRAME_SUMMARY_BYTES);
+FrameSummary *frameSummaries = nullptr;
+constexpr size_t WAIT_SLOTS = 16;
+struct WaitSlot {
+    std::atomic<uint32_t> thread{0};
+    std::atomic<uint64_t> start{0};
+};
+WaitSlot waitSlots[WAIT_SLOTS];
+std::atomic<uint64_t> frameWaitCycles{0};
+std::atomic<uint32_t> frameDraws{0};
+// Whether draws are being recorded (Settings::draws) and in which frames (drawFrameInterval): frames are selected in
+// EndFrame so that the GL takes its fast path on the others.
+bool recordingDrawsEnabled = false;
+uint32_t drawFrameInterval = 1;
+// Vertical blanks recorded by the GPU's interrupt (RecordVerticalBlank): their time-stamp counter readings in a ring of
+// 64 slots; a slot's position is written last, so EndFrame copies only complete entries. Plain stores, no SSE.
+struct VerticalBlankEntry {
+    volatile uint32_t position;
+    volatile uint32_t timeLow;
+    volatile uint32_t timeHigh;
+};
+constexpr size_t VBLANK_SLOTS = 64;
+VerticalBlankEntry verticalBlankEntries[VBLANK_SLOTS] = {};
+std::atomic<uint32_t> verticalBlankWritten{0};
+uint32_t verticalBlankRead = 0;
 // Pictures asked for: taken in the first frame after the timed one (or after the next EndFrame without one), so their
 // waits for the GPU never reach the per-draw GPU times. Their memory, made at Start and given back at Stop.
 std::atomic<bool> picturesAsked{false};
@@ -308,7 +375,7 @@ void FreeAllocationRecords()
 namespace detail {
 
 // Writes one event at index (its place: index modulo the ring's size).
-void WriteAt(uint32_t index, EventType type, const char *name, int64_t value, uint16_t extra)
+void WriteAtTime(uint32_t index, uint64_t time, EventType type, const char *name, int64_t value, uint16_t extra)
 {
     xodk_profile_state_block &state = xodk_profile_state;
     // Made on the stack, then stored into the ring with SSE's non-temporal stores: each event is a new 32-byte line, and a
@@ -318,7 +385,7 @@ void WriteAt(uint32_t index, EventType type, const char *name, int64_t value, ui
         Event event;
         __m128 halves[2];
     } made;
-    made.event.time = __builtin_ia32_rdtsc();
+    made.event.time = time;
     made.event.sequence = index + 1;
     made.event.thread = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(KeGetCurrentThread()));
     made.event.name = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(name));
@@ -332,9 +399,101 @@ void WriteAt(uint32_t index, EventType type, const char *name, int64_t value, ui
     _mm_stream_ps(slot + 4, made.halves[1]);
 }
 
+void WriteAt(uint32_t index, EventType type, const char *name, int64_t value, uint16_t extra)
+{
+    WriteAtTime(index, __builtin_ia32_rdtsc(), type, name, value, extra);
+}
+
 void Write(EventType type, const char *name, int64_t value, uint16_t extra)
 {
     WriteAt(xodk_profile_state.written.fetch_add(1, std::memory_order_relaxed), type, name, value, extra);
+    // A frame's GPU time arrives a few frames after EndFrame: put it into that frame's summary record.
+    if (type == EventType::GPU_FRAME && frameSummaries != nullptr) {
+        uint32_t written = xodk_profile_state.frameSummaryWritten.load(std::memory_order_relaxed);
+        uint32_t slots = xodk_profile_state.frameSummarySlots;
+        uint32_t count = std::min(written, slots);
+        uint32_t nanoseconds = value > 0 ? static_cast<uint32_t>(std::min<int64_t>(value, 0xFFFFFFFF)) : 0;
+        for (uint32_t back = 1; back <= count; back++) {
+            FrameSummary &summary = frameSummaries[(written - back) % slots];
+            if ((summary.frame & 0xFFFF) == extra) {
+                summary.gpuNanoseconds = nanoseconds;
+                break;
+            }
+        }
+    }
+}
+
+void BeginWaitEvent(const char *name)
+{
+    uint32_t thread = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(KeGetCurrentThread()));
+    uint64_t start = __builtin_ia32_rdtsc();
+    for (WaitSlot &slot : waitSlots) {
+        uint32_t owner = slot.thread.load(std::memory_order_acquire);
+        if (owner == thread) {
+            slot.start.store(start, std::memory_order_relaxed);
+            break;
+        }
+        if (owner == 0) {
+            uint32_t expected = 0;
+            if (slot.thread.compare_exchange_strong(expected, thread, std::memory_order_acq_rel) || expected == thread) {
+                slot.start.store(start, std::memory_order_relaxed);
+                break;
+            }
+        }
+    }
+    Write(EventType::WAIT_BEGIN, name, 0);
+}
+
+void RecordVerticalBlank()
+{
+    if (!recording.load(std::memory_order_relaxed))
+        return;
+    uint32_t position = verticalBlankWritten.fetch_add(1, std::memory_order_relaxed);
+    VerticalBlankEntry &entry = verticalBlankEntries[position & (VBLANK_SLOTS - 1)];
+    uint64_t now = __builtin_ia32_rdtsc();
+    entry.position = 0xFFFFFFFF;
+    entry.timeLow = static_cast<uint32_t>(now);
+    entry.timeHigh = static_cast<uint32_t>(now >> 32);
+    entry.position = position;
+}
+
+// Writes the vertical blanks recorded since the last call as VBLANK events (each with its own time).
+void FlushVerticalBlanks()
+{
+    xodk_profile_state_block &state = xodk_profile_state;
+    if (!recording.load(std::memory_order_relaxed))
+        return;
+    uint32_t written = verticalBlankWritten.load(std::memory_order_relaxed);
+    if (written > VBLANK_SLOTS && verticalBlankRead < written - VBLANK_SLOTS)
+        verticalBlankRead = written - VBLANK_SLOTS;
+    while (verticalBlankRead < written) {
+        VerticalBlankEntry &entry = verticalBlankEntries[verticalBlankRead & (VBLANK_SLOTS - 1)];
+        if (entry.position != verticalBlankRead)
+            break;  // not published yet (its writer was interrupted): the next EndFrame writes it
+        uint32_t low = entry.timeLow;
+        uint32_t high = entry.timeHigh;
+        if (entry.position != verticalBlankRead)
+            break;
+        uint64_t time = static_cast<uint64_t>(low) | (static_cast<uint64_t>(high) << 32);
+        WriteAtTime(state.written.fetch_add(1, std::memory_order_relaxed), time, EventType::VBLANK, nullptr, 0, 0);
+        verticalBlankRead++;
+    }
+}
+
+void EndWaitEvent(const char *name)
+{
+    uint32_t thread = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(KeGetCurrentThread()));
+    uint64_t end = __builtin_ia32_rdtsc();
+    for (WaitSlot &slot : waitSlots) {
+        if (slot.thread.load(std::memory_order_acquire) != thread)
+            continue;
+        uint64_t start = slot.start.exchange(0, std::memory_order_relaxed);
+        slot.thread.store(0, std::memory_order_release);
+        if (start != 0 && end > start)
+            frameWaitCycles.fetch_add(end - start, std::memory_order_relaxed);
+        break;
+    }
+    Write(EventType::WAIT_END, name, 0);
 }
 
 void WriteLog(const char *text, size_t length)
@@ -404,9 +563,20 @@ StartResult Start(const Settings &settings)
         state.cyclesPerSecond = MeasureCyclesPerSecond();
     state.threadNames = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&::xodk_profile_threads));
     state.threadNameSlots = static_cast<uint32_t>(std::size(::xodk_profile_threads.entries));
+    state.triggered = 0;
+    state.triggerFrame = 0;
+    triggerCountdown.store(-1);
+    lastFrameEnd = 0;
+    verticalBlankRead = verticalBlankWritten.load(std::memory_order_relaxed);
     state.written.store(0);
     state.frames = 0;
     bool draws = settings.draws || settings.captureFrame || settings.pictures;
+    uint32_t interval = settings.drawFrameInterval != 0 ? settings.drawFrameInterval : 1;
+    if (settings.captureFrame || settings.pictures)
+        interval = 1;
+    drawFrameInterval = interval;
+    recordingDrawsEnabled = draws;
+    state.drawFrameInterval = interval;
     state.options = (draws ? OPTION_DRAWS : 0) | (settings.captureFrame ? OPTION_CAPTURE_FRAME : 0) | (settings.pictures ? OPTION_PICTURES : 0);
     // The pictures' memory: what was asked for, at most a third of what is free.
     delete[] pictureMemory;
@@ -447,6 +617,22 @@ StartResult Start(const Settings &settings)
         state.logRing = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(logRing));
         state.logSize = static_cast<uint32_t>(LOG_RING_BYTES);
     }
+    // The frame summary ring and the frame's wait and draw counters.
+    delete[] frameSummaries;
+    frameSummaries = nullptr;
+    state.frameSummaries = state.frameSummarySlots = 0;
+    state.frameSummaryWritten.store(0);
+    frameSummaries = new (std::nothrow) FrameSummary[FRAME_SUMMARY_SLOTS]{};
+    if (frameSummaries != nullptr) {
+        state.frameSummaries = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(frameSummaries));
+        state.frameSummarySlots = FRAME_SUMMARY_SLOTS;
+    }
+    frameWaitCycles.store(0);
+    frameDraws.store(0);
+    for (WaitSlot &slot : waitSlots) {
+        slot.thread.store(0);
+        slot.start.store(0);
+    }
     FreeAllocationRecords();
     MakeAllocationRecords(settings);
     state.recording = 1;
@@ -456,7 +642,10 @@ StartResult Start(const Settings &settings)
     state.options |= allocationSlots != nullptr ? OPTION_ALLOCATIONS : 0;
     detail::recording.store(true);
     detail::recordingAllocations.store(allocationSlots != nullptr);
-    detail::Write(EventType::START, nullptr, static_cast<int64_t>(state.cyclesPerSecond));
+    // The display refresh rate in millihertz (0 without a mode): the PC takes the frame budget from it.
+    int refreshMilliHz = graphics::video::GetMode().refreshHz * 1000;
+    detail::Write(EventType::START, nullptr, static_cast<int64_t>(state.cyclesPerSecond),
+                  static_cast<uint16_t>(refreshMilliHz > 0 ? refreshMilliHz : 0));
     return StartResult::SUCCESS;
 }
 
@@ -473,8 +662,41 @@ const char *DescribeStartResult(StartResult result)
     return "unknown";
 }
 
+void SetFrameTrigger(uint32_t milliseconds, uint32_t framesAfter)
+{
+    xodk_profile_state_block &state = xodk_profile_state;
+    state.triggerFrameMs = milliseconds;
+    state.triggerAfterFrames = framesAfter;
+    state.triggered = 0;
+    state.triggerFrame = 0;
+    triggerMilliseconds.store(milliseconds, std::memory_order_relaxed);
+    triggerAfterFrames.store(framesAfter, std::memory_order_relaxed);
+    triggerCountdown.store(-1, std::memory_order_relaxed);
+}
+
+void Freeze()
+{
+    // Like Stop, but keeps the allocation records and pictures for the PC to read after the title stopped by itself.
+    detail::recordingDraws.store(false);
+    detail::capturingFrame.store(false);
+    detail::capturingPictures.store(false);
+    frameCaptureAsked.store(false);
+    picturesAsked.store(false);
+    detail::recording.store(false);
+    detail::recordingAllocations.store(false);
+    detail::drawCallSite = 0;
+    recordingDrawsEnabled = false;
+    xodk_profile_state.recording = 0;
+    triggerMilliseconds.store(0, std::memory_order_relaxed);
+    triggerCountdown.store(-1, std::memory_order_relaxed);
+    lastFrameEnd = 0;
+}
+
 void Stop()
 {
+    triggerMilliseconds.store(0, std::memory_order_relaxed);
+    triggerCountdown.store(-1, std::memory_order_relaxed);
+    lastFrameEnd = 0;
     detail::recordingDraws.store(false);
     detail::capturingFrame.store(false);
     detail::capturingPictures.store(false);
@@ -540,27 +762,90 @@ void EndFrame()
             settings.captureFrame = (state.requestedOptions & OPTION_CAPTURE_FRAME) != 0;
             settings.pictures = (state.requestedOptions & OPTION_PICTURES) != 0;
             settings.allocations = (state.requestedOptions & OPTION_ALLOCATIONS) != 0;
+            settings.drawFrameInterval = state.requestedDrawFrameInterval;
             static_cast<void>(Start(settings));
         } else if (request == REQUEST_STOP) {
             Stop();
         } else if (request == REQUEST_SNAPSHOT) {
             Snapshot();
+        } else if (request == REQUEST_TRIGGER) {
+            SetFrameTrigger(state.triggerFrameMs, state.triggerAfterFrames);
+        } else if (request == REQUEST_DRAW_INTERVAL) {
+            uint32_t interval = state.requestedDrawFrameInterval != 0 ? state.requestedDrawFrameInterval : 1;
+            drawFrameInterval = interval;
+            state.drawFrameInterval = interval;
+            if (detail::recording.load(std::memory_order_relaxed))
+                detail::recordingDraws.store(recordingDrawsEnabled && state.frames % interval == 0, std::memory_order_relaxed);
         }
     }
     if (!detail::recording.load(std::memory_order_relaxed))
         return;
+    // The vertical blanks since the last frame become events, each at its own time.
+    detail::FlushVerticalBlanks();
     // A captured frame ends here; one asked for is the next.
     detail::capturingFrame.store(frameCaptureAsked.exchange(false));
     // The pictures' frame: the first one that is not the timed one.
     bool pictures = !detail::capturingFrame.load() && picturesAsked.exchange(false);
     detail::capturingPictures.store(pictures);
+    uint64_t now = __builtin_ia32_rdtsc();
+    uint64_t frameCycles = lastFrameEnd != 0 ? now - lastFrameEnd : 0;
+    lastFrameEnd = now;
     state.frames++;
     detail::Write(EventType::FRAME, nullptr, state.frames);
-    detail::Write(EventType::COUNT, "free memory", static_cast<int64_t>(runtime::memory::GetAvailableMemoryBytes()));
+    uint32_t freeMemory = static_cast<uint32_t>(runtime::memory::GetAvailableMemoryBytes());
+    detail::Write(EventType::COUNT, "free memory", static_cast<int64_t>(freeMemory));
     // The C library's heap: what the title and the SDK allocated from it (new, malloc). Once every 60 frames: mallinfo
     // walks the heap, 0.27 ms a frame in a title with a large one on a 1.4.
     if (state.frames % HEAP_COUNT_FRAMES == 1)
         detail::Write(EventType::COUNT, "heap used", static_cast<int64_t>(mallinfo().uordblks));
+    // Draws are recorded in every drawFrameInterval-th frame.
+    detail::recordingDraws.store(recordingDrawsEnabled && (drawFrameInterval <= 1 || state.frames % drawFrameInterval == 0),
+                                 std::memory_order_relaxed);
+    // The frame summary record (for the PC's live view).
+    if (frameSummaries != nullptr && state.frameSummarySlots > 0) {
+        int refreshHz = graphics::video::GetMode().refreshHz;
+        uint32_t flags = 0;
+        if (refreshHz > 0 && frameCycles != 0) {
+            uint64_t budget = static_cast<uint64_t>(state.cyclesPerSecond) * 103 / (100u * static_cast<uint64_t>(refreshHz));
+            if (frameCycles > budget)
+                flags |= 1;
+        }
+        uint32_t slotIndex = state.frameSummaryWritten.load(std::memory_order_relaxed) % state.frameSummarySlots;
+        FrameSummary &summary = frameSummaries[slotIndex];
+        summary.endTime = now;
+        summary.eventIndex = state.written.load(std::memory_order_relaxed);
+        summary.frameCycles = static_cast<uint32_t>(std::min<uint64_t>(frameCycles, 0xFFFFFFFF));
+        summary.waitCycles = static_cast<uint32_t>(std::min<uint64_t>(frameWaitCycles.exchange(0, std::memory_order_relaxed), 0xFFFFFFFF));
+        summary.gpuNanoseconds = 0;
+        summary.draws = frameDraws.exchange(0, std::memory_order_relaxed);
+        summary.freeMemory = freeMemory;
+        summary.flags = flags;
+        summary.frame = state.frames;
+        uint32_t written = state.frameSummaryWritten.load(std::memory_order_relaxed);
+        state.frameSummaryWritten.store(written + 1, std::memory_order_release);
+    }
+    // The rolling-buffer trigger: a frame over the threshold arms it; framesAfter frames later recording freezes.
+    bool freeze = false;
+    uint32_t milliseconds = triggerMilliseconds.load(std::memory_order_relaxed);
+    if (milliseconds != 0) {
+        int32_t countdown = triggerCountdown.load(std::memory_order_relaxed);
+        if (countdown < 0) {
+            uint64_t threshold = static_cast<uint64_t>(milliseconds) * state.cyclesPerSecond / 1000;
+            if (frameCycles > threshold) {
+                state.triggered = 1;
+                state.triggerFrame = state.frames;
+                countdown = static_cast<int32_t>(triggerAfterFrames.load(std::memory_order_relaxed));
+                triggerCountdown.store(countdown, std::memory_order_relaxed);
+                freeze = countdown == 0;
+            }
+        } else {
+            countdown--;
+            triggerCountdown.store(countdown, std::memory_order_relaxed);
+            freeze = countdown == 0;
+        }
+    }
+    if (freeze)
+        Freeze();
 }
 
 const char *KeepPath(const char *path)
@@ -726,6 +1011,7 @@ uint32_t RecordDraw(const DrawRecord &record)
 {
     if (!detail::recordingDraws.load(std::memory_order_relaxed))
         return NO_EVENT;
+    frameDraws.fetch_add(1, std::memory_order_relaxed);
     // Four places claimed at once, so that the draw's events stay together whatever other threads write.
     uint32_t index = xodk_profile_state.written.fetch_add(4, std::memory_order_relaxed);
     auto field = [](uint32_t cycles) {

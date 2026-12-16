@@ -113,10 +113,12 @@ Standard library only; every wait has a timeout.
 import argparse
 import base64
 import bisect
+import collections
 import fcntl
 import ftplib
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -1748,6 +1750,119 @@ def debugger_features(host, port, exchange=None):
     return features
 
 
+def debugger_udp_address(host, port):
+    """The debugger at host:port's UDP address and port (a xemu's forwarded discovery port, else UDP 2161): (address,
+    port), or None when host does not resolve."""
+    try:
+        address = socket.gethostbyname(host)
+    except OSError:
+        return None
+    return address, xemu_debugger_discovery_port(f"{host}:{port}") or DISCOVERY_PORT
+
+
+# --- Reading the title's memory without stopping it (OXOS-MEM? / OXOS-MEMW on UDP 2161, contract C2)
+
+MEM_HEADER = re.compile(rb"OXOS-MEM at=([0-9a-fA-F]+) len=(\d+) tsc=([0-9a-fA-F]{16})\n")
+MEMW_ANSWER = re.compile(rb"OXOS-MEMW at=([0-9a-fA-F]+) old=([0-9a-fA-F]{8}) new=([0-9a-fA-F]{8})")
+MEM_MAX_READ = 1400
+# The rate the extension measured as its ceiling (1,000 queries a second sustained); the host stays at or below it.
+MEM_MAX_RATE = 1000
+
+
+class DebuggerMemory:
+    """The title's memory through oxos_gdb's OXOS-MEM? and OXOS-MEMW (contract C2, oxos_gdb 1.3.1 on): reads up to
+    1,400 bytes a query and writes one aligned 32-bit word below 0x80000000, without stopping the console. Queries are
+    paced to at most 1,000 a second."""
+
+    def __init__(self, address, port, timeout=0.5):
+        self.address, self.port, self.timeout = address, port, timeout
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket.settimeout(timeout)
+        self.sent = collections.deque(maxlen=MEM_MAX_RATE)
+
+    def close(self):
+        self.socket.close()
+
+    def pace(self):
+        """Waits when 1,000 queries went out within the last second: the extension's measured ceiling."""
+        now = time.monotonic()
+        while len(self.sent) == MEM_MAX_RATE and now - self.sent[0] < 1.0:
+            time.sleep(1.0 - (now - self.sent[0]))
+            now = time.monotonic()
+        self.sent.append(now)
+
+    def read(self, address, length):
+        """Reads up to length bytes (in queries of at most 1,400) without stopping the console: the bytes read, fewer
+        when the range reaches a page that is not readable (empty when the first page is not), or ConnectionError
+        without an answer."""
+        data = bytearray()
+        while len(data) < length:
+            want = min(length - len(data), MEM_MAX_READ)
+            question = f"OXOS-MEM? {address + len(data):x} {want}".encode()
+            answer = None
+            for _ in range(3):
+                self.pace()
+                try:
+                    self.socket.sendto(question, (self.address, self.port))
+                except OSError:
+                    break
+                deadline = time.monotonic() + self.timeout
+                while time.monotonic() < deadline:
+                    try:
+                        reply, _ = self.socket.recvfrom(2048)
+                    except OSError:
+                        break
+                    if reply.startswith(b"OXOS-MEM error"):
+                        raise ConnectionError(reply.decode(errors="replace"))
+                    match = MEM_HEADER.match(reply)
+                    if not match:
+                        continue
+                    at, got = int(match.group(1), 16), int(match.group(2))
+                    if at != address + len(data):
+                        continue  # a late answer to an earlier question
+                    body = reply[match.end():]
+                    if len(body) < got:
+                        break  # a cut datagram: ask again
+                    answer = body[:got]
+                    break
+                if answer is not None:
+                    break
+            if answer is None:
+                raise ConnectionError(f"no answer to OXOS-MEM? {address + len(data):x} {want}")
+            data.extend(answer)
+            if len(answer) < want:
+                break  # a page that is not readable stops the read
+        return bytes(data)
+
+    def write(self, address, value):
+        """Writes one aligned 32-bit word below 0x80000000 through OXOS-MEMW: its old value; ConnectionError on an
+        error answer or without an answer."""
+        if address & 3:
+            raise ConnectionError(f"an unaligned word address 0x{address:08x}")
+        question = f"OXOS-MEMW {address:x} {value & 0xFFFFFFFF:x}".encode()
+        for _ in range(3):
+            self.pace()
+            try:
+                self.socket.sendto(question, (self.address, self.port))
+            except OSError:
+                break
+            deadline = time.monotonic() + self.timeout
+            while time.monotonic() < deadline:
+                try:
+                    reply, _ = self.socket.recvfrom(2048)
+                except OSError:
+                    break
+                if reply.startswith(b"OXOS-MEMW error"):
+                    raise ConnectionError(reply.decode(errors="replace"))
+                match = MEMW_ANSWER.match(reply)
+                if not match:
+                    continue
+                if int(match.group(1), 16) != address:
+                    continue
+                return int(match.group(2), 16)
+        raise ConnectionError(f"no answer to OXOS-MEMW {address:x}")
+
+
 def debugger_status(host, port):
     """The debugger at host:port's status as KEY: VALUE: over UDP when it answers there (nothing stops), else
     `monitor info`, which stops the console for a moment."""
@@ -2141,6 +2256,22 @@ PROFILE_THREADS = struct.Struct("<II")
 PROFILE_THREAD_NAME = struct.Struct("<I28s")
 # Version 5 adds the debug output's text ring: its address, its size and the bytes written since Start.
 PROFILE_LOG = struct.Struct("<III")
+# Version 6 adds the rolling-buffer trigger: whether it fired, the slow frame's number, the frame time it fires over
+# and the frames recorded after the slow frame.
+PROFILE_TRIGGER = struct.Struct("<IIII")
+PROFILE_TRIGGER_MS_OFFSET = 132
+PROFILE_TRIGGER_AFTER_OFFSET = 136
+PROFILE_REQUEST_TRIGGER = 4
+# The frame summary ring (version 7): a 64-byte record per frame: end time, frame, event index, frame cycles, GPU wait
+# cycles, GPU nanoseconds, draws, free memory, flags (bit 0: over budget).
+PROFILE_FRAME_RING = struct.Struct("<III")
+PROFILE_FRAME_SUMMARY = struct.Struct("<Q8I6I")
+PROFILE_FRAME_SUMMARY_BYTES = 64
+PROFILE_FRAME_SUMMARIES = 1024
+# Version 8 adds the draw frame interval: the active interval and the request value for it.
+PROFILE_DRAW_INTERVAL = struct.Struct("<II")
+PROFILE_REQUESTED_DRAW_INTERVAL_OFFSET = 156
+PROFILE_REQUEST_DRAW_INTERVAL = 5
 # A stack copy (StackCopy): the return address, the stack pointer then, the frame pointer, the words copied, then the words.
 PROFILE_STACK_COPY = struct.Struct("<IIIHH")
 PROFILE_STACK_WORDS = 122
@@ -2162,7 +2293,8 @@ PROFILE_DRAW_GROUPS = ("transform", "texture matrices", "lights", "fog", "textur
 PROFILE_EVENT_TYPES = {1: "start", 2: "begin", 3: "end", 4: "mark", 5: "count", 6: "frame", 7: "wait_begin", 8: "wait_end",
                        9: "gpu_frame", 10: "gpu_pass", 11: "draw", 12: "draw_parts", 13: "draw_state", 14: "draw_gpu",
                        15: "snapshot", 16: "resource", 17: "resource_shape", 18: "file_begin", 19: "file_end", 20: "draw_picture",
-                       21: "draw_setup", 22: "log"}
+                       21: "draw_setup", 22: "log", 23: "vblank"}
+PROFILE_VBLANK_EVENT = 23
 PROFILE_LOG_EVENT = 22
 # The events whose name field holds a draw's sequence number, not a name's address.
 PROFILE_DRAW_LINKS = (14, 20)
@@ -2480,11 +2612,14 @@ class CpuSampler:
     """OXOS's CPU sampler (oxos_gdb 1.2.3 on; OXOS-SAMPLE and OXOS-SAMPLES? on UDP 2161, nothing stopped): started at HZ
     with WORDS stack words a sample, read on a thread of its own while a capture runs, stopped and read to its end."""
 
-    def __init__(self, address, port, hz, words, scan=0, code_range=None, depth=0):
+    def __init__(self, address, port, hz, words, scan=0, code_range=None, depth=0, keep_seconds=0.0):
         self.address, self.port, self.hz, self.words = address, port, hz, words
         # How far up the stack the scan reads, in KB (oxos_gdb's depth=, 16 to 64; 0: the debugger's default).
         self.depth = depth
         self.start_line = None
+        # While waiting for a trigger a long time, only the last keep_seconds of samples are kept (0: all of them).
+        self.keep_seconds = keep_seconds
+        self.tsc_khz = 733333
         # The scan of the rest of the stack (oxos_gdb's scan=N code=START-END): up to N words that return into the
         # title's code (code_range) or point into the stack, so a walk reaches the stack's top past WORDS.
         self.scan, self.code_range = scan, code_range
@@ -2536,8 +2671,21 @@ class CpuSampler:
                 self.samples.append(body[offset:offset + length])
                 offset += length
             self.position = following
+            self.trim()
             return True
         return False
+
+    def trim(self):
+        """Drops samples older than the last keep_seconds, read from the newest sample's time stamp and the clock's rate."""
+        if not self.keep_seconds or not self.samples:
+            return
+        newest = struct.unpack_from("<Q", self.samples[-1])[0]
+        cutoff = newest - int(self.keep_seconds * self.tsc_khz * 1000)
+        keep = 0
+        while keep < len(self.samples) and struct.unpack_from("<Q", self.samples[keep])[0] < cutoff:
+            keep += 1
+        if keep:
+            del self.samples[:keep]
 
     def start(self):
         line = None
@@ -2552,6 +2700,9 @@ class CpuSampler:
             line = self.command(f"start {self.hz} {self.words} title")
         if line is None or not line.split()[1:2] or line.split()[1] not in ("on", "starting"):
             return line
+        rate = re.search(r"tsc_khz=(\d+)", line)
+        if rate:
+            self.tsc_khz = int(rate.group(1))
         self.position = None
 
         def read():
@@ -2653,10 +2804,18 @@ def profile_cpu_stacks(samples, code, words, frame_table, scanned=False, stops=N
     return stacks, kept
 
 
-def read_profile_state(debugger, address):
+def stopped_reader(debugger):
+    """A read(address, length) of the stopped title through gdb's memory reads."""
+    return lambda address, length: debugger.read_memory(address, length, length)
+
+
+def read_profile_state(read, address):
     """The recorder's state block: the base fields, then each version's appended fields up to the title's version (older
-    titles' blocks are shorter, so only their own versions' bytes are read)."""
-    data = debugger.read_memory(address, PROFILE_STATE.size, PROFILE_STATE.size)
+    titles' blocks are shorter, so only their own versions' bytes are read). read(address, length) reads title memory
+    through the stopped debugger or the running title's memory service."""
+    data = read(address, PROFILE_STATE.size)
+    if len(data) < PROFILE_STATE.size:
+        raise ConnectionError(f"could not read the profiler state at 0x{address:08x} ({len(data)} bytes)")
     values = PROFILE_STATE.unpack_from(data)
     keys = ("magic", "version", "eventBytes", "capacity", "ring", "recording", "request", "requestedRingBytes", "written", "frames",
             "cyclesPerSecond", "options", "requestedOptions")
@@ -2664,8 +2823,12 @@ def read_profile_state(debugger, address):
     if state["magic"] != PROFILE_STATE_MAGIC:
         raise ConnectionError(f"no profiler state at 0x{address:08x} (the symbols are not the running title's)")
     extra = ((PROFILE_PICTURES.size if state["version"] >= 2 else 0) + (PROFILE_STACKS.size if state["version"] >= 3 else 0)
-             + (PROFILE_THREADS.size if state["version"] >= 4 else 0) + (PROFILE_LOG.size if state["version"] >= 5 else 0))
-    data = debugger.read_memory(address + PROFILE_STATE.size, extra, extra) if extra else b""
+             + (PROFILE_THREADS.size if state["version"] >= 4 else 0) + (PROFILE_LOG.size if state["version"] >= 5 else 0)
+             + (PROFILE_TRIGGER.size if state["version"] >= 6 else 0) + (PROFILE_FRAME_RING.size if state["version"] >= 7 else 0)
+             + (PROFILE_DRAW_INTERVAL.size if state["version"] >= 8 else 0))
+    data = read(address + PROFILE_STATE.size, extra) if extra else b""
+    if len(data) < extra:
+        raise ConnectionError(f"could not read the profiler state at 0x{address:08x} ({len(data)} of {extra} extra bytes)")
     offset = 0
     pictures = (0, 0, 0, 0)
     if state["version"] >= 2:
@@ -2683,8 +2846,26 @@ def read_profile_state(debugger, address):
         threads = PROFILE_THREADS.unpack_from(data, offset)
         offset += PROFILE_THREADS.size
     state.update(zip(("threadNames", "threadNameSlots"), threads))
-    log = PROFILE_LOG.unpack_from(data, offset) if state["version"] >= 5 else (0, 0, 0)
+    log = (0, 0, 0)
+    if state["version"] >= 5:
+        log = PROFILE_LOG.unpack_from(data, offset)
+        offset += PROFILE_LOG.size
     state.update(zip(("logRing", "logSize", "logWritten"), log))
+    trigger = (0, 0, 0, 0)
+    if state["version"] >= 6:
+        trigger = PROFILE_TRIGGER.unpack_from(data, offset)
+        offset += PROFILE_TRIGGER.size
+    state.update(zip(("triggered", "triggerFrame", "triggerFrameMs", "triggerAfterFrames"), trigger))
+    frame_ring = (0, 0, 0)
+    if state["version"] >= 7:
+        frame_ring = PROFILE_FRAME_RING.unpack_from(data, offset)
+        offset += PROFILE_FRAME_RING.size
+    state.update(zip(("frameSummaries", "frameSummarySlots", "frameSummaryWritten"), frame_ring))
+    draw_interval = (1, 1)
+    if state["version"] >= 8:
+        draw_interval = PROFILE_DRAW_INTERVAL.unpack_from(data, offset)
+        offset += PROFILE_DRAW_INTERVAL.size
+    state.update(zip(("drawFrameInterval", "requestedDrawFrameInterval"), draw_interval))
     return state
 
 
@@ -2720,71 +2901,165 @@ def profile_session(host, port, work, raise_errors=False):
         debugger.close()
 
 
-def profile_capture(arguments):
-    """Asks the running title to record (unless it does already), waits, then reads its ring through the debugger and
-    writes a .xprof file: the events, their names and the clock, for `xodk profile report` and VS Code's view."""
-    console = arguments.debugger or console_setting("XODK_CONSOLE") or fail("name the debugger, HOST[:PORT]")
-    host, port = host_and_port(console, DEBUGGER_PORT)
-    symbols = pathlib.Path(arguments.symbols or "build/bin/main.exe")
-    if not symbols.is_file():
-        fail(f"no {symbols}: give the running title's main.exe with --symbols (build/bin/main.exe in its folder)")
-    address = profile_symbol_address(symbols)
+def profile_request(host, port, features, mem, address, word, values=()):
+    """Writes the request fields (offset, value pairs) then the request word into the recorder's state block: through
+    OXOS-MEMW when the debugger has mem=2 (nothing stops), else through gdb (the console stops for the write)."""
+    if mem is not None and features.supports("mem", 2):
+        for offset, value in values:
+            mem.write(address + offset, value)
+        mem.write(address + PROFILE_REQUEST_OFFSET, word)
+        return
 
-    def ask_to_record(debugger):
-        state = read_profile_state(debugger, address)
-        if state["recording"]:
-            return False
-        if arguments.ring_bytes:
-            write_memory(debugger, address + PROFILE_REQUESTED_BYTES_OFFSET, struct.pack("<I", arguments.ring_bytes))
-        options = ((PROFILE_OPTION_DRAWS if arguments.draws or arguments.frame or arguments.pictures else 0)
-                   | (PROFILE_OPTION_CAPTURE_FRAME if arguments.frame else 0) | (PROFILE_OPTION_PICTURES if arguments.pictures else 0)
-                   | (PROFILE_OPTION_ALLOCATIONS if arguments.allocations else 0))
-        if arguments.allocations and state["version"] < 3:
-            fail("the title was built with an XODK whose profiler does not record allocations: rebuild it")
-        write_memory(debugger, address + PROFILE_REQUESTED_OPTIONS_OFFSET, struct.pack("<I", options))
-        write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", 1))
-        return True
+    def write(debugger):
+        for offset, value in values:
+            write_memory(debugger, address + offset, struct.pack("<I", value))
+        write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", word))
 
-    # The title's code (unwind rows, line tables), for the stacks of CPU samples, file calls and allocations and the draws'
-    # call sites.
-    code, sampler = TitleCode(symbols), None
-    # CPU samples from OXOS's sampler, read while the title records; their stacks walked afterwards with main.exe.
-    if arguments.samples:
-        missing = debugger_features(host, port).missing("sample", 1, "CPU samples", debugger_name(host, port))
-        if missing:
-            fail(missing)
-        try:
-            sample_address = socket.gethostbyname(host)
-        except OSError as error:
-            fail(f"{host}: {error}")
-        words = arguments.sample_words or (16 if arguments.sample_scan else 64)
-        sampler = CpuSampler(sample_address, xemu_debugger_discovery_port(console) or DISCOVERY_PORT, arguments.samples, words, arguments.sample_scan,
-                             (code.text_start, code.text_start + len(code.text)), arguments.sample_depth)
-        line = sampler.start()
-        sampler.start_line = line
-        if line is None or "error" in line:
-            fail(f"{debugger_name(host, port)} does not sample ({line or 'no answer to OXOS-SAMPLE'})")
-        scan = f" and a scan of up to {sampler.scan} more" if sampler.scan else ""
-        depth = re.search(r"depth=(\d+)", line or "")
-        scan += f", {depth.group(1)} KB up the stack" if sampler.scan and depth else ""
-        say(f"sampling at {arguments.samples} Hz, {sampler.words} stack words a sample{scan}")
-    started = profile_session(host, port, ask_to_record)
-    say("the title was recording already" if not started else "asked the title to record (it starts at its next frame)")
-    time.sleep(arguments.seconds)
-    if sampler:
-        say(f"the sampler: {sampler.stop() or 'no answer to stop'}")
+    profile_session(host, port, write)
 
-    def ask_for_snapshot(debugger):
-        write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", PROFILE_REQUEST_SNAPSHOT))
 
-    # The resources as they are at the end, recorded at the title's next frames (a few tenths of a second).
-    profile_session(host, port, ask_for_snapshot)
-    time.sleep(0.5)
+def profile_read_state(host, port, mem, address):
+    """The recorder's state block: through OXOS-MEM? when mem is given (nothing stops), else through gdb."""
+    if mem is not None:
+        return read_profile_state(mem.read, address)
+    return profile_session(host, port, lambda debugger: read_profile_state(stopped_reader(debugger), address))
 
+
+def profile_read_auxiliary(read, state):
+    """Reads the recorder's auxiliary data through read(address, length): pictures, stacks ring, allocation records, the
+    thread names table and the debug output ring, kept in state as pictureData, stackData, allocationData, threadTable
+    and logData."""
+    def checked(address, length):
+        data = read(address, length)
+        if len(data) < length:
+            raise ConnectionError(f"could not read {length} bytes at 0x{address:08x} ({len(data)} returned)")
+        return data
+
+    pictures = checked(state["pictures"], state["pictureUsed"]) if state["pictures"] and state["pictureUsed"] else b""
+    stack_data = b""
+    if state["stacks"] and state["stackWritten"]:
+        stack_data = checked(state["stacks"], min(state["stackWritten"], state["stackSlots"]) * PROFILE_STACK_SLOT_BYTES)
+    allocation_data = b""
+    if state["allocations"] and state["allocationSlots"]:
+        allocation_data = checked(state["allocations"], state["allocationSlots"] * PROFILE_ALLOCATION_SLOT_BYTES)
+    state["pictureData"], state["stackData"], state["allocationData"] = pictures, stack_data, allocation_data
+    thread_table = [] if state["version"] >= 4 else None
+    if thread_table is not None and state["threadNames"] and state["threadNameSlots"]:
+        size = 4 + state["threadNameSlots"] * PROFILE_THREAD_NAME.size
+        table = checked(state["threadNames"], size)
+        count = min(struct.unpack_from("<I", table, 0)[0], state["threadNameSlots"])
+        for index in range(count):
+            thread, raw = PROFILE_THREAD_NAME.unpack_from(table, 4 + index * PROFILE_THREAD_NAME.size)
+            thread_table.append([thread, raw.split(b"\0", 1)[0].decode(errors="replace")])
+    state["threadTable"] = thread_table
+    log_data = b""
+    if state["version"] >= 5 and state["logRing"] and state["logSize"] and state["logWritten"]:
+        log_data = checked(state["logRing"], min(state["logWritten"], state["logSize"]))
+    state["logData"] = log_data
+
+
+def profile_mem_events(mem, state, first=None, last=None, names=None):
+    """Reads the ring's events from the running title through OXOS-MEM? (contract C2): slices of 43 events (1,376 bytes)
+    a query, each event checked against its sequence and check byte; a failed event is read again once and counted
+    lost. Reads from first (default: the ring's oldest kept event) up to last (default written); names is filled for
+    the events' names. Returns (events, names, lost): the events as decode_profile_ring gives them, the names as
+    address -> text, and the events left out."""
+    events, names = [], {} if names is None else names
+    lost = 0
+    capacity, ring, written = state["capacity"], state["ring"], state["written"]
+    if capacity == 0 or ring == 0 or written == 0:
+        return events, names, lost
+    oldest = max(0, written - capacity)
+    start = oldest if first is None else max(first, oldest)
+    end = written if last is None else min(written, last)
+    if end <= start:
+        return events, names, lost
+    slices = 43
+    index = start
+    while index < end:
+        count = min(slices, end - index)
+        slot = index % capacity
+        first_part = min(count, capacity - slot)
+        data = mem.read(ring + slot * PROFILE_EVENT.size, first_part * PROFILE_EVENT.size)
+        if len(data) < first_part * PROFILE_EVENT.size:
+            raise ConnectionError(f"could not read {first_part} events at 0x{ring + slot * PROFILE_EVENT.size:08x} ({len(data)} bytes)")
+        if first_part < count:
+            more = mem.read(ring, (count - first_part) * PROFILE_EVENT.size)
+            if len(more) < (count - first_part) * PROFILE_EVENT.size:
+                raise ConnectionError(f"could not read the ring's start at 0x{ring:08x} ({len(more)} bytes)")
+            data += more
+        for offset in range(count):
+            event_index = index + offset
+            raw = data[offset * PROFILE_EVENT.size:(offset + 1) * PROFILE_EVENT.size]
+            fields = PROFILE_EVENT.unpack_from(raw)
+            if fields[1] != event_index + 1 or fields[5] != (fields[1] & 0xFF):
+                # One re-read of the failed event: it may have been half-written when the slice was read.
+                again = mem.read(ring + (event_index % capacity) * PROFILE_EVENT.size, PROFILE_EVENT.size)
+                if len(again) == PROFILE_EVENT.size:
+                    fields = PROFILE_EVENT.unpack_from(again)
+                if fields[1] != event_index + 1 or fields[5] != (fields[1] & 0xFF):
+                    lost += 1
+                    continue
+            time_, sequence, thread, name, kind, check, extra, value = fields
+            events.append({"sequence": sequence, "time": time_, "thread": thread, "name": name, "type": kind, "extra": extra, "value": value})
+        index += count
+    for event in events:
+        name = event["name"]
+        if name and name not in names and event["type"] not in PROFILE_DRAW_LINKS and event["type"] not in PROFILE_CODE_NAMES:
+            text = mem.read(name, PROFILE_NAME_BYTES)
+            names[name] = text.split(b"\0", 1)[0].decode(errors="replace") if text else ""
+    return events, names, lost
+
+
+def profile_frame_summaries(mem, state, first=None):
+    """The frame summary ring's records from index first (default: as many of the newest as it holds) up to
+    frameSummaryWritten, oldest first: dicts of endTime, frame, eventIndex, frameCycles, waitCycles, gpuNanoseconds,
+    draws, freeMemory and flags (bit 0: over budget). Read in slices of up to 21 records (1,344 bytes) a query."""
+    slots, written, ring = state["frameSummarySlots"], state["frameSummaryWritten"], state["frameSummaries"]
+    if not slots or not ring or not written:
+        return []
+    start = max(0, written - slots) if first is None else max(first, written - slots, 0)
+    if start >= written:
+        return []
+    records = []
+    per_query = MEM_MAX_READ // PROFILE_FRAME_SUMMARY_BYTES
+    index = start
+    while index < written:
+        slot = index % slots
+        run = min(written - index, slots - slot, per_query)
+        address = ring + slot * PROFILE_FRAME_SUMMARY_BYTES
+        data = mem.read(address, run * PROFILE_FRAME_SUMMARY_BYTES)
+        if len(data) < run * PROFILE_FRAME_SUMMARY_BYTES:
+            raise ConnectionError(f"could not read {run} frame summaries at 0x{address:08x} ({len(data)} bytes)")
+        for offset in range(run):
+            values = PROFILE_FRAME_SUMMARY.unpack_from(data, offset * PROFILE_FRAME_SUMMARY_BYTES)
+            records.append({"endTime": values[0], "frame": values[1], "eventIndex": values[2], "frameCycles": values[3],
+                            "waitCycles": values[4], "gpuNanoseconds": values[5], "draws": values[6], "freeMemory": values[7],
+                            "flags": values[8]})
+        index += run
+    return records
+
+
+def profile_status_facts(host, port):
+    """The debugger's status line facts asked over UDP (nothing stops), else `monitor info` through gdb."""
+    facts = quiet_status(host, port)
+    if facts is None:
+        status_text, _ = profile_session(host, port, lambda debugger: debugger.monitor("info"))
+        facts = parse_status_line(status_text)
+    return facts
+
+
+STREAM_EVENT_RATE = 12000  # events a second light streaming keeps up with below the 1,000 query/s ceiling
+STREAM_GUARD_EVENTS = 4    # events left unread at the tail while the title records (their writes may not be flushed)
+
+
+def profile_read_capture(host, port, features, mem, address, started, arguments):
+    """The capture's end: the recorder's state, events, names, lost event count and the debugger's status facts, read
+    through OXOS-MEM? while the title runs when mem is given, else through gdb with the console stopped."""
     window = READ_WINDOW
 
     def read_ring(debugger):
-        state = read_profile_state(debugger, address)
+        state = read_profile_state(stopped_reader(debugger), address)
         if not state["recording"] and state["capacity"] == 0:
             raise ConnectionError("the title has not recorded: it ends no frames through XODK (SDL_GL_SwapWindow, the canvas, "
                                   "SDL's renderer) or xodk::profile::EndFrame")
@@ -2800,52 +3075,275 @@ def profile_capture(arguments):
         for name in names:
             text = debugger.read_memory(name, PROFILE_NAME_BYTES, PROFILE_NAME_BYTES)
             names[name] = text.split(b"\0", 1)[0].decode(errors="replace")
-        pictures = b""
-        if state["pictures"] and state["pictureUsed"]:
-            pictures = debugger.read_memory(state["pictures"], state["pictureUsed"], chunk, window, binary)
-        # The stacks of file calls, and the outstanding allocations (both read before the stop, which frees the latter's records).
-        stack_data = allocation_data = b""
-        if state["stacks"] and state["stackWritten"]:
-            stack_data = debugger.read_memory(state["stacks"], min(state["stackWritten"], state["stackSlots"]) * PROFILE_STACK_SLOT_BYTES, chunk,
-                                              window, binary)
-        if state["allocations"] and state["allocationSlots"]:
-            allocation_data = debugger.read_memory(state["allocations"], state["allocationSlots"] * PROFILE_ALLOCATION_SLOT_BYTES, chunk, window,
-                                                   binary)
-        state["stackData"], state["allocationData"] = stack_data, allocation_data
-        # The thread names (NameThread): the table's count, then its entries of a thread and 28 bytes of name.
-        thread_table = [] if state["version"] >= 4 else None
-        if thread_table is not None and state["threadNames"] and state["threadNameSlots"]:
-            size = 4 + state["threadNameSlots"] * PROFILE_THREAD_NAME.size
-            table = debugger.read_memory(state["threadNames"], size, size)
-            count = min(struct.unpack_from("<I", table, 0)[0], state["threadNameSlots"])
-            for index in range(count):
-                thread, raw = PROFILE_THREAD_NAME.unpack_from(table, 4 + index * PROFILE_THREAD_NAME.size)
-                thread_table.append([thread, raw.split(b"\0", 1)[0].decode(errors="replace")])
-        state["threadTable"] = thread_table
-        # The debug output's text ring: the bytes from its start, up to a full ring (positions wrap modulo its size).
-        log_data = b""
-        if state["version"] >= 5 and state["logRing"] and state["logSize"] and state["logWritten"]:
-            log_length = min(state["logWritten"], state["logSize"])
-            log_data = debugger.read_memory(state["logRing"], log_length, chunk, window, binary)
-        state["logData"] = log_data
+        profile_read_auxiliary(lambda a, n: debugger.read_memory(a, n, chunk, window, binary), state)
         if started and not arguments.keep_recording:
             write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", 2))
         status_text, _ = debugger.monitor("info")
-        state["pictureData"] = pictures
         return state, ring, names, status_text
 
-    try:
-        state, ring, names, status_text = profile_session(host, port, read_ring, raise_errors=True)
-    except ConnectionError as error:
-        # Reads in flight at once have come back out of step in xemu (an answer the size of another request's): the
-        # ring is read again over a new connection, one read at a time.
-        say(f"reading the ring again, one read at a time ({error})")
-        window = 1
-        state, ring, names, status_text = profile_session(host, port, read_ring)
-    events = decode_profile_ring(state, ring)
+    lost_events = 0
+    if mem is not None:
+        def read_mem():
+            state = read_profile_state(mem.read, address)
+            if not state["recording"] and state["capacity"] == 0:
+                raise ConnectionError("the title has not recorded: it ends no frames through XODK (SDL_GL_SwapWindow, the canvas, "
+                                      "SDL's renderer) or xodk::profile::EndFrame")
+            # A few events behind the title's write pointer while it records: the newest may not have reached memory yet.
+            end = max(0, state["written"] - STREAM_GUARD_EVENTS) if state["recording"] else state["written"]
+            events, names, lost = profile_mem_events(mem, state, last=end)
+            profile_read_auxiliary(mem.read, state)
+            if started and not arguments.keep_recording:
+                try:
+                    profile_request(host, port, features, mem, address, 2)
+                except (OSError, ConnectionError):
+                    pass
+            return state, events, names, lost
+
+        try:
+            state, events, names, lost_events = read_mem()
+        except ConnectionError as error:
+            say(f"reading again ({error})")
+            state, events, names, lost_events = read_mem()
+        if lost_events:
+            say(f"{lost_events} events could not be read cleanly and were left out")
+        facts = profile_status_facts(host, port)
+    else:
+        try:
+            state, ring, names, status_text = profile_session(host, port, read_ring, raise_errors=True)
+        except ConnectionError as error:
+            # Reads in flight at once have come back out of step in xemu (an answer the size of another request's): the
+            # ring is read again over a new connection, one read at a time.
+            say(f"reading the ring again, one read at a time ({error})")
+            window = 1
+            state, ring, names, status_text = profile_session(host, port, read_ring)
+        events = decode_profile_ring(state, ring)
+        facts = parse_status_line(status_text)
+    return state, events, names, lost_events, facts
+
+
+def profile_stream_capture(host, port, features, mem, address, arguments, started):
+    """Follows the recorder's written pointer while the title runs (--stream, through OXOS-MEM?): every event is
+    fetched as it comes, and a stretch the ring overwrote before it was fetched is kept in gaps as
+    [fromSequence, toSequence]. With --draws and an event rate above STREAM_EVENT_RATE, sets the recorder's
+    drawFrameInterval from the first second's rate. Returns (state, events, names, lost, gaps, facts)."""
+    names, events, gaps = {}, [], []
+    state = read_profile_state(mem.read, address)
+    cursor = max(0, state["written"] - state["capacity"]) if state["recording"] else state["written"]
+    lost_events = 0
+
+    def drain():
+        nonlocal cursor, lost_events
+        current = read_profile_state(mem.read, address)
+        for key in ("written", "frames", "recording", "triggered", "triggerFrame"):
+            state[key] = current[key]
+        end = max(0, current["written"] - STREAM_GUARD_EVENTS) if current["recording"] else current["written"]
+        if end <= cursor:
+            return
+        batch, names_, lost = profile_mem_events(mem, current, first=cursor, last=end, names=names)
+        lost_events += lost
+        expected = cursor + 1
+        for event in batch:
+            if event["sequence"] > expected:
+                gaps.append([expected, event["sequence"] - 1])
+            expected = event["sequence"] + 1
+        if expected <= end:
+            gaps.append([expected, end])
+        events.extend(batch)
+        cursor = end
+
+    started_at = time.monotonic()
+    deadline = started_at + arguments.seconds
+    interval_chosen = False
+    while True:
+        now = time.monotonic()
+        if now >= deadline:
+            break
+        drain()
+        now = time.monotonic()
+        if arguments.draws and not interval_chosen and now - started_at >= 1.0:
+            interval_chosen = True
+            rate = len(events) / max(now - started_at, 0.001)
+            if rate > STREAM_EVENT_RATE:
+                interval = int(math.ceil(rate / STREAM_EVENT_RATE))
+                profile_request(host, port, features, mem, address, PROFILE_REQUEST_DRAW_INTERVAL,
+                                [(PROFILE_REQUESTED_DRAW_INTERVAL_OFFSET, interval)])
+                say(f"{rate:.0f} events a second: draws are recorded in every {interval}th frame")
+        time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
+    # The resources as they are at the end: ask while recording, drain through the snapshot's frames.
+    profile_request(host, port, features, mem, address, PROFILE_REQUEST_SNAPSHOT)
+    snapshot_until = time.monotonic() + 0.5
+    while time.monotonic() < snapshot_until:
+        drain()
+        time.sleep(0.02)
+    # The auxiliary data before stopping (stopping frees the allocation records and pictures).
+    pre = read_profile_state(mem.read, address)
+    profile_read_auxiliary(mem.read, pre)
+    if started and not arguments.keep_recording:
+        try:
+            profile_request(host, port, features, mem, address, 2)
+        except (OSError, ConnectionError):
+            pass
+        freeze_until = time.monotonic() + 2.0
+        post = pre
+        while time.monotonic() < freeze_until:
+            post = read_profile_state(mem.read, address)
+            if not post["recording"]:
+                break
+            time.sleep(0.02)
+        for key in ("written", "frames", "recording", "triggered", "triggerFrame"):
+            pre[key] = post[key]
+    state = pre
+    for key in ("written", "frames", "recording", "triggered", "triggerFrame"):
+        state[key] = pre[key]
+    drain()
+    facts = profile_status_facts(host, port)
+    return state, events, names, lost_events, gaps, facts
+
+
+def profile_capture(arguments):
+    """Asks the running title to record (unless it does already), waits, then reads its ring through the debugger and
+    writes a .xprof file: the events, their names and the clock, for `xodk profile report` and VS Code's view."""
+    console = arguments.debugger or console_setting("XODK_CONSOLE") or fail("name the debugger, HOST[:PORT]")
+    host, port = host_and_port(console, DEBUGGER_PORT)
+    symbols = pathlib.Path(arguments.symbols or "build/bin/main.exe")
+    if not symbols.is_file():
+        fail(f"no {symbols}: give the running title's main.exe with --symbols (build/bin/main.exe in its folder)")
+    address = profile_symbol_address(symbols)
+    features = debugger_features(host, port)
+    mem = None
+    if features.supports("mem", 1):
+        udp = debugger_udp_address(host, port)
+        if udp is not None:
+            mem = DebuggerMemory(*udp)
+
+    options = ((PROFILE_OPTION_DRAWS if arguments.draws or arguments.frame or arguments.pictures else 0)
+               | (PROFILE_OPTION_CAPTURE_FRAME if arguments.frame else 0) | (PROFILE_OPTION_PICTURES if arguments.pictures else 0)
+               | (PROFILE_OPTION_ALLOCATIONS if arguments.allocations else 0))
+    if arguments.from_ring:
+        if arguments.stream or arguments.trigger_frame_ms or arguments.samples:
+            fail("--from-ring cannot be used with --stream, --trigger-frame-ms or --samples")
+        state = profile_read_state(host, port, mem, address)
+        if state["capacity"] == 0:
+            fail("the title has not recorded: it ends no frames through XODK (SDL_GL_SwapWindow, the canvas, SDL's renderer) "
+                 "or xodk::profile::EndFrame")
+        started = False
+    elif mem is not None:
+        state = read_profile_state(mem.read, address)
+        started = not state["recording"]
+        if started:
+            if arguments.allocations and state["version"] < 3:
+                fail("the title was built with an XODK whose profiler does not record allocations: rebuild it")
+            values = [(PROFILE_REQUESTED_OPTIONS_OFFSET, options)]
+            if arguments.ring_bytes:
+                values.append((PROFILE_REQUESTED_BYTES_OFFSET, arguments.ring_bytes))
+            profile_request(host, port, features, mem, address, 1, values)
+    else:
+        def ask_to_record(debugger):
+            state_ = read_profile_state(stopped_reader(debugger), address)
+            if state_["recording"]:
+                return False
+            if arguments.ring_bytes:
+                write_memory(debugger, address + PROFILE_REQUESTED_BYTES_OFFSET, struct.pack("<I", arguments.ring_bytes))
+            if arguments.allocations and state_["version"] < 3:
+                fail("the title was built with an XODK whose profiler does not record allocations: rebuild it")
+            write_memory(debugger, address + PROFILE_REQUESTED_OPTIONS_OFFSET, struct.pack("<I", options))
+            write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", 1))
+            return True
+
+        started = profile_session(host, port, ask_to_record)
+
+    # The title's code (unwind rows, line tables), for the stacks of CPU samples, file calls and allocations and the draws'
+    # call sites.
+    code, sampler = TitleCode(symbols), None
+    # CPU samples from OXOS's sampler, read while the title records; their stacks walked afterwards with main.exe.
+    if arguments.samples:
+        missing = features.missing("sample", 1, "CPU samples", debugger_name(host, port))
+        if missing:
+            fail(missing)
+        try:
+            sample_address = socket.gethostbyname(host)
+        except OSError as error:
+            fail(f"{host}: {error}")
+        words = arguments.sample_words or (16 if arguments.sample_scan else 64)
+        keep_seconds = arguments.seconds if arguments.trigger_frame_ms else 0.0
+        sampler = CpuSampler(sample_address, xemu_debugger_discovery_port(console) or DISCOVERY_PORT, arguments.samples, words, arguments.sample_scan,
+                             (code.text_start, code.text_start + len(code.text)), arguments.sample_depth, keep_seconds=keep_seconds)
+        line = sampler.start()
+        sampler.start_line = line
+        if line is None or "error" in line:
+            fail(f"{debugger_name(host, port)} does not sample ({line or 'no answer to OXOS-SAMPLE'})")
+        scan = f" and a scan of up to {sampler.scan} more" if sampler.scan else ""
+        depth = re.search(r"depth=(\d+)", line or "")
+        scan += f", {depth.group(1)} KB up the stack" if sampler.scan and depth else ""
+        say(f"sampling at {arguments.samples} Hz, {sampler.words} stack words a sample{scan}")
+    if arguments.from_ring:
+        say("reading what the ring holds")
+    else:
+        say("the title was recording already" if not started else "asked the title to record (it starts at its next frame)")
+    gaps = []
+    lost_events = 0
+    if arguments.stream:
+        if arguments.trigger_frame_ms:
+            if sampler:
+                sampler.stop()
+            fail("--stream and --trigger-frame-ms cannot be used together")
+        if mem is None:
+            if sampler:
+                sampler.stop()
+            fail(features.missing("mem", 1, "streaming a capture", debugger_name(host, port)))
+        state, events, names, lost_events, gaps, facts = profile_stream_capture(host, port, features, mem, address, arguments, started)
+        if sampler:
+            say(f"the sampler: {sampler.stop() or 'no answer to stop'}")
+    elif arguments.from_ring:
+        state, events, names, lost_events, facts = profile_read_capture(host, port, features, mem, address, started, arguments)
+    else:
+        if arguments.trigger_frame_ms:
+            if state["version"] < 6:
+                if sampler:
+                    sampler.stop()
+                fail("the title was built with an XODK whose profiler has no rolling-buffer trigger: rebuild it")
+            profile_request(host, port, features, mem, address, PROFILE_REQUEST_TRIGGER,
+                            [(PROFILE_TRIGGER_MS_OFFSET, int(arguments.trigger_frame_ms)),
+                             (PROFILE_TRIGGER_AFTER_OFFSET, max(0, arguments.after_frames))])
+            say(f"waiting for a frame over {arguments.trigger_frame_ms} ms (up to {arguments.timeout:g} s)"
+                + ("" if mem is not None else "; each poll stops the title for a moment"))
+            deadline = time.monotonic() + arguments.timeout
+            poll = 0.1 if mem is not None else 1.0
+            current = profile_read_state(host, port, mem, address)
+            while not current["triggered"] and current["recording"] and time.monotonic() < deadline:
+                time.sleep(poll)
+                current = profile_read_state(host, port, mem, address)
+            if not current["triggered"]:
+                if sampler:
+                    sampler.stop()
+                if started and not arguments.keep_recording:
+                    try:
+                        profile_request(host, port, features, mem, address, 2)
+                    except (OSError, ConnectionError):
+                        pass
+                fail(f"no frame longer than {arguments.trigger_frame_ms} ms ended within {arguments.timeout:g} s"
+                     + ("" if current["recording"] else " (the title stopped recording)"))
+            say(f"frame {current['triggerFrame']} was over {arguments.trigger_frame_ms} ms; recording goes on for {arguments.after_frames} frames")
+            frozen_by = time.monotonic() + 5.0
+            while current["recording"] and time.monotonic() < frozen_by:
+                time.sleep(0.05)
+                current = profile_read_state(host, port, mem, address)
+            if current["recording"]:
+                say("the recorder is still recording after the trigger")
+            if sampler:
+                say(f"the sampler: {sampler.stop() or 'no answer to stop'}")
+        else:
+            time.sleep(arguments.seconds)
+            if sampler:
+                say(f"the sampler: {sampler.stop() or 'no answer to stop'}")
+
+        # The resources as they are at the end, recorded at the title's next frames (a few tenths of a second).
+        profile_request(host, port, features, mem, address, PROFILE_REQUEST_SNAPSHOT)
+        time.sleep(0.5)
+
+        state, events, names, lost_events, facts = profile_read_capture(host, port, features, mem, address, started, arguments)
     if not events:
         fail("the ring holds no events: the title ended no frame while recording")
-    facts = parse_status_line(status_text)
     name_list = [""] + sorted(set(names.values()))
     name_index = {address_: name_list.index(text) for address_, text in names.items()}
     frame_table, call_stacks = CodeFrames(), []
@@ -2909,6 +3407,12 @@ def profile_capture(arguments):
             position, length = fields[5]
             log_entries.append([index, profile_log_entry(log_data, log_size, log_written, position, length)])
     capture["events"] = capture_events
+    capture["budgetMs"] = (float(arguments.budget_ms) if arguments.budget_ms is not None
+                           else profile_default_budget_ms(capture_events, facts.get("video", "")))
+    if lost_events:
+        capture["lostEvents"] = lost_events
+    if gaps:
+        capture["gaps"] = gaps
     if state.get("threadTable") is not None:
         capture["threads"] = state["threadTable"]
     if state["version"] >= 5:
@@ -2957,6 +3461,140 @@ def profile_capture(arguments):
     out.write_text(json.dumps(capture, separators=(",", ":")) + "\n")
     say(f"{len(events)} events ({state['frames']} frames) in {out}" + (f"; {capture['overwritten']} older events were overwritten"
                                                                         if capture["overwritten"] else ""))
+
+
+def profile_live(arguments):
+    """Follows the running title without stopping it: one line per frame from the frame summary ring, and once a
+    second the spans that ended in that second from the event ring (`--json-lines` for the view; plain text otherwise).
+    Starts recording if the title is not recording, and stops it at the end only if it started it."""
+    console = arguments.debugger or console_setting("XODK_CONSOLE") or fail("name the debugger, HOST[:PORT]")
+    host, port = host_and_port(console, DEBUGGER_PORT)
+    symbols = pathlib.Path(arguments.symbols or "build/bin/main.exe")
+    if not symbols.is_file():
+        fail(f"no {symbols}: give the running title's main.exe with --symbols (build/bin/main.exe in its folder)")
+    address = profile_symbol_address(symbols)
+    features = debugger_features(host, port)
+    missing = features.missing("mem", 1, "the live view", debugger_name(host, port))
+    if missing:
+        fail(missing)
+    udp = debugger_udp_address(host, port)
+    if udp is None:
+        fail(f"{host} does not resolve")
+    mem = DebuggerMemory(*udp)
+    facts = profile_status_facts(host, port)
+    state = read_profile_state(mem.read, address)
+    if state["version"] < 7:
+        fail("the title was built with an XODK whose profiler has no frame summary ring: rebuild it")
+    started = not state["recording"]
+    if started:
+        profile_request(host, port, features, mem, address, 1, [(PROFILE_REQUESTED_OPTIONS_OFFSET, 0)])
+        # The title starts at its next frame and resets the ring's counters: read the state once it is recording.
+        for _ in range(100):
+            time.sleep(0.02)
+            state = read_profile_state(mem.read, address)
+            if state["recording"]:
+                break
+    budget_ms = float(arguments.budget_ms) if arguments.budget_ms is not None else profile_default_budget_ms([], facts.get("video", ""))
+    cycles_per_second = state["cyclesPerSecond"] or 1
+    title = facts.get("title_name") or facts.get("title", "")
+    hello = {"type": "start", "title": title, "console": facts.get("name", host), "budgetMs": budget_ms,
+             "cyclesPerSecond": cycles_per_second}
+    if arguments.json_lines:
+        print(json.dumps(hello), flush=True)
+    else:
+        say(f"live: {title or 'the title'} on {hello['console']}, budget {budget_ms:g} ms (Ctrl-C to stop)")
+    stop = threading.Event()
+    previous_handlers = {}
+
+    def request_stop(signum, frame):
+        stop.set()
+
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        previous_handlers[signum] = signal.signal(signum, request_stop)
+    names = {}
+    frame_cursor = max(0, state["frameSummaryWritten"] - state["frameSummarySlots"]) if state["frameSummaryWritten"] else 0
+    event_cursor = max(0, state["written"] - state["capacity"]) if state["recording"] else state["written"]
+    open_spans = {}
+    span_totals = {}
+    second = 0
+    deadline = time.monotonic() + arguments.seconds if arguments.seconds and arguments.seconds > 0 else None
+    next_spans = time.monotonic() + 1.0
+
+    def emit_spans():
+        nonlocal event_cursor, second
+        cur = read_profile_state(mem.read, address)
+        end = max(0, cur["written"] - STREAM_GUARD_EVENTS) if cur["recording"] else cur["written"]
+        if end > event_cursor:
+            batch, _, _ = profile_mem_events(mem, cur, first=event_cursor, last=end, names=names)
+            for event in batch:
+                thread = event["thread"]
+                if event["type"] == 2:
+                    open_spans.setdefault(thread, []).append((event["name"], event["time"]))
+                elif event["type"] == 3:
+                    stack = open_spans.get(thread)
+                    if stack:
+                        name_address, began = stack.pop()
+                        name = names.get(name_address, f"0x{name_address:08x}") if name_address else "(unnamed)"
+                        span_totals[name] = span_totals.get(name, 0.0) + (event["time"] - began) * 1000.0 / cycles_per_second
+            event_cursor = end
+        line = {"type": "spans", "second": second, "spans": dict(sorted(span_totals.items(), key=lambda item: -item[1]))}
+        second += 1
+        span_totals.clear()
+        if arguments.json_lines:
+            print(json.dumps(line), flush=True)
+        else:
+            say("spans this second: " + (", ".join(f"{name} {milliseconds_:.2f} ms" for name, milliseconds_ in list(line["spans"].items())[:8]) or "none"))
+
+    error_text = None
+    try:
+        while not stop.is_set() and (deadline is None or time.monotonic() < deadline):
+            state = read_profile_state(mem.read, address)
+            slots = state["frameSummarySlots"]
+            written = state["frameSummaryWritten"]
+            if slots and written:
+                start = max(frame_cursor, max(0, written - slots))
+                frame_cursor = start
+                records = profile_frame_summaries(mem, state, first=start)
+                for offset, record in enumerate(records):
+                    index = start + offset
+                    if record["frame"] != index + 1:
+                        break  # torn or stale: read it again on the next poll
+                    line = {"type": "frame", "frame": record["frame"], "endTime": record["endTime"],
+                            "milliseconds": record["frameCycles"] * 1000.0 / cycles_per_second,
+                            "waitMilliseconds": record["waitCycles"] * 1000.0 / cycles_per_second,
+                            "gpuMilliseconds": record["gpuNanoseconds"] / 1e6, "draws": record["draws"],
+                            "freeMemory": record["freeMemory"], "flags": record["flags"]}
+                    if arguments.json_lines:
+                        print(json.dumps(line), flush=True)
+                    else:
+                        print(f"frame {line['frame']}: {line['milliseconds']:.2f} ms, wait {line['waitMilliseconds']:.2f} ms, "
+                              f"GPU {line['gpuMilliseconds']:.2f} ms, {line['draws']} draws, {line['freeMemory'] / 1024:.0f} KB free"
+                              + (" OVER BUDGET" if line["flags"] & 1 else ""), flush=True)
+                    frame_cursor = index + 1
+            if time.monotonic() >= next_spans:
+                emit_spans()
+                next_spans += 1.0
+                while next_spans < time.monotonic():
+                    next_spans += 1.0
+            wait = min(0.05, max(0.0, next_spans - time.monotonic()))
+            if deadline is not None:
+                wait = min(wait, max(0.0, deadline - time.monotonic()))
+            time.sleep(wait)
+    except (OSError, ConnectionError) as error:
+        error_text = str(error) or type(error).__name__
+    finally:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
+        if started:
+            try:
+                profile_request(host, port, features, mem, address, 2)
+            except (OSError, ConnectionError):
+                pass
+        mem.close()
+    if error_text is not None:
+        fail(f"{debugger_name(host, port)}: {error_text}")
+    if arguments.json_lines:
+        print(json.dumps({"type": "end"}), flush=True)
 
 
 def profile_short_name(name):
@@ -3026,9 +3664,21 @@ def profile_thread_names(capture):
     return names
 
 
-def profile_report_data(capture):
+def profile_default_budget_ms(events, video=""):
+    """The frame budget in milliseconds: the display's period from the START event's refresh rate (millihertz in its
+    extra), else the console's video mode (576i is 50 Hz, every other mode 60), else 16.7 ms."""
+    for event in events:
+        if event[3] == 1:
+            if event[6]:
+                return round(1000.0 / (event[6] / 1000.0), 1)
+            break
+    return 20.0 if video.startswith("576i") else 16.7
+
+
+def profile_report_data(capture, budget_ms=None):
     """What a capture says: frames (and the slowest), each thread's spans by name (calls, total and self time), waits, the
-    GPU's frames and passes, counters and marks. Times in milliseconds."""
+    GPU's frames and passes, counters and marks. Times in milliseconds. budget_ms: the frame budget to judge frames
+    against (default: the capture's budgetMs, else the display's period from the title's refresh rate)."""
     cycles = capture["cyclesPerSecond"] / 1000.0
     names = capture["names"]
     code_frames = profile_code_frames(capture)
@@ -3041,6 +3691,7 @@ def profile_report_data(capture):
     spans, waits = {}, {}
     stacks, wait_stacks, threads = {}, {}, set()
     last_frame_time = None
+    frame_intervals, vblank_times = [], []
     first_time = capture["events"][0][1] if capture["events"] else 0
     for sequence, time_, thread, kind, name_index, value, extra in capture["events"]:
         name = names[name_index]
@@ -3049,7 +3700,10 @@ def profile_report_data(capture):
         if kind == "frame":
             if last_frame_time is not None:
                 frames.append({"frame": value, "milliseconds": (time_ - last_frame_time) / cycles, "at": (time_ - first_time) / cycles})
+                frame_intervals.append((last_frame_time, time_))
             last_frame_time = time_
+        elif kind == "vblank":
+            vblank_times.append(time_)
         elif kind in ("begin", "wait_begin"):
             (stacks if kind == "begin" else wait_stacks).setdefault(thread, []).append([name, time_, 0])
         elif kind in ("end", "wait_end"):
@@ -3130,10 +3784,43 @@ def profile_report_data(capture):
             draws_by_sequence[value[0]]["pixels"] = value[2]
     frame_times = [frame["milliseconds"] for frame in frames]
     seconds = (capture["events"][-1][1] - first_time) / cycles / 1000.0 if capture["events"] else 0.0
+    budget_ms = float(budget_ms if budget_ms is not None else capture.get("budgetMs", profile_default_budget_ms(capture["events"], capture.get("video", ""))))
+    sorted_times = sorted(frame_times)
+
+    def percentile(percent):
+        if not sorted_times:
+            return 0.0
+        position = (len(sorted_times) - 1) * percent / 100.0
+        lower = int(position)
+        upper = min(lower + 1, len(sorted_times) - 1)
+        return sorted_times[lower] + (sorted_times[upper] - sorted_times[lower]) * (position - lower)
+
+    # A frame counts as over budget once it exceeds it by more than 3%: jitter around a vertical blank stays on budget.
+    over_budget = [time_ > budget_ms * 1.03 for time_ in frame_times]
+    longest_run = run = 0
+    for flag in over_budget:
+        run = run + 1 if flag else 0
+        longest_run = max(longest_run, run)
+    histogram = []
+    if frame_times:
+        histogram = [0] * (int(max(frame_times)) + 1)
+        for time_ in frame_times:
+            histogram[min(int(time_), len(histogram) - 1)] += 1
+    # Frames by the number of vertical blanks they spanned (only when the capture has VBLANK events).
+    blanks = []
+    if vblank_times and frame_intervals:
+        vblank_times.sort()
+        counts = [bisect.bisect_right(vblank_times, end) - bisect.bisect_right(vblank_times, start) for start, end in frame_intervals]
+        blanks = [0] * (max(counts) + 1)
+        for count in counts:
+            blanks[count] += 1
     report = {
         "title": capture.get("title", ""), "console": capture.get("console", ""), "seconds": seconds, "threads": len(threads),
         "frames": {"count": len(frames), "averageMilliseconds": sum(frame_times) / len(frame_times) if frame_times else 0.0,
-                   "longestMilliseconds": max(frame_times, default=0.0),
+                   "longestMilliseconds": max(frame_times, default=0.0), "budgetMs": budget_ms,
+                   "p50Milliseconds": percentile(50), "p90Milliseconds": percentile(90), "p95Milliseconds": percentile(95),
+                   "p99Milliseconds": percentile(99), "overBudget": sum(over_budget), "longestOverBudgetRun": longest_run,
+                   "histogram": histogram, "blanks": blanks,
                    "slowest": sorted(frames, key=lambda frame: -frame["milliseconds"])[:10]},
         "spans": dict(sorted(spans.items(), key=lambda item: -item[1]["selfMilliseconds"])),
         "waits": dict(sorted(waits.items(), key=lambda item: -item[1]["milliseconds"])),
@@ -3141,7 +3828,7 @@ def profile_report_data(capture):
                 if gpu_frames else 0.0, "longestMilliseconds": max((frame["milliseconds"] for frame in gpu_frames), default=0.0),
                 "passes": {name: {"averageMilliseconds": entry["milliseconds"] / entry["frames"], "longestMilliseconds": entry["longest"],
                                   "frames": entry["frames"]} for name, entry in gpu_passes.items()}},
-        "counters": counters, "marks": marks, "overwritten": capture.get("overwritten", 0),
+        "counters": counters, "marks": marks, "overwritten": capture.get("overwritten", 0), "gaps": capture.get("gaps", []),
         "draws": profile_draw_summary(draws, cycles, max(len(frames), 1)),
         "files": profile_file_summary(file_calls),
         "pictures": profile_picture_summary(capture, [draw for draw in draws if "picture" in draw], cycles),
@@ -3596,7 +4283,7 @@ def profile_report(arguments):
         fail(f"{arguments.capture}: {error}")
     if capture.get("format") != "xodk-profile":
         fail(f"{arguments.capture} is not an XODK profile capture")
-    report = profile_report_data(capture)
+    report = profile_report_data(capture, arguments.budget_ms)
     if arguments.json:
         print(json.dumps(report, indent=2))
         return
@@ -3605,9 +4292,18 @@ def profile_report(arguments):
     print(f"{report['title'] or 'the title'} on {report['console']}: {report['seconds']:.2f} s, {frames['count']} frames, "
           f"threads: {report['threads']}" + (f" ({', '.join(thread_names)})" if thread_names else "")
           + (f", {report['overwritten']} events lost to ring overflow" if report["overwritten"] else ""))
-    print(f"frames: average {frames['averageMilliseconds']:.2f} ms, longest {frames['longestMilliseconds']:.2f} ms")
+    print(f"frames: average {frames['averageMilliseconds']:.2f} ms, longest {frames['longestMilliseconds']:.2f} ms, budget {frames['budgetMs']:g} ms, "
+          f"over budget {frames['overBudget']} (longest run {frames['longestOverBudgetRun']})")
+    print(f"  p50 {frames['p50Milliseconds']:.2f} ms, p90 {frames['p90Milliseconds']:.2f} ms, p95 {frames['p95Milliseconds']:.2f} ms, "
+          f"p99 {frames['p99Milliseconds']:.2f} ms")
+    if frames.get("blanks"):
+        print("  vertical blanks per frame: " + ", ".join(f"{count}: {number}" for count, number in enumerate(frames["blanks"]) if number))
     for frame in frames["slowest"][:5]:
         print(f"  frame {frame['frame']}: {frame['milliseconds']:.2f} ms at {frame['at'] / 1000:.2f} s")
+    gaps = report.get("gaps") or []
+    if gaps:
+        shown = ", ".join(f"{first}..{last}" for first, last in gaps[:8])
+        print(f"gaps: {len(gaps)} stretches of events could not be fetched ({shown}{', ...' if len(gaps) > 8 else ''})")
     gpu = report["gpu"]
     if gpu["frames"]:
         print(f"gpu: average {gpu['averageMilliseconds']:.2f} ms, longest {gpu['longestMilliseconds']:.2f} ms ({gpu['frames']} frames)")
@@ -5474,7 +6170,17 @@ def main():
     profile_commands = profile_parser.add_subparsers(dest="profile_command", required=True)
     capture_parser = profile_commands.add_parser("capture", help="record the running title for some seconds and save a .xprof file")
     capture_parser.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk)")
-    capture_parser.add_argument("--seconds", type=float, default=5.0, help="how long to record (default 5)")
+    capture_parser.add_argument("--seconds", type=float, default=5.0,
+                                help="how long to record (default 5; with --trigger-frame-ms, seconds of CPU samples kept while waiting)")
+    capture_parser.add_argument("--stream", action="store_true",
+                                help="fetch events while the title runs, so the capture can be longer than the ring (oxos_gdb 1.3.1 or later)")
+    capture_parser.add_argument("--from-ring", action="store_true",
+                                help="read what the ring already holds without starting a recording (a frozen rolling buffer)")
+    capture_parser.add_argument("--trigger-frame-ms", type=int, metavar="MS",
+                                help="rolling buffer: wait for a frame longer than MS milliseconds, record --after-frames more frames, then freeze the ring")
+    capture_parser.add_argument("--after-frames", type=int, default=2, metavar="N",
+                                help="frames recorded after the slow frame before recording freezes (default 2)")
+    capture_parser.add_argument("--timeout", type=float, default=30.0, help="seconds to wait for the slow frame with --trigger-frame-ms (default 30)")
     capture_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")
     capture_parser.add_argument("--out", metavar="FILE", help="the capture's file (default: profile-DATE-TIME.xprof here)")
     capture_parser.add_argument("--ring-bytes", type=int, help="the ring's size when the capture starts the recording (default 2 MB)")
@@ -5500,15 +6206,25 @@ def main():
     capture_parser.add_argument("--allocations", action="store_true",
                                 help="record each heap allocation with its stack, to list the memory allocated while recording and never freed by where it "
                                      "was allocated (each allocation copies 500 bytes of its stack)")
+    capture_parser.add_argument("--budget-ms", type=float, metavar="MS",
+                                help="the frame budget in milliseconds to judge frames against (default: the display's frame period from the title's refresh rate)")
     capture_parser.set_defaults(run=profile_capture)
     report_parser = profile_commands.add_parser("report", help="what a .xprof capture says: frames, spans, waits, the GPU, counters")
     report_parser.add_argument("capture", help="a .xprof file from `xodk profile capture`")
+    report_parser.add_argument("--budget-ms", type=float, metavar="MS", help="the frame budget in milliseconds (default: the capture's, else the display's frame period)")
     report_parser.add_argument("--json", action="store_true", help="the report as JSON")
     report_parser.set_defaults(run=profile_report)
     pictures_parser = profile_commands.add_parser("pictures", help="write a capture's pictures of a frame's draws as PNG files")
     pictures_parser.add_argument("capture", help="a .xprof file from `xodk profile capture --pictures`")
     pictures_parser.add_argument("folder", help="where the PNG files go")
     pictures_parser.set_defaults(run=profile_pictures)
+    live_parser = profile_commands.add_parser("live", help="follow a running title's frames and span totals without stopping it (oxos_gdb 1.3.1 or later)")
+    live_parser.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk)")
+    live_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")
+    live_parser.add_argument("--json-lines", action="store_true", help="one JSON object per line: frame summaries and once a second span totals")
+    live_parser.add_argument("--seconds", type=float, default=0.0, help="stop after this many seconds (default: run until Ctrl-C)")
+    live_parser.add_argument("--budget-ms", type=float, metavar="MS", help="frame budget in milliseconds (default: the display's frame period)")
+    live_parser.set_defaults(run=profile_live)
     compare_parser = profile_commands.add_parser("compare", help="two captures' measures side by side: frames, passes, spans, waits, draws, CPU, memory")
     compare_parser.add_argument("first", help="the capture before (a .xprof file)")
     compare_parser.add_argument("second", help="the capture after")

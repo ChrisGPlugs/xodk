@@ -7,6 +7,7 @@
 // double-click to see it all, hover for an item), and tables of the slowest frames (click to go to one), spans by self
 // time, waits, the GPU's passes and counters. Colours are VS Code's theme's.
 
+import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
@@ -57,6 +58,275 @@ export class ProfileEditorProvider implements vscode.CustomReadonlyEditorProvide
         });
     }
 }
+
+export interface LiveProfileOptions {
+    debuggerAddress: string;
+    symbols: string;
+    out: string;      // where Pause's capture is written
+    tool: string;     // the extension's copy of xodk.py
+    cwd: string;
+    env: Record<string, string>;
+    title: string;
+}
+
+// The live view (Profile Live): runs `xodk profile live --json-lines` for the title on a console and draws its frame
+// summaries in a rolling graph with the budget line. Pause stops the live stream and takes a normal capture of what
+// the ring holds (--from-ring), opening it in the profile view.
+export function openLiveProfile(options: LiveProfileOptions): void {
+    const panel = vscode.window.createWebviewPanel('xodk.profileLive', `XODK Profile live: ${options.title}`,
+        vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true });
+    panel.webview.options = { enableScripts: true };
+    panel.webview.html = livePage(panel.webview);
+    let ready = false;
+    const queued: object[] = [];
+    const post = (message: object) => {
+        if (ready)
+            void panel.webview.postMessage(message);
+        else
+            queued.push(message);
+    };
+    const spawnTool = (args: string[]) => spawn('python3', ['-I', options.tool, ...args],
+        { cwd: options.cwd, env: { ...process.env, ...options.env } });
+    const live = spawnTool(['profile', 'live', options.debuggerAddress, '--symbols', options.symbols, '--json-lines']);
+    let liveText = '';
+    let liveBuffer = '';
+    const takeLines = (text: string, final: boolean) => {
+        liveBuffer += text;
+        const lines = liveBuffer.split('\n');
+        liveBuffer = final ? '' : lines.pop() ?? '';
+        for (const line of lines) {
+            if (!line.trim())
+                continue;
+            try {
+                post(JSON.parse(line) as object);
+            } catch {
+                liveText += line + '\n';
+            }
+        }
+    };
+    live.stdout.on('data', (data: Buffer) => takeLines(data.toString(), false));
+    live.stderr.on('data', (data: Buffer) => {
+        liveText += data.toString();
+    });
+    let pausing = false;
+    live.on('close', (code) => {
+        takeLines('', true);
+        if (!pausing)
+            post({ type: 'ended', code, error: code === 0 ? '' : liveText.trim().split('\n').pop() ?? '' });
+    });
+    const stopLive = (): Promise<void> => new Promise((resolve) => {
+        if (live.exitCode !== null || live.killed) {
+            resolve();
+            return;
+        }
+        const timer = setTimeout(() => live.kill('SIGKILL'), 4000);
+        live.once('close', () => {
+            clearTimeout(timer);
+            resolve();
+        });
+        live.kill('SIGINT');
+    });
+    const runCapture = (): Promise<{ code: number; output: string }> => new Promise((resolve) => {
+        const capture = spawnTool(['profile', 'capture', options.debuggerAddress, '--from-ring', '--symbols', options.symbols,
+            '--out', options.out]);
+        let output = '';
+        capture.stdout.on('data', (data: Buffer) => {
+            output += data.toString();
+        });
+        capture.stderr.on('data', (data: Buffer) => {
+            output += data.toString();
+        });
+        const timer = setTimeout(() => capture.kill('SIGKILL'), 120000);
+        capture.on('error', (error) => {
+            clearTimeout(timer);
+            resolve({ code: -1, output: output + String(error) });
+        });
+        capture.on('close', (code) => {
+            clearTimeout(timer);
+            resolve({ code: code ?? -1, output });
+        });
+    });
+    panel.webview.onDidReceiveMessage(async (message: { type: string }) => {
+        if (message.type === 'ready') {
+            ready = true;
+            for (const queuedMessage of queued.splice(0))
+                void panel.webview.postMessage(queuedMessage);
+        } else if (message.type === 'pause' && !pausing) {
+            pausing = true;
+            post({ type: 'paused' });
+            await stopLive();
+            const result = await runCapture();
+            if (result.code !== 0 || !fs.existsSync(options.out)) {
+                const error = result.output.split('\n').reverse().find((line) => line.startsWith('xodk: error: '))
+                    ?.slice('xodk: error: '.length) ?? 'no capture written';
+                post({ type: 'error', message: error });
+                pausing = false;
+                return;
+            }
+            await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(options.out), PROFILE_VIEW_TYPE);
+            panel.dispose();
+        }
+    });
+    panel.onDidDispose(() => {
+        void stopLive();
+    });
+}
+
+// The live view's page: a rolling frame graph with the budget line and the spans that ended in the last second.
+function livePage(webview: vscode.Webview): string {
+    const key = nonce();
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${key}'; script-src 'nonce-${key}';">
+<style nonce="${key}">
+body { margin: 0; padding: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background);
+       font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
+header { padding: 8px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+header h1 { font-size: 1.2em; margin: 0 0 4px 0; }
+.chips { margin: 2px 0 4px 0; opacity: 0.9; min-height: 1.2em; }
+.controls { margin-top: 6px; display: flex; gap: 10px; align-items: center; }
+.controls button { padding: 2px 10px; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: none; cursor: pointer; }
+.controls button:hover { background: var(--vscode-button-hoverBackground); }
+.controls button:disabled { opacity: 0.5; cursor: default; }
+#graph { padding: 8px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+#graph canvas { display: block; width: 100%; height: 220px; }
+#spans { padding: 8px 12px; }
+#spans h2 { font-size: 1em; margin: 0 0 4px 0; }
+#liveSpans { opacity: 0.9; }
+</style>
+</head>
+<body>
+<header><h1 id="liveHeading">Profile live</h1><div class="chips" id="liveChips"></div>
+<div class="controls"><button id="livePause">Pause and capture</button><span id="liveStatus">starting...</span></div></header>
+<div id="graph"><canvas id="liveCanvas"></canvas></div>
+<section id="spans"><h2>Spans (last second)</h2><div id="liveSpans">(waiting)</div></section>
+<script nonce="${key}">
+${LIVE_SCRIPT}
+</script>
+</body>
+</html>`;
+}
+
+// The live page's script (plain JavaScript, no template literals inside).
+const LIVE_SCRIPT = String.raw`
+const vscodeApi = acquireVsCodeApi();
+const canvas = document.getElementById('liveCanvas');
+const statusLine = document.getElementById('liveStatus');
+const pauseButton = document.getElementById('livePause');
+const live = { title: '', console: '', budgetMs: 16.7, frames: [] };
+let drawPending = false;
+
+function themeColor(name, fallback) {
+    const value = getComputedStyle(document.body).getPropertyValue(name).trim();
+    return value || fallback;
+}
+
+function milliseconds(value) {
+    return value >= 100 ? value.toFixed(0) + ' ms' : value >= 10 ? value.toFixed(1) + ' ms' : value.toFixed(2) + ' ms';
+}
+
+function drawLive() {
+    const width = canvas.clientWidth;
+    if (width === 0)
+        return;
+    const ratio = window.devicePixelRatio || 1;
+    const height = 220;
+    canvas.width = Math.floor(width * ratio);
+    canvas.height = Math.floor(height * ratio);
+    const context = canvas.getContext('2d');
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    const foreground = themeColor('--vscode-foreground', '#ccc');
+    const border = themeColor('--vscode-panel-border', '#444');
+    const good = themeColor('--vscode-charts-green', '#89d185');
+    const late = themeColor('--vscode-charts-yellow', '#cca700');
+    const slow = themeColor('--vscode-charts-red', '#f14c4c');
+    const left = 54, right = 12, top = 12, bottom = 22;
+    const plotWidth = Math.max(width - left - right, 10);
+    const plotHeight = height - top - bottom;
+    const budget = live.budgetMs || 16.7;
+    let maxMs = budget * 1.5;
+    for (const frame of live.frames)
+        maxMs = Math.max(maxMs, frame.milliseconds);
+    const y = function (value) { return top + plotHeight - Math.min(value / maxMs, 1) * plotHeight; };
+    context.font = '11px ' + getComputedStyle(document.body).fontFamily;
+    context.textBaseline = 'middle';
+    context.strokeStyle = border;
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(left, top + plotHeight);
+    context.lineTo(left + plotWidth, top + plotHeight);
+    context.stroke();
+    context.strokeStyle = good;
+    context.setLineDash([4, 4]);
+    context.beginPath();
+    context.moveTo(left, y(budget));
+    context.lineTo(left + plotWidth, y(budget));
+    context.stroke();
+    context.setLineDash([]);
+    context.fillStyle = foreground;
+    context.fillText('budget ' + milliseconds(budget), 4, y(budget));
+    context.fillText(milliseconds(maxMs), 4, top + 4);
+    if (live.frames.length === 0) {
+        context.fillText('waiting for frames...', left + 8, top + plotHeight / 2);
+        return;
+    }
+    const barWidth = Math.max(plotWidth / 240, 1);
+    const startX = left + plotWidth - live.frames.length * barWidth;
+    for (let index = 0; index < live.frames.length; index++) {
+        const frame = live.frames[index];
+        const x = startX + index * barWidth;
+        context.fillStyle = frame.milliseconds <= budget * 1.03 ? good : frame.milliseconds <= budget * 2.04 ? late : slow;
+        const barTop = y(frame.milliseconds);
+        context.fillRect(x, barTop, Math.max(barWidth - 1, 1), top + plotHeight - barTop);
+    }
+    const shown = live.frames;
+    const average = shown.reduce(function (sum, frame) { return sum + frame.milliseconds; }, 0) / shown.length;
+    const last = shown[shown.length - 1];
+    document.getElementById('liveChips').textContent = 'last ' + milliseconds(last.milliseconds) + ' · average ' + milliseconds(average) +
+        ' · wait ' + milliseconds(last.waitMilliseconds) + ' · GPU ' + milliseconds(last.gpuMilliseconds) + ' · ' + last.draws +
+        ' draws · ' + (last.freeMemory / 1024).toFixed(0) + ' KB free';
+}
+
+window.addEventListener('message', function (event) {
+    const message = event.data;
+    if (message.type === 'start') {
+        live.title = message.title || 'Profile live';
+        live.console = message.console || '';
+        live.budgetMs = message.budgetMs || 16.7;
+        document.getElementById('liveHeading').textContent = (live.title || 'Profile') + (live.console ? ' on ' + live.console : '') + ' (live)';
+        statusLine.textContent = 'recording live';
+        drawLive();
+    } else if (message.type === 'frame') {
+        live.frames.push(message);
+        if (live.frames.length > 240)
+            live.frames.splice(0, live.frames.length - 240);
+        if (!drawPending) {
+            drawPending = true;
+            requestAnimationFrame(function () { drawPending = false; drawLive(); });
+        }
+    } else if (message.type === 'spans') {
+        const entries = Object.entries(message.spans || {}).slice(0, 12);
+        document.getElementById('liveSpans').textContent = entries.length === 0 ? '(no spans ended)'
+            : entries.map(function (entry) { return entry[0] + ' ' + milliseconds(entry[1]); }).join('   ');
+    } else if (message.type === 'paused') {
+        statusLine.textContent = 'capturing what the ring holds...';
+    } else if (message.type === 'ended') {
+        statusLine.textContent = message.code === 0 ? 'ended' : ('stopped: ' + (message.error || 'live view closed'));
+    } else if (message.type === 'error') {
+        statusLine.textContent = 'capture failed: ' + (message.message || 'unknown');
+    }
+});
+pauseButton.addEventListener('click', function () {
+    pauseButton.disabled = true;
+    statusLine.textContent = 'pausing...';
+    vscodeApi.postMessage({ type: 'pause' });
+});
+window.addEventListener('resize', drawLive);
+vscodeApi.postMessage({ type: 'ready' });
+`;
 
 // Opens the source line a site names ("function (main.cpp:69)"): the title's own files from its folder (the capture's), others
 // found in the workspace by name.
@@ -117,6 +387,12 @@ header h1 { font-size: 1.2em; margin: 0 0 4px 0; }
        background: var(--vscode-editorHoverWidget-background); color: var(--vscode-editorHoverWidget-foreground);
        border: 1px solid var(--vscode-editorHoverWidget-border); }
 #help { padding: 4px 12px; opacity: 0.7; font-size: 0.9em; }
+#histogram { position: relative; display: none; padding: 0 12px 4px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+#histogram h2 { font-size: 1em; margin: 8px 0 4px 0; }
+#histogram canvas { display: block; width: 100%; height: 120px; }
+#histTip { position: absolute; pointer-events: none; display: none; padding: 4px 8px; white-space: nowrap;
+           background: var(--vscode-editorHoverWidget-background); color: var(--vscode-editorHoverWidget-foreground);
+           border: 1px solid var(--vscode-editorHoverWidget-border); }
 #flame { position: relative; display: none; padding: 0 12px; border-bottom: 1px solid var(--vscode-panel-border); }
 #flame h2 { font-size: 1em; margin: 8px 0 4px 0; }
 #flame canvas { display: block; width: 100%; }
@@ -156,6 +432,7 @@ tr.go:hover { background: var(--vscode-list-hoverBackground); }
 <div id="timeline"><canvas id="canvas"></canvas><div id="tip"></div></div>
 <div id="help">Wheel or W/S: zoom. Drag or A/D: pan. Double-click or 0: full capture. N/P: next/previous slowest frame.
 Click a row in Slowest frames to jump to it.</div>
+<div id="histogram"><h2 id="histHeading"></h2><canvas id="histCanvas"></canvas><div id="histTip"></div></div>
 <div id="flame"><h2><span id="flameHeading"></span> <select id="flameThread"></select></h2><canvas id="flameCanvas"></canvas><div id="flameTip"></div>
 <h2 id="callsHeading"></h2><table id="calls"></table></div>
 <div id="steps"><h2 id="stepsHeading"></h2><input id="stepSlider" type="range" min="0" value="0">
@@ -193,6 +470,8 @@ const openCalls = new Set();   // the call tree's open lines, by their path of n
 let search = '';           // the search box's text, lower case: what does not hold it is dimmed or left out
 let comparison = null;     // { file, rows } once a second capture was picked
 let slowIndex = -1;        // the slow frame N and P went to last
+let histHits = [];         // the histogram's bars as last drawn: { bucket, x0, x1, y0, y1, entry }
+let histSelected = -1;     // the bucket clicked in the histogram (-1: none)
 let step = 0;              // the draw the frame's pictures show (its place among the draws with a picture)
 const STEP_SCALE = 3;      // the pictures' size on the page  // the flame graph's boxes as last drawn, for its hover
 const FLAME_ROW = 16;
@@ -273,6 +552,7 @@ function draw() {
         return;
     drawTimeline();
     drawFlame();
+    drawHistogram();
 }
 
 function drawTimeline() {
@@ -342,14 +622,35 @@ function drawTimeline() {
                 const length = frame.end - frame.start;
                 const x0 = x(frame.start);
                 const x1 = x(frame.end);
-                context.fillStyle = length <= 17.2 ? good : length <= 34 ? late : slow;
+                context.fillStyle = length <= model.budgetMs * 1.03 ? good : length <= model.budgetMs * 2.04 ? late : slow;
                 context.fillRect(x0 + 0.5, row.top + 3, Math.max(x1 - x0 - 1, 1), row.height - 6);
+                if (histSelected !== -1 && Math.floor(length) === histSelected) {
+                    context.strokeStyle = foreground;
+                    context.lineWidth = 2;
+                    context.strokeRect(x0 + 1, row.top + 4, Math.max(x1 - x0 - 2, 1), row.height - 8);
+                    context.lineWidth = 1;
+                }
                 if (x1 - x0 > 50) {
                     context.fillStyle = '#000';
                     context.fillText(milliseconds(length), x0 + 4, row.top + row.height / 2);
                 }
                 hits.push({ x0: x0, x1: x1, y0: row.top, y1: row.top + row.height, text: 'frame ' + frame.frame + ': ' + milliseconds(length) +
                     (frame.gpu !== undefined ? ', GPU ' + milliseconds(frame.gpu) : '') });
+            }
+            // A thin line at each vertical blank, so a frame that missed one shows the gap.
+            if (model.vblanks.length > 0) {
+                context.strokeStyle = foreground;
+                context.globalAlpha = 0.55;
+                context.beginPath();
+                for (const blank of model.vblanks) {
+                    if (!visible(blank, blank))
+                        continue;
+                    const position = x(blank);
+                    context.moveTo(position + 0.5, row.top + 2);
+                    context.lineTo(position + 0.5, row.top + row.height - 2);
+                }
+                context.stroke();
+                context.globalAlpha = 1;
             }
         } else if (row.kind === 'gpu') {
             for (const frame of model.frames) {
@@ -550,6 +851,127 @@ function showCalls(root, cpu) {
 
 // The flame graph of the main thread's CPU samples in the timeline's range: the outermost functions at the top, each
 // box as wide as its share of the samples, its callees below it.
+// The frame-time histogram: one bar per 1 ms bucket, coloured like the timeline's frames against the budget line;
+// clicking a bar selects the frames in that bucket (outlined on the timeline) and zooms the timeline to them.
+function showHistogram() {
+    const panel = document.getElementById('histogram');
+    if (!model || model.frames.length === 0) {
+        panel.style.display = 'none';
+        return;
+    }
+    panel.style.display = 'block';
+    document.getElementById('histHeading').textContent = 'Frame times (1 ms buckets, budget ' + milliseconds(model.budgetMs) + ')';
+    drawHistogram();
+}
+
+function drawHistogram() {
+    const canvas = document.getElementById('histCanvas');
+    const width = canvas.clientWidth;
+    if (!model || width === 0)
+        return;
+    const ratio = window.devicePixelRatio || 1;
+    const height = 120;
+    canvas.width = Math.floor(width * ratio);
+    canvas.height = Math.floor(height * ratio);
+    const context = canvas.getContext('2d');
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    histHits = [];
+    const buckets = new Map();
+    let lastBucket = 0;
+    for (const frame of model.frames) {
+        const length = frame.end - frame.start;
+        const bucket = Math.floor(length);
+        lastBucket = Math.max(lastBucket, bucket);
+        const entry = buckets.get(bucket) ?? { bucket: bucket, frames: [], count: 0 };
+        entry.frames.push(frame);
+        entry.count++;
+        buckets.set(bucket, entry);
+    }
+    const values = [...buckets.values()].sort(function (a, b) { return a.bucket - b.bucket; });
+    const maxCount = Math.max.apply(null, values.map(function (entry) { return entry.count; }));
+    const left = 36;
+    const right = 12;
+    const top = 8;
+    const bottom = 18;
+    const plotWidth = Math.max(width - left - right, 10);
+    const plotHeight = height - top - bottom;
+    const barWidth = Math.max(plotWidth / (lastBucket + 1), 1);
+    const foreground = themeColor('--vscode-foreground', '#ccc');
+    const good = themeColor('--vscode-charts-green', '#89d185');
+    const late = themeColor('--vscode-charts-yellow', '#cca700');
+    const slow = themeColor('--vscode-charts-red', '#f14c4c');
+    const y = function (count) { return top + plotHeight - (count / maxCount) * plotHeight; };
+    for (const entry of values) {
+        const x0 = left + entry.bucket * barWidth;
+        const middle = entry.bucket + 0.5;
+        context.fillStyle = middle <= model.budgetMs * 1.03 ? good : middle <= model.budgetMs * 2.04 ? late : slow;
+        context.globalAlpha = histSelected === -1 || histSelected === entry.bucket ? 0.9 : 0.3;
+        context.fillRect(x0, y(entry.count), Math.max(barWidth - 1, 1), top + plotHeight - y(entry.count));
+        context.globalAlpha = 1;
+        histHits.push({ x0: x0, x1: x0 + Math.max(barWidth, 1), y0: top, y1: top + plotHeight, entry: entry });
+    }
+    const budgetX = left + model.budgetMs * barWidth;
+    context.strokeStyle = foreground;
+    context.globalAlpha = 0.6;
+    context.beginPath();
+    context.moveTo(budgetX, top);
+    context.lineTo(budgetX, top + plotHeight);
+    context.stroke();
+    context.globalAlpha = 1;
+    context.fillStyle = foreground;
+    context.font = '11px ' + getComputedStyle(document.body).fontFamily;
+    context.textBaseline = 'middle';
+    context.fillText('0 ms', left, height - 8);
+    context.fillText((lastBucket + 1) + ' ms', left + plotWidth - 32, height - 8);
+    context.fillText('budget ' + model.budgetMs.toFixed(1) + ' ms', Math.min(budgetX + 4, width - 96), top + 6);
+    context.globalAlpha = 0.7;
+    context.fillText(String(maxCount), 4, top + 4);
+    context.globalAlpha = 1;
+}
+
+function histogramHit(x, y) {
+    for (const hit of histHits) {
+        if (x >= hit.x0 && x <= hit.x1 && y >= hit.y0 && y <= hit.y1)
+            return hit;
+    }
+    return null;
+}
+
+document.getElementById('histCanvas').addEventListener('mousemove', function (event) {
+    const tip = document.getElementById('histTip');
+    const hit = histogramHit(event.offsetX, event.offsetY);
+    if (!hit) {
+        tip.style.display = 'none';
+        return;
+    }
+    const panel = document.getElementById('histogram').getBoundingClientRect();
+    tip.textContent = hit.entry.count + (hit.entry.count === 1 ? ' frame' : ' frames') + ' of ' + hit.entry.bucket + ' to ' +
+        (hit.entry.bucket + 1) + ' ms (click to select them)';
+    tip.style.display = 'block';
+    tip.style.left = (event.clientX - panel.left + 12) + 'px';
+    tip.style.top = (event.clientY - panel.top + 12) + 'px';
+});
+document.getElementById('histCanvas').addEventListener('mouseleave', function () {
+    document.getElementById('histTip').style.display = 'none';
+});
+document.getElementById('histCanvas').addEventListener('click', function (event) {
+    const hit = histogramHit(event.offsetX, event.offsetY);
+    if (!hit)
+        return;
+    if (histSelected === hit.entry.bucket) {
+        histSelected = -1;
+    } else {
+        histSelected = hit.entry.bucket;
+        const first = hit.entry.frames[0];
+        const last = hit.entry.frames[hit.entry.frames.length - 1];
+        const length = last.end - first.start;
+        const pad = Math.max(length * 0.1, (last.end - last.start) * 0.5);
+        view = { start: Math.max(0, first.start - pad), end: last.end + pad };
+    }
+    draw();
+});
+
 function drawFlame() {
     const section = document.getElementById('flame');
     const cpu = model.cpu;
@@ -1079,6 +1501,7 @@ window.addEventListener('message', function (event) {
     model = message.model;
     fit();
     showHeader();
+    showHistogram();
     showStep();
     showTables();
     draw();

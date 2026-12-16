@@ -258,6 +258,101 @@ check(held["outstanding"] == 2 and held["outstandingBytes"] == 500 and held["byS
 lined_calls = lined_report["cpu"]["callTree"]["children"][0]["children"][0]
 check(lined_report["cpu"]["titleLines"][0]["line"] == "Work (main.cpp:30)" and lined_report["cpu"]["titleLines"][0]["samples"] == 2
       and lined_calls["lines"][0]["line"] == "main.cpp:30", f"profile report: the title's lines in the CPU samples ({lined_report['cpu']['titleLines']})")
+# OXOS-MEM? / OXOS-MEMW (contract C2): the header line and bytes after the LF, a late answer to another address
+# skipped, a short read at an unreadable page, and a word written back with its old value.
+memory = bytearray(b"XBEH" + b"\0" * 12 + b"tail")
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+    server.bind(("127.0.0.1", 0))
+    server.settimeout(0.2)
+    serving = threading.Event()
+    serving.set()
+
+
+    def serve_memory():
+        while serving.is_set():
+            try:
+                question, sender = server.recvfrom(256)
+            except socket.timeout:
+                continue
+            tokens = question.split()
+            if question.startswith(b"OXOS-MEM? ") and len(tokens) == 3:
+                address, length = int(tokens[1], 16), int(tokens[2])
+                if address == 0x10000:
+                    server.sendto(b"OXOS-MEM at=00020000 len=0 tsc=0000000000000001\n", sender)  # a late answer
+                data = bytes(memory[address - 0x10000:address - 0x10000 + length]) if 0x10000 <= address < 0x10000 + len(memory) else b""
+                server.sendto(f"OXOS-MEM at={address:08x} len={len(data)} tsc=00000003134c32f6\n".encode() + data, sender)
+            elif question.startswith(b"OXOS-MEMW ") and len(tokens) == 3:
+                address, value = int(tokens[1], 16), int(tokens[2], 16)
+                if address & 3 or address >= 0x80000000:
+                    server.sendto(b"OXOS-MEMW error not an aligned writable word below 0x80000000", sender)
+                else:
+                    old = struct.unpack_from("<I", memory, address - 0x10000)[0]
+                    struct.pack_into("<I", memory, address - 0x10000, value)
+                    server.sendto(f"OXOS-MEMW at={address:08x} old={old:08x} new={value:08x}".encode(), sender)
+
+
+    serving_memory = threading.Thread(target=serve_memory, daemon=True)
+    serving_memory.start()
+    memory_client = xodk.DebuggerMemory("127.0.0.1", server.getsockname()[1], timeout=0.5)
+    check(memory_client.read(0x10000, 16) == bytes(memory[:16]), "OXOS-MEM? reads the bytes after the header, past a late answer")
+    check(memory_client.read(0x80000000, 16) == b"", "OXOS-MEM? stops at an unreadable page with len=0")
+    check(memory_client.write(0x10004, 0x12345678) == 0 and memory_client.read(0x10004, 4) == struct.pack("<I", 0x12345678),
+          "OXOS-MEMW writes a word and returns its old value")
+    try:
+        memory_client.write(0x80000000, 1)
+        refused = False
+    except ConnectionError:
+        refused = True
+    check(refused, "OXOS-MEMW reports the debugger's error line")
+    memory_client.close()
+    serving.clear()
+    serving_memory.join(timeout=2)
+
+# The memory service's ring read: events checked against their sequence and check byte; a torn event read again once,
+# and counted lost when it still fails.
+ring_events = bytearray(4 * 32)
+for index in range(4):
+    xodk.PROFILE_EVENT.pack_into(ring_events, index * 32, 0, index + 1, 7, 0, 4, (index + 1) & 0xFF, 0, index)
+
+
+class TornRing:
+    def __init__(self, always):
+        self.always, self.reads = always, 0
+
+    def read(self, address, length):
+        data = bytearray(ring_events[address - 0x1000:address - 0x1000 + length])
+        torn = 0x1000 + 2 * 32 + 8 - address  # event 2's sequence byte
+        if 0 <= torn < length and (self.always or self.reads == 0):
+            data[torn] ^= 0xFF
+        self.reads += 1
+        return bytes(data)
+
+
+state = {"capacity": 4, "ring": 0x1000, "written": 4}
+events_read, _, lost = xodk.profile_mem_events(TornRing(False), state)
+check([event["sequence"] for event in events_read] == [1, 2, 3, 4] and lost == 0,
+      "profile memory events: a torn event is read again once")
+events_lost, _, lost = xodk.profile_mem_events(TornRing(True), state)
+check([event["sequence"] for event in events_lost] == [1, 2, 4] and lost == 1,
+      "profile memory events: an event that stays bad is counted lost")
+
+# The frame budget: over-budget frames and the longest run of them, percentiles, a histogram in 1 ms buckets, and the
+# default budget from the START event's refresh rate (60 Hz in millihertz).
+budget_capture = {"format": "xodk-profile", "version": 1, "cyclesPerSecond": 1000 * million, "names": [""],
+                  "events": [[1, 0, 7, 1, 0, 1000 * million, 60000]] +
+                            [[number + 2, time_ * million, 7, 6, 0, number, 0]
+                             for number, time_ in enumerate((0, 10, 20, 40, 45, 60))]}
+budget_frames = xodk.profile_report_data(budget_capture, budget_ms=12)["frames"]
+check(budget_frames["budgetMs"] == 12.0 and abs(budget_frames["averageMilliseconds"] - 12.0) < 1e-9
+      and abs(budget_frames["p50Milliseconds"] - 10.0) < 1e-9 and abs(budget_frames["p90Milliseconds"] - 18.0) < 1e-9
+      and abs(budget_frames["p95Milliseconds"] - 19.0) < 1e-9 and abs(budget_frames["p99Milliseconds"] - 19.8) < 1e-9
+      and budget_frames["overBudget"] == 2 and budget_frames["longestOverBudgetRun"] == 1
+      and len(budget_frames["histogram"]) == 21 and budget_frames["histogram"][5] == 1 and budget_frames["histogram"][10] == 2
+      and budget_frames["histogram"][15] == 1 and budget_frames["histogram"][20] == 1
+      and abs(budget_frames["longestMilliseconds"] - 20.0) < 1e-9,
+      f"profile report: budget, percentiles, over-budget frames and the histogram ({budget_frames})")
+check(xodk.profile_report_data(budget_capture)["frames"]["budgetMs"] == 16.7,
+      f"profile report: the budget from the START event's refresh rate ({xodk.profile_report_data(budget_capture)['frames']['budgetMs']})")
 # A LOG event's value is its text's position in the ring and its length, and the text is read back from the ring even
 # when the line wraps around its end; a line the ring overwrote reads back empty.
 ring_wrap = b"0123456789abcdef"
@@ -268,6 +363,34 @@ check(xodk.profile_log_entry(ring_wrap, 16, 20, 10, 6) == "abcdef" and xodk.prof
       and xodk.profile_log_entry(ring_wrap, 16, 20, 16, 4) == "0123" and xodk.profile_log_entry(ring_wrap, 16, 20, 3, 2) == ""
       and xodk.profile_log_entry(ring_wrap, 16, 20, 18, 4) == "",
       "profile log: text read from the ring across its end, and empty once overwritten")
+# Vertical blank marks: frames by the number of blanks they spanned.
+blank_capture = json.loads(json.dumps(budget_capture))
+for index, blank_time in enumerate((5, 12, 25, 30, 50)):
+    blank_capture["events"].append([100 + index, blank_time * million, 7, xodk.PROFILE_VBLANK_EVENT, 0, 0, 0])
+blank_frames = xodk.profile_report_data(blank_capture, budget_ms=12)["frames"]
+check(blank_frames["blanks"] == [1, 3, 1], f"profile report: frames by vertical blanks spanned ({blank_frames['blanks']})")
+# A streaming capture's gaps: the report names them rather than treating them as an error.
+gapped = json.loads(json.dumps(capture))
+gapped["gaps"] = [[10, 20], [30, 30]]
+check(xodk.profile_report_data(gapped)["gaps"] == [[10, 20], [30, 30]], "profile report: streaming gaps are reported")
+# The frame summary ring's records through OXOS-MEM?: field layout and old records that wrapped.
+summary_ring = bytearray(xodk.PROFILE_FRAME_SUMMARY_BYTES * 4)
+for index in range(4):
+    xodk.PROFILE_FRAME_SUMMARY.pack_into(summary_ring, index * 64, 1000 + index, index + 1, 10 * (index + 1), 16 * (index + 1),
+                                         2 * (index + 1), 3 * (index + 1), 10, 5000 + index, index % 2, 0, 0, 0, 0, 0, 0)
+
+
+class SummaryMemory:
+    def read(self, address, length):
+        return bytes(summary_ring[address - 0x2000:address - 0x2000 + length])
+
+
+summaries = xodk.profile_frame_summaries(SummaryMemory(), {"frameSummarySlots": 4, "frameSummaryWritten": 4, "frameSummaries": 0x2000})
+check([record["frame"] for record in summaries] == [1, 2, 3, 4] and summaries[2]["frameCycles"] == 48
+      and summaries[2]["waitCycles"] == 6 and summaries[2]["gpuNanoseconds"] == 9 and summaries[2]["draws"] == 10
+      and summaries[2]["freeMemory"] == 5002 and summaries[2]["flags"] == 0 and summaries[2]["eventIndex"] == 30
+      and xodk.profile_frame_summaries(SummaryMemory(), {"frameSummarySlots": 4, "frameSummaryWritten": 4, "frameSummaries": 0x2000}, first=2)[0]["frame"] == 3,
+      f"profile frame summaries: records unpacked and read from an index ({summaries})")
 # A span's value (Scope::SetValue, written in SCOPE_END): summed per span name in the report.
 valued = json.loads(json.dumps(capture))
 for event in valued["events"]:

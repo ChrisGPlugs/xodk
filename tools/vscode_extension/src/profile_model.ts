@@ -37,6 +37,8 @@ export interface Capture {
     threads?: [number, string][];
     // The debug output lines: [index into events, text].
     log?: [number, string][];
+    // The frame budget in milliseconds (xodk profile capture --budget-ms, else the display's frame period).
+    budgetMs?: number;
 }
 
 // The kinds of code a frame is in: the C and C++ libraries, the runtime and the profiler; the SDK's and other libraries';
@@ -103,7 +105,7 @@ export interface Cpu {
 export const EVENT = {
     START: 1, BEGIN: 2, END: 3, MARK: 4, COUNT: 5, FRAME: 6, WAIT_BEGIN: 7, WAIT_END: 8, GPU_FRAME: 9, GPU_PASS: 10,
     DRAW: 11, DRAW_PARTS: 12, DRAW_STATE: 13, DRAW_GPU: 14, SNAPSHOT: 15, RESOURCE: 16, RESOURCE_SHAPE: 17,
-    FILE_BEGIN: 18, FILE_END: 19, DRAW_PICTURE: 20, DRAW_SETUP: 21,
+    FILE_BEGIN: 18, FILE_END: 19, DRAW_PICTURE: 20, DRAW_SETUP: 21, LOG: 22, VBLANK: 23,
 } as const;
 
 const FILE_OPERATIONS = ['open', 'read', 'write', 'seek'];
@@ -321,12 +323,14 @@ export interface ProfileModel {
     capturedAt: string;
     seconds: number;
     overwritten: number;
+    budgetMs: number;  // the frame budget in milliseconds: frames above it are over budget
     frames: Frame[];
     tracks: Track[];
     threadNames: Record<number, string>;  // NameThread names by thread id, disambiguated
     counters: Counter[];
     marks: MarkPoint[];
     log: LogEntry[];
+    vblanks: number[];  // vertical blank times in milliseconds from the capture's start
     draws: Draw[];
     drawGroups: string[];  // DRAW_GROUPS, for the view's page
     cpu: Cpu;
@@ -390,8 +394,10 @@ export function buildModel(capture: Capture): ProfileModel {
         ({ function: capture.names[functionIndex] ?? '?', location: capture.names[locationIndex] ?? '', kind }));
     const framesOf = (stack: number[] | undefined) => (stack ?? []).map((index) => codeFrames[index]).filter((frame) => frame !== undefined);
     const fileCalls: FileCall[] = [];
+    const vblanks: number[] = [];
     const frameThreads = new Map<number, number>();
     let lastFrameTime: number | undefined;
+    let refreshMilliHz = 0;
     for (const event of capture.events) {
         const [sequence, time, thread, type, nameIndex, , extra] = event as number[];
         const value = typeof event[5] === 'number' ? event[5] : 0;
@@ -401,6 +407,9 @@ export function buildModel(capture: Capture): ProfileModel {
             threadOrder.push(thread);
         }
         switch (type) {
+        case EVENT.START:
+            refreshMilliHz = extra;
+            break;
         case EVENT.FRAME: {
             frameThreads.set(thread, (frameThreads.get(thread) ?? 0) + 1);
             if (lastFrameTime !== undefined) {
@@ -462,6 +471,9 @@ export function buildModel(capture: Capture): ProfileModel {
         }
         case EVENT.MARK:
             marks.push({ name, time: at(time), value, thread });
+            break;
+        case EVENT.VBLANK:
+            vblanks.push(at(time));
             break;
         case EVENT.DRAW: {
             const open = stacks.get(thread) ?? [];
@@ -595,6 +607,7 @@ export function buildModel(capture: Capture): ProfileModel {
         });
     tracks.sort((a, b) => (a.thread === mainThread ? -1 : b.thread === mainThread ? 1 : 0));
     const seconds = capture.events.length > 0 ? at(capture.events[capture.events.length - 1][1] as number) / 1000 : 0;
+    const budgetMs = capture.budgetMs ?? (refreshMilliHz > 0 ? Math.round(1000000 / refreshMilliHz * 10) / 10 : 16.7);
     const log: LogEntry[] = [];
     for (const entry of capture.log ?? []) {
         if (Array.isArray(entry) && entry.length >= 2) {
@@ -610,12 +623,14 @@ export function buildModel(capture: Capture): ProfileModel {
         capturedAt: capture.capturedAt ?? '',
         seconds,
         overwritten: capture.overwritten ?? 0,
+        budgetMs,
         frames,
         tracks,
         threadNames,
         counters: [...counters.values()],
         marks,
         log,
+        vblanks,
         draws,
         drawGroups: DRAW_GROUPS,
         cpu: buildCpu(capture, at, spansByThread, mainThread ?? 0, codeFrames, Math.max(frames.length, 1)),

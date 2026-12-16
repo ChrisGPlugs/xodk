@@ -125,7 +125,7 @@ search box and **Compare with…**.
 
 | Row | Content |
 |---|---|
-| frames | one box per frame, width proportional to its duration: green up to 16.7 ms, yellow up to 33 ms, red above |
+| frames | one box per frame, width proportional to its duration: green up to the budget, yellow up to twice it, red above; thin vertical lines mark the vertical blanks, so a frame that missed one shows the gap |
 | GPU | GPU time per frame, split into the passes the title times with `gl::BeginPass` (only when the title uses frame statistics) |
 | main thread, thread 1, … | spans, nested by depth and coloured by name; GPU waits in red (push buffer, staging ring, swap); file calls in blue; with **Draw calls**, a tick per draw under the spans, height proportional to its CPU cost |
 | counters | one graph per counter with its range: free memory, heap, GPU heap, staging and push buffer bytes per frame, and title counters |
@@ -141,6 +141,9 @@ Marks (`profile::Mark`) are triangles on their thread's track. Hovering any elem
 | N / P | next / previous of the slowest frames |
 | / | search |
 | [ / ] | step through frame replay |
+
+**Frame-time histogram:** one bar per 1 ms bucket with a line at the budget; hovering says how many frames the bucket holds,
+and clicking a bucket outlines those frames on the timeline and zooms the timeline to them.
 
 **Flame graph:** the CPU samples of one thread within the timeline's visible range, outermost frames at the top, each box
 as wide as its share of samples. The thread list next to the heading selects the thread. Zooming the timeline to a
@@ -248,8 +251,10 @@ title allows) and **Compare with…** the previous capture.
 ## Capture options
 
 `bin/xodk profile capture HOST --symbols build/bin/main.exe` (HOST: the debugger as `HOST[:PORT]`, or `XODK_CONSOLE`
-from `local.mk`) starts recording in the running title, waits, reads the recording through the debugger (the title is
-paused for about two seconds) and writes the `.xprof` file.
+from `local.mk`) starts recording in the running title, waits, reads the recording through the debugger and writes the
+`.xprof` file. With `oxos_gdb` 1.3.1 or later the title's memory is read while it runs (`OXOS-MEM?`, the request words
+written with `OXOS-MEMW`), so the console is not stopped; an older debugger stops the title for about two seconds at the
+end.
 
 | Option (VS Code) | Records | Overhead while recording |
 |---|---|---|
@@ -261,6 +266,10 @@ paused for about two seconds) and writes the `.xprof` file.
 | always | the title's debug output lines (`printf`, `OutputDebugStringA`, `xodk::debug::output::Print`) into a 64 KB text ring: the view's Log row and Log table | a copy per line and one event |
 | `--allocations` (**Allocations**) | every heap allocation (`new`, `malloc`) with a stack copy; outstanding allocations by call site | a 500-byte stack copy per allocation; 4 MB of heap for tracking records |
 | `--seconds N` | capture length (default 5) | |
+| `--budget-ms MS` | the frame budget to judge frames against (default: the display's frame period from the title's refresh rate) | |
+| `--stream` | follow the event ring while the title runs, so a capture can be longer than the ring; a stretch the host could not fetch in time is recorded as `gaps`; with `--draws` and a high event rate, draws are recorded in every Nth frame (`drawFrameInterval`) chosen from the first second's rate | |
+| `--from-ring` | read what the event ring already holds without starting a recording (a frozen rolling buffer); resources are present only if the title stopped recording with the ring intact (a trigger freeze) | |
+| `--trigger-frame-ms MS` (**rolling buffer**) | wait for a frame longer than MS milliseconds, record `--after-frames N` more (default 2), then recording freezes by itself with the ring holding the slow frame and what came before; `--timeout S` bounds the wait (default 30) | |
 | `--out FILE` | output file (default `profile-DATE-TIME.xprof`) | |
 
 Other commands:
@@ -269,7 +278,16 @@ Other commands:
 bin/xodk profile report FILE [--json]          # text report, or JSON
 bin/xodk profile compare BEFORE AFTER [--json] # metric-by-metric comparison of two captures
 bin/xodk profile pictures FILE FOLDER          # export a frame replay as PNG files with an index
+bin/xodk profile live HOST --symbols build/bin/main.exe --json-lines   # follow frames and span totals while it runs
 ```
+
+**Live view** (`xodk profile live`, `oxos_gdb` 1.3.1 or later, or VS Code's **Profile Live**): follows the title without
+stopping it, about 20 reads a second: one JSON line per frame summary (`frame`, `milliseconds`, `waitMilliseconds`,
+`gpuMilliseconds`, `draws`, `freeMemory`, `flags`) and once a second the spans that ended in that second
+(`{"type":"spans","second":N,"spans":{name: milliseconds}}`). It starts recording if the title is not recording and
+stops it at the end only if it started it. VS Code's live panel draws a rolling frame graph with the budget line; its
+**Pause and capture** button stops the live stream and runs `xodk profile capture --from-ring`, opening what the ring
+holds in the profile view.
 
 Keep captures short and focused on the problem: about 5 seconds. With `--draws`, long captures overflow the 2 MB event
 ring (`--ring-bytes`) and the oldest events are lost.
@@ -289,7 +307,7 @@ options to capture with, the order in which to read the keys, thresholds, verifi
 
 | Key | Content | Use |
 |---|---|---|
-| `frames` | `count`, `averageMilliseconds`, `longestMilliseconds`, `slowest` (frame, milliseconds, at) | frame budget |
+| `frames` | `count`, `averageMilliseconds`, `longestMilliseconds`, `budgetMs`, `p50Milliseconds`, `p90Milliseconds`, `p95Milliseconds`, `p99Milliseconds`, `overBudget` (frames over the budget by more than 3%, the view's green threshold), `longestOverBudgetRun`, `histogram` (frames per 1 ms bucket, index = bucket start), `blanks` (frames by the vertical blanks they spanned, index = count; empty without `VBLANK` events), `slowest` (frame, milliseconds, at) | frame budget, outliers and runs over budget (`xodk profile report --budget-ms MS` overrides the capture's budget) |
 | `waits` | per wait: `calls`, `milliseconds`, `longest` over the capture | divided by `frames.count`: a long `swap` wait with on-budget frames is headroom; with over-budget frames, GPU-bound |
 | `gpu` | `averageMilliseconds`, `passes` by name | GPU share of the frame (titles that time passes) |
 | `spans` | per span: `calls`, `milliseconds`, `selfMilliseconds`, `longest`, `value` (sum of `Scope::SetValue`), largest self time first | cost by subsystem |
@@ -304,6 +322,7 @@ options to capture with, the order in which to read the keys, thresholds, verifi
 | `files` | `byPath` (time, opens, reads, bytes, seeks), `slowest` (with `from`, the call site), `bySite` (`site`, `calls`, `milliseconds`, `bytes`, `stack`) | file I/O and its call sites |
 | `pictures` | draws with a frame-replay image, in order | `xodk profile pictures` exports them |
 | `overwritten` | events lost to ring overflow | shorten the capture or enlarge the ring |
+| `gaps` | stretches of event sequence numbers a streaming capture could not fetch before the ring overwrote them (`[fromSequence, toSequence]`, inclusive); not an error | fewer draws recorded per frame, or a larger ring |
 
 `bin/xodk profile compare BEFORE AFTER --json` returns rows of `section`, `name`, `a`, `b` and `unit`; check the metric a
 change targeted, and that frame times did not regress, before reporting a gain.
@@ -367,6 +386,7 @@ The capture file's layout is documented in [`profiling_format.md`](profiling_for
 | video decode, audio and presentation spans (`video: decode picture`, `video: sound`, `video: draw picture`) and frames | `xodk::media::video` |
 | XODK UI frame (`ui`, from `ui::BeginFrame` to the end of drawing) | XODK UI |
 | swap wait (vertical blank and a free back buffer) | same as frame boundaries |
+| vertical blank marks (their time) | the GPU's vertical blank handler, written as events at frame end |
 | push buffer waits | every GPU client |
 | staging ring waits (client arrays staged faster than the GPU consumes them) | OpenGL draws |
 | GPU time per frame and per pass | frame statistics (`<xodk/graphics/gl/frame_statistics.hpp>`, `gl::BeginPass`) |
@@ -375,7 +395,10 @@ The capture file's layout is documented in [`profiling_format.md`](profiling_for
 **Recorder:** a ring of 32-byte events in title memory, 2 MB by default (`profile::Settings::ringBytes`,
 `--ring-bytes`), allocated when recording first starts. A span costs about 500 cycles while recording; events are
 written with non-temporal stores to keep the title's working set in cache. The PC locates the ring through the symbols
-in `main.exe` and reads it with debugger memory reads.
+in `main.exe` and reads it with debugger memory reads (through OXOS's memory service while the title runs with
+`oxos_gdb` 1.3.1 or later, else with the console stopped). The state block also holds a frame summary ring (1,024
+records of 64 bytes: end time, frame, event index, frame cycles, GPU wait cycles, GPU nanoseconds, draws, free memory
+and an over-budget flag) for the live view, and `Settings::drawFrameInterval` records draws in every Nth frame.
 
 **Draw calls** (`--draws`): every draw path (client arrays, buffer objects, display lists, `glBegin`/`glEnd`) records
 its CPU time split into other state emission, vertex program and constants, texture stages, register combiners,
@@ -430,6 +453,10 @@ staging ring and the framebuffers, with sizes, dimensions, mip levels and format
 | `--pictures` | rebuilt with an XODK whose recorder state block is version 2 (frame pictures) or later | the same | yes |
 | `--allocations` | rebuilt with an XODK whose recorder state block is version 3 (allocation records) or later; `xodk profile capture` refuses an older one and says so | the same | yes |
 | `--samples` | the `main.exe` the SDK builds, with unwind and line tables | `oxos_gdb` 1.2.3 or later; it answers `OXOS-SAMPLE` and `OXOS-SAMPLES?` on UDP 2161; `xodk profile capture` names the version when the answer is missing | yes; CPU times are the host PC's, not the console's |
+| `--trigger-frame-ms MS` | rebuilt with an XODK whose recorder state block is version 6 or later (rolling-buffer trigger) | the same; `oxos_gdb` 1.3.1 or later polls the state without stopping (older debuggers are polled through gdb once a second, each poll stopping the title for a moment) | yes |
+| `--stream` | rebuilt with an XODK whose state block is version 7 or later (the frame summary ring; version 8 for the draw frame interval with `--draws`) | `oxos_gdb` 1.3.1 or later (`OXOS-MEM?` reads while the title runs, at most 1,000 queries a second: about 43 events each) | yes |
+| `live` (and VS Code's Profile Live) | rebuilt with an XODK whose state block is version 7 or later (the frame summary ring) | `oxos_gdb` 1.3.1 or later (`OXOS-MEM?`, about 20 reads a second) | yes |
+| reading the capture's end without stopping | the same | `oxos_gdb` 1.3.1 or later (`mem=2` writes the request word over UDP; `mem=1` keeps a gdb stop for it) | yes |
 | `--sample-depth KB` | the same | `oxos_gdb` 1.2.3 or later with the scan's `depth=`; first builds of 1.2.3 without it fall back to stack words only | yes |
 
 `--ring-bytes`, `--keep-recording`, `--symbols`, `--out`, `--seconds`, `--sample-words`, `--sample-scan`,

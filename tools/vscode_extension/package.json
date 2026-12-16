@@ -189,6 +189,12 @@
                 "icon": "$(pulse)"
             },
             {
+                "command": "xodk.profileLive",
+                "title": "Profile Live",
+                "category": "XODK",
+                "icon": "$(pulse)"
+            },
+            {
                 "command": "xodk.virtualController",
                 "title": "Virtual Controller",
                 "category": "XODK",
@@ -343,6 +349,11 @@
                     "command": "xodk.profile",
                     "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "2_console@4"
+                },
+                {
+                    "command": "xodk.profileLive",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
+                    "group": "2_console@5"
                 },
                 {
                     "command": "xodk.virtualController",
