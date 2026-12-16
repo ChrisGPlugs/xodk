@@ -133,7 +133,7 @@ instruction and source line; **Flame diff** and expanded comparison rows; **Tabl
 ![The profile view: timeline, run lanes, frame counters, memory map, frame-time histogram and span durations](images/profile_view_timeline.png)
 
 *`cache_misses` on a 1.4 (5.0 s, 302 frames). Header; frames and GPU rows; the `frame counters` row drawing
-`DCU_LINES_IN` and `L2_LINES_IN` per frame; exact run lanes from the API 1.5 kernel's thread switch records (main, two
+`DCU_LINES_IN` and `L2_LINES_IN` per frame; exact run lanes from the API 1.4.1 kernel's thread switch records (main, two
 title threads and idle); the title's spans and Log row; counter rows; the memory map legend and pie chart (with the
 `OXOS-MEMORY?` breakdown); the frame-time histogram; and the span-duration histogram for `layout` (p50 2.76 ms, p99
 2.85 ms, max 2.86 ms).*
@@ -165,7 +165,7 @@ and their state pages, for example).
 
 ![Run lanes, the Audio row and the Log row](images/profile_view_audio_run_lanes.png)
 
-*`audio_thread` on a 1.4 with the API 1.5 kernel and `oxos_gdb` 1.2.3: exact run lanes for the main, SDL audio
+*`audio_thread` on a 1.4 with the API 1.4.1 kernel and `oxos_gdb` 1.2.3: exact run lanes for the main, SDL audio
 (`SDLAudioP15`), worker and idle threads; the Audio row (hardware voices in use 1 of 256, the SDL stream's buffered
 milliseconds 55 to 58, DSP load 19 permille; red ticks mark streams running dry); the Log row.*
 

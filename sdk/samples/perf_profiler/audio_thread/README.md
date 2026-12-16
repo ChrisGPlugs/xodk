@@ -38,7 +38,7 @@ bin/xodk profile capture HOST --seconds 5 --symbols build/bin/main.exe --samples
 
 ![Run lanes, the Audio row and the Log row](profile_audio_row.png)
 
-*1.4 console with the API 1.5 kernel and `oxos_gdb` 1.2.3: exact run lanes for the main, SDL audio (`SDLAudioP15`),
+*1.4 console with the API 1.4.1 kernel and `oxos_gdb` 1.2.3: exact run lanes for the main, SDL audio (`SDLAudioP15`),
 worker and idle threads from the thread switch records; the Audio row shows hardware voices in use (1 of 256), the SDL
 stream's buffered milliseconds (55 to 58 ms for its 43 to 64 ms ring) and the DSP load (1.9%, read from the GP DSP's
 idle counter); a red tick marks a stream running dry. The Log row places the title's debug lines.*
