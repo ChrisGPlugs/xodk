@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <iterator>
 #include <malloc.h>
 #include <mutex>
 #include <new>
@@ -26,8 +27,8 @@
 extern "C" {
 struct xodk_profile_state_block {
     uint32_t magic = 0x46525058;          // "XPRF"
-    uint32_t version = 3;                 // the format's version (2: the pictures after requestedOptions; 3: the stacks and
-                                          // allocations after them)
+    uint32_t version = 5;                 // the format's version (2: the pictures after requestedOptions; 3: the stacks and
+                                          // allocations after them; 4: the thread names table; 5: the debug output ring)
     uint32_t eventBytes = xodk::profile::EVENT_BYTES;
     uint32_t capacity = 0;                // events in the ring (a power of two); 0 before the first Start
     uint32_t ring = 0;                    // the ring's address
@@ -51,8 +52,25 @@ struct xodk_profile_state_block {
     uint32_t allocationsMade = 0;         // allocations made while recording
     uint32_t allocationsUntracked = 0;    // and those with no free record (outstanding ones the PC cannot see)
     uint32_t allocationBytesMade = 0;     // the bytes the allocations made while recording asked for
+    uint32_t threadNames = 0;             // the thread names table (xodk_profile_threads): its address
+    uint32_t threadNameSlots = 0;         // its entries
+    uint32_t logRing = 0;                 // the debug output's text ring: its address
+    uint32_t logSize = 0;                 // its bytes
+    std::atomic<uint32_t> logWritten{0};  // lines written since Start (positions count bytes, modulo logSize)
 };
 xodk_profile_state_block xodk_profile_state;
+
+// The thread names NameThread records: a count, then entries of the kernel thread object address (the same as Event::thread)
+// and a name of up to 27 bytes and its terminator. Keep the layout in step with tools/xodk/xodk.py (PROFILE_THREAD_NAME).
+struct xodk_profile_thread_name_entry {
+    uint32_t thread;
+    char name[28];
+};
+struct xodk_profile_thread_names {
+    uint32_t count;
+    xodk_profile_thread_name_entry entries[32];
+};
+xodk_profile_thread_names xodk_profile_threads;
 }
 
 // The offsets tools/xodk/xodk.py reads and writes (PROFILE_STATE, PROFILE_REQUEST_OFFSET, PROFILE_REQUESTED_BYTES_OFFSET).
@@ -63,7 +81,11 @@ static_assert(offsetof(xodk_profile_state_block, pictures) == 56 && offsetof(xod
               && offsetof(xodk_profile_state_block, pictureCount) == 64);
 static_assert(offsetof(xodk_profile_state_block, stacks) == 72 && offsetof(xodk_profile_state_block, stackWritten) == 80
               && offsetof(xodk_profile_state_block, allocations) == 84 && offsetof(xodk_profile_state_block, allocationBytesMade) == 100);
-static_assert(sizeof(xodk_profile_state_block) == 104);
+static_assert(offsetof(xodk_profile_state_block, threadNames) == 104 && offsetof(xodk_profile_state_block, threadNameSlots) == 108);
+static_assert(offsetof(xodk_profile_state_block, logRing) == 112 && offsetof(xodk_profile_state_block, logSize) == 116
+              && offsetof(xodk_profile_state_block, logWritten) == 120);
+static_assert(sizeof(xodk_profile_state_block) == 128);
+static_assert(sizeof(xodk_profile_thread_name_entry) == 32 && sizeof(xodk_profile_thread_names) == 1028);
 
 namespace xodk::profile {
 
@@ -114,9 +136,25 @@ struct FileNames {
 };
 FileNames *fileNames = nullptr;
 std::mutex fileNamesLock;
+// Protects the thread names table (NameThread), which any thread may write while the PC reads it.
+std::mutex threadNamesLock;
 // The names of paths the profiler did not keep.
 constexpr const char *OTHER_PATHS = "(more paths than the profiler keeps)";
 constexpr const char *EARLIER_FILE = "(a file opened before the recording)";
+// Run-time span names (KeepName): 1,024 names of 64 bytes, made on first use and never freed (the ring's events point at
+// them), behind one lock.
+constexpr size_t RUNTIME_NAME_BYTES = 64;
+constexpr size_t RUNTIME_NAMES = 1024;
+struct RuntimeNames {
+    char names[RUNTIME_NAMES][RUNTIME_NAME_BYTES];
+    size_t count;
+};
+RuntimeNames *runtimeNames = nullptr;
+std::mutex runtimeNamesLock;
+constexpr const char *OTHER_NAMES = "(more names than the profiler keeps)";
+// The debug output's text ring (WriteLog): a power of two, allocated with recording and freed at Stop.
+constexpr size_t LOG_RING_BYTES = 64 * 1024;
+char *logRing = nullptr;
 // Pictures asked for: taken in the first frame after the timed one (or after the next EndFrame without one), so their
 // waits for the GPU never reach the per-draw GPU times. Their memory, made at Start and given back at Stop.
 std::atomic<bool> picturesAsked{false};
@@ -299,6 +337,40 @@ void Write(EventType type, const char *name, int64_t value, uint16_t extra)
     WriteAt(xodk_profile_state.written.fetch_add(1, std::memory_order_relaxed), type, name, value, extra);
 }
 
+void WriteLog(const char *text, size_t length)
+{
+    if (!recording.load(std::memory_order_relaxed) || text == nullptr)
+        return;
+    xodk_profile_state_block &state = xodk_profile_state;
+    char *ring = logRing;
+    uint32_t size = state.logSize;
+    if (ring == nullptr || size == 0)
+        return;
+    // One LOG event per line, its newline (and a CR before it) left out; a piece with no line end is an entry of its own.
+    size_t start = 0;
+    while (start < length) {
+        size_t end = start;
+        while (end < length && text[end] != '\n')
+            end++;
+        size_t lineEnd = end;
+        if (end < length)
+            end++;
+        if (lineEnd > start && text[lineEnd - 1] == '\r')
+            lineEnd--;
+        size_t lineLength = lineEnd - start;
+        if (lineLength > size)
+            lineLength = size;
+        if (lineLength > 0) {
+            uint32_t position = state.logWritten.fetch_add(static_cast<uint32_t>(lineLength), std::memory_order_relaxed);
+            for (size_t index = 0; index < lineLength; index++)
+                ring[(position + index) & (size - 1)] = text[start + index];
+            uint64_t value = static_cast<uint64_t>(position) | (static_cast<uint64_t>(lineLength) << 32);
+            Write(EventType::LOG, nullptr, static_cast<int64_t>(value));
+        }
+        start = end;
+    }
+}
+
 }  // namespace detail
 
 StartResult Start(const Settings &settings)
@@ -330,6 +402,8 @@ StartResult Start(const Settings &settings)
     }
     if (state.cyclesPerSecond == 0)
         state.cyclesPerSecond = MeasureCyclesPerSecond();
+    state.threadNames = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&::xodk_profile_threads));
+    state.threadNameSlots = static_cast<uint32_t>(std::size(::xodk_profile_threads.entries));
     state.written.store(0);
     state.frames = 0;
     bool draws = settings.draws || settings.captureFrame || settings.pictures;
@@ -362,6 +436,16 @@ StartResult Start(const Settings &settings)
             state.stacks = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(stackSlots));
             state.stackSlots = slots;
         }
+    }
+    // The debug output's text ring.
+    delete[] logRing;
+    logRing = nullptr;
+    state.logRing = state.logSize = 0;
+    state.logWritten.store(0);
+    logRing = new (std::nothrow) char[LOG_RING_BYTES];
+    if (logRing != nullptr) {
+        state.logRing = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(logRing));
+        state.logSize = static_cast<uint32_t>(LOG_RING_BYTES);
     }
     FreeAllocationRecords();
     MakeAllocationRecords(settings);
@@ -406,11 +490,40 @@ void Stop()
     xodk_profile_state.pictures = xodk_profile_state.pictureBytes = 0;
     delete[] pictureMemory;
     pictureMemory = nullptr;
+    // The debug output's text ring stays until the next Start, like the stacks' ring: its events remain readable.
 }
 
 bool IsRecording()
 {
     return detail::recording.load();
+}
+
+void NameThread(const char *name)
+{
+    if (name == nullptr)
+        return;
+    uint32_t thread = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(KeGetCurrentThread()));
+    constexpr size_t NAME_BYTES = sizeof(::xodk_profile_threads.entries[0].name) - 1;
+    size_t length = std::strlen(name);
+    if (length > NAME_BYTES) {
+        // Cut a long name before a character whose bytes go past the limit, not in the middle of a UTF-8 sequence.
+        length = NAME_BYTES;
+        while (length > 0 && (static_cast<unsigned char>(name[length]) & 0xC0) == 0x80)
+            length--;
+    }
+    std::lock_guard<std::mutex> locked(threadNamesLock);
+    xodk_profile_thread_names &table = ::xodk_profile_threads;
+    size_t slot = 0;
+    while (slot < table.count && table.entries[slot].thread != thread)
+        slot++;
+    bool added = slot == table.count;
+    if (added && table.count == std::size(table.entries))
+        return;
+    std::memset(table.entries[slot].name, 0, sizeof(table.entries[slot].name));
+    std::memcpy(table.entries[slot].name, name, length);
+    table.entries[slot].thread = thread;
+    if (added)
+        table.count++;
 }
 
 void EndFrame()
@@ -469,6 +582,36 @@ const char *KeepPath(const char *path)
     char *slot = fileNames->paths[fileNames->pathCount++];
     std::strncpy(slot, kept, PATH_BYTES - 1);
     slot[PATH_BYTES - 1] = '\0';
+    return slot;
+}
+
+const char *KeepName(std::string_view text)
+{
+    // A name over the limit loses its tail, cut before a UTF-8 character's bytes, not inside it.
+    size_t length = text.size();
+    if (length > RUNTIME_NAME_BYTES - 1) {
+        length = RUNTIME_NAME_BYTES - 1;
+        while (length > 0 && (static_cast<unsigned char>(text[length]) & 0xC0) == 0x80)
+            length--;
+    }
+    char kept[RUNTIME_NAME_BYTES];
+    if (length > 0)
+        std::memcpy(kept, text.data(), length);
+    kept[length] = '\0';
+    std::lock_guard<std::mutex> locked(runtimeNamesLock);
+    if (runtimeNames == nullptr) {
+        runtimeNames = new (std::nothrow) RuntimeNames{};
+        if (runtimeNames == nullptr)
+            return OTHER_NAMES;
+    }
+    for (size_t index = 0; index < runtimeNames->count; index++) {
+        if (std::strcmp(runtimeNames->names[index], kept) == 0)
+            return runtimeNames->names[index];
+    }
+    if (runtimeNames->count == RUNTIME_NAMES)
+        return OTHER_NAMES;
+    char *slot = runtimeNames->names[runtimeNames->count++];
+    std::memcpy(slot, kept, length + 1);
     return slot;
 }
 

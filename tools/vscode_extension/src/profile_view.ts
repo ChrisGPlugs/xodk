@@ -179,6 +179,7 @@ const FRAME_ROW = 22;
 const GPU_ROW = 22;
 const SPAN_ROW = 17;
 const COUNTER_ROW = 38;
+const LOG_ROW = 14;
 const DRAW_LANE = 12;
 const TRACK_GAP = 8;
 let model = null;
@@ -255,6 +256,10 @@ function layout() {
         const height = track.depths * SPAN_ROW + drawLane;
         rows.push({ top: top, height: height, kind: 'track', label: track.label, track: track, drawLane: drawLane });
         top += height + TRACK_GAP;
+    }
+    if (model.log.length > 0) {
+        rows.push({ top: top, height: LOG_ROW, kind: 'log', label: 'Log' });
+        top += LOG_ROW + TRACK_GAP;
     }
     for (const counter of model.counters) {
         rows.push({ top: top, height: COUNTER_ROW, kind: 'counter', label: counter.name, counter: counter });
@@ -380,7 +385,7 @@ function drawTimeline() {
                     context.fillText(label.length * 6 < x1 - x0 - 6 ? label : span.name, x0 + 4, y0 + SPAN_ROW / 2);
                 }
                 hits.push({ x0: x0, x1: x1, y0: y0, y1: y0 + SPAN_ROW, text: (span.wait ? 'waiting: ' : span.file ? 'file: ' : '') + span.name + ': ' +
-                    milliseconds(span.end - span.start) + ' at ' + milliseconds(span.start) });
+                    milliseconds(span.end - span.start) + ' at ' + milliseconds(span.start) + (span.value !== undefined ? ', value ' + span.value : '') });
             }
             // Each draw as a tick in the lane under the spans, as tall as its cost (50 microseconds or more: the whole lane).
             for (const draw of model.draws) {
@@ -410,6 +415,20 @@ function drawTimeline() {
                 context.fill();
                 hits.push({ x0: position - 4, x1: position + 4, y0: row.top, y1: row.top + 8,
                     text: mark.name + ' (' + mark.value + ') at ' + milliseconds(mark.time) });
+            }
+        } else if (row.kind === 'log') {
+            for (const entry of model.log) {
+                if (!visible(entry.time, entry.time))
+                    continue;
+                const position = x(entry.time);
+                context.fillStyle = foreground;
+                context.beginPath();
+                context.moveTo(position, row.top + 2);
+                context.lineTo(position + 4, row.top + 2);
+                context.lineTo(position + 2, row.top + row.height - 2);
+                context.fill();
+                hits.push({ x0: position - 3, x1: position + 5, y0: row.top, y1: row.top + row.height,
+                    text: entry.text + ' at ' + milliseconds(entry.time) });
             }
         } else if (row.kind === 'counter') {
             const counter = row.counter;
@@ -451,7 +470,8 @@ function showThreadChoice(cpu) {
         const track = model.tracks.find(function (item) { return item.thread === thread; });
         const option = document.createElement('option');
         option.value = String(thread);
-        option.textContent = (thread === cpu.mainThread ? 'main thread' : track ? track.label : 'thread ' + thread.toString(16)) + ' (' + counts.get(thread) + ')';
+        option.textContent = (track ? track.label : model.threadNames[thread] ?? (thread === cpu.mainThread ? 'main thread' : 'thread ' + thread.toString(16)))
+            + ' (' + counts.get(thread) + ')';
         select.appendChild(option);
     }
     select.addEventListener('change', function () {
@@ -745,6 +765,12 @@ function goToFrame(frame) {
     canvas.scrollIntoView({ block: 'nearest' });
 }
 
+function goToTime(time) {
+    view = { start: Math.max(0, time - 100), end: time + 100 };
+    draw();
+    canvas.scrollIntoView({ block: 'nearest' });
+}
+
 function matches(text) {
     return !search || String(text).toLowerCase().indexOf(search) >= 0;
 }
@@ -795,11 +821,23 @@ function showTables() {
     tables.appendChild(table('Slowest frames', ['frame', 'time', 'GPU', 'at'], summary.slowest.map(function (frame) {
         return [String(frame.frame), milliseconds(frame.end - frame.start), frame.gpu !== undefined ? milliseconds(frame.gpu) : '-', milliseconds(frame.start)];
     }), function (index) { goToFrame(summary.slowest[index]); }));
+    if (model.log.length > 0) {
+        tables.appendChild(table('Log', ['time', 'text'], model.log.map(function (entry) {
+            return [milliseconds(entry.time), entry.text];
+        }), function (index) { goToTime(model.log[index].time); }));
+    }
     if (summary.spans.length > 0) {
-        tables.appendChild(table('Spans (per frame)', ['span', 'calls', 'inclusive', 'self', 'longest'], summary.spans.map(function (entry) {
+        const withValue = summary.spans.some(function (entry) { return entry.totals.value !== 0; });
+        const headings = ['span', 'calls', 'inclusive', 'self', 'longest'];
+        if (withValue)
+            headings.push('value');
+        tables.appendChild(table('Spans (per frame)', headings, summary.spans.map(function (entry) {
             const totals = entry.totals;
-            return [entry.name, (totals.calls / frames).toFixed(1), milliseconds(totals.milliseconds / frames), milliseconds(totals.selfMilliseconds / frames),
-                milliseconds(totals.longest)];
+            const row = [entry.name, (totals.calls / frames).toFixed(1), milliseconds(totals.milliseconds / frames),
+                milliseconds(totals.selfMilliseconds / frames), milliseconds(totals.longest)];
+            if (withValue)
+                row.push(String(totals.value));
+            return row;
         })));
     }
     if (summary.waits.length > 0) {
@@ -868,7 +906,7 @@ function showTables() {
         const share = function (entry) { return [entry.function, (entry.share * 100).toFixed(1) + '%']; };
         const threadName = function (thread) {
             const track = model.tracks.find(function (item) { return item.thread === thread; });
-            return thread === cpu.mainThread ? 'main thread' : track ? track.label : 'thread';
+            return track ? track.label : model.threadNames[thread] ?? (thread === cpu.mainThread ? 'main thread' : 'thread');
         };
         const lineRows = function (entries) {
             return entries.map(function (entry) {

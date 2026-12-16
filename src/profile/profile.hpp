@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace xodk::profile {
 
@@ -76,6 +77,8 @@ enum class EventType : uint8_t {
     // value: cycles in four 16-bit fields: the draw's checks, the GPU claim and texture bindings, the vertex setup, the
     // push buffer block (DrawRecord); follows DRAW_STATE.
     DRAW_SETUP = 21,
+    // A line of the title's debug output: value: its position in the text ring (low 32 bits) and its length (high 32 bits).
+    LOG = 22,
 };
 
 enum class FileOperation : uint16_t {
@@ -114,6 +117,8 @@ extern uint32_t drawCallSite;
 extern std::atomic<bool> capturingFrame;
 extern std::atomic<bool> capturingPictures;
 void Write(EventType type, const char *name, int64_t value, uint16_t extra = 0);
+// Copies debug output into the text ring and records one LOG event per line, while recording.
+void WriteLog(const char *text, size_t length);
 }  // namespace detail
 
 // One draw's detail, as the GL records it while Settings::draws is on.
@@ -322,6 +327,17 @@ void Stop();
 
 [[nodiscard]] bool IsRecording();
 
+// Interns a run-time string (a span name built while the title runs) in a table of 1,024 names of 64 bytes, made on
+// first use and never freed, and returns a pointer to it that stays valid for the title's lifetime: the same text
+// returns the same pointer. A longer text is truncated at a UTF-8 character boundary. Once the table is full it returns
+// a shared name saying so.
+[[nodiscard]] const char *KeepName(std::string_view text);
+
+// Names the calling thread for the profile (the timeline's track, the CPU samples and the report): at most 27 bytes are
+// kept, cut at a UTF-8 character boundary. Works whether or not a recording runs; a thread's latest call wins. Up to 32
+// threads are named; later calls are dropped. The SDK names its own threads (main, SDL's, lwIP's).
+void NameThread(const char *name);
+
 // Spans on the calling thread's track: BeginScope and EndScope pair up by nesting (the name of EndScope is for the
 // report's checks). Prefer XODK_PROFILE_SCOPE, which ends the span when the block does.
 inline void BeginScope(const char *name)
@@ -330,10 +346,10 @@ inline void BeginScope(const char *name)
         detail::Write(EventType::SCOPE_BEGIN, name, 0);
 }
 
-inline void EndScope(const char *name)
+inline void EndScope(const char *name, int64_t value = 0)
 {
     if (detail::recording.load(std::memory_order_relaxed))
-        detail::Write(EventType::SCOPE_END, name, 0);
+        detail::Write(EventType::SCOPE_END, name, value);
 }
 
 // A moment on the calling thread's track (a checkpoint, an event in the title), with a value.
@@ -390,7 +406,14 @@ public:
 
     ~Scope()
     {
-        EndScope(name);
+        EndScope(name, value);
+    }
+
+    // Attaches a number to the span (written in its SCOPE_END): the report sums the values of each span name and the
+    // view shows them on the span and in its tables.
+    void SetValue(int64_t spanValue)
+    {
+        value = spanValue;
     }
 
     Scope(const Scope &) = delete;
@@ -398,6 +421,7 @@ public:
 
 private:
     const char *name;
+    int64_t value = 0;
 };
 
 }  // namespace xodk::profile

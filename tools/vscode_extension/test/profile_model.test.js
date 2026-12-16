@@ -66,6 +66,29 @@ test('frames, tracks by thread and depth, counters and marks', () => {
     assert.equal(model.seconds, 0.013);
 });
 
+test('thread names from NameThread label the tracks', () => {
+    const named = buildModel({ ...capture, threads: [[7, 'main'], [9, 'worker']] });
+    assert.equal(named.tracks[0].label, 'main');
+    assert.equal(named.tracks[1].label, 'worker');
+    assert.deepEqual(named.threadNames, { 7: 'main', 9: 'worker' });
+    const shared = buildModel({ ...capture, threads: [[7, 'same'], [9, 'same']] });
+    assert.deepEqual(shared.tracks.map((track) => track.label), ['same (00000007)', 'same (00000009)']);
+});
+
+test('debug output lines place on the timeline by their event', () => {
+    const model = buildModel({ ...capture, log: [[17, 'profile: log line 90']] });
+    assert.deepEqual(model.log, [{ time: 9, text: 'profile: log line 90' }]);
+});
+
+test('a span value from Scope::SetValue: on the span and summed per name', () => {
+    const valued = { ...capture, events: capture.events.map((event) => event[0] === 5 ? [...event.slice(0, 5), 42, event[6]] : event) };
+    const model = buildModel(valued);
+    const inner = model.tracks[0].spans.find((span) => span.name === 'inner');
+    assert.equal(inner.value, 42);
+    assert.equal(model.summary.spans.find((entry) => entry.name === 'inner').totals.value, 42);
+    assert.equal(model.summary.spans.find((entry) => entry.name === 'outer').totals.value, 0);
+});
+
 test('a draw: its cost by part, the state it sent, its span', () => {
     const draws = buildModel(capture).summary.draws;
     assert.equal(draws.count, 1);

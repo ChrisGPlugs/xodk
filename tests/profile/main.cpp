@@ -104,6 +104,14 @@ void Frame(gl::FrameStatistics *statistics, int frame)
         XODK_PROFILE_SCOPE("simulate");
         Work(std::chrono::microseconds(2000));
     }
+    {
+        // A span name built at run time (KeepName) and a value attached to the span (SetValue).
+        char runtimeName[32];
+        std::snprintf(runtimeName, sizeof(runtimeName), "phase %d", frame % 2);
+        profile::Scope phase(profile::KeepName(runtimeName));
+        phase.SetValue(frame + 1);
+        Work(std::chrono::microseconds(100));
+    }
     profile::Count("frame number", frame);
     if (frame % 60 == 30) {
         profile::Mark("a second", frame);
@@ -136,6 +144,7 @@ double CyclesPerScopePair()
 
 int main()
 {
+    profile::NameThread("main");
     if (!video::SetMode(640, 480, 32, video::DEFAULT_REFRESH_HZ))
         return 1;
     gl::Context *context = gl::CreateContext(gl::ContextAttributes{});
@@ -157,6 +166,7 @@ int main()
     std::atomic<bool> stop{false};
     std::atomic<int> steps{0};
     std::thread worker([&stop, &steps] {
+        profile::NameThread("worker");
         while (!stop.load()) {
             XODK_PROFILE_SCOPE("worker step");
             Work(std::chrono::microseconds(500));
@@ -359,6 +369,10 @@ int main()
     std::printf("profile: ready\n");
     for (int frame = FRAMES + 1;; frame++) {
         Frame(statistics, frame);
+        if (frame % 30 == 0) {
+            std::printf("profile: log line %d\n", frame);
+            std::fflush(stdout);
+        }
         status::DrawOverFrame();
     }
 }

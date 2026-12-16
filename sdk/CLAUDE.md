@@ -332,8 +332,10 @@ change it and verify the gain without anyone at the console.
      over-budget frames, or `gpu.averageMilliseconds` close to the frame time, means GPU-bound (step 5); over-budget
      frames with little waiting mean CPU-bound (step 4).
    - `cpu.threads`: a non-main thread with many samples is load the frame times do not show; check its spans
-     (`audio: SDL mix` is SDL's mixer) and select it in VS Code's flame graph.
-4. **CPU-bound:** `spans` by `selfMilliseconds` (divide by `frames.count`) identify the subsystem. In `cpu.callTree`
+     (`audio: SDL mix` is SDL's mixer) and select it in VS Code's flame graph. Threads appear by their `NameThread`
+     name (`main`, `SDLAudioP1`, `SDLasyncio0`, `tcpip`, or the title's own), else by thread id.
+4. **CPU-bound:** `spans` by `selfMilliseconds` (divide by `frames.count`) identify the subsystem; `spans[].value` sums
+   the numbers a title attaches with `Scope::SetValue` (bytes loaded, items handled). In `cpu.callTree`
    (main thread, ms/frame), descend the child with the largest `totalMilliseconds` until a node's `selfMilliseconds`
    accounts for most of its total: that function holds the cost, and its `lines` give the source lines.
    `cpu.titleLines` gives, per thread, the title source lines carrying the time (inclusive); `cpu.hottestLines` the
@@ -384,6 +386,8 @@ change it and verify the gain without anyone at the console.
   `(kernel)`: time in the kernel; its callers are below it in the tree.
 - A title that presents frames without the SDK's swap (its own push buffer) must call `xodk::profile::EndFrame()` once
   per frame, or the capture contains no frames.
+- The capture file's `log` holds the title's debug output lines written while recording (the view's Log row and table);
+  the JSON report does not include them.
 
 ### Lights-off: building, playing and checking a title with no one at the console
 

@@ -62,3 +62,8 @@ extern "C" void xodk_profile_snapshot(void)
 {
     profile::Snapshot();
 }
+
+extern "C" void xodk_profile_name_thread(const char *name)
+{
+    profile::NameThread(name);
+}

@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+#include <xodk/profile/profile.hpp>
 
 // main is never name-mangled, so the title's C or C++ main is found under this declaration.
 int main(int argumentCount, char **arguments);
@@ -150,6 +151,7 @@ namespace {
 // then exit with its result.
 DWORD WINAPI RunMain(LPVOID)
 {
+    xodk::profile::NameThread("main");
     xodk::console::storage::MountTitleDrive();
     RunInitializers();
     char *noArguments[] = {nullptr};

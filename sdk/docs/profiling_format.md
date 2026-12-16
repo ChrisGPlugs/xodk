@@ -32,6 +32,8 @@ Code extension's profile view read it. Profiles ([`profiling.md`](profiling.md))
 | `pictures` | object | `--pictures` | the frame-replay pictures |
 | `codeFrames`, `callStacks` | arrays | when stacks were walked | resolved functions with source lines, and stacks of them |
 | `allocations` | object | `--allocations` | allocation counts and the outstanding allocations |
+| `threads` | array | title with thread names | `[thread, name]` pairs from `profile::NameThread` |
+| `log` | array | title with the debug output ring | `[eventIndex, text]`: each `LOG` event's line read from the text ring |
 
 Times on the event timeline are time-stamp counter ticks. To get milliseconds, subtract the first event's `time` and
 divide by `cyclesPerSecond / 1000`. The time-stamp counter is one clock for both XODK's recorder and OXOS's sampler: CPU
@@ -62,7 +64,7 @@ or a slot being written when the capture read it. The main thread is the thread 
 |---|---|---|---|---|
 | `start` | 1 | 0 | `cyclesPerSecond` | 0 |
 | `begin` | 2 | span name | 0 | 0 |
-| `end` | 3 | span name | 0 | 0 |
+| `end` | 3 | span name | the span's value (`Scope::SetValue`), 0 when none | 0 |
 | `mark` | 4 | mark name | the mark's value | 0 |
 | `count` | 5 | counter name | the counter's value | 0 |
 | `frame` | 6 | 0 | the frame number since recording started, from 1 | 0 |
@@ -81,6 +83,7 @@ or a slot being written when the capture read it. The main thread is the thread 
 | `file_end` | 19 | path | bytes moved; a seek's new position; -1 on failure | operation, as `file_begin` |
 | `draw_picture` | 20 | 0 | `[drawSequence, pictureOffset, upsideDown]` | 0 |
 | `draw_setup` | 21 | 0 | `[draw checks, GPU claim and texture bindings, vertex setup, push buffer block]` cycles | 0 |
+| `log` | 22 | 0 | `[position, length]` of the line in the debug output's 64 KB text ring | 0 |
 
 Details of the value encodings:
 
@@ -156,6 +159,29 @@ bottom to top (a framebuffer object's) and the readers flip them.
 | `bytesMade` | bytes those allocations asked for |
 | `records` | tracking records (slots) the table held |
 | `outstanding` | allocations made while recording and not freed by its end: bytes, the frame they were made in, and the `callStacks` index of their stack |
+
+## `threads`
+
+```
+"threads": [[thread, name], ...]
+```
+
+The names the title gave its threads with `xodk::profile::NameThread`: the kernel thread object address (the same value
+as `thread` in events and samples) and the name, at most 27 bytes of UTF-8. The key is present in captures from titles
+whose recorder state block is version 4 or later, and absent from older ones.
+
+## `log`
+
+```
+"log": [[eventIndex, text], ...]
+```
+
+The title's debug output lines (`printf`, `OutputDebugStringA`, `xodk::debug::output::Print`) written while recording,
+one entry per line the recorder saw, in order. `eventIndex` is the entry's index in `events` (a `log` event, type 22);
+its `time` places the line on the timeline. The recorder keeps the lines' bytes in a 64 KB ring in title memory and the
+event's `value` gives a line's position and length there; the host reads the ring and resolves the text. A line the ring
+overwrote before the capture read it has empty text. The key is present in captures from titles whose recorder state block
+is version 5 or later.
 
 ## Version history
 

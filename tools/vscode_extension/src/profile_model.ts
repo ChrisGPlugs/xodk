@@ -33,6 +33,10 @@ export interface Capture {
     // The allocations (--allocations): made while recording, those with no record, their bytes, the records, and the ones
     // outstanding at the end (made while recording, not freed) as [bytes, frame, callStacks index].
     allocations?: { made: number; untracked: number; bytesMade: number; records: number; outstanding: number[][] };
+    // The thread names the title gave with xodk::profile::NameThread, as [kernel thread object address, name].
+    threads?: [number, string][];
+    // The debug output lines: [index into events, text].
+    log?: [number, string][];
 }
 
 // The kinds of code a frame is in: the C and C++ libraries, the runtime and the profiler; the SDK's and other libraries';
@@ -246,6 +250,7 @@ export interface Span {
     depth: number;
     wait: boolean;
     file?: boolean;  // a file call: name is "read PATH" and so on
+    value?: number;  // the value the title attached to the span (Scope::SetValue), when not 0
 }
 
 export interface Track {
@@ -277,11 +282,17 @@ export interface MarkPoint {
     thread: number;
 }
 
+export interface LogEntry {
+    time: number;  // milliseconds from the capture's start
+    text: string;
+}
+
 export interface Totals {
     calls: number;
     milliseconds: number;
     selfMilliseconds: number;
     longest: number;
+    value: number;  // the sum of the spans' Scope::SetValue values
 }
 
 export interface Summary {
@@ -312,8 +323,10 @@ export interface ProfileModel {
     overwritten: number;
     frames: Frame[];
     tracks: Track[];
+    threadNames: Record<number, string>;  // NameThread names by thread id, disambiguated
     counters: Counter[];
     marks: MarkPoint[];
+    log: LogEntry[];
     draws: Draw[];
     drawGroups: string[];  // DRAW_GROUPS, for the view's page
     cpu: Cpu;
@@ -341,12 +354,13 @@ interface Open {
     wait: boolean;
 }
 
-function addTotals(table: Map<string, Totals>, name: string, total: number, self: number): void {
-    const entry = table.get(name) ?? { calls: 0, milliseconds: 0, selfMilliseconds: 0, longest: 0 };
+function addTotals(table: Map<string, Totals>, name: string, total: number, self: number, value = 0): void {
+    const entry = table.get(name) ?? { calls: 0, milliseconds: 0, selfMilliseconds: 0, longest: 0, value: 0 };
     entry.calls += 1;
     entry.milliseconds += total;
     entry.selfMilliseconds += self;
     entry.longest = Math.max(entry.longest, total);
+    entry.value += value;
     table.set(name, entry);
 }
 
@@ -413,14 +427,16 @@ export function buildModel(capture: Capture): ProfileModel {
                 break;
             }
             const total = time - opened.start;
+            const spanValue = type === EVENT.END ? value : 0;
             addTotals(type === EVENT.END ? spanTotals : waitTotals, opened.name, total / cyclesPerMillisecond,
-                (total - opened.children) / cyclesPerMillisecond);
+                (total - opened.children) / cyclesPerMillisecond, spanValue);
             if (stack && stack.length > 0) {
                 stack[stack.length - 1].children += total;
             }
             // Waits are drawn below the spans open around them.
             const depth = (stacks.get(thread)?.length ?? 0) + (type === EVENT.WAIT_END ? (stack?.length ?? 0) : 0);
-            spansByThread.get(thread)!.push({ name: opened.name, start: at(opened.start), end: at(time), depth, wait: opened.wait });
+            spansByThread.get(thread)!.push({ name: opened.name, start: at(opened.start), end: at(time), depth, wait: opened.wait,
+                ...(spanValue !== 0 ? { value: spanValue } : {}) });
             break;
         }
         case EVENT.GPU_FRAME: {
@@ -555,18 +571,38 @@ export function buildModel(capture: Capture): ProfileModel {
             break;
         }
     }
-    // The thread that ends the frames is the main one; the others are numbered in the order they first appear.
+    // The thread that ends the frames is the main one; the others are numbered in the order they first appear, unless
+    // NameThread named them.
     const mainThread = [...frameThreads.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const recorded = new Map<number, string>();
+    for (const entry of capture.threads ?? []) {
+        if (Array.isArray(entry) && entry.length >= 2)
+            recorded.set(entry[0], String(entry[1]));
+    }
+    const nameCounts = new Map<string, number>();
+    for (const name of recorded.values())
+        nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+    const threadNames: Record<number, string> = {};
+    for (const [thread, name] of recorded)
+        threadNames[thread] = (nameCounts.get(name) ?? 0) > 1 ? `${name} (${thread.toString(16).padStart(8, '0')})` : name;
     let workerNumber = 0;
     const tracks: Track[] = threadOrder
         .filter((thread) => thread === mainThread || spansByThread.get(thread)!.length > 0)
         .map((thread) => {
             const spans = spansByThread.get(thread)!.sort((a, b) => a.start - b.start);
-            const label = thread === mainThread ? 'main thread' : `thread ${++workerNumber}`;
+            const label = threadNames[thread] ?? (thread === mainThread ? 'main thread' : `thread ${++workerNumber}`);
             return { thread, label, spans, depths: spans.reduce((deepest, span) => Math.max(deepest, span.depth + 1), 1) };
         });
     tracks.sort((a, b) => (a.thread === mainThread ? -1 : b.thread === mainThread ? 1 : 0));
     const seconds = capture.events.length > 0 ? at(capture.events[capture.events.length - 1][1] as number) / 1000 : 0;
+    const log: LogEntry[] = [];
+    for (const entry of capture.log ?? []) {
+        if (Array.isArray(entry) && entry.length >= 2) {
+            const event = capture.events[entry[0]];
+            if (Array.isArray(event))
+                log.push({ time: at(event[1] as number), text: String(entry[1]) });
+        }
+    }
     return {
         title: capture.title ?? '',
         titleFolder: capture.titleFolder ?? '',
@@ -576,8 +612,10 @@ export function buildModel(capture: Capture): ProfileModel {
         overwritten: capture.overwritten ?? 0,
         frames,
         tracks,
+        threadNames,
         counters: [...counters.values()],
         marks,
+        log,
         draws,
         drawGroups: DRAW_GROUPS,
         cpu: buildCpu(capture, at, spansByThread, mainThread ?? 0, codeFrames, Math.max(frames.length, 1)),

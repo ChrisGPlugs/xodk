@@ -2136,6 +2136,11 @@ PROFILE_PICTURES = struct.Struct("<IIII")
 # Version 3 adds the stacks' ring (address, slots, stacks written) and the outstanding allocations (address, records,
 # allocations made, those without a record, the bytes they asked for).
 PROFILE_STACKS = struct.Struct("<8I")
+# Version 4 adds the thread names table (address, entry slots): a u32 count, then entries of a thread and 28 bytes of name.
+PROFILE_THREADS = struct.Struct("<II")
+PROFILE_THREAD_NAME = struct.Struct("<I28s")
+# Version 5 adds the debug output's text ring: its address, its size and the bytes written since Start.
+PROFILE_LOG = struct.Struct("<III")
 # A stack copy (StackCopy): the return address, the stack pointer then, the frame pointer, the words copied, then the words.
 PROFILE_STACK_COPY = struct.Struct("<IIIHH")
 PROFILE_STACK_WORDS = 122
@@ -2157,7 +2162,8 @@ PROFILE_DRAW_GROUPS = ("transform", "texture matrices", "lights", "fog", "textur
 PROFILE_EVENT_TYPES = {1: "start", 2: "begin", 3: "end", 4: "mark", 5: "count", 6: "frame", 7: "wait_begin", 8: "wait_end",
                        9: "gpu_frame", 10: "gpu_pass", 11: "draw", 12: "draw_parts", 13: "draw_state", 14: "draw_gpu",
                        15: "snapshot", 16: "resource", 17: "resource_shape", 18: "file_begin", 19: "file_end", 20: "draw_picture",
-                       21: "draw_setup"}
+                       21: "draw_setup", 22: "log"}
+PROFILE_LOG_EVENT = 22
 # The events whose name field holds a draw's sequence number, not a name's address.
 PROFILE_DRAW_LINKS = (14, 20)
 # The events whose name field holds the address of code: a draw's call site, the call that made a resource.
@@ -2648,19 +2654,37 @@ def profile_cpu_stacks(samples, code, words, frame_table, scanned=False, stops=N
 
 
 def read_profile_state(debugger, address):
-    size = PROFILE_STATE.size + PROFILE_PICTURES.size + PROFILE_STACKS.size
-    data = debugger.read_memory(address, size, size)
+    """The recorder's state block: the base fields, then each version's appended fields up to the title's version (older
+    titles' blocks are shorter, so only their own versions' bytes are read)."""
+    data = debugger.read_memory(address, PROFILE_STATE.size, PROFILE_STATE.size)
     values = PROFILE_STATE.unpack_from(data)
     keys = ("magic", "version", "eventBytes", "capacity", "ring", "recording", "request", "requestedRingBytes", "written", "frames",
             "cyclesPerSecond", "options", "requestedOptions")
     state = dict(zip(keys, values))
     if state["magic"] != PROFILE_STATE_MAGIC:
         raise ConnectionError(f"no profiler state at 0x{address:08x} (the symbols are not the running title's)")
-    pictures = PROFILE_PICTURES.unpack_from(data, PROFILE_STATE.size) if state["version"] >= 2 else (0, 0, 0, 0)
+    extra = ((PROFILE_PICTURES.size if state["version"] >= 2 else 0) + (PROFILE_STACKS.size if state["version"] >= 3 else 0)
+             + (PROFILE_THREADS.size if state["version"] >= 4 else 0) + (PROFILE_LOG.size if state["version"] >= 5 else 0))
+    data = debugger.read_memory(address + PROFILE_STATE.size, extra, extra) if extra else b""
+    offset = 0
+    pictures = (0, 0, 0, 0)
+    if state["version"] >= 2:
+        pictures = PROFILE_PICTURES.unpack_from(data, offset)
+        offset += PROFILE_PICTURES.size
     state.update(zip(("pictures", "pictureUsed", "pictureCount", "pictureBytes"), pictures))
-    stacks = PROFILE_STACKS.unpack_from(data, PROFILE_STATE.size + PROFILE_PICTURES.size) if state["version"] >= 3 else (0,) * 8
+    stacks = (0,) * 8
+    if state["version"] >= 3:
+        stacks = PROFILE_STACKS.unpack_from(data, offset)
+        offset += PROFILE_STACKS.size
     state.update(zip(("stacks", "stackSlots", "stackWritten", "allocations", "allocationSlots", "allocationsMade", "allocationsUntracked",
                       "allocationBytesMade"), stacks))
+    threads = (0, 0)
+    if state["version"] >= 4:
+        threads = PROFILE_THREADS.unpack_from(data, offset)
+        offset += PROFILE_THREADS.size
+    state.update(zip(("threadNames", "threadNameSlots"), threads))
+    log = PROFILE_LOG.unpack_from(data, offset) if state["version"] >= 5 else (0, 0, 0)
+    state.update(zip(("logRing", "logSize", "logWritten"), log))
     return state
 
 
@@ -2788,6 +2812,22 @@ def profile_capture(arguments):
             allocation_data = debugger.read_memory(state["allocations"], state["allocationSlots"] * PROFILE_ALLOCATION_SLOT_BYTES, chunk, window,
                                                    binary)
         state["stackData"], state["allocationData"] = stack_data, allocation_data
+        # The thread names (NameThread): the table's count, then its entries of a thread and 28 bytes of name.
+        thread_table = [] if state["version"] >= 4 else None
+        if thread_table is not None and state["threadNames"] and state["threadNameSlots"]:
+            size = 4 + state["threadNameSlots"] * PROFILE_THREAD_NAME.size
+            table = debugger.read_memory(state["threadNames"], size, size)
+            count = min(struct.unpack_from("<I", table, 0)[0], state["threadNameSlots"])
+            for index in range(count):
+                thread, raw = PROFILE_THREAD_NAME.unpack_from(table, 4 + index * PROFILE_THREAD_NAME.size)
+                thread_table.append([thread, raw.split(b"\0", 1)[0].decode(errors="replace")])
+        state["threadTable"] = thread_table
+        # The debug output's text ring: the bytes from its start, up to a full ring (positions wrap modulo its size).
+        log_data = b""
+        if state["version"] >= 5 and state["logRing"] and state["logSize"] and state["logWritten"]:
+            log_length = min(state["logWritten"], state["logSize"])
+            log_data = debugger.read_memory(state["logRing"], log_length, chunk, window, binary)
+        state["logData"] = log_data
         if started and not arguments.keep_recording:
             write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", 2))
         status_text, _ = debugger.monitor("info")
@@ -2859,9 +2899,20 @@ def profile_capture(arguments):
     capture = {"format": "xodk-profile", "version": 1, "cyclesPerSecond": state["cyclesPerSecond"],
                "title": facts.get("title_name") or facts.get("title", ""), "console": facts.get("name", host),
                "kernel": facts.get("kernel", ""), "capturedAt": time.strftime("%Y-%m-%d %H:%M:%S"), "titleFolder": str(code.title_folder),
-               "overwritten": max(0, state["written"] - state["capacity"]), "names": name_list,
-               "events": [[event["sequence"], event["time"], event["thread"], event["type"], event_name(event), event_value(event), event["extra"]]
-                          for event in events]}
+               "overwritten": max(0, state["written"] - state["capacity"]), "names": name_list}
+    capture_events, log_entries = [], []
+    log_data, log_size, log_written = state.get("logData") or b"", state.get("logSize") or 0, state.get("logWritten") or 0
+    for index, event in enumerate(events):
+        fields = [event["sequence"], event["time"], event["thread"], event["type"], event_name(event), event_value(event), event["extra"]]
+        capture_events.append(fields)
+        if event["type"] == PROFILE_LOG_EVENT:
+            position, length = fields[5]
+            log_entries.append([index, profile_log_entry(log_data, log_size, log_written, position, length)])
+    capture["events"] = capture_events
+    if state.get("threadTable") is not None:
+        capture["threads"] = state["threadTable"]
+    if state["version"] >= 5:
+        capture["log"] = log_entries
     if held or state.get("allocations"):
         capture["allocations"] = {"made": state["allocationsMade"], "untracked": state["allocationsUntracked"],
                                   "bytesMade": state["allocationBytesMade"], "records": state["allocationSlots"], "outstanding": []}
@@ -2937,7 +2988,19 @@ def profile_event_value(event):
     if PROFILE_EVENT_TYPES.get(event["type"]) == "draw_picture":
         # The draw's sequence number, its picture's index, 1 when the picture's rows run bottom to top.
         return [event["name"], event["value"] & 0xFFFFFFFF, (event["value"] >> 32) & 1]
+    if event["type"] == PROFILE_LOG_EVENT:
+        # The text's position in the debug output ring and its length.
+        value = event["value"] & 0xFFFFFFFFFFFFFFFF
+        return [value & 0xFFFFFFFF, value >> 32]
     return event["value"]
+
+
+def profile_log_entry(data, size, written, position, length):
+    """A LOG event's text from the debug output ring's bytes, or "" when the ring has overwritten the line."""
+    if not data or not size or length == 0 or position < max(0, written - size) or position + length > written:
+        return ""
+    raw = bytes(data[(position + offset) % size] for offset in range(length))
+    return raw.decode(errors="replace")
 
 
 def decode_profile_ring(state, ring):
@@ -2952,6 +3015,15 @@ def decode_profile_ring(state, ring):
             continue
         events.append({"sequence": sequence, "time": time_, "thread": thread, "name": name, "type": kind, "extra": extra, "value": value})
     return events
+
+
+def profile_thread_names(capture):
+    """The names the title gave its threads with profile::NameThread, as {thread object address: name}."""
+    names = {}
+    for entry in capture.get("threads") or []:
+        if isinstance(entry, list) and len(entry) >= 2 and isinstance(entry[0], int):
+            names[entry[0]] = str(entry[1])
+    return names
 
 
 def profile_report_data(capture):
@@ -2994,6 +3066,8 @@ def profile_report_data(capture):
             entry["milliseconds"] += total / cycles
             entry["selfMilliseconds"] += (total - children) / cycles
             entry["longest"] = max(entry["longest"], total / cycles)
+            if kind == "end":
+                entry["value"] = entry.get("value", 0) + value
             if stack:
                 stack[-1][2] += total
         elif kind == "gpu_frame":
@@ -3056,7 +3130,7 @@ def profile_report_data(capture):
             draws_by_sequence[value[0]]["pixels"] = value[2]
     frame_times = [frame["milliseconds"] for frame in frames]
     seconds = (capture["events"][-1][1] - first_time) / cycles / 1000.0 if capture["events"] else 0.0
-    return {
+    report = {
         "title": capture.get("title", ""), "console": capture.get("console", ""), "seconds": seconds, "threads": len(threads),
         "frames": {"count": len(frames), "averageMilliseconds": sum(frame_times) / len(frame_times) if frame_times else 0.0,
                    "longestMilliseconds": max(frame_times, default=0.0),
@@ -3078,6 +3152,10 @@ def profile_report_data(capture):
         "capturedFrame": profile_captured_frame([draw for draw in draws if "gpuNanoseconds" in draw], cycles,
                                                 counters.get("screen pixels", {}).get("last", 0)),
     }
+    thread_names = profile_thread_names(capture)
+    if thread_names:
+        report["threadNames"] = {f"{thread:08x}": name for thread, name in sorted(thread_names.items())}
+    return report
 
 
 def profile_picture_summary(capture, draws, cycles):
@@ -3216,23 +3294,28 @@ def profile_cpu_summary(capture, span_intervals, threads):
                 key = (thread, profile_frame_label(frames_[0]))
                 hottest_lines[key] = hottest_lines.get(key, 0) + 1
 
+    thread_names = profile_thread_names(capture)
+    labels = {}
+
     def thread_name(thread):
-        return "main thread" if thread == main_thread else f"thread {thread:08x}"
+        """The thread's name from NameThread, else its id; a name two threads share gets its id after it."""
+        if thread not in labels:
+            name = thread_names.get(thread)
+            if name is None:
+                labels[thread] = "main thread" if thread == main_thread else f"thread {thread:08x}"
+            elif sum(1 for other in thread_names.values() if other == name) > 1:
+                labels[thread] = f"{name} ({thread:08x})"
+            else:
+                labels[thread] = name
+        return labels[thread]
 
     def lines(counts):
         return [{"line": line, "thread": thread_name(thread), "samples": number, "share": number / thread_samples[thread],
                  "milliseconds": number * sample_milliseconds / frame_count}
                 for (thread, line), number in sorted(counts.items(), key=lambda item: -item[1])[:20]]
-    # The main thread is the one that ends the most frames (as VS Code's view has it).
-    frame_threads = {}
-    for event in capture["events"]:
-        if PROFILE_EVENT_TYPES.get(event[3]) == "frame":
-            frame_threads[event[2]] = frame_threads.get(event[2], 0) + 1
-    main = max(frame_threads, key=frame_threads.get) if frame_threads else None
     return {"samples": count, "hz": cpu.get("hz", 0), "dropped": cpu.get("dropped", 0), "callTree": tree(root, 0),
             "titleLines": lines(title_lines), "hottestLines": lines(hottest_lines),
-            "threads": {("main thread" if thread == main else f"thread {thread:08x}"): number for thread, number in
-                        sorted(thread_counts.items(), key=lambda item: -item[1])},
+            "threads": {thread_name(thread): number for thread, number in sorted(thread_counts.items(), key=lambda item: -item[1])},
             "self": ranked(self_counts, 30), "total": ranked(total_counts, 30),
             "bySpan": {span: {"samples": sum(counts.values()), "functions": [{"function": name, "samples": number} for name, number in
                                                                              sorted(counts.items(), key=lambda item: -item[1])[:8]]}
@@ -3518,8 +3601,10 @@ def profile_report(arguments):
         print(json.dumps(report, indent=2))
         return
     frames = report["frames"]
+    thread_names = list((report.get("threadNames") or {}).values())
     print(f"{report['title'] or 'the title'} on {report['console']}: {report['seconds']:.2f} s, {frames['count']} frames, "
-          f"threads: {report['threads']}" + (f", {report['overwritten']} events lost to ring overflow" if report["overwritten"] else ""))
+          f"threads: {report['threads']}" + (f" ({', '.join(thread_names)})" if thread_names else "")
+          + (f", {report['overwritten']} events lost to ring overflow" if report["overwritten"] else ""))
     print(f"frames: average {frames['averageMilliseconds']:.2f} ms, longest {frames['longestMilliseconds']:.2f} ms")
     for frame in frames["slowest"][:5]:
         print(f"  frame {frame['frame']}: {frame['milliseconds']:.2f} ms at {frame['at'] / 1000:.2f} s")
@@ -3533,7 +3618,7 @@ def profile_report(arguments):
         print("spans by self time (per frame: calls, inclusive, self; longest):")
         for name, entry in list(report["spans"].items())[:20]:
             print(f"  {name}: {entry['calls'] / count:.1f}, {entry['milliseconds'] / count:.2f} ms, {entry['selfMilliseconds'] / count:.2f} ms, "
-                  f"{entry['longest']:.2f} ms")
+                  f"{entry['longest']:.2f} ms" + (f", value {entry['value']}" if entry.get("value") else ""))
     if report["waits"]:
         print("GPU waits (per frame: count, total; longest):")
         for name, entry in report["waits"].items():

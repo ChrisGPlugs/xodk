@@ -258,6 +258,36 @@ check(held["outstanding"] == 2 and held["outstandingBytes"] == 500 and held["byS
 lined_calls = lined_report["cpu"]["callTree"]["children"][0]["children"][0]
 check(lined_report["cpu"]["titleLines"][0]["line"] == "Work (main.cpp:30)" and lined_report["cpu"]["titleLines"][0]["samples"] == 2
       and lined_calls["lines"][0]["line"] == "main.cpp:30", f"profile report: the title's lines in the CPU samples ({lined_report['cpu']['titleLines']})")
+# A LOG event's value is its text's position in the ring and its length, and the text is read back from the ring even
+# when the line wraps around its end; a line the ring overwrote reads back empty.
+ring_wrap = b"0123456789abcdef"
+check(xodk.profile_event_value({"type": xodk.PROFILE_LOG_EVENT, "value": (5 << 32) | 123}) == [123, 5]
+      and xodk.profile_event_value({"type": xodk.PROFILE_LOG_EVENT, "value": ((5 << 32) | 0x80000000) - (1 << 64)}) == [0x80000000, 5],
+      "profile log: an event's value splits into position and length")
+check(xodk.profile_log_entry(ring_wrap, 16, 20, 10, 6) == "abcdef" and xodk.profile_log_entry(ring_wrap, 16, 20, 14, 4) == "ef01"
+      and xodk.profile_log_entry(ring_wrap, 16, 20, 16, 4) == "0123" and xodk.profile_log_entry(ring_wrap, 16, 20, 3, 2) == ""
+      and xodk.profile_log_entry(ring_wrap, 16, 20, 18, 4) == "",
+      "profile log: text read from the ring across its end, and empty once overwritten")
+# A span's value (Scope::SetValue, written in SCOPE_END): summed per span name in the report.
+valued = json.loads(json.dumps(capture))
+for event in valued["events"]:
+    if event[0] == 5:  # inner's SCOPE_END
+        event[5] = 42
+valued_report = xodk.profile_report_data(valued)
+check(valued_report["spans"]["inner"].get("value") == 42 and valued_report["spans"]["outer"].get("value", 0) == 0,
+      f"profile report: span values summed by name ({valued_report['spans']})")
+# The thread names NameThread recorded: in the report's map, the CPU thread table and its line rows; two threads with one
+# name get their ids after it.
+named = json.loads(json.dumps(capture))
+named["threads"] = [[7, "main"], [9, "worker"]]
+named_report = xodk.profile_report_data(named)
+check(named_report.get("threadNames") == {"00000007": "main", "00000009": "worker"} and named_report["cpu"]["threads"] == {"main": 2}
+      and named["threads"] == [[7, "main"], [9, "worker"]],
+      f"profile report: thread names from NameThread ({named_report.get('threadNames')}, {named_report['cpu']['threads']})")
+shared = json.loads(json.dumps(capture))
+shared["threads"] = [[7, "same"], [9, "same"]]
+shared_report = xodk.profile_report_data(shared)
+check(shared_report["cpu"]["threads"] == {"same (00000007)": 2}, f"profile report: two threads with one name are told apart ({shared_report['cpu']['threads']})")
 # The debugger's features: OXOS-FEATURES? in any token order, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,
 # and no answer.
 def feature_exchange(replies):

@@ -129,6 +129,7 @@ search box and **Compare with…**.
 | GPU | GPU time per frame, split into the passes the title times with `gl::BeginPass` (only when the title uses frame statistics) |
 | main thread, thread 1, … | spans, nested by depth and coloured by name; GPU waits in red (push buffer, staging ring, swap); file calls in blue; with **Draw calls**, a tick per draw under the spans, height proportional to its CPU cost |
 | counters | one graph per counter with its range: free memory, heap, GPU heap, staging and push buffer bytes per frame, and title counters |
+| Log | a tick per debug output line written while recording, its text in the tooltip; the Log table jumps to a line's time |
 
 Marks (`profile::Mark`) are triangles on their thread's track. Hovering any element shows its details.
 
@@ -257,6 +258,7 @@ paused for about two seconds) and writes the `.xprof` file.
 | `--frame` (**GPU frame capture**) | per-draw GPU time and pixels written for one frame, overdraw | that frame only |
 | `--pictures` (**Frame replay**) | the render target after each draw of one frame | that frame stalls on the GPU after every draw |
 | `--samples [HZ]` (**CPU samples**) | sampled call stacks, 1000 Hz by default: call tree, flame graph, source lines | 1–3% of CPU, more for deep stacks |
+| always | the title's debug output lines (`printf`, `OutputDebugStringA`, `xodk::debug::output::Print`) into a 64 KB text ring: the view's Log row and Log table | a copy per line and one event |
 | `--allocations` (**Allocations**) | every heap allocation (`new`, `malloc`) with a stack copy; outstanding allocations by call site | a 500-byte stack copy per allocation; 4 MB of heap for tracking records |
 | `--seconds N` | capture length (default 5) | |
 | `--out FILE` | output file (default `profile-DATE-TIME.xprof`) | |
@@ -290,10 +292,11 @@ options to capture with, the order in which to read the keys, thresholds, verifi
 | `frames` | `count`, `averageMilliseconds`, `longestMilliseconds`, `slowest` (frame, milliseconds, at) | frame budget |
 | `waits` | per wait: `calls`, `milliseconds`, `longest` over the capture | divided by `frames.count`: a long `swap` wait with on-budget frames is headroom; with over-budget frames, GPU-bound |
 | `gpu` | `averageMilliseconds`, `passes` by name | GPU share of the frame (titles that time passes) |
-| `spans` | per span: `calls`, `milliseconds`, `selfMilliseconds`, `longest`, largest self time first | cost by subsystem |
+| `spans` | per span: `calls`, `milliseconds`, `selfMilliseconds`, `longest`, `value` (sum of `Scope::SetValue`), largest self time first | cost by subsystem |
 | `cpu.callTree` | main-thread call tree: `function`, `totalMilliseconds` and `selfMilliseconds` per frame, `share`, `lines` (ms/frame per line), `children` | descend the largest `totalMilliseconds` to the node whose self time ≈ its total |
 | `cpu.titleLines`, `cpu.hottestLines` | per-thread title source lines (inclusive) and hottest lines (self): `line`, `thread`, `milliseconds` per frame, `share` of the thread | the first entries are the lines to change |
-| `cpu.self`, `cpu.total`, `cpu.bySpan`, `cpu.threads` | functions by self and inclusive share, top functions per span, samples per thread | hot functions and their threads |
+| `cpu.self`, `cpu.total`, `cpu.bySpan`, `cpu.threads` | functions by self and inclusive share, top functions per span, samples per thread (by `NameThread` name when given) | hot functions and their threads |
+| `threadNames` | the title's `NameThread` names by thread id (8 hex digits), when it gave any | which thread a track is |
 | `draws` | `perFrame`, `averageMicroseconds`, `parts`, `groupsSent`, `stagedKilobytesPerFrame`, `bySpan`, `bySite` (`site`, `draws` per frame, `microsecondsPerFrame`, `sent`) | per-draw CPU cost, state thrashing, issuing lines |
 | `capturedFrame` | `gpuMilliseconds`, `overdraw`, `costliest` (GPU ms, pixels, `site`), `bySite`, `inOrder` | per-draw GPU cost and its lines |
 | `memory`, `resources`, `counters` | high-water marks; resources `byKind` and `largest` (with `madeAt`, the creation site); counter ranges | memory pressure and its largest consumers |
@@ -334,7 +337,13 @@ void RunFrame()
 ```
 
 - Place spans around subsystems (simulation, each render pass, audio, AI) and around loads, not around individual
-  primitives. Names must be string literals.
+  primitives. A span name is a string literal, or a run-time string interned once with `profile::KeepName(text)` (up to
+  1,024 names of 64 bytes, kept for the title's lifetime). `Scope::SetValue(number)` or `EndScope(name, number)` attaches
+  a number to a span (items processed, bytes loaded): summed per span name in the report and the span table, shown in the
+  timeline's tooltip.
+- `profile::NameThread("ai worker")` names the calling thread (C: `xodk_profile_name_thread`): the timeline track, CPU
+  samples, report and view show it instead of a thread id. Up to 27 bytes, 32 threads; works whether or not a recording
+  runs. The SDK names its own threads: `main`, SDL's (`SDLAudioP1`, `SDLasyncio0`, ...) and lwIP's (`tcpip`).
 - Recording is off by default; an inactive span costs one flag test (4 cycles). `profile::Start()` and
   `profile::Stop()` record from within the title (a loading sequence, for example); `profile::Snapshot()` takes a
   resource inventory at a chosen moment.
@@ -353,6 +362,7 @@ The capture file's layout is documented in [`profiling_format.md`](profiling_for
 | GPU heap use and regions, staging ring and push buffer bytes per frame | OpenGL swap |
 | GPU heap or OpenGL out-of-memory (marks) | GPU heap, OpenGL |
 | file open, read, write and seek, with path, bytes and call stack | the file layer, hence `fopen`, `<fstream>`, SDL streams and any library built on them |
+| debug output lines, with their position in a 64 KB text ring | `printf`, `OutputDebugStringA`, `xodk::debug::output::Print` |
 | SDL audio mixing (`audio: SDL mix`, including SDL_mixer), on the audio thread | SDL audio |
 | video decode, audio and presentation spans (`video: decode picture`, `video: sound`, `video: draw picture`) and frames | `xodk::media::video` |
 | XODK UI frame (`ui`, from `ui::BeginFrame` to the end of drawing) | XODK UI |

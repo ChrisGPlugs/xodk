@@ -32,6 +32,7 @@ void xodk_profile_mark(const char *name, int64_t value);
 void xodk_profile_count(const char *name, int64_t value);
 void xodk_profile_end_frame(void);
 void xodk_profile_snapshot(void);
+void xodk_profile_name_thread(const char *name);
 
 #ifdef __cplusplus
 }

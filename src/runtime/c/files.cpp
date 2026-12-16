@@ -23,6 +23,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <xodk/profile/profile.hpp>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -326,6 +327,7 @@ int SetSocketNonBlocking(Descriptor *socket, bool nonBlocking)
 // Writes length bytes to the kernel's debug output, in pieces DbgPrint takes.
 void WriteToDebugOutput(const char *text, size_t length)
 {
+    xodk::profile::detail::WriteLog(text, length);
     char piece[257];
     while (length > 0) {
         size_t count = length < sizeof(piece) - 1 ? length : sizeof(piece) - 1;

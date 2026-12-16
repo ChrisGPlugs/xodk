@@ -75,9 +75,17 @@ def main():
             frames = report.get("frames", {})
             spans = report.get("spans", {})
             check(frames.get("count", 0) >= 30, f"frames in 3 s: {frames.get('count')}, average {frames.get('averageMilliseconds', 0):.2f} ms")
+            names = set((report.get("threadNames") or {}).values())
+            check({"main", "worker"} <= names, f"thread names from NameThread: {report.get('threadNames')}")
+            log_lines = [text for _, text in json.loads(capture.read_text()).get("log", [])]
+            check(any(text.startswith("profile: log line ") for text in log_lines),
+                  f"debug output lines in the capture's log: {log_lines[:3]}")
             simulate = spans.get("simulate", {})
             check(simulate.get("calls", 0) >= frames.get("count", 0) and simulate.get("selfMilliseconds", 0) / max(simulate.get("calls", 1), 1) >= 1.5,
                   f"the main thread's span: {simulate}")
+            phase = spans.get("phase 0", {})
+            check(phase.get("calls", 0) > 0 and phase.get("value", 0) > 0 and "phase 1" in spans,
+                  f"a span named at run time with values summed: {phase}")
             check(report.get("threads", 0) >= 1 and "swap" in report.get("waits", {}), f"the swap's wait: {report.get('waits')}")
             counters = report.get("counters", {})
             check(all(name in counters for name in ("frame number", "free memory", "GPU heap used")), f"counters: {sorted(counters)}")
@@ -107,7 +115,9 @@ def main():
             check(all(memory.get(key) for key in ("freeMemoryLowest", "heapUsedHighest", "gpuHeapUsedHighest", "stagingBytesAFrameHighest",
                                                   "pushBufferBytesAFrameHighest")), f"memory's high-water marks: {memory}")
             code, output = tool("profile", "report", str(capture))
-            check(code == 0 and "frames: average" in output and "draw calls:" in output and "resources at" in output, "the text report")
+            header = output.splitlines()[0] if output else ""
+            check(code == 0 and "frames: average" in output and "draw calls:" in output and "resources at" in output
+                  and "threads: " in header and "main" in header and "worker" in header, "the text report, with the thread names in its header")
             print("\n".join("    " + line for line in output.splitlines()), flush=True)
             # One frame draw by draw: each draw's pixels (xemu writes no GPU time into its reports).
             frame_capture = work / "frame.xprof"
@@ -147,9 +157,10 @@ def main():
                 functions = [entry.get("function", "") for entry in cpu.get("bySpan", {}).get("simulate", {}).get("functions", [])]
                 in_simulate = functions[0] if functions else ""
                 # Work spins in Clock::now(): its hottest leaf is the clock function, or Work itself where that is inlined.
-                check(cpu.get("samples", 0) > 500 and ("Work" in in_simulate or "steady_clock" in in_simulate),
+                check(cpu.get("samples", 0) > 500 and ("Work" in in_simulate or "steady_clock" in in_simulate)
+                      and "main" in cpu.get("threads", {}),
                       f"CPU samples: {cpu.get('samples')}, in simulate mostly {in_simulate!r}, self {[entry['function'] for entry in cpu.get('self', [])[:4]]} "
-                      f"{cpu.get('failure', '')}")
+                      f"in threads {sorted(cpu.get('threads', {}))} {cpu.get('failure', '')}")
     finally:
         if log:
             log.stop()

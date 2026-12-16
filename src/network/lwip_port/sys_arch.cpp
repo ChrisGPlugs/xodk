@@ -8,11 +8,13 @@
 // to DPC level so that DPCs may post), the critical section (DPC level), and lwIP's heap (the kernel's pool).
 
 #include <cassert>
+#include <cstring>
 #include <lwip/opt.h>
 #include <lwip/stats.h>
 #include <lwip/sys.h>
 #include "runtime/kernel/kernel.h"
 #include <windows.h>
+#include <xodk/profile/profile.hpp>
 
 #if LWIP_DEBUG
 extern "C" {
@@ -70,10 +72,11 @@ void Take(sys_mbox_t *mailbox, void **message)
     sys_sem_signal(&mailbox->write_sem);
 }
 
-// A thread lwIP starts: its function and argument, freed when the thread starts.
+// A thread lwIP starts: its name (lwIP's "tcpip"), function and argument, freed when the thread starts.
 struct ThreadStart {
     lwip_thread_fn function;
     void *argument;
+    char name[28];
 };
 
 DWORD WINAPI RunThread(LPVOID parameter)
@@ -81,6 +84,8 @@ DWORD WINAPI RunThread(LPVOID parameter)
     auto *start = static_cast<ThreadStart *>(parameter);
     ThreadStart copy = *start;
     delete start;
+    if (copy.name[0] != '\0')
+        xodk::profile::NameThread(copy.name);
     copy.function(copy.argument);
     return 0;
 }
@@ -97,9 +102,11 @@ extern "C" void sys_init(void)
     // Nothing to set up.
 }
 
-extern "C" sys_thread_t sys_thread_new(const char *, lwip_thread_fn function, void *argument, int stackSize, int)
+extern "C" sys_thread_t sys_thread_new(const char *name, lwip_thread_fn function, void *argument, int stackSize, int)
 {
-    auto *start = new ThreadStart{function, argument};
+    auto *start = new ThreadStart{function, argument, {}};
+    if (name != nullptr)
+        std::strncpy(start->name, name, sizeof(start->name) - 1);
     HANDLE thread = CreateThread(nullptr, static_cast<SIZE_T>(stackSize), RunThread, start, 0, nullptr);
     if (thread == nullptr)
         delete start;
