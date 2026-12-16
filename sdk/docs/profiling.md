@@ -127,7 +127,8 @@ search box and **Compare with…**.
 |---|---|
 | frames | one box per frame, width proportional to its duration: green up to the budget, yellow up to twice it, red above; thin vertical lines mark the vertical blanks, so a frame that missed one shows the gap |
 | GPU | GPU time per frame, split into the passes the title times with `gl::BeginPass` (only when the title uses frame statistics) |
-| main thread, thread 1, … | spans, nested by depth and coloured by name; GPU waits in red (push buffer, staging ring, swap); file calls in blue; with **Draw calls**, a tick per draw under the spans, height proportional to its CPU cost |
+| main thread, thread 1, … | spans, nested by depth and coloured by name; GPU waits in red (push buffer, staging ring, swap); file calls in blue; blocking waits in purple; with **Draw calls**, a tick per draw under the spans, height proportional to its CPU cost |
+| run lanes | with the debugger's thread switch records (`oxos_gdb` 1.3.4 on, console `switch=1`), one row per thread with the exact times it ran; each span's tooltip gives the time its thread ran and did not, and the red strip along the top of a span marks where another thread took over |
 | interrupts/DPCs | samples taken at dispatch level or above (the title's or kernel's DPCs and interrupt routines), each a tick coloured by level, the innermost function in the tooltip |
 | counters | one graph per counter with its range: free memory, heap, GPU heap, staging and push buffer bytes per frame, and title counters |
 | Log | a tick per debug output line written while recording, its text in the tooltip; the Log table jumps to a line's time |
@@ -259,7 +260,8 @@ end.
 
 | Option (VS Code) | Records | Overhead while recording |
 |---|---|---|
-| none (always) | frames, spans, GPU waits, GPU passes, counters, memory high-water marks, the resource inventory at the end with texture creation sites, file calls with call stacks | about 0.7 µs per span; a 500-byte stack copy per file call |
+| none (always) | frames, spans, GPU waits, GPU passes, counters, memory high-water marks, the resource inventory at the end with texture creation sites, file calls with call stacks, blocking waits (sleeps, contended locks, object waits, thread joins) with call stacks; the thread table from the debugger (`oxos_gdb` 1.3.3 on) | about 0.7 µs per span; a 500-byte stack copy per file call and per wait that blocks |
+| thread switches (automatic) | with `oxos_gdb` 1.3.4 on a kernel with the switch hook (`switch=1`): per-thread run lanes, each span split into running and not running, CPU time by thread, preemptions and ready time in the report's `switches`; with `--counters`, counter snapshots in the records so other threads' counts are subtracted from preempted `XODK_PROFILE_COUNTER_SCOPE` spans | 80–82 cycles a switch plain, 209–246 with counter snapshots, measured by OXOS on a console |
 | `--draws` (**Draw calls**) | per-draw CPU cost breakdown, state groups sent, client-array bytes staged, call site | about 1.7 µs per draw |
 | `--frame` (**GPU frame capture**) | per-draw GPU time and pixels written for one frame, overdraw | that frame only |
 | `--pictures` (**Frame replay**) | the render target after each draw of one frame | that frame stalls on the GPU after every draw |
@@ -317,7 +319,10 @@ options to capture with, the order in which to read the keys, thresholds, verifi
 | `cpu.callTree` | main-thread call tree: `function`, `totalMilliseconds` and `selfMilliseconds` per frame, `share`, `lines` (ms/frame per line), `children` | descend the largest `totalMilliseconds` to the node whose self time ≈ its total |
 | `cpu.titleLines`, `cpu.hottestLines` | per-thread title source lines (inclusive) and hottest lines (self): `line`, `thread`, `milliseconds` per frame, `share` of the thread | the first entries are the lines to change |
 | `cpu.self`, `cpu.total`, `cpu.bySpan`, `cpu.threads` | functions by self and inclusive share, top functions per span, samples per thread (by `NameThread` name when given) | hot functions and their threads |
-| `cpu.counters` | `--counters`: `events`, `totals`, `seconds`, `perSecond`, `rates` (the other event per 1,000 instructions when `INST_RETIRED` is one of the pair, else counts per millisecond), `functions` (self and total counts from the samples' deltas), `frames` (`average` and `highest` per frame from `FRAME_COUNTERS`) and `spans` (totals and averages from `SCOPE_COUNTERS`) | cache misses, branch mispredictions, instructions per cycle and stalls |
+| `cpu.counters` | `--counters`: `events`, `totals`, `seconds`, `perSecond`, `rates` (the other event per 1,000 instructions when `INST_RETIRED` is one of the pair, else counts per millisecond), `functions` (self and total counts from the samples' deltas), `frames` (`average` and `highest` per frame from `FRAME_COUNTERS`) and `spans` (totals and averages from `SCOPE_COUNTERS`; with switch records carrying counter snapshots, the other threads' counts during preemptions are subtracted and `spanPreemptionsSubtracted` gives how many spans were adjusted) | cache misses, branch mispredictions, instructions per cycle and stalls |
+| `blocks` | blocking waits: `count`, `milliseconds`, `longest`, `byKind`, `bySite` (with `stack`), `byObject` (kind and address) and `byThread` | sleeps, contended locks, object waits and thread joins, with the line that made them |
+| `threadsTable` | with the debugger's thread list: per thread `thread`, `name`, `state`, `priority`, `switches`, `kernelMilliseconds` over the capture | which threads exist, their state and kernel time |
+| `switches` | with the thread switch records: `count`, `cpu` (per thread `milliseconds` and `share` of the capture window), `preemptions` (who took over from whom: `from`, `to`, `count`, `milliseconds`), `ready` (time each thread spent ready but not running) | exact CPU time by thread, preemptions and waiting for the processor |
 | `cpu.levels` | samples and share per level: title passive, title dispatch or above, kernel passive or APC, kernel dispatch, kernel above dispatch, OXOS extension | interrupt and DPC time against time in the title |
 | `threadNames` | the title's `NameThread` names by thread id (8 hex digits), when it gave any | which thread a track is |
 | `draws` | `perFrame`, `averageMicroseconds`, `parts`, `groupsSent`, `stagedKilobytesPerFrame`, `bySpan`, `bySite` (`site`, `draws` per frame, `microsecondsPerFrame`, `sent`) | per-draw CPU cost, state thrashing, issuing lines |
@@ -401,6 +406,7 @@ The capture file's layout is documented in [`profiling_format.md`](profiling_for
 | staging ring waits (client arrays staged faster than the GPU consumes them) | OpenGL draws |
 | GPU time per frame and per pass | frame statistics (`<xodk/graphics/gl/frame_statistics.hpp>`, `gl::BeginPass`) |
 | the GL's internal passes as spans (`OpenGL: clear drawn as a quad`, `OpenGL: multisample resolve`, `OpenGL: glDrawPixels`) | OpenGL |
+| blocking waits (`BLOCK_BEGIN`/`BLOCK_END`, with the blocked object, kind and call stack) | Win32 `Sleep`/`SleepEx`, `WaitForSingleObjectEx`/`WaitForMultipleObjectsEx`, contended `EnterCriticalSection`, the wait queue, C11 `mtx_lock`/`mtx_timedlock`/`thrd_join`, C++ `sleep_for` and `nanosleep` |
 
 **Recorder:** a ring of 32-byte events in title memory, 2 MB by default (`profile::Settings::ringBytes`,
 `--ring-bytes`), allocated when recording first starts. A span costs about 500 cycles while recording; events are
@@ -427,6 +433,11 @@ times.
 is drained after each draw and the CPU samples every Nth pixel of the colour target into an image about 160 pixels
 wide. Images use up to 8 MB (capped at a third of free memory), allocated at the start of recording and released at
 its end: about 280 draws at 720p.
+
+**Thread table and switches** (OXOS debugger `oxos_gdb` 1.3.3 on, and 1.3.4 on a kernel with the switch hook): the host
+reads `OXOS-THREADS?` at the capture's start and end, and with `switch=1` starts `OXOS-SWITCH` and drains
+`OXOS-SWITCHES?` on a reader thread while the title records. The switch hook is in OXOS's debug port; the flash kernel of
+an older console has no `switch` key, and the host then captures without `switches`.
 
 **CPU samples** (`--samples`, OXOS debugger `oxos_gdb` 1.2.3 or later): at each tick the debugger records the
 instruction pointer, the top 16 stack words, and up to 160 further stack words that are return addresses into title
@@ -472,6 +483,8 @@ staging ring and the framebuffers, with sizes, dimensions, mip levels and format
 | `live` (and VS Code's Profile Live) | rebuilt with an XODK whose state block is version 7 or later (the frame summary ring) | `oxos_gdb` 1.3.1 or later (`OXOS-MEM?`, about 20 reads a second) | yes |
 | reading the capture's end without stopping | the same | `oxos_gdb` 1.3.1 or later (`mem=2` writes the request word over UDP; `mem=1` keeps a gdb stop for it) | yes |
 | `--sample-depth KB` | the same | `oxos_gdb` 1.2.3 or later with the scan's `depth=`; first builds of 1.2.3 without it fall back to stack words only | yes |
+| thread table (automatic) | the same | `oxos_gdb` 1.3.3 or later (`OXOS-FEATURES?` `threads=1`) | with a debugger that has it |
+| thread switches (automatic) | the same | `oxos_gdb` 1.3.4 or later on a kernel with the switch hook (`OXOS-FEATURES?` `switch=1`); without it the capture has no `switches` | only with a kernel/debugger that has `switch=1` |
 
 `--ring-bytes`, `--keep-recording`, `--symbols`, `--out`, `--seconds`, `--sample-words`, `--sample-scan`,
 `--walk-report` and `--raw-samples` change what is read or where it is written, not what the console or the title needs.

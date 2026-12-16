@@ -458,6 +458,7 @@ const SPAN_ROW = 17;
 const COUNTER_ROW = 38;
 const LOG_ROW = 14;
 const DRAW_LANE = 12;
+const RUN_ROW = 12;
 const TRACK_GAP = 8;
 let model = null;
 let view = { start: 0, end: 1 };
@@ -540,6 +541,12 @@ function layout() {
         rows.push({ top: top, height: height, kind: 'track', label: track.label, track: track, drawLane: drawLane });
         top += height + TRACK_GAP;
     }
+    for (const lane of model.runs) {
+        rows.push({ top: top, height: RUN_ROW, kind: 'runs', label: lane.name, lane: lane });
+        top += RUN_ROW + 3;
+    }
+    if (model.runs.length > 0)
+        top += TRACK_GAP - 3;
     if (model.cpu.interrupts.length > 0) {
         rows.push({ top: top, height: LOG_ROW, kind: 'interrupts', label: 'interrupts/DPCs' });
         top += LOG_ROW + TRACK_GAP;
@@ -609,6 +616,8 @@ function drawTimeline() {
     const slow = themeColor('--vscode-charts-red', '#f14c4c');
     const waitColor = themeColor('--vscode-charts-red', '#f14c4c');
     const fileColor = themeColor('--vscode-charts-blue', '#3794ff');
+    const blockColor = themeColor('--vscode-charts-purple', '#b180d7');
+    const runColor = themeColor('--vscode-charts-green', '#89d185');
     for (const row of rows) {
         context.fillStyle = foreground;
         context.globalAlpha = 0.85;
@@ -724,17 +733,31 @@ function drawTimeline() {
                 const x0 = x(span.start);
                 const x1 = Math.max(x(span.end), x0 + 1);
                 const y0 = row.top + span.depth * SPAN_ROW;
-                context.fillStyle = span.wait ? waitColor : span.file ? fileColor : colorOf(span.name);
-                context.globalAlpha = (span.wait ? 0.45 : span.file ? 0.7 : 0.9) * (matches(span.name) ? 1 : 0.15);
+                context.fillStyle = span.wait ? waitColor : span.file ? fileColor : span.block ? blockColor : colorOf(span.name);
+                context.globalAlpha = (span.wait ? 0.45 : span.file ? 0.7 : span.block ? 0.55 : 0.9) * (matches(span.name) ? 1 : 0.15);
                 context.fillRect(x0, y0 + 1, x1 - x0, SPAN_ROW - 2);
                 context.globalAlpha = 1;
+                if (span.pauses) {
+                    context.fillStyle = slow;
+                    for (const pause of span.pauses) {
+                        const px0 = Math.max(x0, x(pause.start));
+                        const px1 = Math.min(x1, x(pause.end));
+                        if (px1 > px0)
+                            context.fillRect(px0, y0 + 1, Math.max(px1 - px0, 1), 2);
+                    }
+                }
                 if (x1 - x0 > 40) {
-                    context.fillStyle = span.wait || span.file ? foreground : '#000';
+                    context.fillStyle = span.wait || span.file || span.block ? foreground : '#000';
                     const label = span.name + ' ' + milliseconds(span.end - span.start);
                     context.fillText(label.length * 6 < x1 - x0 - 6 ? label : span.name, x0 + 4, y0 + SPAN_ROW / 2);
                 }
-                hits.push({ x0: x0, x1: x1, y0: y0, y1: y0 + SPAN_ROW, text: (span.wait ? 'waiting: ' : span.file ? 'file: ' : '') + span.name + ': ' +
-                    milliseconds(span.end - span.start) + ' at ' + milliseconds(span.start) + (span.value !== undefined ? ', value ' + span.value : '') });
+                hits.push({ x0: x0, x1: x1, y0: y0, y1: y0 + SPAN_ROW, text: (span.wait ? 'waiting: ' : span.file ? 'file: ' : span.block ? 'blocked: ' : '')
+                    + span.name + ': ' + milliseconds(span.end - span.start) + ' at ' + milliseconds(span.start)
+                    + (span.value !== undefined ? ', value ' + span.value : '')
+                    + (span.stack && span.stack.length ? ' — ' + span.stack.join(' <- ') : '')
+                    + (span.running !== undefined ? ', running ' + milliseconds(span.running) + ', not running ' + milliseconds(span.preempted || 0)
+                        + (span.preemptions && span.preemptions.length ? ' (preempted by '
+                            + span.preemptions.map(function (item) { return item.name + ' ' + milliseconds(item.milliseconds); }).join(', ') + ')' : '') : '') });
             }
             // Each draw as a tick in the lane under the spans, as tall as its cost (50 microseconds or more: the whole lane).
             for (const draw of model.draws) {
@@ -765,6 +788,19 @@ function drawTimeline() {
                 hits.push({ x0: position - 4, x1: position + 4, y0: row.top, y1: row.top + 8,
                     text: mark.name + ' (' + mark.value + ') at ' + milliseconds(mark.time) });
             }
+        } else if (row.kind === 'runs') {
+            context.fillStyle = runColor;
+            context.globalAlpha = 0.8;
+            for (const interval of row.lane.intervals) {
+                if (!visible(interval.start, interval.end))
+                    continue;
+                const x0 = Math.max(GUTTER, x(interval.start));
+                const x1 = Math.max(x(interval.end), x0 + 1);
+                context.fillRect(x0, row.top + 2, x1 - x0, row.height - 4);
+                hits.push({ x0: x0, x1: x1, y0: row.top, y1: row.top + row.height,
+                    text: row.lane.name + ' running ' + milliseconds(interval.start) + ' to ' + milliseconds(interval.end) });
+            }
+            context.globalAlpha = 1;
         } else if (row.kind === 'interrupts') {
             for (const entry of model.cpu.interrupts) {
                 if (!visible(entry.time, entry.time))

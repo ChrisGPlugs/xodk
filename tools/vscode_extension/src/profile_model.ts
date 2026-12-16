@@ -36,8 +36,13 @@ export interface Capture {
     // The allocations (--allocations): made while recording, those with no record, their bytes, the records, and the ones
     // outstanding at the end (made while recording, not freed) as [bytes, frame, callStacks index].
     allocations?: { made: number; untracked: number; bytesMade: number; records: number; outstanding: number[][] };
-    // The thread names the title gave with xodk::profile::NameThread, as [kernel thread object address, name].
-    threads?: [number, string][];
+    // The title's threads: [thread, name] from xodk::profile::NameThread, and with the debugger's thread list
+    // [thread, name, state, priority, switches, kernelMilliseconds].
+    threads?: [number, string, ...(number | null)[]][];
+    // The thread switch records (contract C4b): [time in cycles, old thread, new thread, old state, wait reason], with
+    // [counter0, counter1] appended when captured with counter snapshots.
+    switches?: number[][];
+    switchDropped?: number;
     // The debug output lines: [index into events, text].
     log?: [number, string][];
     // The frame budget in milliseconds (xodk profile capture --budget-ms, else the display's frame period).
@@ -123,8 +128,11 @@ export const EVENT = {
     START: 1, BEGIN: 2, END: 3, MARK: 4, COUNT: 5, FRAME: 6, WAIT_BEGIN: 7, WAIT_END: 8, GPU_FRAME: 9, GPU_PASS: 10,
     DRAW: 11, DRAW_PARTS: 12, DRAW_STATE: 13, DRAW_GPU: 14, SNAPSHOT: 15, RESOURCE: 16, RESOURCE_SHAPE: 17,
     FILE_BEGIN: 18, FILE_END: 19, DRAW_PICTURE: 20, DRAW_SETUP: 21, LOG: 22, VBLANK: 23, FRAME_COUNTERS: 24,
-    SCOPE_COUNTERS: 25,
+    SCOPE_COUNTERS: 25, BLOCK_BEGIN: 26, BLOCK_END: 27,
 } as const;
+
+// What a thread is blocked on (BLOCK_BEGIN and BLOCK_END extra; BlockKind in profile.hpp).
+export const BLOCK_KINDS = ['sleep', 'critical section', 'event', 'semaphore', 'mutex', 'thread join', 'other'] as const;
 
 const FILE_OPERATIONS = ['open', 'read', 'write', 'seek'];
 
@@ -270,7 +278,27 @@ export interface Span {
     depth: number;
     wait: boolean;
     file?: boolean;  // a file call: name is "read PATH" and so on
+    block?: boolean; // a blocking wait (BLOCK_BEGIN/BLOCK_END); name is the block kind
+    stack?: string[];  // the wait's call stack, innermost first
+    object?: number;   // the blocked object's address
     value?: number;  // the value the title attached to the span (Scope::SetValue), when not 0
+    // With the thread switch records: the time the span's thread ran and did not run, and the stretches another thread
+    // took over during it.
+    running?: number;
+    preempted?: number;
+    pauses?: { start: number; end: number; name: string }[];
+    preemptions?: { name: string; milliseconds: number }[];
+}
+
+export interface RunInterval {
+    start: number;  // milliseconds from the capture's start
+    end: number;
+}
+
+export interface ThreadRunLane {
+    thread: number;
+    name: string;
+    intervals: RunInterval[];
 }
 
 export interface Track {
@@ -346,6 +374,7 @@ export interface ProfileModel {
     budgetMs: number;  // the frame budget in milliseconds: frames above it are over budget
     frames: Frame[];
     tracks: Track[];
+    runs: ThreadRunLane[];  // exact per-thread run lanes from the switch records (empty without them)
     threadNames: Record<number, string>;  // NameThread names by thread id, disambiguated
     counterEvents: string[];  // the two hardware counter events (--counters), empty without them
     counters: Counter[];
@@ -415,6 +444,7 @@ export function buildModel(capture: Capture): ProfileModel {
         ({ function: capture.names[functionIndex] ?? '?', location: capture.names[locationIndex] ?? '', kind }));
     const framesOf = (stack: number[] | undefined) => (stack ?? []).map((index) => codeFrames[index]).filter((frame) => frame !== undefined);
     const fileCalls: FileCall[] = [];
+    const blockStacks = new Map<number, { kind: number; object: number; start: number; stack: number }[]>();
     const vblanks: number[] = [];
     const frameThreads = new Map<number, number>();
     let lastFrameTime: number | undefined;
@@ -525,6 +555,24 @@ export function buildModel(capture: Capture): ProfileModel {
             draws.push(draw);
             lastDraw.set(thread, draw);
             drawsBySequence.set(sequence, draw);
+            break;
+        }
+        case EVENT.BLOCK_BEGIN: {
+            // nameIndex holds the blocked object's address, value the stack's index in callStacks plus 1.
+            const stack = blockStacks.get(thread) ?? [];
+            stack.push({ kind: extra, object: nameIndex, start: time, stack: value });
+            blockStacks.set(thread, stack);
+            break;
+        }
+        case EVENT.BLOCK_END: {
+            const stack = blockStacks.get(thread);
+            const opened = stack?.pop();
+            if (!stack || !opened)
+                break;
+            const depth = (stacks.get(thread)?.length ?? 0) + (waitStacks.get(thread)?.length ?? 0) + stack.length;
+            const frames = opened.stack > 0 ? framesOf(capture.callStacks?.[opened.stack - 1]) : [];
+            spansByThread.get(thread)!.push({ name: BLOCK_KINDS[opened.kind] ?? 'other', start: at(opened.start), end: at(time), depth,
+                wait: false, block: true, stack: stackLabels(frames), object: opened.object });
             break;
         }
         case EVENT.FILE_BEGIN: {
@@ -647,7 +695,92 @@ export function buildModel(capture: Capture): ProfileModel {
             return { thread, label, spans, depths: spans.reduce((deepest, span) => Math.max(deepest, span.depth + 1), 1) };
         });
     tracks.sort((a, b) => (a.thread === mainThread ? -1 : b.thread === mainThread ? 1 : 0));
-    const seconds = capture.events.length > 0 ? at(capture.events[capture.events.length - 1][1] as number) / 1000 : 0;
+    // The thread switch records: each new thread runs from its switch until the next, so the records give exact run
+    // lanes and split each span into the time its thread ran and the stretches another took over.
+    const captureEndMs = capture.events.length > 0 ? at(capture.events[capture.events.length - 1][1] as number) : 0;
+    const trackLabels = new Map<number, string>(tracks.map((track) => [track.thread, track.label] as [number, string]));
+    const idleEntry = capture.threads && capture.threads.length > 0 && capture.threads[0].length >= 6 ? capture.threads[0][0] : undefined;
+    const nameOfThread = (thread: number): string => {
+        const placeholder = `thread ${thread.toString(16).padStart(8, '0')}`;
+        const recordedName = threadNames[thread];
+        if (thread === idleEntry && (!recordedName || recordedName === placeholder))
+            return 'idle';
+        return trackLabels.get(thread) ?? recordedName ?? placeholder;
+    };
+    const switchRecords = (capture.switches ?? []).filter((entry) => Array.isArray(entry) && entry.length >= 3);
+    const runMap = new Map<number, RunInterval[]>();
+    const addRun = (thread: number, start: number, end: number): void => {
+        const first = Math.max(0, start);
+        const last = Math.min(captureEndMs, end);
+        if (last > first) {
+            const list = runMap.get(thread) ?? [];
+            list.push({ start: first, end: last });
+            runMap.set(thread, list);
+        }
+    };
+    let previousSwitch: { time: number; thread: number } | undefined;
+    const laneOrder: number[] = [];
+    for (const record of switchRecords) {
+        const time = at(record[0]);
+        if (previousSwitch && time > previousSwitch.time)
+            addRun(previousSwitch.thread, previousSwitch.time, time);
+        previousSwitch = { time, thread: record[2] };
+        if (!laneOrder.includes(record[2]))
+            laneOrder.push(record[2]);
+    }
+    if (previousSwitch)
+        addRun(previousSwitch.thread, previousSwitch.time, captureEndMs);
+    const runs: ThreadRunLane[] = laneOrder.filter((thread) => runMap.has(thread)).map((thread) => ({
+        thread, name: nameOfThread(thread), intervals: runMap.get(thread)!,
+    }));
+    const overlapsOf = (intervals: RunInterval[], start: number, end: number): RunInterval[] => {
+        let low = 0;
+        let high = intervals.length;
+        while (low < high) {
+            const middle = (low + high) >> 1;
+            if (intervals[middle].end <= start)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+        const found: RunInterval[] = [];
+        for (let index = low; index < intervals.length && intervals[index].start < end; index++) {
+            const from = Math.max(start, intervals[index].start);
+            const to = Math.min(end, intervals[index].end);
+            if (to > from)
+                found.push({ start: from, end: to });
+        }
+        return found;
+    };
+    if (runs.length > 0) {
+        for (const track of tracks) {
+            for (const span of track.spans) {
+                if (span.wait || span.file || span.block)
+                    continue;
+                const own = overlapsOf(runMap.get(track.thread) ?? [], span.start, span.end);
+                const running = own.reduce((sum, piece) => sum + piece.end - piece.start, 0);
+                span.running = running;
+                span.preempted = Math.max(0, span.end - span.start - running);
+                const pauses: { start: number; end: number; name: string }[] = [];
+                const byThread = new Map<number, number>();
+                for (const [other, intervals] of runMap) {
+                    if (other === track.thread)
+                        continue;
+                    for (const piece of overlapsOf(intervals, span.start, span.end)) {
+                        pauses.push({ start: piece.start, end: piece.end, name: nameOfThread(other) });
+                        byThread.set(other, (byThread.get(other) ?? 0) + piece.end - piece.start);
+                    }
+                }
+                pauses.sort((a, b) => a.start - b.start);
+                if (pauses.length > 0) {
+                    span.pauses = pauses;
+                    span.preemptions = [...byThread.entries()].map(([thread, milliseconds]) => ({ name: nameOfThread(thread), milliseconds }))
+                        .sort((a, b) => b.milliseconds - a.milliseconds);
+                }
+            }
+        }
+    }
+    const seconds = captureEndMs / 1000;
     const budgetMs = capture.budgetMs ?? (refreshMilliHz > 0 ? Math.round(1000000 / refreshMilliHz * 10) / 10 : 16.7);
     const log: LogEntry[] = [];
     for (const entry of capture.log ?? []) {
@@ -667,6 +800,7 @@ export function buildModel(capture: Capture): ProfileModel {
         budgetMs,
         frames,
         tracks,
+        runs,
         threadNames,
         counterEvents: capture.cpuSamples?.counters?.events ?? capture.pmc?.events ?? [],
         counters: [...counters.values()],

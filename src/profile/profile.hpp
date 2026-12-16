@@ -88,6 +88,21 @@ enum class EventType : uint8_t {
     // A span's hardware counters (Scope): name: the span's name; value: counter 0's delta (low 32 bits) and counter 1's
     // (high 32 bits); follows the span's SCOPE_END.
     SCOPE_COUNTERS = 25,
+    // A blocking wait starts and ends (BlockKind): name: the blocked object's address (0: none); value: the number of the
+    // stack copied at the start (RecordStack; 0: none); extra: the BlockKind.
+    BLOCK_BEGIN = 26,
+    BLOCK_END = 27,
+};
+
+// What a thread is blocked on (BLOCK_BEGIN and BLOCK_END's extra).
+enum class BlockKind : uint16_t {
+    SLEEP,
+    CRITICAL_SECTION,
+    EVENT,
+    SEMAPHORE,
+    MUTEX,
+    THREAD_JOIN,
+    OTHER,
 };
 
 enum class FileOperation : uint16_t {
@@ -422,6 +437,33 @@ inline void EndWait(const char *name)
     if (detail::recording.load(std::memory_order_relaxed))
         detail::EndWaitEvent(name);
 }
+
+// A blocking wait on the calling thread (Sleep, a critical section that has to wait, a condition variable, a kernel
+// object wait, a C11 mutex or thread join): takes a stack copy when it starts while recording, so the wait is
+// attributed to the line that made it. Uncontended critical sections and zero-timeout polls must not call these.
+void BeginBlock(BlockKind kind, const void *object);
+void EndBlock(BlockKind kind, const void *object);
+
+// A block wait that ends with the block it is made in.
+class BlockScope {
+public:
+    BlockScope(BlockKind kind, const void *object) : kind(kind), object(object)
+    {
+        BeginBlock(kind, object);
+    }
+
+    ~BlockScope()
+    {
+        EndBlock(kind, object);
+    }
+
+    BlockScope(const BlockScope &) = delete;
+    BlockScope &operator=(const BlockScope &) = delete;
+
+private:
+    BlockKind kind;
+    const void *object;
+};
 
 // A frame ends: the SDK calls it at each swap; a title that presents frames another way calls it itself. It also starts
 // or stops recording when the PC asked for it (`xodk profile capture`).

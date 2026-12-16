@@ -1864,6 +1864,122 @@ class DebuggerMemory:
         raise ConnectionError(f"no answer to OXOS-MEMW {address:x}")
 
 
+THREADS_HEADER = re.compile(rb"OXOS-THREADS from=(\d+) next=(\d+) count=(\d+) tsc=([0-9a-fA-F]{16}) switches=(\d+)\n")
+THREAD_LINE = re.compile(rb"t=([0-9a-fA-F]{8})((?: [a-z]+=[^ \n]+)*)\n")
+
+
+def debugger_threads(address, port, timeout=0.5):
+    """The running threads through OXOS-THREADS? on UDP (contract C4a, oxos_gdb 1.3.3 on): {tsc, switches, threads},
+    each thread a dict with thread, state, priority, switches, kernelTime, wait, start, stackBase and stackLimit where
+    the extension gave them; pages are followed until count=0."""
+    threads = []
+    tsc = switches = 0
+    position = 0
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.settimeout(timeout)
+        while len(threads) < 64:
+            question = f"OXOS-THREADS? {position}".encode()
+            following = position
+            parsed = 0
+            for _ in range(3):
+                try:
+                    probe.sendto(question, (address, port))
+                except OSError:
+                    break
+                deadline = time.monotonic() + timeout
+                matched = False
+                while time.monotonic() < deadline:
+                    try:
+                        reply, _ = probe.recvfrom(2048)
+                    except OSError:
+                        break
+                    if reply.startswith(b"OXOS-THREADS error"):
+                        raise ConnectionError(reply.decode(errors="replace").strip())
+                    header = THREADS_HEADER.match(reply)
+                    if not header or int(header.group(1)) != position:
+                        continue  # not this answer, or a late answer to an earlier page
+                    matched = True
+                    break
+                if matched:
+                    break
+            if not matched:
+                raise ConnectionError(f"no answer to OXOS-THREADS? {position}")
+            tsc = int(header.group(4), 16)
+            switches = int(header.group(5))
+            count = int(header.group(3))
+            body = reply[header.end():]
+            offset = 0
+            for _ in range(count):
+                line = THREAD_LINE.match(body, offset)
+                if not line:
+                    break
+                offset = line.end()
+                parsed += 1
+                tokens = {}
+                for token in line.group(2).decode(errors="replace").split():
+                    key, equals, value = token.partition("=")
+                    if equals:
+                        tokens[key] = value
+                def number(key, default=None, tokens=tokens):
+                    try:
+                        return int(tokens[key])
+                    except (KeyError, ValueError):
+                        return default
+                def hexadecimal(key, tokens=tokens):
+                    try:
+                        return int(tokens[key], 16)
+                    except (KeyError, ValueError):
+                        return None
+                entry = {"thread": int(line.group(1), 16), "state": number("state"), "priority": number("pri"),
+                         "switches": number("sw", 0), "kernelTime": number("ktime", 0), "wait": number("wait", 0),
+                         "start": hexadecimal("start")}
+                stack = tokens.get("stack", "")
+                base, dash, limit = stack.partition("-")
+                if dash:
+                    try:
+                        entry["stackBase"] = int(base, 16)
+                        entry["stackLimit"] = int(limit, 16)
+                    except ValueError:
+                        pass
+                threads.append(entry)
+            following = int(header.group(2))
+            if parsed == 0 or count == 0 or following <= position:
+                break
+            position = following
+    return {"tsc": tsc, "switches": switches, "threads": threads}
+
+
+def profile_merge_threads(name_table, start_snapshot, end_snapshot, code, kernel_symbols=None):
+    """The capture's thread table: NameThread's names, and with the debugger's thread list each thread's state,
+    priority, switches and kernel milliseconds over the capture (end minus start), named by its start routine's symbol
+    when NameThread did not name it."""
+    names = {int(entry[0]): entry[1] for entry in (name_table or [])}
+    if not end_snapshot or not end_snapshot.get("threads"):
+        return name_table
+    began = {entry["thread"]: entry for entry in (start_snapshot or {}).get("threads", [])}
+    entries, seen = [], set()
+    for entry in end_snapshot["threads"]:
+        thread = entry["thread"]
+        seen.add(thread)
+        name = names.get(thread)
+        if not name and entry.get("start"):
+            start = entry["start"]
+            if code.in_code(start):
+                name = code.function_of(start)
+            elif kernel_symbols is not None:
+                name = kernel_symbols.lookup(start)
+        if not name:
+            name = f"thread {thread:08x}"
+        before = began.get(thread, {})
+        entries.append([thread, name, entry.get("state"), entry.get("priority"),
+                        max(0, entry.get("switches", 0) - before.get("switches", 0)),
+                        max(0, entry.get("kernelTime", 0) - before.get("kernelTime", 0))])
+    for thread, name in names.items():
+        if thread not in seen:
+            entries.append([thread, name, None, None, 0, 0])
+    return entries
+
+
 class PmcControl:
     """OXOS-PMC on the debugger's UDP port (contract C3): programs, reads and clears the Pentium III performance
     counters. `set` returns the masked selects and the counters' readings; `info` reads them without changing them."""
@@ -1926,6 +2042,143 @@ class PmcControl:
             self.command("off")
         except (OSError, ConnectionError):
             pass
+
+
+SWITCHES_HEADER = re.compile(rb"OXOS-SWITCHES from=(\d+) next=(\d+) dropped=(\d+) size=(\d+)\n")
+SWITCH_RECORD = struct.Struct("<QIIBBbb")  # time stamp, old thread, new thread, old state, wait reason, old priority, new priority
+SWITCH_RECORD_PMC = struct.Struct("<QIIBBbbII")  # then counter 0's and counter 1's low 32 bits at the switch
+
+
+def decode_switch_answer(answer):
+    """One OXOS-SWITCHES? datagram (contract C4b): the header's fields and the whole 20-byte (or 28-byte with pmc)
+    records it carried, each (time, old, new, oldState, waitReason, oldPriority, newPriority, counter0, counter1); None
+    when it is not a switches answer."""
+    match = SWITCHES_HEADER.match(answer)
+    if not match:
+        return None
+    first, following, dropped, size = (int(value) for value in match.groups())
+    body = answer[match.end():]
+    records = []
+    if size in (SWITCH_RECORD.size, SWITCH_RECORD_PMC.size):
+        unpack = SWITCH_RECORD.unpack_from if size == SWITCH_RECORD.size else SWITCH_RECORD_PMC.unpack_from
+        offset = 0
+        while offset + size <= len(body):
+            fields = unpack(body, offset)
+            if size == SWITCH_RECORD.size:
+                fields += (None, None)
+            records.append(fields)
+            offset += size
+    return {"from": first, "next": following, "dropped": dropped, "size": size, "records": records}
+
+
+class SwitchRecorder:
+    """OXOS's thread switch recording (oxos_gdb 1.3.4 on, contract C4b; OXOS-SWITCH and OXOS-SWITCHES? on UDP, nothing
+    stopped): started with the capture, its records read on a thread of its own while the capture runs, stopped and read to
+    its end."""
+
+    def __init__(self, address, port):
+        self.address, self.port = address, port
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket.settimeout(0.3)
+        self.records, self.dropped, self.position = [], 0, None
+        self.start_line, self.pmc = None, False
+        self.stopping, self.stopped, self.thread = threading.Event(), False, None
+
+    def command(self, text):
+        """One OXOS-SWITCH command; its status line (an error line starts with OXOS-SWITCH error), or None after a few
+        tries."""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.settimeout(0.3)
+            for _ in range(6):
+                probe.sendto(f"OXOS-SWITCH {text}".encode(), (self.address, self.port))
+                deadline = time.monotonic() + 0.5
+                while time.monotonic() < deadline:
+                    try:
+                        answer, _ = probe.recvfrom(4096)
+                    except socket.timeout:
+                        break
+                    if answer.startswith(b"OXOS-SWITCH "):
+                        return answer.decode(errors="replace").strip()
+        return None
+
+    def ask(self):
+        """One OXOS-SWITCHES? query; the records it brought are kept. False without an answer."""
+        question = b"OXOS-SWITCHES?" + (f" {self.position}".encode() if self.position is not None else b"")
+        try:
+            self.socket.sendto(question, (self.address, self.port))
+        except OSError:
+            return False
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            try:
+                answer, _ = self.socket.recvfrom(4096)
+            except socket.timeout:
+                return False
+            decoded = decode_switch_answer(answer)
+            if decoded is None:
+                continue
+            if self.position is not None and decoded["from"] < self.position:
+                continue  # a late answer to an earlier question
+            self.dropped = decoded["dropped"]
+            self.records.extend(decoded["records"])
+            self.position = decoded["next"]
+            return True
+        return False
+
+    def start(self, pmc=False):
+        """Starts the hook (with counter snapshots when pmc) and its reader thread when the debugger answers on; the status
+        line, or None without an answer."""
+        line = self.command("start pmc" if pmc else "start")
+        if line is None:
+            return None
+        words = line.split()
+        status = words[1] if len(words) > 1 else ""
+        deadline = time.monotonic() + 1.0
+        while status == "starting" and time.monotonic() < deadline:
+            time.sleep(0.02)
+            next_line = self.command("info")
+            if next_line is None:
+                break
+            line = next_line
+            words = line.split()
+            status = words[1] if len(words) > 1 else ""
+        if status != "on":
+            return line
+        self.start_line, self.pmc = line, bool(pmc)
+
+        def read():
+            while not self.stopping.is_set():
+                before = len(self.records)
+                if not self.ask() or len(self.records) == before:
+                    time.sleep(0.005)
+                else:
+                    time.sleep(0.002)
+
+        self.thread = threading.Thread(target=read, daemon=True)
+        self.thread.start()
+        return line
+
+    def close(self):
+        if self.socket is not None:
+            self.socket.close()
+            self.socket = None
+
+    def stop(self):
+        """Stops recording, then reads what is left (with a time limit) and closes the socket."""
+        if self.stopped:
+            return None
+        self.stopped = True
+        line = self.command("stop")
+        self.stopping.set()
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+        deadline = time.monotonic() + 5.0
+        while self.socket is not None and time.monotonic() < deadline:
+            before = len(self.records)
+            if not self.ask() or len(self.records) == before:
+                break
+        self.close()
+        return line
 
 
 def debugger_status(host, port):
@@ -2359,10 +2612,17 @@ PROFILE_DRAW_GROUPS = ("transform", "texture matrices", "lights", "fog", "textur
 PROFILE_EVENT_TYPES = {1: "start", 2: "begin", 3: "end", 4: "mark", 5: "count", 6: "frame", 7: "wait_begin", 8: "wait_end",
                        9: "gpu_frame", 10: "gpu_pass", 11: "draw", 12: "draw_parts", 13: "draw_state", 14: "draw_gpu",
                        15: "snapshot", 16: "resource", 17: "resource_shape", 18: "file_begin", 19: "file_end", 20: "draw_picture",
-                       21: "draw_setup", 22: "log", 23: "vblank", 24: "frame_counters", 25: "scope_counters"}
+                       21: "draw_setup", 22: "log", 23: "vblank", 24: "frame_counters", 25: "scope_counters",
+                       26: "block_begin", 27: "block_end"}
 PROFILE_VBLANK_EVENT = 23
 PROFILE_FRAME_COUNTERS = 24
 PROFILE_SCOPE_COUNTERS = 25
+PROFILE_BLOCK_BEGIN = 26
+PROFILE_BLOCK_END = 27
+# The events whose name field holds an object address (not a names index or a string): BLOCK_BEGIN and BLOCK_END.
+PROFILE_OBJECT_EVENTS = (PROFILE_BLOCK_BEGIN, PROFILE_BLOCK_END)
+# What a thread is blocked on (BLOCK_BEGIN and BLOCK_END extra, BlockKind in profile.hpp).
+PROFILE_BLOCK_KINDS = ("sleep", "critical section", "event", "semaphore", "mutex", "thread join", "other")
 # Pentium III performance counter events (contract C3; codes and unit masks from Intel's published P6 event list):
 # name: event code, unit mask, allowed counters, one-line meaning.
 PROFILE_COUNTER_EVENTS = {
@@ -3307,7 +3567,8 @@ def profile_mem_events(mem, state, first=None, last=None, names=None):
         index += count
     for event in events:
         name = event["name"]
-        if name and name not in names and event["type"] not in PROFILE_DRAW_LINKS and event["type"] not in PROFILE_CODE_NAMES:
+        if (name and name not in names and event["type"] not in PROFILE_DRAW_LINKS and event["type"] not in PROFILE_CODE_NAMES
+                and event["type"] not in PROFILE_OBJECT_EVENTS):
             text = mem.read(name, PROFILE_NAME_BYTES)
             names[name] = text.split(b"\0", 1)[0].decode(errors="replace") if text else ""
     return events, names, lost
@@ -3372,7 +3633,8 @@ def profile_read_capture(host, port, features, mem, address, started, arguments)
         for index in range(state["capacity"]):
             fields = PROFILE_EVENT.unpack_from(ring, index * PROFILE_EVENT.size)
             name = fields[3]
-            if name and name not in names and fields[4] not in PROFILE_DRAW_LINKS and fields[4] not in PROFILE_CODE_NAMES:
+            if (name and name not in names and fields[4] not in PROFILE_DRAW_LINKS and fields[4] not in PROFILE_CODE_NAMES
+                    and fields[4] not in PROFILE_OBJECT_EVENTS):
                 names[name] = None
         for name in names:
             text = debugger.read_memory(name, PROFILE_NAME_BYTES, PROFILE_NAME_BYTES)
@@ -3613,6 +3875,41 @@ def profile_capture(arguments):
             pmc_start = pmc.info()
         except ConnectionError as error:
             fail(f"{debugger_name(host, port)}: {error}")
+    thread_address = None
+    threads_start = threads_end = None
+    if features.supports("threads", 1) and not arguments.from_ring:
+        thread_address = debugger_udp_address(host, port)
+        if thread_address is not None:
+            try:
+                threads_start = debugger_threads(*thread_address)
+            except (OSError, ConnectionError) as error:
+                say(f"warning: could not read the thread list ({error})")
+
+    def read_thread_list():
+        if threads_start is None or thread_address is None:
+            return None
+        try:
+            return debugger_threads(*thread_address)
+        except (OSError, ConnectionError) as error:
+            say(f"warning: could not read the thread list at the capture's end ({error})")
+            return None
+
+    switch_recorder = None
+    if features.supports("switch", 1) and not arguments.from_ring:
+        switch_address = thread_address or debugger_udp_address(host, port)
+        if switch_address is not None:
+            candidate = SwitchRecorder(*switch_address)
+            line = candidate.start(pmc=counter_names is not None)
+            words = (line or "").split()
+            status = words[1] if len(words) > 1 else ""
+            if line and status == "on":
+                switch_recorder = candidate
+                say("thread switches on" + (" with counter snapshots" if counter_names is not None else ""))
+                atexit.register(switch_recorder.stop)
+            else:
+                if line is not None:
+                    say(f"warning: thread switches were not started ({line})")
+                candidate.close()
     gaps = []
     lost_events = 0
     if arguments.stream:
@@ -3625,6 +3922,7 @@ def profile_capture(arguments):
                 sampler.stop()
             fail(features.missing("mem", 1, "streaming a capture", debugger_name(host, port)))
         state, events, names, lost_events, gaps, facts = profile_stream_capture(host, port, features, mem, address, arguments, started)
+        threads_end = read_thread_list()
         if sampler:
             say(f"the sampler: {sampler.stop() or 'no answer to stop'}")
     elif arguments.from_ring:
@@ -3663,6 +3961,7 @@ def profile_capture(arguments):
                 current = profile_read_state(host, port, mem, address)
             if current["recording"]:
                 say("the recorder is still recording after the trigger")
+            threads_end = read_thread_list()
             if sampler:
                 say(f"the sampler: {sampler.stop() or 'no answer to stop'}")
         else:
@@ -3673,8 +3972,12 @@ def profile_capture(arguments):
         # The resources as they are at the end, recorded at the title's next frames (a few tenths of a second).
         profile_request(host, port, features, mem, address, PROFILE_REQUEST_SNAPSHOT)
         time.sleep(0.5)
+        threads_end = read_thread_list()
 
         state, events, names, lost_events, facts = profile_read_capture(host, port, features, mem, address, started, arguments)
+    if switch_recorder is not None:
+        if switch_recorder.stop() is None:
+            say("warning: no answer to OXOS-SWITCH stop")
     if not events:
         fail("the ring holds no events: the title ended no frame while recording")
     if pmc is not None:
@@ -3731,12 +4034,14 @@ def profile_capture(arguments):
             draw_sites[event["name"]] = name_of(profile_site_label(code.describe(event["name"], True)))
 
     def event_name(event):
+        if event["type"] in PROFILE_OBJECT_EVENTS:
+            return event["name"]
         if event["type"] in PROFILE_CODE_NAMES:
             return draw_sites.get(event["name"], 0)
         return 0 if event["type"] in PROFILE_DRAW_LINKS else name_index.get(event["name"], 0)
 
     def event_value(event):
-        if event["type"] == PROFILE_FILE_BEGIN:
+        if event["type"] in (PROFILE_FILE_BEGIN, PROFILE_BLOCK_BEGIN):
             return stack_numbers.get(event["value"], 0)
         return profile_event_value(event)
     capture = {"format": "xodk-profile", "version": 1, "cyclesPerSecond": state["cyclesPerSecond"],
@@ -3764,6 +4069,13 @@ def profile_capture(arguments):
         capture["threads"] = state["threadTable"]
     if state["version"] >= 5:
         capture["log"] = log_entries
+    if switch_recorder is not None:
+        capture["switches"] = [[record[0], record[1], record[2], record[3], record[4]]
+                               + ([record[7], record[8]] if record[7] is not None else [])
+                               for record in switch_recorder.records]
+        if switch_recorder.dropped:
+            capture["switchDropped"] = switch_recorder.dropped
+        say(f"{len(switch_recorder.records)} thread switches" + (f", {switch_recorder.dropped} dropped" if switch_recorder.dropped else ""))
     if held or state.get("allocations"):
         capture["allocations"] = {"made": state["allocationsMade"], "untracked": state["allocationsUntracked"],
                                   "bytesMade": state["allocationBytesMade"], "records": state["allocationSlots"], "outstanding": []}
@@ -3797,6 +4109,11 @@ def profile_capture(arguments):
             kernel_symbols = None
         elif kernel_symbols.version is not None:
             say(f"kernel symbols from {kernel_file} (kernel {kernel_symbols.version})")
+    if threads_end is None and threads_start is not None:
+        threads_end = read_thread_list()
+    merged_threads = profile_merge_threads(state.get("threadTable"), threads_start, threads_end, code, kernel_symbols)
+    if merged_threads is not None:
+        capture["threads"] = merged_threads
     if sampler:
         stops = [] if arguments.walk_report else None
         stacks, samples, levels, deltas = profile_cpu_stacks(sampler.samples, code, sampler.words, frame_table, sampler.scan > 0, stops,
@@ -4057,12 +4374,15 @@ def profile_report_data(capture, budget_ms=None):
     span_intervals = {}
     spans, waits = {}, {}
     stacks, wait_stacks, threads = {}, {}, set()
+    block_stacks, block_calls = {}, []
+    scope_spans, last_span_end = [], {}
     last_frame_time = None
     frame_intervals, vblank_times = [], []
     first_time = capture["events"][0][1] if capture["events"] else 0
     for sequence, time_, thread, kind, name_index, value, extra in capture["events"]:
-        name = names[name_index]
         kind = PROFILE_EVENT_TYPES.get(kind, "?")
+        block_object = name_index
+        name = "" if kind in ("block_begin", "block_end") else names[name_index]
         threads.add(thread)
         if kind == "frame":
             if last_frame_time is not None:
@@ -4080,6 +4400,7 @@ def profile_report_data(capture, budget_ms=None):
             opened, started, children = stack.pop()
             if kind == "end":
                 span_intervals.setdefault(thread, []).append((started, time_, opened))
+                last_span_end[thread] = (opened, started, time_)
             total = time_ - started
             table = spans if kind == "end" else waits
             entry = table.setdefault(opened, {"calls": 0, "milliseconds": 0.0, "selfMilliseconds": 0.0, "longest": 0.0})
@@ -4114,6 +4435,12 @@ def profile_report_data(capture, budget_ms=None):
                 entry["calls"] += 1
                 entry["total"][0] += fields[0]
                 entry["total"][1] += fields[1]
+                ended = last_span_end.get(thread)
+                if ended is not None and ended[0] == name:
+                    span_start, span_end = ended[1], ended[2]
+                else:
+                    span_start = span_end = time_
+                scope_spans.append({"name": name, "thread": thread, "start": span_start, "end": span_end, "counters": fields})
         elif kind == "draw":
             open_spans = stacks.get(thread) or []
             last_draw[thread] = {"cycles": value & 0xFFFFFFFF, "elements": value >> 32, "span": open_spans[-1][0] if open_spans else "",
@@ -4130,6 +4457,18 @@ def profile_report_data(capture, budget_ms=None):
         elif kind == "draw_state" and thread in last_draw:
             last_draw[thread]["groups"] = value
             last_draw[thread]["stagedBytes"] = extra * 64
+        elif kind == "block_begin":
+            block_stacks.setdefault(thread, []).append((extra, block_object, time_, value))
+        elif kind == "block_end" and block_stacks.get(thread):
+            kind_code, object_address, started, call_stack = block_stacks[thread].pop()
+            call = {"kind": PROFILE_BLOCK_KINDS[kind_code] if 0 <= kind_code < len(PROFILE_BLOCK_KINDS) else "other",
+                    "object": object_address, "thread": thread, "milliseconds": (time_ - started) / cycles,
+                    "at": (started - first_time) / cycles}
+            if isinstance(call_stack, int) and 0 < call_stack <= len(call_stacks):
+                frames_ = [code_frames[index] for index in call_stacks[call_stack - 1]]
+                call["from"] = profile_site_label(frames_)
+                call["stack"] = profile_stack_labels(frames_)
+            block_calls.append(call)
         elif kind == "file_begin":
             file_stacks.setdefault(thread, []).append((name, time_, extra, value))
         elif kind == "file_end" and file_stacks.get(thread):
@@ -4190,9 +4529,15 @@ def profile_report_data(capture, budget_ms=None):
         blanks = [0] * (max(counts) + 1)
         for count in counts:
             blanks[count] += 1
+    thread_names = profile_thread_names(capture)
+    blocks_summary = profile_block_summary(block_calls, thread_names)
+    switch_summary = profile_switch_summary(capture, cycles, thread_names)
+    adjusted_counters, adjusted_spans = profile_adjust_span_counters(scope_counters, scope_spans, capture.get("switches"))
     cpu_summary = profile_cpu_summary(capture, span_intervals, threads)
-    counter_summary = profile_counter_summary(capture, frame_counters, scope_counters)
+    counter_summary = profile_counter_summary(capture, frame_counters, adjusted_counters)
     if counter_summary:
+        if adjusted_spans:
+            counter_summary["spanPreemptionsSubtracted"] = adjusted_spans
         cpu_summary["counters"] = counter_summary
     report = {
         "title": capture.get("title", ""), "console": capture.get("console", ""), "seconds": seconds, "threads": len(threads),
@@ -4208,7 +4553,8 @@ def profile_report_data(capture, budget_ms=None):
                 if gpu_frames else 0.0, "longestMilliseconds": max((frame["milliseconds"] for frame in gpu_frames), default=0.0),
                 "passes": {name: {"averageMilliseconds": entry["milliseconds"] / entry["frames"], "longestMilliseconds": entry["longest"],
                                   "frames": entry["frames"]} for name, entry in gpu_passes.items()}},
-        "counters": counters, "marks": marks, "overwritten": capture.get("overwritten", 0), "gaps": capture.get("gaps", []),
+        "counters": counters, "marks": marks, "blocks": blocks_summary, "overwritten": capture.get("overwritten", 0),
+        "gaps": capture.get("gaps", []),
         "draws": profile_draw_summary(draws, cycles, max(len(frames), 1)),
         "files": profile_file_summary(file_calls),
         "pictures": profile_picture_summary(capture, [draw for draw in draws if "picture" in draw], cycles),
@@ -4219,9 +4565,19 @@ def profile_report_data(capture, budget_ms=None):
         "capturedFrame": profile_captured_frame([draw for draw in draws if "gpuNanoseconds" in draw], cycles,
                                                 counters.get("screen pixels", {}).get("last", 0)),
     }
-    thread_names = profile_thread_names(capture)
     if thread_names:
         report["threadNames"] = {f"{thread:08x}": name for thread, name in sorted(thread_names.items())}
+    thread_rows = []
+    for entry in capture.get("threads") or []:
+        if isinstance(entry, list) and len(entry) >= 2:
+            row = {"thread": entry[0], "name": entry[1]}
+            if len(entry) >= 6:
+                row.update({"state": entry[2], "priority": entry[3], "switches": entry[4], "kernelMilliseconds": entry[5]})
+            thread_rows.append(row)
+    if any("kernelMilliseconds" in row for row in thread_rows):
+        report["threadsTable"] = thread_rows
+    if switch_summary:
+        report["switches"] = switch_summary
     return report
 
 
@@ -4395,6 +4751,169 @@ def profile_cpu_summary(capture, span_intervals, threads):
             "bySpan": {span: {"samples": sum(counts.values()), "functions": [{"function": name, "samples": number} for name, number in
                                                                              sorted(counts.items(), key=lambda item: -item[1])[:8]]}
                        for span, counts in sorted(by_span.items(), key=lambda item: -sum(item[1].values()))}}
+
+
+def profile_block_summary(calls, thread_names):
+    """The blocking waits (BLOCK_BEGIN and BLOCK_END): totals, by kind, by call site (with the call stack), by object
+    and by thread, each with calls, total and longest wait."""
+    if not calls:
+        return {"count": 0}
+    def entry():
+        return {"calls": 0, "milliseconds": 0.0, "longest": 0.0}
+    by_kind, by_site, by_object, by_thread = {}, {}, {}, {}
+    for call in calls:
+        wait = call["milliseconds"]
+        for table, key in ((by_kind, call["kind"]), (by_thread, call["thread"]),
+                           (by_object, (call["kind"], call["object"]))):
+            item = table.setdefault(key, entry())
+            item["calls"] += 1
+            item["milliseconds"] += wait
+            item["longest"] = max(item["longest"], wait)
+        site = call.get("from") or "(no call stack)"
+        item = by_site.setdefault(site, dict(entry(), site=site, stack=call.get("stack", [])))
+        item["calls"] += 1
+        item["milliseconds"] += wait
+        item["longest"] = max(item["longest"], wait)
+    def label(thread):
+        return thread_names.get(thread) or f"thread {thread:08x}"
+    return {
+        "count": len(calls), "milliseconds": sum(call["milliseconds"] for call in calls),
+        "longest": max(call["milliseconds"] for call in calls),
+        "byKind": {name: by_kind[name] for name in PROFILE_BLOCK_KINDS if name in by_kind},
+        "bySite": sorted(by_site.values(), key=lambda item: -item["milliseconds"])[:20],
+        "byObject": [dict(kind=kind, object=f"0x{address:08x}" if address else "", **value) for (kind, address), value in
+                     sorted(by_object.items(), key=lambda item: -item[1]["milliseconds"])[:20]],
+        "byThread": [dict(thread=label(thread), **value) for thread, value in
+                     sorted(by_thread.items(), key=lambda item: -item[1]["milliseconds"])],
+    }
+
+
+def profile_thread_labeler(capture, thread_names):
+    """A thread's name for the report: NameThread's name (the id after it when two threads share one), the Idle thread's
+    when it is the first thread of the debugger's table, else the main thread or the thread's address."""
+    frame_threads = {}
+    for event in capture.get("events") or []:
+        if PROFILE_EVENT_TYPES.get(event[3]) == "frame":
+            frame_threads[event[2]] = frame_threads.get(event[2], 0) + 1
+    main_thread = max(frame_threads, key=frame_threads.get) if frame_threads else None
+    idle_thread = None
+    thread_table = capture.get("threads") or []
+    if thread_table and isinstance(thread_table[0], list) and len(thread_table[0]) >= 6:
+        idle_thread = thread_table[0][0]
+    labels = {}
+
+    def label(thread):
+        if thread not in labels:
+            name = thread_names.get(thread)
+            placeholder = f"thread {thread:08x}"
+            if thread == idle_thread and (name is None or name == placeholder):
+                labels[thread] = "idle"
+            elif name is None:
+                labels[thread] = "main thread" if thread == main_thread else placeholder
+            elif sum(1 for other in thread_names.values() if other == name) > 1:
+                labels[thread] = f"{name} ({thread:08x})"
+            else:
+                labels[thread] = name
+        return labels[thread]
+
+    return label
+
+
+def profile_switch_summary(capture, cycles, thread_names):
+    """The thread switch records (contract C4b): CPU time by thread over the capture's event window, who took over from
+    whom (a switch with the old thread left ready), and the time each thread spent ready but not running."""
+    switches = capture.get("switches") or []
+    events = capture.get("events") or []
+    if not switches or not events:
+        return None
+    start, end = events[0][1], events[-1][1]
+    if end <= start:
+        return None
+    label = profile_thread_labeler(capture, thread_names)
+    cpu_cycles, ready_cycles, ready_since, preemptions = {}, {}, {}, {}
+    previous_time, previous_new, previous_pair = None, None, None
+    for entry in switches:
+        if len(entry) < 4:
+            continue
+        time_, old, new, old_state = entry[0], entry[1], entry[2], entry[3]
+        if previous_new is not None and time_ > previous_time:
+            first, last = max(previous_time, start), min(time_, end)
+            if last > first:
+                cpu_cycles[previous_new] = cpu_cycles.get(previous_new, 0) + (last - first)
+                if previous_pair is not None:
+                    preemptions[previous_pair]["milliseconds"] += (last - first) / cycles
+        if time_ > end:
+            break
+        if old_state == 1:
+            ready_since.setdefault(old, time_)
+        else:
+            ready_since.pop(old, None)
+        if start <= time_ <= end and old_state == 1 and old != new:
+            key = (old, new)
+            item = preemptions.setdefault(key, {"from": label(old), "to": label(new), "count": 0, "milliseconds": 0.0})
+            item["count"] += 1
+            previous_pair = key
+        else:
+            previous_pair = None
+        if new in ready_since:
+            first, last = max(ready_since.pop(new), start), min(time_, end)
+            if last > first:
+                ready_cycles[new] = ready_cycles.get(new, 0) + (last - first)
+        previous_time, previous_new = time_, new
+    if previous_new is not None and end > previous_time:
+        first, last = max(previous_time, start), end
+        if last > first:
+            cpu_cycles[previous_new] = cpu_cycles.get(previous_new, 0) + (last - first)
+            if previous_pair is not None:
+                preemptions[previous_pair]["milliseconds"] += (last - first) / cycles
+    for thread, since in ready_since.items():
+        first, last = max(since, start), end
+        if last > first:
+            ready_cycles[thread] = ready_cycles.get(thread, 0) + (last - first)
+    window = end - start
+    return {
+        "count": len(switches),
+        "cpu": [{"thread": label(thread), "milliseconds": value / cycles, "share": value / window}
+                for thread, value in sorted(cpu_cycles.items(), key=lambda item: -item[1]) if value > 0],
+        "preemptions": sorted(preemptions.values(), key=lambda item: (-item["count"], -item["milliseconds"])),
+        "ready": [{"thread": label(thread), "milliseconds": value / cycles}
+                  for thread, value in sorted(ready_cycles.items(), key=lambda item: -item[1]) if value > 0],
+    }
+
+
+def profile_adjust_span_counters(scope_counters, scope_spans, switches):
+    """With switch records carrying counter snapshots: subtracts the other threads' counts during the time each scope
+    span's thread was not running. Returns the corrected per-span totals and how many spans had counts subtracted."""
+    if not scope_spans or not switches or not any(len(entry) >= 7 for entry in switches):
+        return scope_counters, 0
+    runs = []
+    for first, second in zip(switches, switches[1:]):
+        if len(first) >= 7 and len(second) >= 7 and second[0] > first[0]:
+            runs.append((first[2], first[0], second[0],
+                         [(second[5] - first[5]) & 0xFFFFFFFF, (second[6] - first[6]) & 0xFFFFFFFF]))
+    corrected, adjusted = {}, 0
+    for span in scope_spans:
+        values = [float(span["counters"][0]), float(span["counters"][1])]
+        touched = False
+        for thread, started, ended, delta in runs:
+            if thread == span["thread"]:
+                continue
+            overlap = min(span["end"], ended) - max(span["start"], started)
+            if overlap <= 0:
+                continue
+            fraction = 1.0 if started >= span["start"] and ended <= span["end"] else overlap / (ended - started)
+            values[0] -= delta[0] * fraction
+            values[1] -= delta[1] * fraction
+            touched = True
+        if touched:
+            adjusted += 1
+        item = corrected.setdefault(span["name"], {"calls": 0, "total": [0.0, 0.0]})
+        item["calls"] += 1
+        item["total"][0] += max(0.0, values[0])
+        item["total"][1] += max(0.0, values[1])
+    for item in corrected.values():
+        item["total"] = [int(round(item["total"][0])), int(round(item["total"][1]))]
+    return corrected, adjusted
 
 
 def profile_counter_summary(capture, frame_counters, scope_counters):
@@ -4754,6 +5273,22 @@ def profile_report(arguments):
           f"over budget {frames['overBudget']} (longest run {frames['longestOverBudgetRun']})")
     print(f"  p50 {frames['p50Milliseconds']:.2f} ms, p90 {frames['p90Milliseconds']:.2f} ms, p95 {frames['p95Milliseconds']:.2f} ms, "
           f"p99 {frames['p99Milliseconds']:.2f} ms")
+    for row in report.get("threadsTable", []):
+        if row.get("kernelMilliseconds") is not None:
+            print(f"  thread {row['name']} (0x{row['thread']:08x}): state {row['state']}, priority {row['priority']}, "
+                  f"{row['switches']} switches, {row['kernelMilliseconds']} ms in the kernel during the capture")
+    switches = report.get("switches")
+    if switches:
+        print(f"switches: {switches['count']} thread switches")
+        if switches["cpu"]:
+            print("  CPU time by thread: " + ", ".join(f"{entry['thread']} {entry['milliseconds']:.1f} ms ({entry['share'] * 100:.1f}%)"
+                                                        for entry in switches["cpu"][:8]))
+        if switches["preemptions"]:
+            print("  preempted by: " + ", ".join(f"{entry['from']} -> {entry['to']} {entry['count']}x, {entry['milliseconds']:.1f} ms"
+                                                   for entry in switches["preemptions"][:6]))
+        if switches["ready"]:
+            print("  ready before running: " + ", ".join(f"{entry['thread']} {entry['milliseconds']:.1f} ms"
+                                                          for entry in switches["ready"][:8]))
     if frames.get("blanks"):
         print("  vertical blanks per frame: " + ", ".join(f"{count}: {number}" for count, number in enumerate(frames["blanks"]) if number))
     for frame in frames["slowest"][:5]:
@@ -4843,6 +5378,21 @@ def profile_report(arguments):
                   f"total {events_[0]} {entry['total'][0]}, {events_[1]} {entry['total'][1]}")
         for span, entry in list(counters.get("spans", {}).items())[:10]:
             print(f"    span {span}: {entry['calls']} calls, {events_[0]} {entry['total'][0]}, {events_[1]} {entry['total'][1]}")
+        if counters.get("spanPreemptionsSubtracted"):
+            print(f"    other threads' counts subtracted from {counters['spanPreemptionsSubtracted']} preempted spans")
+    blocks = report["blocks"]
+    if blocks["count"]:
+        print(f"blocks: {blocks['count']} waits, {blocks['milliseconds']:.1f} ms, longest {blocks['longest']:.2f} ms ("
+              + ", ".join(f"{name} {entry['calls']}" for name, entry in blocks["byKind"].items()) + ")")
+        print("  by call site (calls, total, longest; callers):")
+        for entry in blocks["bySite"][:6]:
+            print(f"    {entry['calls']} calls, {entry['milliseconds']:.1f} ms, longest {entry['longest']:.2f} ms: {entry['site']}")
+            if entry["stack"]:
+                print(f"      {' <- '.join(entry['stack'][:6])}")
+        print("  by object: " + ", ".join(f"{entry['kind']} {entry['object'] or '-'} {entry['milliseconds']:.1f} ms"
+                                          f" ({entry['calls']})" for entry in blocks["byObject"][:5]))
+        print("  by thread: " + ", ".join(f"{entry['thread']} {entry['milliseconds']:.1f} ms ({entry['calls']})"
+                                          for entry in blocks["byThread"][:5]))
     files = report["files"]
     if files["calls"]:
         print(f"files: {files['calls']} calls, {files['milliseconds']:.1f} ms, {files['readBytes'] / 1024:.0f} KB read, "

@@ -36,8 +36,10 @@ Code extension's profile view read it. Profiles ([`profiling.md`](profiling.md))
 | `pictures` | object | `--pictures` | the frame-replay pictures |
 | `codeFrames`, `callStacks` | arrays | when stacks were walked | resolved functions with source lines, and stacks of them |
 | `allocations` | object | `--allocations` | allocation counts and the outstanding allocations |
-| `threads` | array | title with thread names | `[thread, name]` pairs from `profile::NameThread` |
+| `threads` | array | title with thread names, or a capture with the debugger's thread list | `[thread, name]` pairs from `profile::NameThread`; with the debugger's thread list `[thread, name, state, priority, switches, kernelMilliseconds]` (see `threads`) |
 | `log` | array | title with the debug output ring | `[eventIndex, text]`: each `LOG` event's line read from the text ring |
+| `switches` | array | capture with the debugger's thread switch records | `[time, oldThread, newThread, oldState, waitReason]`, with `[counter0, counter1]` appended when captured with counter snapshots (see `switches`) |
+| `switchDropped` | number | when any | switch records the debugger's ring lost before the host read them |
 
 Times on the event timeline are time-stamp counter ticks. To get milliseconds, subtract the first event's `time` and
 divide by `cyclesPerSecond / 1000`. The time-stamp counter is one clock for both XODK's recorder and OXOS's sampler: CPU
@@ -91,6 +93,8 @@ or a slot being written when the capture read it. The main thread is the thread 
 | `vblank` | 23 | 0 | 0; `time` is the vertical blank's time-stamp counter reading | 0 |
 | `frame_counters` | 24 | 0 | `[counter0, counter1]` deltas over the frame | the frame number, low 16 bits |
 | `scope_counters` | 25 | span name | `[counter0, counter1]` deltas over the span (`XODK_PROFILE_COUNTER_SCOPE`) | 0 |
+| `block_begin` | 26 | the blocked object's address (0: none) | the stack's index in `callStacks` plus 1 (1-based); 0 for none | the `BlockKind`: 0 sleep, 1 critical section, 2 event, 3 semaphore, 4 mutex, 5 thread join, 6 other |
+| `block_end` | 27 | the blocked object's address (0: none) | 0 | the `BlockKind` |
 
 Details of the value encodings:
 
@@ -112,17 +116,21 @@ Details of the value encodings:
   innermost library frame, and stores that string in `names`. 0 means the event had no address (the SDK's own draw).
 - **`file_begin`/`file_end`**: the value is the stack's index in `callStacks` plus 1 (1-based). `file_end`'s path
   name is the same as the matching `file_begin`'s.
+- **`block_begin`/`block_end`**: a blocking wait's start and end on the thread that waited; the start's value is the
+  stack's index in `callStacks` plus 1, the call site of the wait. `name` is the blocked object's address, not an index
+  into `names`; `block_end`'s name and kind match the matching `block_begin`'s. The recorder takes the stack copy only
+  when the wait is about to block (an uncontended critical section or a zero-timeout poll writes nothing).
 
 ## Stacks and code frames
 
-`codeFrames` and `callStacks` are present when the capture resolved code addresses: file calls always record a stack
-copy, and CPU samples and allocations do when they were captured.
+`codeFrames` and `callStacks` are present when the capture resolved code addresses: file calls and blocking waits
+record a stack copy, and CPU samples and allocations do when they were captured.
 
 - `codeFrames[i]` is `[function, location, kind]`: two indices into `names` and a number: 0 library/runtime/profiler,
   1 SDK or other non-title code, 2 title code. `location` is `""` or `"file:line"`, relative to `titleFolder` for the
   title's own files, else the file's name.
 - `callStacks[i]` is a stack of `codeFrames` indices, innermost first.
-- A `file_begin` event's value is its stack's index plus 1: `callStacks[value - 1]`.
+- A `file_begin` or `block_begin` event's value is its stack's index plus 1: `callStacks[value - 1]`.
 - An entry of `allocations.outstanding` holds the stack's `callStacks` index directly, 0-based.
 
 ## `cpuSamples`
@@ -174,11 +182,20 @@ bottom to top (a framebuffer object's) and the readers flip them.
 
 ```
 "threads": [[thread, name], ...]
+"threads": [[thread, name, state, priority, switches, kernelMilliseconds], ...]
 ```
 
-The names the title gave its threads with `xodk::profile::NameThread`: the kernel thread object address (the same value
-as `thread` in events and samples) and the name, at most 27 bytes of UTF-8. The key is present in captures from titles
-whose recorder state block is version 4 or later, and absent from older ones.
+The first form is what the title gave with `xodk::profile::NameThread`: the kernel thread object address (the same
+value as `thread` in events and samples) and the name, at most 27 bytes of UTF-8. The key is present in captures from
+titles whose recorder state block is version 4 or later, and absent from older ones.
+
+When the debugger answered `OXOS-THREADS?` (contract C4a, `threads=1`), the host reads the list at the capture's start
+and end and stores the second form: `state` (0 new, 1 ready, 2 running, 3 standby, 4 ended, 5 waiting), `priority`, the
+thread's `switches` and `kernelMilliseconds` over the capture (its `sw` and `ktime` difference; `ktime` counts the
+kernel's 1 ms clock ticks). A thread with no `NameThread` name takes its start routine's symbol from the title's
+`main.exe` or the kernel's `--kernel-symbols` file, else `thread xxxxxxxx`. Threads named in the title's table but
+absent from the debugger's end list have `null` state and priority and zero deltas. The idle thread is first in the
+debugger's list.
 
 ## `log`
 
@@ -192,6 +209,22 @@ its `time` places the line on the timeline. The recorder keeps the lines' bytes 
 event's `value` gives a line's position and length there; the host reads the ring and resolves the text. A line the ring
 overwrote before the capture read it has empty text. The key is present in captures from titles whose recorder state block
 is version 5 or later.
+
+## `switches`
+
+```
+"switches": [[time, oldThread, newThread, oldState, waitReason], ...]
+"switches": [[time, oldThread, newThread, oldState, waitReason, counter0, counter1], ...]
+```
+
+The debugger's thread switch records (contract C4b, `switch=1`), oldest first, from `OXOS-SWITCHES?` while the capture
+ran. `time` is the time-stamp counter at the switch; `oldThread` switched out and `newThread` switched in (kernel
+thread object addresses, the same values as `thread` in events). `oldState` is the state the old thread was left in: 1
+ready (preempted or yielded), 5 waiting, 4 ended, or 2 for the idle thread; `waitReason` is the old thread's wait
+reason when it was waiting. With `--counters`, each record also holds the free-running low 32 bits of both hardware
+counters at the switch, so the host can subtract other threads' counts from a preempted `XODK_PROFILE_COUNTER_SCOPE`
+span. A switch record's running interval is from its `time` to the next record's; the host clamps the timeline to the
+capture's event window.
 
 ## Version history
 

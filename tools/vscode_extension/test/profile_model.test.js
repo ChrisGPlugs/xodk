@@ -103,6 +103,52 @@ test('samples at dispatch level or above go to the interrupts row', () => {
     assert.deepEqual(interrupts, [{ time: 7.5, level: 3, name: 'kernel dispatch', leaf: 'Work' }]);
 });
 
+test('blocking waits draw as wait bars with their call stack', () => {
+    const blocked = {
+        ...capture,
+        names: [...capture.names, 'Work', 'main'],
+        codeFrames: [[10, 11, 1]],
+        callStacks: [[0]],
+        events: [...capture.events, [60, 2.5 * million, 7, 26, 0x12345678, 1, 0], [61, 4.5 * million, 7, 27, 0x12345678, 0, 0]],
+    };
+    const model = buildModel(blocked);
+    const span = model.tracks[0].spans.find((item) => item.block);
+    assert.ok(span);
+    assert.equal(span.name, 'sleep');
+    assert.equal(span.start, 2.5);
+    assert.equal(span.end, 4.5);
+    assert.deepEqual(span.stack, ['Work (main)']);
+    assert.equal(span.object, 0x12345678);
+});
+
+test('thread switch records give exact run lanes and split each span', () => {
+    assert.deepEqual(buildModel(capture).runs, []);
+    const switched = buildModel({
+        ...capture,
+        threads: [[0x100, 'thread 00000100', 2, 0, 10, 5], [7, 'main', 2, 8, 50, 20], [9, 'worker', 5, 8, 20, 3]],
+        switches: [[0, 0x100, 7, 2, 0], [4 * million, 7, 9, 1, 0], [5.5 * million, 9, 7, 1, 0], [10 * million, 7, 9, 1, 0]],
+    });
+    assert.deepEqual(switched.runs, [
+        { thread: 7, name: 'main', intervals: [{ start: 0, end: 4 }, { start: 5.5, end: 10 }] },
+        { thread: 9, name: 'worker', intervals: [{ start: 4, end: 5.5 }, { start: 10, end: 13 }] },
+    ]);
+    const outer = switched.tracks[0].spans.find((span) => span.name === 'outer' && span.start === 1);
+    assert.equal(outer.running, 3.5);
+    assert.equal(outer.preempted, 1.5);
+    assert.deepEqual(outer.pauses, [{ start: 4, end: 5.5, name: 'worker' }]);
+    assert.deepEqual(outer.preemptions, [{ name: 'worker', milliseconds: 1.5 }]);
+    const inner = switched.tracks[0].spans.find((span) => span.name === 'inner');
+    assert.equal(inner.running, 2);
+    assert.equal(inner.preempted, 1);
+    assert.deepEqual(inner.pauses, [{ start: 4, end: 5, name: 'worker' }]);
+    const wait = switched.tracks[0].spans.find((span) => span.wait);
+    assert.equal(wait.running, undefined);
+    const workerSpan = switched.tracks[1].spans[0];
+    assert.equal(workerSpan.running, 1);
+    assert.equal(workerSpan.preempted, 0);
+    assert.equal(workerSpan.pauses, undefined);
+});
+
 test('vertical blank marks place on the frames row by their event time', () => {
     const blanked = { ...capture, events: [...capture.events, [16, 8 * million, 7, 23, 0, 0, 0]] };
     assert.deepEqual(buildModel(blanked).vblanks, [8]);

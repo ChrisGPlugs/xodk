@@ -338,6 +338,9 @@ change it and verify the gain without anyone at the console.
    - `cpu.threads`: a non-main thread with many samples is load the frame times do not show; check its spans
      (`audio: SDL mix` is SDL's mixer) and select it in VS Code's flame graph. Threads appear by their `NameThread`
      name (`main`, `SDLAudioP1`, `SDLasyncio0`, `tcpip`, or the title's own), else by thread id.
+   - `threadsTable`, `switches`, `blocks`: the debugger's thread table (state, priority, switches, kernel ms); with
+     the kernel's switch hook, exact CPU time by thread, who preempted whom and ready time; and every blocking wait
+     (sleep, contended lock, object wait, thread join) by kind, call site, object and thread.
 4. **CPU-bound:** `spans` by `selfMilliseconds` (divide by `frames.count`) identify the subsystem; `spans[].value` sums
    the numbers a title attaches with `Scope::SetValue` (bytes loaded, items handled). In `cpu.callTree`
    (main thread, ms/frame), descend the child with the largest `totalMilliseconds` until a node's `selfMilliseconds`
@@ -356,9 +359,10 @@ change it and verify the gain without anyone at the console.
    when `INST_RETIRED` is one of the pair, else per millisecond), `functions` self and total counts, `spans` from
    `XODK_PROFILE_COUNTER_SCOPE` and `frames` averages. `cache` separates L1 data line fills (`DCU_LINES_IN`) from
    L2 fills (`L2_LINES_IN`); counts are global and the per-sample attribution is statistical, and a preempted
-   span includes other threads' counts. The view adds counter columns to the function and span tables, a
-   `frame counters` timeline row and a table sorted by `DCU_LINES_IN`; `samples/perf_profiler/cache_misses` is
-   the tutorial.
+   span includes other threads' counts unless the capture's switch records carried counter snapshots, in which case
+   the report subtracts them from `spans`. The view adds counter columns to the function and span tables, a
+   `frame counters` timeline row and a table sorted by `DCU_LINES_IN`, and with switch records the run lanes and each
+   span's running/not running split; `samples/perf_profiler/cache_misses` is the tutorial.
 5. **GPU-bound:** capture `--frame`: `capturedFrame.overdraw` (above 3x is excess fill), `costliest` (per-draw GPU time,
    pixels written, call site), `bySite` (GPU time per call site), `gpu.passes`. Then `--frame --pictures` and
    `bin/xodk profile pictures FILE FOLDER` to inspect the images after the most expensive draws (the frame-replay frame

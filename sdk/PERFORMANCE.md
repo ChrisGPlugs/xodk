@@ -48,7 +48,9 @@ port, the video player) taught about speed and memory on the original Xbox: a 73
   span; `EndFrame` reads them for the frame's record. Attribution to a function is statistical (a sample's delta is
   the 1 ms interval ending at it) and the counters are global: a preempted span includes other threads' counts.
   `samples/perf_profiler/cache_misses` shows padded records against packed arrays: 33 335 to 8 462 L1 data line
-  fills a frame in its `layout` span.
+  fills a frame in its `layout` span. On a kernel with the switch hook (`switch=1`, `oxos_gdb` 1.3.4 or later), a
+  capture also records each thread switch (80 to 82 cycles a switch plain, 209 to 246 with counter snapshots, measured
+  by OXOS on a console); the host subtracts other threads' counts from preempted counter scopes from those snapshots.
 - **Measure a controlled scene, not a match.** Freeze what moves on its own (bots, physics), put the thing measured in
   view, change one thing at a time, and take a screenshot through the debugger (`bin/xodk screenshot`) to prove what was
   on screen: a measurement of a model that was not in view led to a wrong conclusion once.

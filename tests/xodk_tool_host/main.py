@@ -487,6 +487,17 @@ for event in valued["events"]:
 valued_report = xodk.profile_report_data(valued)
 check(valued_report["spans"]["inner"].get("value") == 42 and valued_report["spans"]["outer"].get("value", 0) == 0,
       f"profile report: span values summed by name ({valued_report['spans']})")
+# Blocking waits (BLOCK_BEGIN and BLOCK_END): paired per thread, with the stack copied at the start attributed as the
+# call site, and reported by kind, call site, object and thread.
+blocked = json.loads(json.dumps(lined))
+blocked["events"].append([60, 5 * million, 7, 26, 0xDEADBEEF, 2, 0])
+blocked["events"].append([61, 9 * million, 7, 27, 0xDEADBEEF, 0, 0])
+blocks = xodk.profile_report_data(blocked)["blocks"]
+check(blocks["count"] == 1 and abs(blocks["longest"] - 4.0) < 1e-9 and blocks["byKind"]["sleep"]["calls"] == 1
+      and blocks["bySite"][0]["site"] == "KeepBuffer (main.cpp:120)" and blocks["bySite"][0]["stack"][0].startswith("KeepBuffer")
+      and blocks["byObject"][0]["object"] == "0xdeadbeef" and blocks["byObject"][0]["kind"] == "sleep"
+      and blocks["byThread"][0]["thread"] == "thread 00000007",
+      f"profile report: blocking waits by kind, call site, object and thread ({blocks})")
 # The thread names NameThread recorded: in the report's map, the CPU thread table and its line rows; two threads with one
 # name get their ids after it.
 named = json.loads(json.dumps(capture))
@@ -499,6 +510,206 @@ shared = json.loads(json.dumps(capture))
 shared["threads"] = [[7, "same"], [9, "same"]]
 shared_report = xodk.profile_report_data(shared)
 check(shared_report["cpu"]["threads"] == {"same (00000007)": 2}, f"profile report: two threads with one name are told apart ({shared_report['cpu']['threads']})")
+# OXOS-THREADS? (contract C4a): the exact 749-byte answer from oxos_gdb 1.3.3 (8 threads, the idle one first with no
+# start), paged by FROM until count=0, and name merging with the capture's thread table: NameThread names win, an unnamed
+# thread takes its start routine's symbol from the title's code or the kernel's, else its address; switches and kernel
+# milliseconds are the end snapshot minus the start one.
+threads_answer = bytes.fromhex(
+    "4f584f532d544852454144532066726f6d3d30206e6578743d3820636f756e743d38207473633d3030303030303034356433323734636620"
+    "73776974636865733d31313630380a743d38303034323230382073746174653d32207072693d302073773d35313232206b74696d653d3131"
+    "37353720776169743d3020737461636b3d38303034383031302d38303034353031300a743d64303030343535382073746174653d35207072"
+    "693d312073773d32206b74696d653d3020776169743d302073746172743d383030313166383320737461636b3d64303031653030302d6430"
+    "3031623030300a743d64303032396264382073746174653d31207072693d382073773d34333137206b74696d653d3720776169743d302073"
+    "746172743d303030303030303020737461636b3d64303033623030302d64303033373030300a743d64303031376562382073746174653d32"
+    "207072693d392073773d31313730206b74696d653d3737343320776169743d302073746172743d303030366663353020737461636b3d6430"
+    "3037633030302d64303033633030300a743d64303031386562382073746174653d35207072693d382073773d3134206b74696d653d302077"
+    "6169743d302073746172743d303030366633383020737461636b3d64303039643030302d64303037643030300a743d643030313863353820"
+    "73746174653d35207072693d392073773d333034206b74696d653d3020776169743d302073746172743d303030396561333020737461636b"
+    "3d64303032323030302d64303031663030300a743d64303031383935382073746174653d35207072693d382073773d3133206b74696d653d"
+    "313720776169743d342073746172743d303030366633383020737461636b3d64303062653030302d64303039653030300a743d6430303138"
+    "3731382073746174653d35207072693d382073773d31206b74696d653d3020776169743d302073746172743d303030366633383020737461"
+    "636b3d64303064663030302d64303062663030300a")
+thread_lines = threads_answer.split(b"\n")[1:-1]
+
+
+def serve_threads(answer_for):
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("127.0.0.1", 0))
+    server.settimeout(0.2)
+    stop = threading.Event()
+    asked = []
+
+    def loop():
+        while not stop.is_set():
+            try:
+                question, sender = server.recvfrom(128)
+            except OSError:
+                continue
+            asked.append(question)
+            server.sendto(answer_for(question.decode()), sender)
+
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    return server, stop, thread, asked
+
+
+def threads_page(pages):
+    def answer_for(question):
+        position = int(question.split()[-1])
+        following, lines = pages.get(position, (position, []))
+        header = f"OXOS-THREADS from={position} next={following} count={len(lines)} tsc=000000045d3274cf switches=11608\n".encode()
+        return header + b"".join(line + b"\n" for line in lines)
+
+    return answer_for
+
+
+server, stop, thread, asked = serve_threads(threads_page({0: (8, thread_lines)}))
+try:
+    listed = xodk.debugger_threads("127.0.0.1", server.getsockname()[1], timeout=0.5)
+finally:
+    stop.set()
+    server.close()
+    thread.join(2)
+t = listed["threads"]
+check(len(thread_lines) == 8 and len(t) == 8 and listed["tsc"] == 0x45D3274CF and listed["switches"] == 11608
+      and t[0]["thread"] == 0x80042208 and t[0]["state"] == 2 and t[0]["priority"] == 0 and t[0]["switches"] == 5122
+      and t[0]["kernelTime"] == 11757 and t[0]["wait"] == 0 and t[0]["start"] is None
+      and t[0]["stackBase"] == 0x80048010 and t[0]["stackLimit"] == 0x80045010
+      and t[1]["thread"] == 0xD0004558 and t[1]["state"] == 5 and t[1]["start"] == 0x80011F83
+      and t[2]["start"] == 0 and t[3]["start"] == 0x6FC50 and t[6]["wait"] == 4
+      and asked == [b"OXOS-THREADS? 0", b"OXOS-THREADS? 8"],
+      f"debugger threads: the oxos_gdb 1.3.3 answer ({len(t)} threads, {listed['tsc']:x}, {asked})")
+server, stop, thread, asked = serve_threads(threads_page({0: (4, thread_lines[:4]), 4: (8, thread_lines[4:])}))
+try:
+    paged = xodk.debugger_threads("127.0.0.1", server.getsockname()[1], timeout=0.5)
+finally:
+    stop.set()
+    server.close()
+    thread.join(2)
+check([entry["thread"] for entry in paged["threads"]] == [entry["thread"] for entry in t]
+      and asked == [b"OXOS-THREADS? 0", b"OXOS-THREADS? 4", b"OXOS-THREADS? 8"],
+      f"debugger threads: pages followed by next until count=0 ({asked})")
+
+
+class StubCode:
+    def in_code(self, address):
+        return 0x80011000 <= address < 0x80020000
+
+    def function_of(self, address):
+        return "WorkerMain"
+
+
+class StubSymbols:
+    def lookup(self, address):
+        return "xk::core::RunLoopThread" if 0x60000 <= address < 0x80000 else None
+
+
+started = {"threads": [{"thread": 0x80042208, "switches": 5100, "kernelTime": 11700},
+                       {"thread": 0xD0004558, "switches": 0, "kernelTime": 0}]}
+merged = xodk.profile_merge_threads([[0x80042208, "main"], [0xDEADBEEF, "gone"]], started, listed, StubCode(), StubSymbols())
+by_thread = {entry[0]: entry for entry in merged}
+check(by_thread[0x80042208] == [0x80042208, "main", 2, 0, 22, 57]
+      and by_thread[0xD0004558] == [0xD0004558, "WorkerMain", 5, 1, 2, 0]
+      and by_thread[0xD0017EB8][1] == "xk::core::RunLoopThread"
+      and by_thread[0xD0029BD8][1] == "thread d0029bd8"
+      and by_thread[0xDEADBEEF] == [0xDEADBEEF, "gone", None, None, 0, 0] and len(merged) == 9
+      and xodk.profile_merge_threads([[7, "a"]], None, None, StubCode()) == [[7, "a"]],
+      f"profile merge threads: names from NameThread, the start routine's symbol or the address; deltas ({merged})")
+# Thread switches (contract C4b): the exact 20-byte and 28-byte datagrams from oxos_gdb 1.3.4, the command/query exchange
+# with a local debugger, and the report's CPU time, preemptions, ready time and subtraction of other threads' counters
+# from a preempted span.
+switch_plain = bytes.fromhex("4f584f532d53574954434845532066726f6d3d363931206e6578743d3639322064726f707065643d302073697a653d32300a"
+                             "7f0771b40d00000048a10380b8bc01d002000008")
+switch_pmc = bytes.fromhex("4f584f532d53574954434845532066726f6d3d31333839206e6578743d313339302064726f707065643d302073697a653d32380a"
+                           "66cd9be10d00000048a10380b8bc01d0020000098a4b861589ab502c")
+decoded_plain = xodk.decode_switch_answer(switch_plain)
+decoded_pmc = xodk.decode_switch_answer(switch_pmc)
+check(decoded_plain is not None and (decoded_plain["from"], decoded_plain["next"], decoded_plain["dropped"], decoded_plain["size"]) == (691, 692, 0, 20)
+      and decoded_plain["records"] == [(0x0DB471077F, 0x8003A148, 0xD001BCB8, 2, 0, 0, 8, None, None)]
+      and decoded_pmc is not None and (decoded_pmc["from"], decoded_pmc["next"], decoded_pmc["dropped"], decoded_pmc["size"]) == (1389, 1390, 0, 28)
+      and decoded_pmc["records"] == [(0x0DE19BCD66, 0x8003A148, 0xD001BCB8, 2, 0, 0, 9, 0x15864B8A, 0x2C50AB89)],
+      f"thread switches: the OXOS-SWITCHES datagrams decode ({decoded_plain}, {decoded_pmc})")
+
+switch_server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+switch_server.bind(("127.0.0.1", 0))
+switch_server.settimeout(0.05)
+switch_stop = threading.Event()
+
+
+def switch_debugger():
+    while not switch_stop.is_set():
+        try:
+            question, sender = switch_server.recvfrom(256)
+        except OSError:
+            continue
+        if question == b"OXOS-SWITCH start":
+            switch_server.sendto(b"OXOS-SWITCH on size=20 ring=0/3276 next=0 taken=0 cycles=35\n", sender)
+        elif question == b"OXOS-SWITCH stop":
+            switch_server.sendto(b"OXOS-SWITCH off size=20 ring=1/3276 next=1 taken=1 cycles=35\n", sender)
+        elif question == b"OXOS-SWITCHES?":
+            switch_server.sendto(switch_plain, sender)
+        elif question == b"OXOS-SWITCHES? 692":
+            switch_server.sendto(b"OXOS-SWITCHES from=692 next=692 dropped=0 size=20\n", sender)
+
+
+switch_thread = threading.Thread(target=switch_debugger, daemon=True)
+switch_thread.start()
+recorder = xodk.SwitchRecorder("127.0.0.1", switch_server.getsockname()[1])
+switch_line = recorder.start()
+for _ in range(200):
+    if len(recorder.records) >= 1:
+        break
+    time.sleep(0.01)
+stop_line = recorder.stop()
+switch_stop.set()
+switch_thread.join(2)
+switch_server.close()
+check(switch_line is not None and switch_line.split()[1:2] == ["on"] and len(recorder.records) == 1
+      and recorder.records[0] == (0x0DB471077F, 0x8003A148, 0xD001BCB8, 2, 0, 0, 8, None, None)
+      and recorder.dropped == 0 and recorder.position == 692 and stop_line is not None and stop_line.split()[1:2] == ["off"],
+      f"thread switches: start, read on a thread of its own, stop ({switch_line!r}, {stop_line!r}, {recorder.records})")
+
+switch_capture = {
+    "format": "xodk-profile", "version": 1, "cyclesPerSecond": 1000 * million, "names": ["", "work", "other"],
+    "events": [
+        [1, 0, 0x2, 2, 1, 0, 0],
+        [2, 10 * million, 0x2, 3, 1, 0, 0],
+        [3, 10 * million, 0x3, 2, 2, 0, 0],
+        [4, 10 * million + 1000, 0x2, 25, 1, [1000, 900], 0],
+        [5, 20 * million, 0x3, 3, 2, 0, 0],
+    ],
+    "threads": [[0x100, "thread 00000100", 2, 0, 10, 5], [0x2, "main", 2, 8, 50, 20], [0x3, "worker", 5, 8, 20, 3]],
+    "switches": [
+        [0, 0x100, 0x2, 2, 0, 1000, 100],
+        [4 * million, 0x2, 0x3, 1, 0, 1400, 500],
+        [6 * million, 0x3, 0x2, 1, 0, 1600, 520],
+        [10 * million, 0x2, 0x3, 1, 0, 2000, 900],
+        [12 * million, 0x3, 0x100, 5, 6, 2200, 1000],
+        [14 * million, 0x100, 0x2, 2, 0, 2200, 1000],
+    ],
+    "pmc": {"events": ["DCU_LINES_IN", "L2_LINES_IN"], "totals": [1000, 900], "seconds": 0.02},
+}
+switched_report = xodk.profile_report_data(switch_capture)
+switch_data = switched_report.get("switches") or {}
+switch_cpu = {entry["thread"]: entry for entry in switch_data.get("cpu", [])}
+switch_pairs = [(entry["from"], entry["to"], entry["count"], entry["milliseconds"]) for entry in switch_data.get("preemptions", [])]
+switch_ready = {entry["thread"]: entry["milliseconds"] for entry in switch_data.get("ready", [])}
+span_counters = switched_report["cpu"].get("counters", {})
+check(switch_data.get("count") == 6 and switch_cpu.get("main", {}).get("milliseconds") == 14
+      and switch_cpu.get("worker", {}).get("milliseconds") == 4 and switch_cpu.get("idle", {}).get("milliseconds") == 2
+      and abs(switch_cpu.get("main", {}).get("share", 0) - 0.7) < 1e-9
+      and switch_pairs == [("main", "worker", 2, 4.0), ("worker", "main", 1, 4.0)]
+      and switch_ready == {"main": 6, "worker": 4}
+      and span_counters.get("spans", {}).get("work", {}).get("total") == [800, 880]
+      and span_counters.get("spanPreemptionsSubtracted") == 1,
+      f"profile switches: CPU time, preemptions, ready time and preempted span counters ({switch_data}, {span_counters.get('spans')})")
+plain_capture = json.loads(json.dumps(switch_capture))
+plain_capture.pop("pmc")
+plain_capture["switches"] = [entry[:5] for entry in plain_capture["switches"]]
+plain_report = xodk.profile_report_data(plain_capture)
+check({entry["thread"]: entry["milliseconds"] for entry in plain_report["switches"]["cpu"]} == {"main": 14, "worker": 4, "idle": 2}
+      and "counters" not in plain_report["cpu"],
+      f"profile switches: records without counter snapshots ({plain_report['switches']['cpu']})")
 # The debugger's features: OXOS-FEATURES? in any token order, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,
 # and no answer.
 def feature_exchange(replies):

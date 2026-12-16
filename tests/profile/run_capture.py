@@ -84,6 +84,10 @@ def main():
             vblanks = [event for event in json.loads(capture.read_text())["events"] if event[3] == 23]
             check(len(vblanks) >= frames.get("count", 0) // 2 and sum(frames.get("blanks", [])) == frames.get("count", 0),
                   f"vertical blank marks: {len(vblanks)} blanks, frames by blanks {frames.get('blanks')}")
+            blocks = report.get("blocks", {})
+            check(blocks.get("count", 0) > 0 and blocks.get("bySite") and blocks.get("byThread") and blocks.get("byObject"),
+                  f"blocking waits: {blocks.get('count')} waits, longest {blocks.get('longest', 0):.2f} ms, kinds {list(blocks.get('byKind', {}))}, "
+                  f"top site {blocks.get('bySite', [{}])[0].get('site')}")
             names = set((report.get("threadNames") or {}).values())
             check({"main", "worker"} <= names, f"thread names from NameThread: {report.get('threadNames')}")
             log_lines = [text for _, text in json.loads(capture.read_text()).get("log", [])]

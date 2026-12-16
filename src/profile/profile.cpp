@@ -1080,6 +1080,22 @@ Statistics GetStatistics()
     return Statistics{written, overwritten, state.frames, gpuDraws.load(std::memory_order_relaxed), state.allocationsMade, outstandingAllocations};
 }
 
+void BeginBlock(BlockKind kind, const void *object)
+{
+    if (!detail::recording.load(std::memory_order_relaxed))
+        return;
+    auto *name = const_cast<char *>(static_cast<const char *>(object));
+    detail::Write(EventType::BLOCK_BEGIN, name, RecordStack(), static_cast<uint16_t>(kind));
+}
+
+void EndBlock(BlockKind kind, const void *object)
+{
+    if (!detail::recording.load(std::memory_order_relaxed))
+        return;
+    auto *name = const_cast<char *>(static_cast<const char *>(object));
+    detail::Write(EventType::BLOCK_END, name, 0, static_cast<uint16_t>(kind));
+}
+
 uint32_t RecordStack()
 {
     xodk_profile_state_block &state = xodk_profile_state;
