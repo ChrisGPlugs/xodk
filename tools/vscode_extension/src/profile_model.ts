@@ -144,6 +144,8 @@ export interface CpuSample {
     thread: number;
     stack: number;   // into Cpu.stacks
     span: string;    // the innermost span open on its thread then
+    level?: number;  // index into SAMPLE_LEVELS, when the capture has it
+    counters?: [number, number];  // the sample's hardware counter deltas, when counted
 }
 
 // A sample's context from the sampler's Where and IRQL fields (xodk.py's PROFILE_SAMPLE_LEVELS).
@@ -163,6 +165,7 @@ export interface Cpu {
     mainThread: number;
     stacks: string[][];  // function names, innermost first
     lines: string[][];   // each stack frame's "file:line" ('' when unknown), as stacks
+    frameKinds?: number[][];  // each stack frame's kind (CODE_KIND), as stacks, when the capture has code frames
     samples: CpuSample[];
     // Samples at dispatch level or above: the title's and the kernel's DPCs and interrupt routines.
     interrupts: InterruptSample[];
@@ -415,6 +418,7 @@ export interface Summary {
     resources: Resources;
     files: Files;
     allocations: Allocations;
+    cpu?: Cpu;  // set by summarizeRange: the CPU samples within the range
 }
 
 export interface ProfileModel {
@@ -438,6 +442,7 @@ export interface ProfileModel {
     draws: Draw[];
     drawGroups: string[];  // DRAW_GROUPS, for the view's page
     cpu: Cpu;
+    fileCalls: FileCall[];  // every file call of the capture (for range summaries)
     pictures: Pictures;
     audio: AudioSummary | null;
     memoryMap: MemoryMap | null;
@@ -900,6 +905,7 @@ export function buildModel(capture: Capture): ProfileModel {
         draws,
         drawGroups: DRAW_GROUPS,
         cpu: buildCpu(capture, at, spansByThread, mainThread ?? 0, codeFrames, Math.max(frames.length, 1)),
+        fileCalls,
         pictures: picturesOf(capture, draws),
         audio: summarizeAudio(counters, marks),
         memoryMap: summarizeMemoryMap(capture, snapshots, at),
@@ -976,9 +982,12 @@ function buildCpu(capture: Capture, at: (time: number) => number, spansByThread:
         }
         return '(no span)';
     };
-    const samples: CpuSample[] = cpu.samples.map(([time, thread, stack]) => {
+    const samples: CpuSample[] = cpu.samples.map(([time, thread, stack], index) => {
         const milliseconds = at(time);
-        return { time: milliseconds, thread, stack, span: spanAt(thread, milliseconds) };
+        const level = cpu.levels?.[index];
+        const counters = cpu.counters?.deltas?.[index];
+        return { time: milliseconds, thread, stack, span: spanAt(thread, milliseconds),
+            ...(level !== undefined ? { level } : {}), ...(counters ? { counters: [counters[0], counters[1]] as [number, number] } : {}) };
     });
     const interrupts: InterruptSample[] = [];
     cpu.samples.forEach(([time], index) => {
@@ -1051,6 +1060,7 @@ function buildCpu(capture: Capture, at: (time: number) => number, spansByThread:
         mainThread,
         stacks,
         lines,
+        ...(frameStacks ? { frameKinds: frameStacks.map((stack) => stack.map((frame) => frame.kind)) } : {}),
         samples,
         interrupts,
         counterEvents,
@@ -1349,6 +1359,219 @@ function summarize(frames: Frame[], spanTotals: Map<string, Totals>, waitTotals:
     };
 }
 
+// --- Summaries for a time range (the view's "Tables follow zoom")
+
+function rangeCpu(cpu: Cpu, start: number, end: number, frameCount: number): Cpu {
+    const samples = cpu.samples.filter((sample) => sample.time >= start && sample.time <= end);
+    const selfCounts = new Map<string, number>();
+    const totalCounts = new Map<string, number>();
+    const spanCounts = new Map<string, Map<string, number>>();
+    const selfCounters = new Map<string, [number, number]>();
+    const totalCounters = new Map<string, [number, number]>();
+    const hasCounters = samples.some((sample) => sample.counters !== undefined);
+    const addCounter = (table: Map<string, [number, number]>, name: string, delta: [number, number]) => {
+        const entry = table.get(name) ?? [0, 0] as [number, number];
+        entry[0] += delta[0];
+        entry[1] += delta[1];
+        table.set(name, entry);
+    };
+    for (const sample of samples) {
+        const stack = cpu.stacks[sample.stack] ?? [];
+        const leaf = stack[0] ?? '?';
+        selfCounts.set(leaf, (selfCounts.get(leaf) ?? 0) + 1);
+        if (sample.counters)
+            addCounter(selfCounters, leaf, sample.counters);
+        for (const name of new Set(stack)) {
+            totalCounts.set(name, (totalCounts.get(name) ?? 0) + 1);
+            if (sample.counters)
+                addCounter(totalCounters, name, sample.counters);
+        }
+        const inSpan = spanCounts.get(sample.span) ?? new Map<string, number>();
+        inSpan.set(leaf, (inSpan.get(leaf) ?? 0) + 1);
+        spanCounts.set(sample.span, inSpan);
+    }
+    const ranked = (counts: Map<string, number>, counterTable: Map<string, [number, number]>) => [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30)
+        .map(([name, number]) => ({ function: name, samples: number, share: number / Math.max(samples.length, 1),
+            ...(hasCounters ? { counters: counterTable.get(name) ?? [0, 0] as [number, number] } : {}) }));
+    const titleCounts = new Map<string, number>();
+    const hottestCounts = new Map<string, number>();
+    const threadSamples = new Map<number, number>();
+    if (cpu.frameKinds) {
+        for (const sample of samples) {
+            const functions = cpu.stacks[sample.stack] ?? [];
+            const lines = cpu.lines[sample.stack] ?? [];
+            const kinds = cpu.frameKinds[sample.stack] ?? [];
+            threadSamples.set(sample.thread, (threadSamples.get(sample.thread) ?? 0) + 1);
+            const own = kinds.findIndex((kind) => kind === CODE_KIND.OWN);
+            const labelAt = (index: number) => lines[index] ? `${functions[index]} (${lines[index]})` : functions[index] ?? '?';
+            if (own >= 0) {
+                const key = sample.thread + '\n' + labelAt(own);
+                titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1);
+            }
+            if (functions.length > 0) {
+                const key = sample.thread + '\n' + labelAt(0);
+                hottestCounts.set(key, (hottestCounts.get(key) ?? 0) + 1);
+            }
+        }
+    }
+    const perSample = 1000 / (cpu.hz || 1000);
+    const lineList = (counts: Map<string, number>) => [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([key, number]) => {
+        const [thread, line] = key.split('\n');
+        return { line, thread: Number(thread), samples: number, share: number / (threadSamples.get(Number(thread)) ?? 1),
+            milliseconds: number * perSample / Math.max(frameCount, 1) };
+    });
+    const interrupts: InterruptSample[] = [];
+    for (const sample of samples) {
+        const level = sample.level;
+        if (level === 1 || level === 3 || level === 4) {
+            const stack = cpu.stacks[sample.stack] ?? [];
+            interrupts.push({ time: sample.time, level, name: SAMPLE_LEVELS[level], leaf: stack[0] ?? '?' });
+        }
+    }
+    return {
+        hz: cpu.hz, dropped: cpu.dropped, mainThread: cpu.mainThread, stacks: cpu.stacks, lines: cpu.lines,
+        ...(cpu.frameKinds ? { frameKinds: cpu.frameKinds } : {}), samples, interrupts, counterEvents: cpu.counterEvents,
+        titleLines: lineList(titleCounts), hottestLines: lineList(hottestCounts),
+        self: ranked(selfCounts, selfCounters), total: ranked(totalCounts, totalCounters),
+        bySpan: [...spanCounts.entries()].map(([span, counts]) => ({
+            span, samples: [...counts.values()].reduce((sum, number) => sum + number, 0),
+            functions: [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, number]) => ({ function: name, samples: number })),
+        })).sort((a, b) => b.samples - a.samples),
+    };
+}
+
+// The capture's summary over a time range (tables follow the timeline's zoom): frames, spans, waits, draws, CPU, files
+// and counters are clipped to [start, end] (milliseconds from the capture's start); snapshots and allocations are as
+// their snapshots recorded them.
+export function summarizeRange(model: ProfileModel, start: number, end: number): Summary {
+    if (!(end > start))
+        return model.summary;
+    const frames = model.frames.filter((frame) => frame.end >= start && frame.start <= end)
+        .map((frame) => ({ ...frame, start: Math.max(frame.start, start), end: Math.min(frame.end, end) }));
+    const spanTotals = new Map<string, Totals>();
+    const waitTotals = new Map<string, Totals>();
+    for (const track of model.tracks) {
+        const spans = [...track.spans].sort((a, b) => a.start - b.start || a.depth - b.depth);
+        const open: { span: Span; clipped: number; own: number }[] = [];
+        const finish = () => {
+            const top = open.pop()!;
+            if (open.length > 0)
+                open[open.length - 1].own -= top.clipped;
+            if (top.clipped > 0) {
+                if (top.span.wait)
+                    addTotals(waitTotals, top.span.name, top.clipped, Math.max(0, top.own), 0);
+                else if (!top.span.file && !top.span.block)
+                    addTotals(spanTotals, top.span.name, top.clipped, Math.max(0, top.own), top.span.value ?? 0);
+            }
+        };
+        for (const span of spans) {
+            if (span.wait || span.file || span.block)
+                continue;
+            while (open.length > 0 && span.start >= open[open.length - 1].span.end)
+                finish();
+            const clipped = Math.max(0, Math.min(end, span.end) - Math.max(start, span.start));
+            open.push({ span, clipped, own: clipped });
+        }
+        while (open.length > 0)
+            finish();
+        for (const span of spans) {
+            if (!span.wait)
+                continue;
+            const clipped = Math.max(0, Math.min(end, span.end) - Math.max(start, span.start));
+            if (clipped > 0)
+                addTotals(waitTotals, span.name, clipped, clipped, 0);
+        }
+    }
+    const draws = model.draws.filter((draw) => draw.time >= start && draw.time <= end);
+    const fileCalls = model.fileCalls.filter((call) => call.at + call.milliseconds >= start && call.at <= end);
+    const counters = new Map<string, Counter>();
+    for (const counter of model.counters) {
+        const points = counter.points.filter((point) => point[0] >= start && point[0] <= end);
+        if (points.length > 0) {
+            const values = points.map((point) => point[1]);
+            counters.set(counter.name, { name: counter.name, points, lowest: Math.min(...values), highest: Math.max(...values) });
+        }
+    }
+    const gpuFrames = frames.filter((frame) => frame.gpu !== undefined);
+    const passes = new Map<string, { total: number; longest: number; frames: number }>();
+    for (const frame of gpuFrames) {
+        for (const pass of frame.passes) {
+            const entry = passes.get(pass.name) ?? { total: 0, longest: 0, frames: 0 };
+            entry.total += pass.milliseconds;
+            entry.longest = Math.max(entry.longest, pass.milliseconds);
+            entry.frames += 1;
+            passes.set(pass.name, entry);
+        }
+    }
+    const times = frames.map((frame) => frame.end - frame.start);
+    const screenPixels = model.summary.capturedFrame.screenPixels;
+    return {
+        frameCount: frames.length,
+        averageFrame: times.length > 0 ? times.reduce((sum, time) => sum + time, 0) / times.length : 0,
+        longestFrame: times.length > 0 ? Math.max(...times) : 0,
+        slowest: [...frames].sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, 10),
+        gpuFrames: gpuFrames.length,
+        averageGpu: gpuFrames.length > 0 ? gpuFrames.reduce((sum, frame) => sum + frame.gpu!, 0) / gpuFrames.length : 0,
+        longestGpu: gpuFrames.length > 0 ? Math.max(...gpuFrames.map((frame) => frame.gpu!)) : 0,
+        passes: [...passes.entries()].map(([name, entry]) => ({ name, average: entry.total / entry.frames, longest: entry.longest, frames: entry.frames })),
+        spans: [...spanTotals.entries()].map(([name, totals]) => ({ name, totals })).sort((a, b) => b.totals.selfMilliseconds - a.totals.selfMilliseconds),
+        waits: [...waitTotals.entries()].map(([name, totals]) => ({ name, totals })).sort((a, b) => b.totals.milliseconds - a.totals.milliseconds),
+        draws: summarizeDraws(draws, frames.length),
+        capturedFrame: summarizeCapturedFrame(draws, screenPixels),
+        memory: summarizeMemory(counters),
+        resources: model.summary.resources,
+        files: summarizeFiles(fileCalls),
+        allocations: model.summary.allocations,
+        cpu: rangeCpu(model.cpu, start, end, frames.length),
+    };
+}
+
+// The duration histogram of a span name (X7.2): its spans' durations within a range (the whole capture when omitted),
+// in equal buckets, with p50, p99 and max, and each bucket's first span instance for jumping to it.
+export interface SpanDurationStats {
+    name: string;
+    calls: number;
+    buckets: { start: number; end: number; count: number; instance?: { start: number; end: number; thread: number } }[];
+    p50: number;
+    p99: number;
+    max: number;
+    instances: { start: number; end: number; duration: number; thread: number }[];
+}
+
+export function spanDurationHistogram(model: ProfileModel, name: string, start = -Infinity, end = Infinity): SpanDurationStats {
+    const instances: { start: number; end: number; duration: number; thread: number }[] = [];
+    for (const track of model.tracks) {
+        for (const span of track.spans) {
+            if (span.wait || span.file || span.block || span.name !== name)
+                continue;
+            if (span.end < start || span.start > end)
+                continue;
+            instances.push({ start: span.start, end: span.end, duration: span.end - span.start, thread: track.thread });
+        }
+    }
+    instances.sort((a, b) => a.duration - b.duration);
+    if (instances.length === 0)
+        return { name, calls: 0, buckets: [], p50: 0, p99: 0, max: 0, instances: [] };
+    const durations = instances.map((instance) => instance.duration);
+    const percentile = (fraction: number) => {
+        const position = (durations.length - 1) * fraction;
+        const lower = Math.floor(position);
+        const upper = Math.min(lower + 1, durations.length - 1);
+        return durations[lower] + (durations[upper] - durations[lower]) * (position - lower);
+    };
+    const max = durations[durations.length - 1];
+    const width = max > 0 ? max / 20 : 1;
+    const buckets = Array.from({ length: 20 }, (_, index) => ({ start: index * width, end: (index + 1) * width, count: 0,
+        instance: undefined as SpanDurationStats['buckets'][number]['instance'] }));
+    for (const instance of instances) {
+        const index = Math.min(19, Math.floor(instance.duration / width));
+        buckets[index].count += 1;
+        if (!buckets[index].instance)
+            buckets[index].instance = { start: instance.start, end: instance.end, thread: instance.thread };
+    }
+    return { name, calls: instances.length, buckets, p50: percentile(0.5), p99: percentile(0.99), max, instances };
+}
+
 // --- Comparing two captures
 
 // One line of a comparison: a measure in the first capture and in the second (null where one has none).
@@ -1397,6 +1620,32 @@ export function compareModels(first: ProfileModel, second: ProfileModel): Compar
     }
     const top = (model: ProfileModel) => model.cpu.self.slice(0, 10).map((entry) => ({ name: entry.function, value: entry.share * 100 }));
     both(top(first), top(second), (entry) => entry.name, (entry) => entry.value, 'CPU self time', '%');
+    const selfPerFrame = (model: ProfileModel) => model.cpu.self.slice(0, 10)
+        .map((entry) => ({ name: entry.function, value: entry.samples / perFrame(model) }));
+    both(selfPerFrame(first), selfPerFrame(second), (entry) => entry.name, (entry) => entry.value, 'CPU self samples (per frame)', '');
+    const counterEvents = first.counterEvents.length === 2 ? first.counterEvents : second.counterEvents;
+    if (counterEvents.length === 2) {
+        const frameCounters = (model: ProfileModel) => {
+            const counted = model.frames.filter((frame) => frame.counters !== undefined);
+            if (counted.length === 0)
+                return [];
+            return counterEvents.map((name, index) => ({ name, value: counted.reduce((sum, frame) => sum + (frame.counters?.[index] ?? 0), 0) / counted.length }));
+        };
+        both(frameCounters(first), frameCounters(second), (entry) => entry.name, (entry) => entry.value, 'hardware counters (per frame)', '');
+        const spanCounters = (model: ProfileModel) => {
+            const frames_ = Math.max(model.summary.frameCount, 1);
+            const result: { name: string; value: number }[] = [];
+            for (const entry of model.summary.spans) {
+                counterEvents.forEach((event, index) => {
+                    if (entry.totals.counters[index] !== 0)
+                        result.push({ name: entry.name + ' ' + event, value: entry.totals.counters[index] / frames_ });
+                });
+            }
+            return result;
+        };
+        both(spanCounters(first), spanCounters(second), (entry) => entry.name, (entry) => entry.value,
+            'hardware counters by span (per frame)', '');
+    }
     const memory: [string, keyof Memory][] = [['min free memory', 'freeMemoryLowest'], ['peak heap', 'heapUsedHighest'],
         ['peak GPU heap', 'gpuHeapUsedHighest']];
     for (const [label, key] of memory) {
@@ -1421,4 +1670,21 @@ export function compareModels(first: ProfileModel, second: ProfileModel): Compar
         second.summary.allocations.bySite.map((entry) => ({ name: entry.site, value: entry.bytes / 1024 })),
         (entry) => entry.name, (entry) => entry.value, 'outstanding allocations by site', 'KB');
     return rows;
+}
+
+// A differential flame graph's colouring (X7.3): each function's self samples a frame in second minus first (positive:
+// the second capture spends more samples there). Feedback from compareModels' CPU self rows.
+export function compareFlameSelf(first: ProfileModel, second: ProfileModel): Record<string, number> {
+    const counts = (model: ProfileModel) => {
+        const result = new Map<string, number>();
+        const frames = Math.max(model.summary.frameCount, 1);
+        for (const entry of model.cpu.self)
+            result.set(entry.function, (result.get(entry.function) ?? 0) + entry.samples / frames);
+        return result;
+    };
+    const left = counts(first), right = counts(second);
+    const diff: Record<string, number> = {};
+    for (const name of new Set([...left.keys(), ...right.keys()]))
+        diff[name] = (right.get(name) ?? 0) - (left.get(name) ?? 0);
+    return diff;
 }

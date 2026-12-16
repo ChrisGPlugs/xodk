@@ -3298,10 +3298,15 @@ class CpuSampler:
     """OXOS's CPU sampler (oxos_gdb 1.2.3 on; OXOS-SAMPLE and OXOS-SAMPLES? on UDP 2161, nothing stopped): started at HZ
     with WORDS stack words a sample, read on a thread of its own while a capture runs, stopped and read to its end."""
 
-    def __init__(self, address, port, hz, words, scan=0, code_range=None, depth=0, keep_seconds=0.0, pmc=False, mode="title"):
+    def __init__(self, address, port, hz, words, scan=0, code_range=None, depth=0, keep_seconds=0.0, pmc=False, mode="title",
+                 auto_depth=False):
         self.address, self.port, self.hz, self.words = address, port, hz, words
         # title: samples only threads in the title's code (OXOS skips idle); all: every tick, idle included (--sample-idle).
         self.mode = mode
+        # Automatic sample depth (X7.5): watch the first second's scan-cut flags and raise depth= when over 5% are cut.
+        self.auto_depth = auto_depth
+        self.auto_checked = False
+        self.depth_pending = None
         # How far up the stack the scan reads, in KB (oxos_gdb's depth=, 16 to 64; 0: the debugger's default).
         self.depth = depth
         self.start_line = None
@@ -3367,6 +3372,47 @@ class CpuSampler:
             self.trim()
             return True
         return False
+
+    def deeper_depth_needed(self):
+        """After the first second of samples: the deeper scan depth to restart with when more than 5% of the samples had
+        the scan cut (flag bit 0), or None. Marks the check done."""
+        if not self.auto_depth or self.scan == 0 or self.auto_checked or len(self.samples) < 2:
+            return None
+        first = SAMPLE.unpack_from(self.samples[0])[0]
+        newest = SAMPLE.unpack_from(self.samples[-1])[0]
+        if newest - first < self.tsc_khz * 1000:
+            return None
+        self.auto_checked = True
+        total = cut = 0
+        for raw in self.samples:
+            stamp, _eip, _esp, _ebp, _thread, _where, _irql, _words, flags = SAMPLE.unpack_from(raw)
+            if stamp <= first + self.tsc_khz * 1000:
+                total += 1
+                if flags & 0x01:
+                    cut += 1
+        if total >= 20 and cut * 20 > total:
+            current = self.depth if self.depth else 16
+            if current < 64:
+                self.depth_pending = min(64, max(32, current * 2))
+                return self.depth_pending
+        return None
+
+    def apply_depth(self, depth):
+        """Stops the sampler, raises its scan depth to depth KB and starts it again (the first second's samples are
+        dropped so that the capture has one sampler's records)."""
+        self.stopping.set()
+        if self.thread:
+            self.thread.join(timeout=5)
+        self.command("stop")
+        self.depth = depth
+        self.depth_pending = None
+        self.auto_checked = True
+        self.samples, self.dropped, self.position = [], 0, None
+        self.pmc_header = False
+        self.stopping.clear()
+        line = self.start()
+        self.start_line = line
+        return line
 
     def trim(self):
         """Drops samples older than the last keep_seconds, read from the newest sample's time stamp and the clock's rate."""
@@ -3967,6 +4013,19 @@ def profile_frame_choice(arguments):
     return count
 
 
+def service_sampler_depth(sampler):
+    """Raises the sampler's scan depth after its first second when more than 5% of samples were cut (X7.5)."""
+    if sampler is None:
+        return
+    depth = sampler.deeper_depth_needed()
+    if depth is None:
+        return
+    say(f"more than 5% of the first second's samples had their scan cut: sampling again with depth={depth} KB")
+    line = sampler.apply_depth(depth)
+    if line is None or "error" in line:
+        say(f"warning: could not restart the sampler at depth={depth} KB ({line or 'no answer'})")
+
+
 def profile_capture(arguments):
     """Asks the running title to record (unless it does already), waits, then reads its ring through the debugger and
     writes a .xprof file: the events, their names and the clock, for `xodk profile report` and VS Code's view."""
@@ -4083,7 +4142,8 @@ def profile_capture(arguments):
         keep_seconds = arguments.seconds if arguments.trigger_frame_ms else 0.0
         sampler = CpuSampler(sample_address, xemu_debugger_discovery_port(console) or DISCOVERY_PORT, arguments.samples, words, arguments.sample_scan,
                              (code.text_start, code.text_start + len(code.text)), arguments.sample_depth, keep_seconds=keep_seconds,
-                             pmc=counter_names is not None, mode="all" if arguments.sample_idle else "title")
+                             pmc=counter_names is not None, mode="all" if arguments.sample_idle else "title",
+                             auto_depth=arguments.sample_scan > 0 and arguments.sample_depth == 0)
         line = sampler.start()
         sampler.start_line = line
         if line is None or "error" in line:
@@ -4173,6 +4233,7 @@ def profile_capture(arguments):
             current = profile_read_state(host, port, mem, address)
             while not current["triggered"] and current["recording"] and time.monotonic() < deadline:
                 time.sleep(poll)
+                service_sampler_depth(sampler)
                 current = profile_read_state(host, port, mem, address)
             if not current["triggered"]:
                 if sampler:
@@ -4195,7 +4256,10 @@ def profile_capture(arguments):
             if sampler:
                 say(f"the sampler: {sampler.stop() or 'no answer to stop'}")
         else:
-            time.sleep(arguments.seconds)
+            deadline = time.monotonic() + arguments.seconds
+            while time.monotonic() < deadline:
+                time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+                service_sampler_depth(sampler)
             if sampler:
                 say(f"the sampler: {sampler.stop() or 'no answer to stop'}")
 
@@ -4409,6 +4473,14 @@ def profile_capture(arguments):
                                  "dropped": sampler.dropped,
                                  "stacks": [[name_of(frame_table.frames[index][0]) for index in stack] for stack in stacks],
                                  "frameStacks": stacks, "samples": samples, "levels": levels}
+        eips = []
+        for record in sampler.samples:
+            try:
+                eips.append(SAMPLE.unpack_from(record)[1])
+            except struct.error:
+                eips.append(0)
+        if len(eips) == len(samples):
+            capture["cpuSamples"]["eips"] = eips
         if counter_names is not None:
             capture["cpuSamples"]["counters"] = {"events": list(counter_names), "deltas": deltas}
         say(f"{len(samples)} CPU samples, {len(stacks)} different stacks" + (f", {sampler.dropped} dropped" if sampler.dropped else ""))
@@ -5738,6 +5810,31 @@ def profile_compare_rows(first, second):
         add("draws", "CPU per draw", *[entry["averageMicroseconds"] if entry else None for entry in draws], "µs")
     both([(entry["function"], entry["share"] * 100) for entry in first["cpu"].get("self", [])[:10]],
          [(entry["function"], entry["share"] * 100) for entry in second["cpu"].get("self", [])[:10]], "CPU self time", "%")
+    both([(entry["function"], entry["samples"] / frames(first)) for entry in first["cpu"].get("self", [])[:10]],
+         [(entry["function"], entry["samples"] / frames(second)) for entry in second["cpu"].get("self", [])[:10]],
+         "CPU self samples (per frame)", "")
+    first_counters = first["cpu"].get("counters") or {}
+    second_counters = second["cpu"].get("counters") or {}
+    if first_counters or second_counters:
+        def frame_counter_values(report, counters):
+            result = []
+            average = (counters.get("frames") or {}).get("average")
+            events_ = counters.get("events") or []
+            if average:
+                result = [(events_[i], average[i]) for i in range(min(2, len(average), len(events_)))]
+            return result
+        both(frame_counter_values(first, first_counters), frame_counter_values(second, second_counters),
+             "hardware counters (per frame)", "")
+        def span_counter_values(report, counters):
+            result = []
+            events_ = counters.get("events") or []
+            frames_ = max(report["frames"]["count"], 1)
+            for span_name, entry in (counters.get("spans") or {}).items():
+                for index, event in enumerate(events_[:2]):
+                    result.append((f"{span_name} {event}", entry["total"][index] / frames_))
+            return result
+        both(span_counter_values(first, first_counters), span_counter_values(second, second_counters),
+             "hardware counters by span (per frame)", "")
     for label, key in (("min free memory", "freeMemoryLowest"), ("peak heap", "heapUsedHighest"), ("peak GPU heap", "gpuHeapUsedHighest")):
         a, b = first["memory"][key], second["memory"][key]
         if a is not None or b is not None:
@@ -6006,6 +6103,140 @@ def profile_export(arguments):
         say(f"exported {arguments.format} to {arguments.out}")
     else:
         sys.stdout.write(text + ("" if text.endswith("\n") else "\n"))
+
+
+def profile_disassemble_data(capture, function_name, symbols=None):
+    """A function disassembled from main.exe with llvm-objdump, with the CPU samples and counter deltas that landed
+    on each instruction and source line (X7.4). At 1 ms sampling the per-instruction figures are statistical."""
+    cpu = capture.get("cpuSamples") or {}
+    if not cpu.get("samples"):
+        fail("the capture has no CPU samples: capture with --samples")
+    if symbols is None:
+        folder = pathlib.Path(capture.get("titleFolder") or ".")
+        for candidate in (folder / "build" / "bin" / "main.exe", folder / "build" / "debug" / "bin" / "main.exe"):
+            if candidate.is_file():
+                symbols = candidate
+                break
+    if symbols is None or not pathlib.Path(symbols).is_file():
+        fail("no main.exe for the disassembly: pass --symbols FILE")
+    symbols = pathlib.Path(symbols)
+    code = TitleCode(str(symbols))
+    containing = function_name
+    try:
+        index = code.function_names.index(function_name)
+    except ValueError:
+        matches = [i for i, name in enumerate(code.function_names) if name.endswith(function_name) or function_name in name]
+        if matches:
+            index = matches[0]
+        else:
+            # An inlined function (its name comes from the line tables): find the symbol that contains one of its
+            # sampled instruction pointers, and disassemble that symbol, its lines naming the inlined function.
+            eips = cpu.get("eips") or []
+            code.locate({eip for eip in eips if code.in_code(eip)})
+            index = None
+            for eip in eips:
+                if not code.in_code(eip):
+                    continue
+                described = code.describe(eip, False)
+                if any(frame[0] == function_name or frame[0].endswith(function_name) for frame in described):
+                    containing = code.function_of(eip)
+                    index = code.function_names.index(containing)
+                    break
+            if index is None:
+                fail(f"no function {function_name!r} in {symbols} or the capture's sampled addresses")
+    start = code.function_starts[index]
+    end = code.function_starts[index + 1] if index + 1 < len(code.function_starts) else code.text_start + len(code.text)
+    try:
+        listing = subprocess.run([str(code.tools / "llvm-objdump"), "-d", "--no-show-raw-insn", f"--start-address=0x{start:x}",
+                                  f"--stop-address=0x{end:x}", str(symbols)], capture_output=True, text=True, timeout=120).stdout
+    except (OSError, subprocess.TimeoutExpired) as error:
+        fail(f"llvm-objdump could not read {symbols}: {error}")
+    instructions = []
+    for line in listing.splitlines():
+        match = re.match(r"^\s*([0-9a-fA-F]+):\s+(.+?)\s*$", line)
+        if match:
+            instructions.append({"address": int(match.group(1), 16), "instruction": match.group(2)})
+    if not instructions:
+        fail(f"llvm-objdump gave no instructions for {function_name} (0x{start:08x}..0x{end:08x})")
+    eips = cpu.get("eips") or []
+    samples = cpu.get("samples") or []
+    have_eips = len(eips) == len(samples) and len(eips) > 0
+    sample_counts = {}
+    counter_sums = {}
+    counters_data = cpu.get("counters")
+    deltas = counters_data.get("deltas") if counters_data else None
+    for sample_index, eip in enumerate(eips if have_eips else []):
+        if start <= eip < end:
+            sample_counts[eip] = sample_counts.get(eip, 0) + 1
+            if deltas is not None and sample_index < len(deltas):
+                pair = counter_sums.setdefault(eip, [0, 0])
+                pair[0] += deltas[sample_index][0]
+                pair[1] += deltas[sample_index][1]
+    addresses = [item["address"] for item in instructions]
+    code.locate(set(addresses))
+    for item in instructions:
+        described = code.describe(item["address"], False)
+        function, location, _kind = described[0] if described else (function_name, "", TitleCode.OTHER)
+        item["function"] = function
+        item["line"] = f"{function} ({location})" if location else function
+        item["samples"] = sample_counts.get(item["address"], 0)
+        if item["address"] in counter_sums:
+            item["counters"] = counter_sums[item["address"]]
+    inlined = containing != function_name
+    if inlined:
+        matching = [item for item in instructions if item["function"] == function_name]
+        if matching:
+            instructions = matching
+    lines_by_text = {}
+    line_order = []
+    for item in instructions:
+        location = item["line"]
+        if location and location not in lines_by_text:
+            lines_by_text[location] = {"line": location, "samples": 0, **({"counters": [0, 0]} if deltas is not None else {})}
+            line_order.append(location)
+        if location:
+            entry = lines_by_text[location]
+            entry["samples"] += item["samples"]
+            if "counters" in entry and "counters" in item:
+                entry["counters"][0] += item["counters"][0]
+                entry["counters"][1] += item["counters"][1]
+    result = {"function": function_name, "containingFunction": containing, "inlined": inlined,
+              "start": f"0x{start:08x}", "end": f"0x{end:08x}", "symbols": str(symbols),
+              "statistical": True, "samplingMilliseconds": 1000.0 / cpu.get("hz", 1000),
+              "samples": sum(item["samples"] for item in instructions), "capturedSamples": len(samples),
+              "hasInstructionPointers": have_eips, "instructions": [
+                  {"address": f"0x{item['address']:08x}", "instruction": item["instruction"], "line": item["line"],
+                   "samples": item["samples"], **({"counters": item["counters"]} if "counters" in item else {})}
+                  for item in instructions],
+              "lines": [lines_by_text[location] for location in line_order]}
+    if counters_data:
+        result["counters"] = list(counters_data.get("events", []))
+    return result
+
+
+def profile_disassemble(arguments):
+    """Prints a function's disassembly with its CPU samples and counter deltas (JSON with --json)."""
+    capture = read_profile_capture(arguments.capture)
+    data = profile_disassemble_data(capture, arguments.function, arguments.symbols)
+    if arguments.json:
+        print(json.dumps(data, indent=2))
+        return
+    print(f"{data['function']} ({data['start']}..{data['end']}): {data['samples']} of {data['capturedSamples']} samples; "
+          f"1 ms sampling: per-instruction figures are statistical")
+    if not data["hasInstructionPointers"]:
+        print("  (the capture has no per-sample instruction pointers: capture with this host tool's --samples)")
+    counters = data.get("counters")
+    print("  address     samples" + (f"  {counters[0]:>14} {counters[1]:>14}" if counters else "") + "  source / instruction")
+    for item in data["instructions"]:
+        counter_text = ""
+        if counters and "counters" in item:
+            counter_text = f"  {item['counters'][0]:14d} {item['counters'][1]:14d}"
+        print(f"  {item['address']} {item['samples']:7d}{counter_text}  {item['line']}: {item['instruction']}")
+    if data["lines"]:
+        print("  by source line:")
+        for entry in data["lines"]:
+            counter_text = f", {entry['counters'][0]} / {entry['counters'][1]}" if "counters" in entry else ""
+            print(f"    {entry['line']}: {entry['samples']} samples{counter_text}")
 
 
 def profile_report(arguments):
@@ -8089,6 +8320,13 @@ def main():
     compare_parser.add_argument("second", help="the capture after")
     compare_parser.add_argument("--json", action="store_true", help="the rows as JSON")
     compare_parser.set_defaults(run=profile_compare)
+    disassemble_parser = profile_commands.add_parser("disassemble",
+                                                     help="disassemble a function from main.exe with its samples and counter deltas (1 ms sampling: statistical)")
+    disassemble_parser.add_argument("capture", help="a .xprof file from `xodk profile capture --samples`")
+    disassemble_parser.add_argument("--function", required=True, metavar="NAME", help="the function to disassemble (as the CPU tables name it)")
+    disassemble_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the title's build/bin/main.exe (default: from the capture's titleFolder)")
+    disassemble_parser.add_argument("--json", action="store_true", help="the disassembly and counts as JSON")
+    disassemble_parser.set_defaults(run=profile_disassemble)
     export_parser = profile_commands.add_parser("export", help="write a capture as Chrome trace JSON, speedscope JSON or folded stacks")
     export_parser.add_argument("capture", help="a .xprof file from `xodk profile capture`")
     export_parser.add_argument("--format", required=True, choices=("chrome", "speedscope", "folded"), help="the output format")

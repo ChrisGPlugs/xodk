@@ -9,7 +9,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const out = process.env.XODK_EXTENSION_OUT;
-const { buildModel, compareModels, parseCapture } = require(out + '/profile_model.js');
+const { buildModel, compareFlameSelf, compareModels, parseCapture, summarizeRange, spanDurationHistogram } = require(out + '/profile_model.js');
 
 const million = 1000000;
 const capture = {
@@ -95,6 +95,11 @@ test('hardware counters: per-function deltas, and the frame and span counter eve
     assert.deepEqual(model.frames[0].counters, [5, 6]);
     const inner = model.summary.spans.find((entry) => entry.name === 'inner');
     assert.deepEqual(inner.totals.counters, [30, 40]);
+    const rows = compareModels(model, model);
+    assert.deepEqual(rows.filter((row) => row.section === 'hardware counters (per frame)').map((row) => [row.name, row.a]),
+        [['CPU_CLK_UNHALTED', 6], ['INST_RETIRED', 5]]);
+    assert.deepEqual(rows.filter((row) => row.section === 'hardware counters by span (per frame)').map((row) => [row.name, row.a]),
+        [['inner CPU_CLK_UNHALTED', 40], ['inner INST_RETIRED', 30]]);
 });
 
 test('samples at dispatch level or above go to the interrupts row', () => {
@@ -162,6 +167,44 @@ test('sampled run lanes from --sample-idle (sampler mode all) are the fallback',
         { thread: 7, name: 'main', intervals: [{ start: 2, end: 4 }, { start: 5, end: 13 }], sampled: true },
         { thread: 9, name: 'worker', intervals: [{ start: 4, end: 5 }], sampled: true },
     ]);
+});
+
+test('range summaries follow the visible time range', () => {
+    const model = buildModel(capture);
+    const full = summarizeRange(model, 0, 13);
+    assert.equal(full.frameCount, 1);
+    assert.equal(full.spans.find((entry) => entry.name === 'outer').totals.selfMilliseconds, 3);
+    assert.equal(full.spans.find((entry) => entry.name === 'inner').totals.milliseconds, 3);
+    assert.equal(full.waits[0].totals.milliseconds, 2);
+    assert.equal(full.draws.count, 1);
+    assert.equal(full.files.calls, 1);
+    assert.equal(full.cpu.samples.length, 2);
+    const zoomed = summarizeRange(model, 2, 5);
+    assert.equal(zoomed.frameCount, 1);
+    assert.equal(zoomed.averageFrame, 3);
+    const outer = zoomed.spans.find((entry) => entry.name === 'outer').totals;
+    const inner = zoomed.spans.find((entry) => entry.name === 'inner').totals;
+    assert.equal(outer.milliseconds, 3);
+    assert.equal(outer.selfMilliseconds, 0);
+    assert.equal(inner.milliseconds, 3);
+    assert.equal(zoomed.waits.length, 0);
+    assert.equal(zoomed.draws.count, 1);
+    assert.equal(zoomed.files.calls, 1);
+    assert.equal(zoomed.cpu.samples.length, 1);
+});
+
+test('span duration histograms: buckets, p50, p99 and a jump instance', () => {
+    const model = buildModel(capture);
+    const stats = spanDurationHistogram(model, 'outer');
+    assert.equal(stats.calls, 2);
+    assert.equal(stats.max, 5);
+    assert.equal(stats.p50, 3);
+    assert.ok(Math.abs(stats.p99 - 4.96) < 1e-9);
+    assert.equal(stats.buckets.length, 20);
+    assert.equal(stats.buckets.reduce((sum, bucket) => sum + bucket.count, 0), 2);
+    const shortest = stats.buckets.find((bucket) => bucket.instance && bucket.instance.start === 12);
+    assert.ok(shortest && shortest.count === 1);
+    assert.equal(spanDurationHistogram(model, 'outer', 0, 6).calls, 1);
 });
 
 test('vertical blank marks place on the frames row by their event time', () => {
@@ -240,7 +283,7 @@ test('two captures compared: the rows `xodk profile compare` gives', () => {
     assert.deepEqual(rows.map((row) => [row.section, row.name, Math.round(row.a * 1e6) / 1e6]), [['frames', 'average', 10], ['frames', 'longest', 10],
         ['frames', 'GPU average', 4], ['GPU passes', 'pass', 3], ['spans (self, ms/frame)', 'inner', 3], ['spans (self, ms/frame)', 'outer', 3],
         ['GPU waits (ms/frame)', 'swap', 2], ['draws', 'per frame', 1], ['draws', 'CPU per draw', 2000], ['CPU self time', 'Work', 100],
-        ['files', 'total time', 0.5], ['files', 'bytes read', 4], ['resources', 'texture', 21.333008]]);
+        ['CPU self samples (per frame)', 'Work', 2], ['files', 'total time', 0.5], ['files', 'bytes read', 4], ['resources', 'texture', 21.333008]]);
     assert.ok(rows.every((row) => row.a === row.b));
 });
 
@@ -314,6 +357,17 @@ test('memory map, free-block histograms and audio figures', () => {
     assert.equal(model.audio.voicesTotal, 256);
     assert.equal(model.audio.streamBufferedMilliseconds.max, 42);
     assert.equal(model.audio.dryMarks, 1);
+});
+
+test('differential flame colouring: self samples a frame against a compared capture', () => {
+    const first = buildModel(capture);
+    const second = buildModel({ ...capture, cpuSamples: { ...capture.cpuSamples,
+        samples: [[2.5 * million, 7, 0], [3.5 * million, 7, 0], [4.5 * million, 7, 0], [7.5 * million, 7, 0]] } });
+    const diff = compareFlameSelf(first, second);
+    assert.equal(diff.Work, 2);
+    assert.equal(diff.main, undefined);
+    const reverse = compareFlameSelf(second, first);
+    assert.equal(reverse.Work, -2);
 });
 
 test('another file or another version is refused', () => {

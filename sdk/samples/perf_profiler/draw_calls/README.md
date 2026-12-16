@@ -7,7 +7,8 @@ draw_calls
 each binding its texture and enabling texturing and blending before the draw and disabling them after. The GPU could
 draw the whole field in a few draws; the CPU spends 11 ms per frame submitting it.
 
-**Covers:** per-draw CPU cost, state groups re-sent per draw, draw calls by call site, CPU sampling.
+**Covers:** per-draw CPU cost, state groups re-sent per draw, draw calls by call site, CPU sampling, automatic GPU
+passes, frame selection and draw limits, span durations, disassembly and flame diff.
 
 ## 1. Run
 
@@ -78,5 +79,22 @@ Capture again with the same options and compare. 1.4 console, both fixes enabled
 
 Each fix can also be measured alone: **Sort by texture** keeps 144 immediate-mode draws but removes the texture and blend
 churn; **Static VBO** removes the per-vertex calls but keeps 144 draws, each re-sending its state.
+
+## 7. New in the updated view
+
+- **Automatic GPU passes:** when frame statistics are active and the title does not call `gl::BeginPass` itself, a pass
+  starts at each render target change, named by the target's size and format (up to 32 pass names/calls a frame).
+  Titles that call `gl::BeginPass` keep their own names; this sample's tables show `crates` and the SDK's automatic
+  passes like the draw pass.
+- **Span durations:** select `crates` in the duration histogram for p50/p99/max; clicking a bucket jumps to a frame.
+- **Disassembly:** click `DrawCrateImmediately` or `glDrawArrays` in the function tables to see samples per instruction
+  and source line (1 ms sampling: statistical), including the draw call sites.
+- **Differential flame graph:** with `--samples`, **Compare with…** an after capture, tick **Flame diff** to colour the
+  flame graph by the change in self samples a frame (red more, blue fewer); the comparison table includes CPU self
+  samples per frame and hardware counters when counted.
+- **Frame selection and draw limit:** `--frame 2` captures the second frame from now, `--frame after-trigger` the frame
+  after a slow frame with `--trigger-frame-ms`, and `--frame-draws N` (1 to 8191) limits the draws measured.
+- **Tables follow zoom and live view:** zoom to one crate draw batch and tick **Tables follow zoom**; **Profile Live**
+  follows the title without stopping it and pauses into a capture.
 
 **Controls:** D-pad up/down selects a fix, A or left/right toggles it, BACK exits.

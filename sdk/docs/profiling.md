@@ -113,13 +113,23 @@ level, created at `UploadPictures (main.cpp:98)`; DXT1 with a mip chain takes 17
 
 ## The profile view
 
-![The profile view: header, timeline and flame graph](images/profile_view_timeline.png)
+**Recently added to the view:** exact run lanes (and 1 ms sampled lanes from `--sample-idle`) with each span's
+running / not running split; blocking waits in purple; the frame counters row and counter columns in the tables with
+counter rows in comparisons; the memory map legend and pie chart with free-block histograms; the Audio row; the Log row with console
+lines; the span-duration histogram; the **Disassemble a function** panel with samples and counter deltas per
+instruction and source line; **Flame diff** and expanded comparison rows; **Tables follow zoom**; and **Profile Live**
+(rolling frame graph with **Pause and capture**). The screenshots below show each on console captures.
 
-*`showcase/neon_alley` on a 1.4, captured with CPU samples and draw calls: header, 5.8 s timeline with the main thread,
-the audio thread and the memory counters, and the main thread's flame graph.*
+![The profile view: timeline, run lanes, frame counters, memory map, frame-time histogram and span durations](images/profile_view_timeline.png)
+
+*`cache_misses` on a 1.4 (5.0 s, 302 frames). Header; frames and GPU rows; the `frame counters` row drawing
+`DCU_LINES_IN` and `L2_LINES_IN` per frame; exact run lanes from the API 1.5 kernel's thread switch records (main, two
+title threads and idle); the title's spans and Log row; counter rows; the memory map legend and pie chart (with the
+`OXOS-MEMORY?` breakdown); the frame-time histogram; and the span-duration histogram for `layout` (p50 2.76 ms, p99
+2.85 ms, max 2.86 ms).*
 
 **Header:** title and console, capture length, frame count, average and maximum frame time, GPU frame time; then the
-search box and **Compare with…**.
+search box, **Compare with…**, and **Tables follow zoom** (and **Flame diff** once a second capture is compared).
 
 **Timeline**, top to bottom:
 
@@ -128,7 +138,7 @@ search box and **Compare with…**.
 | frames | one box per frame, width proportional to its duration: green up to the budget, yellow up to twice it, red above; thin vertical lines mark the vertical blanks, so a frame that missed one shows the gap |
 | GPU | GPU time per frame, split into the passes the title times with `gl::BeginPass` (only when the title uses frame statistics) |
 | main thread, thread 1, … | spans, nested by depth and coloured by name; GPU waits in red (push buffer, staging ring, swap); file calls in blue; blocking waits in purple; with **Draw calls**, a tick per draw under the spans, height proportional to its CPU cost |
-| run lanes | with the debugger's thread switch records (`oxos_gdb` 1.3.4 on, console `switch=1`), one row per thread with the exact times it ran; each span's tooltip gives the time its thread ran and did not, and the red strip along the top of a span marks where another thread took over |
+| run lanes | with the debugger's thread switch records (`oxos_gdb` 1.3.4 on, console `switch=1`), one row per thread with the exact times it ran; each span's tooltip gives the time its thread ran and did not, and the red strip along the top of a span marks where another thread took over. Without the switch hook, `--sample-idle` (sampler mode `all`) gives 1 ms sampled lanes labelled `(1 ms)` as the fallback |
 | interrupts/DPCs | samples taken at dispatch level or above (the title's or kernel's DPCs and interrupt routines), each a tick coloured by level, the innermost function in the tooltip |
 | Audio | hardware voices in use (line scaled to the total), the SDL stream's buffered milliseconds (blue), and red ticks where a stream ran dry |
 | counters | one graph per counter with its range: free memory, heap, GPU heap, staging and push buffer bytes per frame, and title counters |
@@ -136,10 +146,25 @@ search box and **Compare with…**.
 
 Marks (`profile::Mark`) are triangles on their thread's track. Hovering any element shows its details.
 
-**Memory bar** (under the timeline, when the capture has a recorder state block of version 9 or later): one stacked bar
-over total physical memory at the latest memory snapshot, with the blocks (free, title image, heap used, profiler, GPU
-memory, kernel and extensions, and with `OXOS-MEMORY?` the kernel's own breakdown), the heap's and GPU heap's largest
-free block and free-block counts, and the change since the recording's first snapshot.
+**Memory map** (under the timeline, when the capture has a recorder state block of version 9 or later): a legend on
+the left with each block's colour, name, size and share and a pie chart on the right using the same fixed colour
+per block; the blocks (free, title image, heap used, profiler, GPU memory, kernel and extensions, and with
+`OXOS-MEMORY?` the kernel's own breakdown); the heap's and GPU heap's largest free block and free-block counts; and
+the change since the recording's first snapshot. Hovering a legend entry describes its block (loaded extension images
+and their state pages, for example).
+
+![Run lanes, the Audio row and the Log row](images/profile_view_audio_run_lanes.png)
+
+*`audio_thread` on a 1.4 with the API 1.5 kernel and `oxos_gdb` 1.3.5: exact run lanes for the main, SDL audio
+(`SDLAudioP15`), worker and idle threads; the Audio row (hardware voices in use 1 of 256, the SDL stream's buffered
+milliseconds 55 to 58, DSP load 19 permille; red ticks mark streams running dry); the Log row.*
+
+![Memory map legend and pie chart, frame-time histogram and span durations](images/profile_view_memory.png)
+
+*The memory map legend and pie chart with the `OXOS-MEMORY?` breakdown (free, kernel, extensions,
+extension rings, title image, virtual memory, title page tables, GPU memory, unlisted), the heap, GPU heap and
+profiler details below, the frame-time histogram and the span-duration panel for `audio: SDL mix` (p50 5.18 ms, p99
+5.26 ms, max 5.26 ms).*
 
 | Input | Action |
 |---|---|
@@ -155,12 +180,35 @@ and clicking a bucket outlines those frames on the timeline and zooms the timeli
 
 **Flame graph:** the CPU samples of one thread within the timeline's visible range, outermost frames at the top, each box
 as wide as its share of samples. The thread list next to the heading selects the thread. Zooming the timeline to a
-single frame restricts the graph to that frame.
+single frame restricts the graph to that frame. With a second capture loaded through **Compare with…**, **Flame diff**
+colours the boxes by the change in self samples a frame (red: more in the current capture, blue: fewer), with the delta
+in the tooltip.
 
-![The call tree](images/profile_view_calls.png)
+**Span durations:** pick a span name to see the distribution of its durations (20 buckets), with calls, p50, p99 and
+maximum; clicking a bucket zooms the timeline to the first span in it.
 
-*Call tree for the same capture: `RenderFrame` 4.77 ms/frame inclusive; `DrawGroundMist` 0.92 ms, 0.46 ms of it under
-`glVertex3f` from `EmitMistCorner` at `renderer.cpp:720`.*
+**Disassembly:** in the function tables, clicking a function under **Disassemble a function** disassembles it from
+`main.exe` with `llvm-objdump` and lists every instruction's CPU samples and (with counters) counter deltas beside its
+source line, with a source-line summary above it. **only instructions with samples** filters the instruction table to
+instructions that were sampled or carry counter deltas. Inlined functions are disassembled within their containing
+symbol, with the lines named for the inlined function. At 1 ms sampling the per-instruction and per-line figures are
+statistical.
+
+![Disassembly of ComputeLayout with samples and counter deltas](images/profile_view_disassembly.png)
+
+*`cache_misses` on a 1.4: **Disassemble a function** on `(anonymous namespace)::ComputeLayout` (inlined into `_main`),
+with **only instructions with samples** on. The line summary shows 396 samples and 3 981 584 / 4 163 769 counter counts
+at `main.cpp:102`, 197 and 1 943 158 / 2 037 406 at `main.cpp:103`, and 65 at `main.cpp:100`; the instruction table shows
+the loop's `andl $0x3f, %ecx` etc. with per-instruction samples and DCU/L2 deltas.*
+
+**Tables follow zoom:** the checkbox in the header switches the tables from the whole capture to the visible range of
+the timeline (frames, spans, waits, draws, CPU samples and lines, files, counters clipped to it).
+
+![The flame graph and call tree](images/profile_view_calls.png)
+
+*`cache_misses` on a 1.4: the main thread's flame graph and call tree. `ComputeLayout` costs 2.19 ms/frame inclusive,
+2.18 ms of it in its own instructions (41.4% of samples), with `main.cpp:102` its top line (60% of its samples);
+`UpdateColours` follows at 0.64 ms/frame.*
 
 **Call tree:** the same samples as a table, outermost first, with inclusive and self time in ms/frame, share of the
 thread, and the **top line**: the source line where the function's samples were most often, either executing or
@@ -170,15 +218,16 @@ for most of its inclusive time: that function holds the cost, and the path above
 
 ![The profile view's tables](images/profile_view_tables.png)
 
-*The first tables for the same capture: slowest frames, spans and GPU waits per frame, per-draw cost breakdown, state
-groups sent, and functions by self time.*
+*`cache_misses` on a 1.4: slowest frames, spans and GPU waits per frame with `DCU_LINES_IN` and `L2_LINES_IN` columns,
+GPU passes, and functions by self time with the same counter columns (or per-function counters from the CPU samples
+with `--counters`).*
 
 **Tables** (each shown when the capture contains its data):
 
 | Table | Columns | Use |
 |---|---|---|
 | Slowest frames | frame, time, GPU time, timestamp | click to zoom the timeline to the frame |
-| Spans (per frame) | calls, inclusive, self, longest | self time excludes child spans; the largest self times are where the frame goes |
+| Spans (per frame) | calls, inclusive, self, longest; with `--counters` and `XODK_PROFILE_COUNTER_SCOPE`, the two counter columns | self time excludes child spans; the largest self times are where the frame goes; the counter columns put a span's deltas on it |
 | GPU waits (per frame) | count, total, longest | CPU blocked on the GPU: `swap` (vertical blank or a free back buffer), `push buffer room`, `staging room` |
 | GPU passes | average, longest | GPU time per timed pass |
 | Draw calls | CPU cost breakdown per draw, elements per draw, client arrays staged per frame | where a draw's CPU time goes |
@@ -189,8 +238,11 @@ groups sent, and functions by self time.*
 | GPU time by call site | draws, GPU time, pixels written | the lines responsible for fill cost |
 | CPU: title source lines (inclusive) | line, thread, ms/frame, % of thread | each sample counted at the innermost line of title code on its stack: the lines to change |
 | CPU: hottest source lines (self) | line, thread, ms/frame, % of thread | where execution was, in any code |
-| CPU: functions by self / inclusive time | function, share of samples | hot functions, and the functions whose callees are hot |
+| CPU: functions by self / inclusive time | function, share of samples; with `--samples --counters`, self and inclusive counter columns | hot functions, and the functions whose callees are hot |
+| CPU: functions by <first counter> (self) | function, both counters | the functions carrying the most of the first counted event (for example cache line fills); sorted by it |
 | CPU by span | samples, top functions | which code each span's time goes to |
+| Disassemble a function | function, self samples, share | click a function to open the disassembly panel below the tables |
+| Log | time, text | every debug line in the capture (title and console kernel/extension lines); click to jump, filtered by search |
 | File I/O | time, opens, reads, KB read, writes, seeks, per path | file activity per path |
 | Slowest file calls, File I/O by call site | per-call time and call site; calls, time and bytes per call site, with callers | the line issuing the I/O |
 | Memory (high-water marks) | min free memory, peak heap, peak GPU heap, peak staging and push buffer per frame | memory pressure over the capture |
@@ -201,8 +253,18 @@ groups sent, and functions by self time.*
 Clicking any `function (file:line)` cell opens that line in the editor. **Search** dims timeline and flame-graph
 elements that do not match and filters table rows: a span name, a function, a file name.
 
-**Compare with…** loads a second capture and adds a table at the top with each metric in both captures and the
-difference; increases in time or memory are red, decreases green.
+**Compare with…** loads a second capture and adds a table at the top with each metric in both captures (`before`, the
+open capture, and `after`, the one picked) and the difference; increases in time or memory are red, decreases green.
+Its rows include hardware counters per frame and by span (when counted), CPU self samples per frame, resources by kind
+and outstanding allocations by site, and turning on **Flame diff** colours the current capture's flame graph by the
+change in self samples a frame (red more, blue fewer), with the delta in the tooltip.
+
+![Comparison with hardware counters and a differential flame graph](images/profile_view_compare.png)
+
+*`cache_misses` before and after **Packed layout**: the comparison table names its captures `before` and `after`,
+**Flame diff** on the flame graph, and the table with
+the new `hardware counters (per frame)` and `hardware counters by span (per frame)` rows (`layout DCU_LINES_IN` 33 365
+to 8 477, `L2_LINES_IN` 33 961 to 2 637), `CPU self samples (per frame)`, memory, and resources.*
 
 ![Frame replay](images/profile_view_frame_steps.png)
 
@@ -292,6 +354,7 @@ bin/xodk profile compare BEFORE AFTER [--json] # metric-by-metric comparison of 
 bin/xodk profile check FILE [--max-frame-ms MS] [--p99-ms MS] [--max-over-budget N] [--span NAME=MS] [--counter NAME=VALUE]
                                                # pass/fail against limits: prints failed limits as JSON, exit 1 on failure
 bin/xodk profile export FILE --format chrome|speedscope|folded [--out FILE]   # Chrome/Perfetto trace, speedscope or folded stacks
+bin/xodk profile disassemble FILE --function NAME [--symbols main.exe] [--json]   # disassembly with samples and counter deltas (1 ms: statistical)
 bin/xodk profile pictures FILE FOLDER          # export a frame replay as PNG files with an index
 bin/xodk profile live HOST --symbols build/bin/main.exe --json-lines   # follow frames and span totals while it runs
 ```
@@ -331,7 +394,7 @@ options to capture with, the order in which to read the keys, thresholds, verifi
 | `cpu.self`, `cpu.total`, `cpu.bySpan`, `cpu.threads` | functions by self and inclusive share, top functions per span, samples per thread (by `NameThread` name when given) | hot functions and their threads |
 | `cpu.counters` | `--counters`: `events`, `totals`, `seconds`, `perSecond`, `rates` (the other event per 1,000 instructions when `INST_RETIRED` is one of the pair, else counts per millisecond), `functions` (self and total counts from the samples' deltas), `frames` (`average` and `highest` per frame from `FRAME_COUNTERS`) and `spans` (totals and averages from `SCOPE_COUNTERS`; with switch records carrying counter snapshots, the other threads' counts during preemptions are subtracted and `spanPreemptionsSubtracted` gives how many spans were adjusted) | cache misses, branch mispredictions, instructions per cycle and stalls |
 | `audio` | per-frame audio COUNTER events: `voicesInUse` (min, max, average, last), `voicesTotal`, `streamBufferedMilliseconds` (min, max, average, last), `dryMarks` and, when the hardware DSP exposes its idle polls, `dspLoadPermille` (min, max, average, last) | voices against the 256 hardware voices, how far ahead the SDL stream is, underruns, DSP load |
-| `memoryMap` | latest memory snapshot: `blocks` (the stacked-bar segments), `totalBytes`, `freeBytes`, `kernelAndExtensionsBytes`, title image, heap used/free/largest/free blocks, GPU heap used/reserved/largest/allocations/regions, `profilerBytes`, `resourcesByKind`, `fragmentation.heap` and `fragmentation.gpu` (8-bucket histogram, largest free block, free block count), `oxos` from `OXOS-MEMORY?` when present, and `change` (first to latest snapshot deltas of the details and blocks) | what fills the 64 MB and what grew over the capture; with `memory=1` OXOS's kernel, extensions and rest-of-memory blocks, without it one computed `kernel and extensions` block |
+| `memoryMap` | latest memory snapshot: `blocks` (the pie slices), `totalBytes`, `freeBytes`, `kernelAndExtensionsBytes`, title image, heap used/free/largest/free blocks, GPU heap used/reserved/largest/allocations/regions, `profilerBytes`, `resourcesByKind`, `fragmentation.heap` and `fragmentation.gpu` (8-bucket histogram, largest free block, free block count), `oxos` from `OXOS-MEMORY?` when present, and `change` (first to latest snapshot deltas of the details and blocks) | what fills the 64 MB and what grew over the capture; with `memory=1` OXOS's kernel, extensions and rest-of-memory blocks, without it one computed `kernel and extensions` block |
 | `snapshotDiff` | with two or more resource snapshots in one capture: `fromAt`, `toAt` and `resources` (`added`, `removed`, `grown` with kind, GL name and bytes, plus `addedBytes`, `removedBytes`, `grownBytes`) | resources added, removed or grown between snapshots |
 | `allocations.churn` | allocations, frees and bytes per frame from the `COUNT` events, and with `--allocations` `bySite` (call site, allocations, bytes, frees, freed bytes, stack) | allocation churn per frame and the call sites that allocate and free |
 | `files` (details) | per path: `device` (disc, hard disk, cache), read/write milliseconds, `readBytesPerSecond`, `writeBytesPerSecond`, `seekDistanceBytes`, `largestSeekBytes`; per call `offset` and `seekDistanceBytes`; `byDevice` totals | throughput, seek distances and which device the I/O went to |
@@ -544,7 +607,7 @@ staging ring and the framebuffers, with sizes, dimensions, mip levels and format
 | `--stream` | rebuilt with an XODK whose state block is version 7 or later (the frame summary ring; version 8 for the draw frame interval with `--draws`) | `oxos_gdb` 1.3.1 or later (`OXOS-MEM?` reads while the title runs, at most 1,000 queries a second: about 43 events each) | yes |
 | `live` (and VS Code's Profile Live) | rebuilt with an XODK whose state block is version 7 or later (the frame summary ring) | `oxos_gdb` 1.3.1 or later (`OXOS-MEM?`, about 20 reads a second) | yes |
 | reading the capture's end without stopping | the same | `oxos_gdb` 1.3.1 or later (`mem=2` writes the request word over UDP; `mem=1` keeps a gdb stop for it) | yes |
-| `--sample-depth KB` | the same | `oxos_gdb` 1.2.3 or later with the scan's `depth=`; first builds of 1.2.3 without it fall back to stack words only | yes |
+| `--sample-depth KB` | the same | `oxos_gdb` 1.2.3 or later with the scan's `depth=`; first builds of 1.2.3 without it fall back to stack words only. Without an explicit depth the host watches the first second: when more than 5% of samples have the scan-cut flag it restarts the sampler at 32 KB, then 64 KB if still cut | yes |
 | thread table (automatic) | the same | `oxos_gdb` 1.3.3 or later (`OXOS-FEATURES?` `threads=1`) | with a debugger that has it |
 | thread switches (automatic) | the same | `oxos_gdb` 1.3.4 or later on a kernel with the switch hook (`OXOS-FEATURES?` `switch=1`); without it the capture has no `switches` | only with a kernel/debugger that has `switch=1` |
 | memory map, churn, audio (automatic) | rebuilt with an XODK whose recorder state block is version 9 or later (memory snapshots, allocation call sites) | the same; `memory=1` (`oxos_gdb` 1.3.5) adds the kernel's memory breakdown, without it the map has one computed `kernel and extensions` block | yes (the audio counts come from the title's APU/SDL use) |

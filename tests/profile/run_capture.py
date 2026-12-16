@@ -264,6 +264,14 @@ def main():
                       and "main" in cpu.get("threads", {}),
                       f"CPU samples: {cpu.get('samples')}, in simulate mostly {in_simulate!r}, self {[entry['function'] for entry in cpu.get('self', [])[:4]]} "
                       f"in threads {sorted(cpu.get('threads', {}))} {cpu.get('failure', '')}")
+                if code == 0 and cpu.get("self"):
+                    function = cpu["self"][0]["function"]
+                    code2, output2 = tool("profile", "disassemble", str(sampled), "--function", function, "--symbols", str(symbols), "--json")
+                    disasm = json.loads(output2) if code2 == 0 else {"failure": output2.strip().splitlines()[-1:]}
+                    check(code2 == 0 and disasm.get("hasInstructionPointers") and disasm.get("samples", 0) > 0
+                          and len(disasm.get("instructions", [])) > 0 and any(item.get("line") for item in disasm.get("instructions", [])),
+                          f"disassembly: {disasm.get('function', function)} {len(disasm.get('instructions', []))} instructions, "
+                          f"{disasm.get('samples')} samples, lines {len(disasm.get('lines', []))} {disasm.get('failure', '')}")
     finally:
         if log:
             log.stop()

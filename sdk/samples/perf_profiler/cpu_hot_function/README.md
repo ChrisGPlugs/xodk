@@ -7,7 +7,8 @@ cpu_hot_function
 `cosf` three times, about 27 600 libm calls per frame. The title holds 60 fps, but the displacement takes most of the
 CPU budget.
 
-**Covers:** spans, CPU sampling, the call tree, source-line attribution of inlined code.
+**Covers:** spans, CPU sampling, the call tree, source-line attribution of inlined code, the span-duration
+histogram, disassembly with per-instruction samples, sampled run lanes, and zoom-following tables.
 
 ## 1. Run
 
@@ -62,5 +63,20 @@ Capture again with the same options as `after.xprof`, then **Compare with…** i
 | `waves` span, self (ms/frame) | 6.40 | 1.19 |
 | `sinf` / `cosf` self time (% of samples) | 37 / 18 | 0 / 0 |
 | swap wait, i.e. frame headroom (ms/frame) | 7.4 | 12.6 |
+
+## 7. New in the updated view
+
+- **Span durations:** select `waves` to see the distribution of its durations with p50, p99 and max; clicking a bucket
+  zooms the timeline to that span. A wide cluster near the average points at a steady cost rather than a few outliers.
+- **Disassembly:** in the tables, click `UpdateWaves` or `sinf` under **Disassemble a function**. It disassembles the
+  function from `main.exe` with `llvm-objdump`, with CPU samples per instruction and per source line beside it (and
+  counter deltas with `--counters`). **only instructions with samples** filters the table; at 1 ms sampling the figures
+  are statistical.
+- **Tables follow zoom:** tick the box in the header after zooming to a frame (N) to summarize the visible range in the
+  tables instead of the whole capture.
+- **Run lanes:** with the kernel's switch hook and `oxos_gdb` 1.3.4, the exact per-thread run lanes and each span's
+  running / not running split appear in the view. On an older kernel, capture with `--sample-idle` (sampler mode `all`)
+  for 1 ms sampled run lanes as the fallback.
+- **Live view:** **Profile Live** follows the running title without stopping it and can pause into a capture.
 
 **Controls:** D-pad up/down selects a fix, A or left/right toggles it, BACK exits.

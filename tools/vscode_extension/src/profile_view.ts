@@ -11,7 +11,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { buildModel, compareModels, parseCapture, ProfileModel } from './profile_model';
+import { buildModel, compareFlameSelf, compareModels, parseCapture, ProfileModel, spanDurationHistogram, summarizeRange } from './profile_model';
 
 export const PROFILE_VIEW_TYPE = 'xodk.profile';
 
@@ -24,6 +24,8 @@ class ProfileDocument implements vscode.CustomDocument {
 }
 
 export class ProfileEditorProvider implements vscode.CustomReadonlyEditorProvider<ProfileDocument> {
+    constructor(private readonly toolPath?: string) {}
+
     openCustomDocument(uri: vscode.Uri): ProfileDocument {
         try {
             return new ProfileDocument(uri, buildModel(parseCapture(fs.readFileSync(uri.fsPath, 'utf8'))), undefined);
@@ -49,11 +51,50 @@ export class ProfileEditorProvider implements vscode.CustomReadonlyEditorProvide
                 }
                 try {
                     const other = buildModel(parseCapture(fs.readFileSync(picked[0].fsPath, 'utf8')));
-                    void panel.webview.postMessage({ type: 'comparison', file: path.basename(picked[0].fsPath), rows: compareModels(document.model, other) });
+                    void panel.webview.postMessage({ type: 'comparison', file: path.basename(picked[0].fsPath),
+                        openFile: path.basename(document.uri.fsPath),
+                        rows: compareModels(document.model, other), flameDiff: compareFlameSelf(document.model, other) });
                 } catch (error) {
                     const why = error instanceof Error ? error.message : String(error);
                     void vscode.window.showErrorMessage(`XODK: ${path.basename(picked[0].fsPath)} cannot be compared (${why})`);
                 }
+            } else if (message.type === 'range' && document.model) {
+                const start = Number((message as { start?: number }).start), end = Number((message as { end?: number }).end);
+                const id = Number((message as { id?: number }).id);
+                void panel.webview.postMessage({ type: 'rangeSummary', id, summary: summarizeRange(document.model, start, end) });
+            } else if (message.type === 'spanHistogram' && document.model) {
+                const details = message as { id?: number; name?: string; start?: number; end?: number };
+                if (details.name) {
+                    const stats = spanDurationHistogram(document.model, details.name, details.start ?? -Infinity, details.end ?? Infinity);
+                    void panel.webview.postMessage({ type: 'spanStats', id: details.id, name: details.name, stats });
+                }
+            } else if (message.type === 'disassemble' && document.model) {
+                const details = message as { id?: number; functionName?: string };
+                if (!details.functionName)
+                    return;
+                const id = details.id;
+                if (!this.toolPath) {
+                    void panel.webview.postMessage({ type: 'disassembly', id, error: 'the extension has no xodk tool path' });
+                    return;
+                }
+                const child = spawn('python3', ['-I', this.toolPath, 'profile', 'disassemble', document.uri.fsPath, '--function',
+                    details.functionName, '--json']);
+                let stdout = '', stderr = '';
+                child.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
+                child.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
+                child.on('close', (code) => {
+                    if (code === 0) {
+                        try {
+                            void panel.webview.postMessage({ type: 'disassembly', id, data: JSON.parse(stdout) });
+                            return;
+                        } catch (error) {
+                            stderr = error instanceof Error ? error.message : String(error);
+                        }
+                    }
+                    const why = (stdout + stderr).split('\n').map((line) => line.trim()).filter((line) => line.startsWith('xodk: error:')).pop()
+                        ?? (stderr.trim().split('\n').pop() || 'disassembly failed');
+                    void panel.webview.postMessage({ type: 'disassembly', id, error: why.replace(/^xodk: error: /, '') });
+                });
             }
         });
     }
@@ -387,6 +428,18 @@ header h1 { font-size: 1.2em; margin: 0 0 4px 0; }
        background: var(--vscode-editorHoverWidget-background); color: var(--vscode-editorHoverWidget-foreground);
        border: 1px solid var(--vscode-editorHoverWidget-border); }
 #help { padding: 4px 12px; opacity: 0.7; font-size: 0.9em; }
+#spanHist { display: none; padding: 0 12px 4px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+#spanHist h2 { font-size: 1em; margin: 8px 0 4px 0; }
+#spanHist canvas { display: block; width: 100%; height: 100px; cursor: pointer; }
+#spanHist select { margin-left: 8px; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background);
+                   border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border)); }
+#spanHistInfo { opacity: 0.85; margin-top: 2px; }
+#disassembly { display: none; padding: 0 12px 8px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+#disassembly h2 { font-size: 1em; margin: 8px 0 4px 0; }
+#disassembly table { margin-top: 4px; }
+#disassembly td, #disassembly th { padding: 1px 10px 1px 4px; }
+#disassembly td.instruction { text-align: left; font-family: var(--vscode-editor-font-family, monospace); }
+.controls label { margin-left: 8px; cursor: pointer; }
 #histogram { position: relative; display: none; padding: 0 12px 4px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
 #histogram h2 { font-size: 1em; margin: 8px 0 4px 0; }
 #histogram canvas { display: block; width: 100%; height: 120px; }
@@ -410,11 +463,18 @@ header h1 { font-size: 1.2em; margin: 0 0 4px 0; }
 #steps canvas { image-rendering: pixelated; border: 1px solid var(--vscode-panel-border); }
 #steps input[type=range] { width: 100%; }
 #stepInfo { min-width: 320px; }
-#memory { padding: 8px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+#memory { padding: 8px 12px 10px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
 #memory h2 { font-size: 1em; margin: 0 0 6px 0; }
-#memoryBar { display: flex; width: 100%; height: 20px; overflow: hidden; border: 1px solid var(--vscode-panel-border); }
-#memoryBar div { height: 100%; }
-#memoryText { margin-top: 4px; opacity: 0.85; }
+#memoryPanel { display: flex; align-items: center; gap: 32px; flex-wrap: wrap; justify-content: flex-start; }
+#memoryLegend { flex: 0 0 auto; display: flex; flex-direction: column; gap: 3px; }
+.memory-key { display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.memory-key i { width: 10px; height: 10px; border-radius: 2px; flex: 0 0 10px; display: inline-block; }
+.memory-key .memory-name { opacity: 0.95; }
+.memory-key .memory-value { font-variant-numeric: tabular-nums; }
+#memoryChart { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; }
+#memoryPie { width: 260px; height: 230px; display: block; }
+#memoryText { margin-top: 6px; opacity: 0.9; display: flex; flex-wrap: wrap; gap: 2px 16px; }
+#memoryText span { white-space: nowrap; }
 #tables { display: flex; flex-wrap: wrap; gap: 24px; padding: 8px 12px 24px 12px; }
 #tables section { min-width: 280px; }
 #tables h2 { font-size: 1em; margin: 8px 0 4px 0; }
@@ -433,12 +493,20 @@ tr.go:hover { background: var(--vscode-list-hoverBackground); }
 <body>
 <header><h1 id="heading">Profile</h1><div class="chips" id="chips"></div>
 <div class="controls"><input id="search" type="search" placeholder="Search spans, functions, files (/)"><button id="compare">Compare with…</button>
+<label title="Tables summarize the visible range of the timeline instead of the whole capture"><input type="checkbox" id="rangeTables"> Tables follow zoom</label>
+<label id="flameDiffLabel" style="display:none" title="Colour the flame graph by the change in self samples a frame (after minus before)"><input type="checkbox" id="flameDiff"> Flame diff</label>
 <span id="compared"></span></div></header>
 <div id="timeline"><canvas id="canvas"></canvas><div id="tip"></div></div>
-<section id="memory" style="display:none"><h2 id="memoryHeading"></h2><div id="memoryBar"></div><div id="memoryText"></div></section>
+<section id="memory" style="display:none"><h2 id="memoryHeading"></h2>
+<div id="memoryPanel"><div id="memoryLegend"></div><div id="memoryChart"><canvas id="memoryPie"></canvas></div></div>
+<div id="memoryText"></div></section>
 <div id="help">Wheel or W/S: zoom. Drag or A/D: pan. Double-click or 0: full capture. N/P: next/previous slowest frame.
 Click a row in Slowest frames to jump to it.</div>
 <div id="histogram"><h2 id="histHeading"></h2><canvas id="histCanvas"></canvas><div id="histTip"></div></div>
+<div id="spanHist"><h2>Span durations <select id="spanSelect"></select></h2><canvas id="spanHistCanvas"></canvas><div id="spanHistInfo"></div></div>
+<div id="disassembly"><h2 id="disasmHeading"></h2><div id="disasmNote"></div>
+<label id="disasmFilterLabel" style="display:none;margin-left:12px"><input type="checkbox" id="disasmSampled"> only instructions with samples</label>
+<table id="disasmLines"></table><table id="disasmTable"></table></div>
 <div id="flame"><h2><span id="flameHeading"></span> <select id="flameThread"></select></h2><canvas id="flameCanvas"></canvas><div id="flameTip"></div>
 <h2 id="callsHeading"></h2><table id="calls"></table></div>
 <div id="steps"><h2 id="stepsHeading"></h2><input id="stepSlider" type="range" min="0" value="0">
@@ -476,10 +544,22 @@ let flameHits = [];
 let cpuThread = null;          // the thread the flame graph and the call tree show (null: the main thread)
 const openCalls = new Set();   // the call tree's open lines, by their path of names
 let search = '';           // the search box's text, lower case: what does not hold it is dimmed or left out
-let comparison = null;     // { file, rows } once a second capture was picked
+let comparison = null;     // { file, openFile, rows, flameDiff } once a second capture was picked
+let flameDiffMap = null;   // function -> self samples a frame (second minus first)
+let flameDiffOn = false;
 let slowIndex = -1;        // the slow frame N and P went to last
 let histHits = [];         // the histogram's bars as last drawn: { bucket, x0, x1, y0, y1, entry }
 let histSelected = -1;     // the bucket clicked in the histogram (-1: none)
+let rangeTables = false;   // tables summarize the visible range instead of the whole capture
+let rangeSummary = null;   // the last range summary from the extension host
+let rangeRequestId = 0;    // the latest range request's id (older answers are dropped)
+let rangeTimer = null;
+let spanStats = null;      // the selected span name's duration histogram
+let spanHits = [];         // its bars as last drawn
+let spanRequestId = 0;
+let disasmRequestId = 0;
+let disasmData = null;
+let disasmError = '';
 let step = 0;              // the draw the frame's pictures show (its place among the draws with a picture)
 const STEP_SCALE = 3;      // the pictures' size on the page  // the flame graph's boxes as last drawn, for its hover
 const FLAME_ROW = 16;
@@ -575,6 +655,17 @@ function layout() {
     return top + 8;
 }
 
+function requestRange() {
+    if (!rangeTables)
+        return;
+    clearTimeout(rangeTimer);
+    const id = ++rangeRequestId;
+    const start = view.start, end = view.end;
+    rangeTimer = setTimeout(function () {
+        vscodeApi.postMessage({ type: 'range', id: id, start: start, end: end });
+    }, 80);
+}
+
 function draw() {
     if (!model)
         return;
@@ -582,6 +673,9 @@ function draw() {
     drawFlame();
     drawHistogram();
     drawMemory();
+    drawSpanHistogram();
+    if (rangeTables)
+        requestRange();
 }
 
 function kilobytes(value) {
@@ -589,8 +683,92 @@ function kilobytes(value) {
     return size >= 1024 * 1024 ? (value / 1024 / 1024).toFixed(2) + ' MB' : (value / 1024).toFixed(0) + ' KB';
 }
 
-// The memory map at the latest snapshot: one stacked bar over total physical memory, its blocks, and the change since
-// the recording's first snapshot.
+// A fixed colour a memory block, the same in the legend and the pie chart: one orange (heap / virtual memory), no
+// shared colours between blocks that appear together.
+const MEMORY_COLORS = {
+    'free': '#58a6ff',
+    'kernel': '#bc8cff',
+    'extensions': '#ff7b72',
+    'extension rings': '#ff9bce',
+    'title image': '#56d364',
+    'virtual memory': '#f0883e',
+    'heap used': '#f0883e',
+    'title page tables': '#e3b341',
+    'GPU memory': '#39c5cf',
+    'unlisted': '#6e7681',
+    'profiler': '#e3b341',
+    'kernel and extensions': '#bc8cff',
+    'other': '#8b949e',
+};
+
+const MEMORY_HINTS = {
+    'free': 'Free physical pages the title can still obtain',
+    'kernel': 'Kernel stacks, page tables, pool, file cache and resident pages',
+    'extensions': 'Images of the loaded OXOS extensions, rounded up to 4 KB pages, plus one 4 KB state page each',
+    'extension rings': "The debugger's log, sample and thread-switch rings",
+    'title image': 'The title executable and its loaded sections',
+    'virtual memory': 'The title heap inside the 64 MB virtual-memory region',
+    'heap used': 'The title heap',
+    'title page tables': 'The title address space page tables',
+    'GPU memory': 'GPU heap regions, textures, buffers and framebuffers',
+    'unlisted': 'Physical pages outside the title-visible 64 MB or not accounted by the kernel',
+    'profiler': 'The profiler event ring and capture buffers',
+    'kernel and extensions': 'Kernel and extension memory outside the title',
+};
+
+function memoryColor(name) {
+    return MEMORY_COLORS[name] || '#8b949e';
+}
+
+function drawMemoryPie(blocks, total) {
+    const pie = document.getElementById('memoryPie');
+    const width = pie.clientWidth || 260;
+    const height = pie.clientHeight || 230;
+    const ratio = window.devicePixelRatio || 1;
+    pie.width = Math.floor(width * ratio);
+    pie.height = Math.floor(height * ratio);
+    const context = pie.getContext('2d');
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    if (total <= 0)
+        return;
+    const middleX = width / 2, middleY = height / 2;
+    const radius = Math.min(width, height) / 2 - 6;
+    const background = themeColor('--vscode-editor-background', '#1e1e1e');
+    let angle = -Math.PI / 2;
+    for (const block of blocks) {
+        const sweep = block.bytes / total * Math.PI * 2;
+        if (sweep <= 0)
+            continue;
+        context.beginPath();
+        context.moveTo(middleX, middleY);
+        context.arc(middleX, middleY, radius, angle, angle + sweep);
+        context.closePath();
+        context.fillStyle = memoryColor(block.name);
+        context.fill();
+        if (sweep > 0.01) {
+            context.strokeStyle = background;
+            context.lineWidth = 1;
+            context.stroke();
+        }
+        if (sweep >= 0.09) {
+            // Brightness of the slice chooses dark or light text for its percentage.
+            const color = memoryColor(block.name);
+            const red = parseInt(color.slice(1, 3), 16), green = parseInt(color.slice(3, 5), 16), blue = parseInt(color.slice(5, 7), 16);
+            context.fillStyle = (0.299 * red + 0.587 * green + 0.114 * blue) > 140 ? '#111111' : '#ffffff';
+            context.font = '11px ' + getComputedStyle(document.body).fontFamily;
+            context.textAlign = 'center';
+            context.textBaseline = 'middle';
+            const labelAngle = angle + sweep / 2;
+            context.fillText((block.bytes / total * 100).toFixed(0) + '%',
+                middleX + Math.cos(labelAngle) * radius * 0.66, middleY + Math.sin(labelAngle) * radius * 0.66);
+        }
+        angle += sweep;
+    }
+}
+
+// The memory map at the latest snapshot: a legend on the left, a pie chart on the right (with the same colours), the
+// heap/GPU/profiler details and the change since the recording's first snapshot.
 function drawMemory() {
     const section = document.getElementById('memory');
     const map = model.memoryMap;
@@ -599,22 +777,40 @@ function drawMemory() {
         return;
     }
     section.style.display = 'block';
-    document.getElementById('memoryHeading').textContent = 'Memory at ' + milliseconds(map.at) + ' (' + kilobytes(map.freeBytes) +
-        ' free of ' + kilobytes(map.totalBytes) + ', heap ' + kilobytes(map.heapUsedBytes) + ' used / ' + kilobytes(map.heapFreeBytes) +
-        ' free, GPU heap ' + kilobytes(map.gpuHeapUsedBytes) + ' of ' + kilobytes(map.gpuHeapReservedBytes) +
-        ', profiler ' + kilobytes(map.profilerBytes) + ')';
-    const bar = document.getElementById('memoryBar');
-    bar.innerHTML = '';
-    const total = map.totalBytes || map.blocks.reduce(function (sum, block) { return sum + block.bytes; }, 0) || 1;
-    const colors = palette();
-    map.blocks.forEach(function (block, index) {
-        const segment = document.createElement('div');
-        segment.style.width = Math.max(block.bytes / total * 100, 0.2) + '%';
-        segment.style.background = colors[index % colors.length];
-        segment.title = block.name + ': ' + kilobytes(block.bytes);
-        bar.appendChild(segment);
-    });
-    let text = map.blocks.map(function (block) { return block.name + ' ' + kilobytes(block.bytes); }).join(', ');
+    document.getElementById('memoryHeading').textContent = 'Memory at ' + milliseconds(map.at) + ' — ' +
+        kilobytes(map.totalBytes) + ' total';
+    const total = map.blocks.reduce(function (sum, block) { return sum + block.bytes; }, 0) || 1;
+    const legend = document.getElementById('memoryLegend');
+    legend.innerHTML = '';
+    for (const block of map.blocks) {
+        const color = memoryColor(block.name);
+        const share = block.bytes / total;
+        const item = document.createElement('div');
+        item.className = 'memory-key';
+        item.title = block.name + ': ' + kilobytes(block.bytes) + ' (' + (share * 100).toFixed(1) + '%)' +
+            (MEMORY_HINTS[block.name] ? ' — ' + MEMORY_HINTS[block.name] : '');
+        const swatch = document.createElement('i');
+        swatch.style.background = color;
+        const text = document.createElement('span');
+        text.innerHTML = '<span class="memory-name">' + escapeText(block.name) + ':</span> ' +
+            '<span class="memory-value" style="color:' + color + '">' + escapeText(kilobytes(block.bytes)) + ' (' +
+            (share * 100).toFixed(1) + '%)</span>';
+        item.appendChild(swatch);
+        item.appendChild(text);
+        legend.appendChild(item);
+    }
+    drawMemoryPie(map.blocks, total);
+    const details = [];
+    const heapColor = memoryColor('heap used');
+    const gpuColor = memoryColor('GPU memory');
+    const profilerColor = memoryColor('profiler');
+    details.push('<span><b style="color:' + heapColor + '">Heap:</b> ' + escapeText(kilobytes(map.heapUsedBytes)) + ' used / ' +
+        escapeText(kilobytes(map.heapFreeBytes)) + ' free, largest free block ' + escapeText(kilobytes(map.heapLargestFreeBytes)) +
+        ' (' + map.heapFreeBlocks + ' free blocks)</span>');
+    details.push('<span><b style="color:' + gpuColor + '">GPU heap:</b> ' + escapeText(kilobytes(map.gpuHeapUsedBytes)) + ' of ' +
+        escapeText(kilobytes(map.gpuHeapReservedBytes)) + ' used, largest free block ' + escapeText(kilobytes(map.gpuHeapLargestFreeBytes)) +
+        ' (' + map.gpuHeapAllocations + ' allocations)</span>');
+    details.push('<span><b style="color:' + profilerColor + '">Profiler:</b> ' + escapeText(kilobytes(map.profilerBytes)) + '</span>');
     if (map.change) {
         const parts = [];
         for (const key of Object.keys(map.change.details)) {
@@ -623,9 +819,9 @@ function drawMemory() {
                     (map.change.details[key] > 0 ? '+' : '') + kilobytes(map.change.details[key]));
         }
         if (parts.length > 0)
-            text += ' — since ' + milliseconds(map.change.fromAt) + ': ' + parts.join(', ');
+            details.push('<span>Since ' + milliseconds(map.change.fromAt) + ': ' + escapeText(parts.join(', ')) + '</span>');
     }
-    document.getElementById('memoryText').textContent = text;
+    document.getElementById('memoryText').innerHTML = details.join('');
 }
 
 function drawTimeline() {
@@ -1227,8 +1423,17 @@ function drawFlame() {
         if (x1 - x0 < 0.5)
             return;
         const y = depth * FLAME_ROW;
-        context.fillStyle = depth === 0 ? themeColor('--vscode-panel-border', '#444') : colorOf(node.name);
+        const delta = flameDiffOn && flameDiffMap ? flameDiffMap[node.name] ?? 0 : 0;
+        if (depth === 0)
+            context.fillStyle = themeColor('--vscode-panel-border', '#444');
+        else if (flameDiffOn && flameDiffMap)
+            context.fillStyle = delta > 0 ? themeColor('--vscode-charts-red', '#f14c4c') : delta < 0
+                ? themeColor('--vscode-charts-blue', '#3794ff') : themeColor('--vscode-panel-border', '#666');
+        else
+            context.fillStyle = colorOf(node.name);
         context.globalAlpha = depth === 0 || matches(node.name) ? 0.9 : 0.15;
+        if (depth > 0 && flameDiffOn && flameDiffMap && delta !== 0)
+            context.globalAlpha *= 0.35 + Math.min(0.65, Math.abs(delta) * 1.5);
         context.fillRect(x0, y + 1, Math.max(x1 - x0 - 1, 1), FLAME_ROW - 2);
         context.globalAlpha = 1;
         if (x1 - x0 > 30) {
@@ -1241,7 +1446,9 @@ function drawFlame() {
             context.restore();
         }
         flameHits.push({ x0: x0, x1: x1, y0: y, y1: y + FLAME_ROW, text: node.name + ': ' + node.count + ' samples, ' +
-            (node.count / shown * 100).toFixed(1) + '%' });
+            (node.count / shown * 100).toFixed(1) + '%' +
+            (flameDiffOn && flameDiffMap && depth > 0 ? ', ' + ((flameDiffMap[node.name] ?? 0) >= 0 ? '+' : '') +
+                (flameDiffMap[node.name] ?? 0).toFixed(2) + ' self samples/frame (after - before)' : '') });
         let x = x0;
         const children = [...node.children.values()].sort(function (a, b) { return b.count - a.count; });
         for (const child of children) {
@@ -1434,20 +1641,120 @@ function table(title, headings, lines, onClick) {
     return section;
 }
 
+function showSpanHistogram() {
+    const panel = document.getElementById('spanHist');
+    const select = document.getElementById('spanSelect');
+    if (!model || model.summary.spans.length === 0) {
+        panel.style.display = 'none';
+        return;
+    }
+    panel.style.display = 'block';
+    if (select.options.length === 0) {
+        for (const entry of model.summary.spans) {
+            const option = document.createElement('option');
+            option.value = entry.name;
+            option.textContent = entry.name;
+            select.appendChild(option);
+        }
+        select.addEventListener('change', function () {
+            spanStats = null;
+            requestSpanStats();
+        });
+    }
+    if (!spanStats)
+        requestSpanStats();
+}
+
+function requestSpanStats() {
+    const select = document.getElementById('spanSelect');
+    if (!model || select.options.length === 0)
+        return;
+    const name = select.value;
+    const id = ++spanRequestId;
+    vscodeApi.postMessage({ type: 'spanHistogram', id: id, name: name,
+        start: rangeTables ? view.start : undefined, end: rangeTables ? view.end : undefined });
+}
+
+function drawSpanHistogram() {
+    const panel = document.getElementById('spanHist');
+    if (!model || model.summary.spans.length === 0)
+        return;
+    panel.style.display = 'block';
+    const info = document.getElementById('spanHistInfo');
+    const canvas = document.getElementById('spanHistCanvas');
+    const width = canvas.clientWidth;
+    if (width === 0)
+        return;
+    const height = 100;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.floor(width * ratio);
+    canvas.height = Math.floor(height * ratio);
+    const context = canvas.getContext('2d');
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    spanHits = [];
+    if (!spanStats) {
+        info.textContent = 'selecting...';
+        return;
+    }
+    const stats = spanStats;
+    info.textContent = stats.calls === 0 ? 'no spans of ' + stats.name + ' in range' :
+        stats.calls + ' spans: p50 ' + milliseconds(stats.p50) + ', p99 ' + milliseconds(stats.p99) + ', max ' + milliseconds(stats.max) +
+        ' — click a bucket to jump to a span';
+    if (stats.calls === 0)
+        return;
+    const highest = Math.max.apply(null, stats.buckets.map(function (bucket) { return bucket.count; }).concat([1]));
+    const barWidth = width / stats.buckets.length;
+    const plotHeight = height - 18;
+    context.font = '11px ' + getComputedStyle(document.body).fontFamily;
+    context.textBaseline = 'middle';
+    const color = themeColor('--vscode-charts-blue', '#3794ff');
+    stats.buckets.forEach(function (bucket, index) {
+        const x0 = index * barWidth;
+        const barHeight = bucket.count / highest * plotHeight;
+        context.fillStyle = color;
+        context.globalAlpha = bucket.count > 0 ? 0.8 : 0.2;
+        context.fillRect(x0 + 1, plotHeight - barHeight, Math.max(barWidth - 2, 1), Math.max(barHeight, 1));
+        context.globalAlpha = 1;
+        if (bucket.count > 0)
+            spanHits.push({ x0: x0, x1: x0 + barWidth, bucket: bucket, index: index });
+    });
+    context.fillStyle = themeColor('--vscode-foreground', '#ccc');
+    context.fillText(milliseconds(0), 0, height - 6);
+    const lastLabel = milliseconds(stats.max);
+    context.fillText(lastLabel, Math.max(0, width - context.measureText(lastLabel).width), height - 6);
+}
+
+document.getElementById('spanHistCanvas').addEventListener('click', function (event) {
+    if (!model || !spanStats)
+        return;
+    const box = event.target.getBoundingClientRect();
+    const px = event.clientX - box.left;
+    const hit = spanHits.find(function (item) { return px >= item.x0 && px <= item.x1 && item.bucket.instance; });
+    if (!hit)
+        return;
+    const instance = hit.bucket.instance;
+    const pad = Math.max((instance.end - instance.start) * 0.5, 1);
+    view = { start: Math.max(0, instance.start - pad), end: Math.min(model.seconds * 1000, instance.end + pad) };
+    draw();
+});
+
 function showTables() {
     const tables = document.getElementById('tables');
     tables.innerHTML = '';
     if (comparison)
         tables.appendChild(comparisonTable());
-    const summary = model.summary;
+    const summary = rangeTables && rangeSummary ? rangeSummary : model.summary;
+    const cpu = summary.cpu || model.cpu;
     const frames = Math.max(summary.frameCount, 1);
+    const visibleLog = rangeTables ? model.log.filter(function (entry) { return entry.time >= view.start && entry.time <= view.end; }) : model.log;
     tables.appendChild(table('Slowest frames', ['frame', 'time', 'GPU', 'at'], summary.slowest.map(function (frame) {
         return [String(frame.frame), milliseconds(frame.end - frame.start), frame.gpu !== undefined ? milliseconds(frame.gpu) : '-', milliseconds(frame.start)];
     }), function (index) { goToFrame(summary.slowest[index]); }));
-    if (model.log.length > 0) {
-        tables.appendChild(table('Log', ['time', 'text'], model.log.map(function (entry) {
+    if (visibleLog.length > 0) {
+        tables.appendChild(table('Log', ['time', 'text'], visibleLog.map(function (entry) {
             return [milliseconds(entry.time), entry.text];
-        }), function (index) { goToTime(model.log[index].time); }));
+        }), function (index) { goToTime(visibleLog[index].time); }));
     }
     if (summary.spans.length > 0) {
         const withValue = summary.spans.some(function (entry) { return entry.totals.value !== 0; });
@@ -1531,9 +1838,8 @@ function showTables() {
             })));
         }
     }
-    const cpu = model.cpu;
     if (cpu.samples.length > 0) {
-        const counterColumns = model.cpu.counterEvents.length === 2;
+        const counterColumns = cpu.counterEvents.length === 2;
         const share = function (entry) {
             const row = [entry.function, (entry.share * 100).toFixed(1) + '%'];
             if (counterColumns) {
@@ -1557,8 +1863,8 @@ function showTables() {
             tables.appendChild(table('CPU: hottest source lines (self)', ['line', 'thread', 'ms/frame', '% of thread'],
                 lineRows(cpu.hottestLines)));
         }
-        const selfHeadings = counterColumns ? ['function', 'self', ...model.cpu.counterEvents] : ['function', 'self'];
-        const totalHeadings = counterColumns ? ['function', 'inclusive', ...model.cpu.counterEvents] : ['function', 'inclusive'];
+        const selfHeadings = counterColumns ? ['function', 'self', ...cpu.counterEvents] : ['function', 'self'];
+        const totalHeadings = counterColumns ? ['function', 'inclusive', ...cpu.counterEvents] : ['function', 'inclusive'];
         tables.appendChild(table('CPU: functions by self time (' + cpu.samples.length + ' samples)', selfHeadings, cpu.self.map(share)));
         tables.appendChild(table('CPU: functions by inclusive time', totalHeadings, cpu.total.map(share)));
         if (counterColumns) {
@@ -1568,7 +1874,7 @@ function showTables() {
                     const right = b.counters || [0, 0];
                     return (right[0] - left[0]) || (right[1] - left[1]);
                 });
-            tables.appendChild(table('CPU: functions by ' + model.cpu.counterEvents[0] + ' (self)', ['function', ...model.cpu.counterEvents],
+            tables.appendChild(table('CPU: functions by ' + cpu.counterEvents[0] + ' (self)', ['function', ...cpu.counterEvents],
                 byCounter.map(function (entry) {
                     const counters = entry.counters || [0, 0];
                     return [entry.function, compact(counters[0]), compact(counters[1])];
@@ -1578,6 +1884,9 @@ function showTables() {
             const mostly = entry.functions.slice(0, 2).map(function (item) { return item.function + ' ' + item.samples; });
             return [entry.span, String(entry.samples), mostly.join(', ')];
         })));
+        tables.appendChild(table('Disassemble a function', ['function', 'self samples', 'share'],
+            cpu.self.slice(0, 12).map(function (entry) { return [entry.function, String(entry.samples), (entry.share * 100).toFixed(1) + '%']; }),
+            function (index) { requestDisassembly(cpu.self[index].function, cpu); }));
     }
     const memory = summary.memory;
     const kilobytes = function (bytes) { return (bytes / 1024).toFixed(0) + ' KB'; };
@@ -1613,6 +1922,71 @@ function showTables() {
     }
 }
 
+function requestDisassembly(name, cpu) {
+    if (!model)
+        return;
+    const id = ++disasmRequestId;
+    disasmData = null;
+    disasmError = '';
+    const panel = document.getElementById('disassembly');
+    panel.style.display = 'block';
+    document.getElementById('disasmHeading').textContent = 'Disassembly: ' + name;
+    document.getElementById('disasmNote').textContent = 'disassembling...';
+    document.getElementById('disasmLines').innerHTML = '';
+    document.getElementById('disasmTable').innerHTML = '';
+    document.getElementById('disasmFilterLabel').style.display = 'none';
+    disasmData = null;
+    vscodeApi.postMessage({ type: 'disassemble', id: id, functionName: name });
+}
+
+function renderDisassembly() {
+    const data = disasmData;
+    if (!data)
+        return;
+    const counters = data.counters || [];
+    const onlySampled = document.getElementById('disasmSampled').checked;
+    let lineHtml = '<tr><th>source line</th><th>samples</th>' +
+        counters.map(function (name) { return '<th>' + escapeText(name) + '</th>'; }).join('') + '</tr>';
+    for (const entry of data.lines || []) {
+        lineHtml += '<tr><td>' + escapeText(entry.line) + '</td><td>' + entry.samples + '</td>' +
+            counters.map(function (_name, index) { return '<td>' + (entry.counters ? entry.counters[index] : '') + '</td>'; }).join('') + '</tr>';
+    }
+    document.getElementById('disasmLines').innerHTML = lineHtml;
+    let html = '<tr><th>address</th><th>samples</th>' + counters.map(function (name) { return '<th>' + escapeText(name) + '</th>'; }).join('') +
+        '<th>source line</th><th>instruction</th></tr>';
+    for (const item of data.instructions) {
+        if (onlySampled && item.samples === 0 && !(item.counters && (item.counters[0] || item.counters[1])))
+            continue;
+        html += '<tr><td>' + escapeText(item.address) + '</td><td>' + item.samples + '</td>' +
+            counters.map(function (_name, index) { return '<td>' + (item.counters ? item.counters[index] : '') + '</td>'; }).join('') +
+            '<td>' + escapeText(item.line) + '</td><td class="instruction">' + escapeText(item.instruction) + '</td></tr>';
+    }
+    document.getElementById('disasmTable').innerHTML = html;
+}
+
+function showDisassembly(data) {
+    if (data.error) {
+        disasmError = data.error;
+        document.getElementById('disasmNote').textContent = 'cannot disassemble: ' + data.error;
+        document.getElementById('disasmLines').innerHTML = '';
+        document.getElementById('disasmTable').innerHTML = '';
+        document.getElementById('disasmFilterLabel').style.display = 'none';
+        return;
+    }
+    disasmData = data;
+    disasmError = '';
+    document.getElementById('disasmNote').textContent = data.samples + ' of ' + data.capturedSamples + ' samples in this function; ' +
+        'disassembled from ' + (data.inlined && data.containingFunction ? data.containingFunction + ' (inlined)' : 'main.exe') +
+        '; at ' + (data.samplingMilliseconds || 1) + ' ms sampling the per-instruction and per-line figures are statistical' +
+        (data.hasInstructionPointers ? '' : ' (the capture has no per-sample instruction pointers)') +
+        (data.counters ? '; counters ' + data.counters.join(', ') : '');
+    const filter = document.getElementById('disasmFilterLabel');
+    filter.style.display = (data.counters || data.instructions.some(function (item) { return item.samples > 0; })) ? 'inline' : 'none';
+    renderDisassembly();
+}
+
+document.getElementById('disasmSampled').addEventListener('change', renderDisassembly);
+
 function showHeader() {
     const summary = model.summary;
     document.getElementById('heading').textContent = (model.title || 'Profile') + (model.console ? ' on ' + model.console : '');
@@ -1631,12 +2005,15 @@ function showHeader() {
     }).join('');
 }
 
-// The comparison's rows as a table: each measure in both captures and the change, a rise in time or memory red, a fall
-// green (free memory the other way round).
+// The comparison's rows as a table: each measure before (the open capture) and after (the compared one), and the
+// change, a rise in time or memory red, a fall green (free memory the other way round).
 function comparisonTable() {
     const shown = function (value, unit) { return value === null ? '-' : value.toFixed(2) + (unit ? ' ' + unit : ''); };
     const section = document.createElement('section');
-    let html = '<h2>Compared with ' + escapeText(comparison.file) + '</h2><table><tr><th>measure</th><th>this</th><th>that</th><th>change</th></tr>';
+    const title = comparison.openFile
+        ? 'Compare: before ' + escapeText(comparison.openFile) + ', after ' + escapeText(comparison.file)
+        : 'Compared with ' + escapeText(comparison.file);
+    let html = '<h2>' + title + '</h2><table><tr><th>measure</th><th>before</th><th>after</th><th>change</th></tr>';
     let heading = null;
     for (const row of comparison.rows) {
         if (!matches(row.name) && !matches(row.section))
@@ -1680,6 +2057,30 @@ searchBox.addEventListener('input', function () {
     showTables();
     draw();
 });
+document.getElementById('spanHistCanvas').addEventListener('mousemove', function (event) {
+    if (!model || !spanStats)
+        return;
+    const box = event.target.getBoundingClientRect();
+    const px = event.clientX - box.left;
+    const hit = spanHits.find(function (item) { return px >= item.x0 && px <= item.x1; });
+    document.getElementById('spanHistInfo').textContent = hit ? 'bucket ' + milliseconds(hit.bucket.start) + ' to ' +
+        milliseconds(hit.bucket.end) + ': ' + hit.bucket.count + ' spans' : '';
+});
+document.getElementById('rangeTables').addEventListener('change', function (event) {
+    rangeTables = event.target.checked;
+    rangeSummary = null;
+    spanStats = null;
+    if (rangeTables)
+        requestRange();
+    else {
+        showTables();
+        requestSpanStats();
+    }
+});
+document.getElementById('flameDiff').addEventListener('change', function (event) {
+    flameDiffOn = event.target.checked;
+    draw();
+});
 document.getElementById('stepSlider').addEventListener('input', function (event) {
     step = Number(event.target.value);
     showStep();
@@ -1718,9 +2119,32 @@ window.addEventListener('keydown', function (event) {
 window.addEventListener('message', function (event) {
     const message = event.data;
     if (message.type === 'comparison') {
-        comparison = { file: message.file, rows: message.rows };
+        comparison = { file: message.file, openFile: message.openFile, rows: message.rows };
+        flameDiffMap = message.flameDiff || null;
+        document.getElementById('flameDiffLabel').style.display = 'inline';
         document.getElementById('compared').textContent = 'compared with ' + message.file;
         showTables();
+        draw();
+        return;
+    }
+    if (message.type === 'rangeSummary') {
+        if (message.id === rangeRequestId && rangeTables) {
+            rangeSummary = message.summary;
+            showTables();
+            requestSpanStats();
+        }
+        return;
+    }
+    if (message.type === 'spanStats') {
+        if (message.id === spanRequestId) {
+            spanStats = message.stats;
+            drawSpanHistogram();
+        }
+        return;
+    }
+    if (message.type === 'disassembly') {
+        if (message.id === disasmRequestId)
+            showDisassembly(message.data ? message.data : { error: message.error || 'disassembly failed' });
         return;
     }
     if (message.type !== 'model')
@@ -1730,9 +2154,12 @@ window.addEventListener('message', function (event) {
         return;
     }
     model = message.model;
+    rangeSummary = null;
+    spanStats = null;
     fit();
     showHeader();
     showHistogram();
+    showSpanHistogram();
     showStep();
     showTables();
     draw();

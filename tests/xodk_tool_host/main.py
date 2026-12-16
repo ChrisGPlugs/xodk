@@ -235,7 +235,8 @@ check(walked == [None, 0x1015], f"profile samples: a kernel stretch skipped to t
 compared = [[row["section"], row["name"], round(row["a"], 6)] for row in xodk.profile_compare_rows(report, report)]
 check(compared == [["frames", "average", 10], ["frames", "longest", 10], ["frames", "GPU average", 4], ["GPU passes", "pass", 3],
                    ["spans (self, ms/frame)", "inner", 3], ["spans (self, ms/frame)", "outer", 3], ["GPU waits (ms/frame)", "swap", 2],
-                   ["draws", "per frame", 1], ["draws", "CPU per draw", 2000], ["CPU self time", "Work", 100], ["files", "total time", 0.5],
+                   ["draws", "per frame", 1], ["draws", "CPU per draw", 2000], ["CPU self time", "Work", 100],
+                   ["CPU self samples (per frame)", "Work", 2], ["files", "total time", 0.5],
                    ["files", "bytes read", 4], ["resources", "texture", 21.333008]]
       and all(row["a"] == row["b"] for row in xodk.profile_compare_rows(report, report)), f"profile compare: the rows of two captures ({compared})")
 pictures = report["pictures"]
@@ -921,7 +922,36 @@ check(len(profiles) == 1 and profiles[0]["type"] == "sampled" and profiles[0]["n
       f"profile export: speedscope sampled profiles, root-to-leaf stacks and source lines ({frames_labels}, {profiles})")
 folded = xodk.profile_export_folded(lined)
 check(folded == "main (main.cpp:200);Work (main.cpp:30) 2\n", f"profile export: folded stacks ({folded!r})")
-# The debugger's features: OXOS-FEATURES? in any token order,,,, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,
+# Automatic sample depth (X7.5): after the first second, more than 5% scan-cut samples raise depth= to 32 or 64 KB.
+depth_sampler = xodk.CpuSampler("127.0.0.1", 1, 1000, 16, scan=8, depth=0, auto_depth=True)
+depth_sampler.tsc_khz = 1000  # 1,000 cycles a millisecond: the second is 1,000,000 cycles
+depth_sampler.samples = [xodk.SAMPLE.pack(index * 10000, 0x1000, 0, 0, 7, 0, 0, 0, 0x01 if index < 6 else 0) for index in range(101)]
+first_depth = depth_sampler.deeper_depth_needed()
+depth_sampler.samples = [xodk.SAMPLE.pack(index * 10000, 0x1000, 0, 0, 7, 0, 0, 0, 0x01 if index < 5 else 0) for index in range(101)]
+depth_sampler.auto_checked = False
+depth_sampler.depth_pending = None
+depth_sampler.samples = [xodk.SAMPLE.pack(index * 10000, 0x1000, 0, 0, 7, 0, 0, 0, 0x01 if index < 5 else 0) for index in range(101)]
+second_depth = depth_sampler.deeper_depth_needed()
+depth_sampler.auto_checked = False
+depth_sampler.samples = [xodk.SAMPLE.pack(index * 10000, 0x1000, 0, 0, 7, 0, 0, 0, 0x01 if index < 10 else 0) for index in range(101)]
+depth_sampler.depth = 32
+third_depth = depth_sampler.deeper_depth_needed()
+depth_sampler.socket.close()
+check(first_depth == 32 and second_depth is None and third_depth == 64,
+      f"automatic sample depth: over 5% cut raises depth to 32 then 64 KB ({first_depth}, {second_depth}, {third_depth})")
+# Hardware counter comparisons: frame and per-span counter rows from the report's cpu.counters.
+first_counter = json.loads(json.dumps(capture))
+first_counter["pmc"] = {"events": ["DCU_LINES_IN", "L2_LINES_IN"], "totals": [10, 20], "seconds": 1.0}
+first_counter["events"].append([70, 10 * million, 7, 24, 0, [10, 20], 2])
+second_counter = json.loads(json.dumps(first_counter))
+second_counter["pmc"]["totals"] = [20, 30]
+second_counter["events"][-1][5] = [20, 30]
+counter_rows = {row["name"]: (row["a"], row["b"]) for row in xodk.profile_compare_rows(
+    xodk.profile_report_data(first_counter), xodk.profile_report_data(second_counter))
+    if row["section"] == "hardware counters (per frame)"}
+check(counter_rows == {"DCU_LINES_IN": (10, 20), "L2_LINES_IN": (20, 30)},
+      f"profile compare: hardware counter rows per frame ({counter_rows})")
+# The debugger's features: OXOS-FEATURES? in any token order,,,,,, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,
 # and no answer.
 def feature_exchange(replies):
     asked = []

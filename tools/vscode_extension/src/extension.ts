@@ -1445,7 +1445,7 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
         const target = chosen(given, ConsoleItem)?.entry ?? selectedConsole();
         return target ? liveProfile(target) : vscode.window.showErrorMessage('XODK: pick a console first');
     });
-    context.subscriptions.push(vscode.window.registerCustomEditorProvider(PROFILE_VIEW_TYPE, new ProfileEditorProvider(),
+    context.subscriptions.push(vscode.window.registerCustomEditorProvider(PROFILE_VIEW_TYPE, new ProfileEditorProvider(helpers().tool),
         { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: true }));
     register('xodk.stopTitle', () => endSession(true));
     register('xodk.detach', () => endSession(false));

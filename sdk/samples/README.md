@@ -16,7 +16,7 @@ them with `make samples` at the top of XODK's source tree. The XBE lands in `bui
 
 ## Profiling
 
-Seven titles, each with one common performance problem and a switch that fixes it. Each README is a profiler tutorial: diagnosis, root cause to the source line, fix and verification ([`docs/profiling.md`](../docs/profiling.md)).
+Seven titles, each with one common performance problem and a switch that fixes it. Each README is a profiler tutorial: diagnosis, root cause to the source line, fix and verification ([`docs/profiling.md`](../docs/profiling.md)). The READMEs and screenshots use the current profile view: hardware counters and counter comparisons, disassembly, run lanes, the Audio row, the memory map, span durations, differential flame graphs and zoom-following tables; [`cache_misses`](perf_profiler/cache_misses/) has the full set of profiler-view screenshots.
 
 <table>
 <tr>

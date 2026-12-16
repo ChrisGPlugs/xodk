@@ -8,7 +8,8 @@ unbuffered 2 KB reads, each preceded by a seek to a scattered offset: the access
 code. (The sample reads its own `default.xbe` as stand-in level data.) On a console hard disk the burst blocks the frame
 for 31 ms, a visible hitch.
 
-**Covers:** frame-time outliers, file I/O tracing, file calls by call site with caller stacks.
+**Covers:** frame-time outliers, file I/O tracing, file calls by call site with caller stacks, file positions and
+seek distances, device split, and zoom-following tables.
 
 ## 1. Run
 
@@ -64,5 +65,21 @@ Capture again with the same options and compare. 1.4 console:
 |---|---|---|
 | longest frame (ms) | 33.11 | 16.73 |
 | file calls during the capture | 768 (93 ms) | 0 |
+
+## 7. New in the updated view and report
+
+- **Tables follow zoom:** zoom to the slow frame (N) and tick **Tables follow zoom** to summarize only that frame's
+  spans, waits, file calls and CPU samples in the tables.
+- **File positions and seek distances:** the capture adds a `FILE_OFFSET` event after each file call. The JSON report's
+  `files.byPath` gains `offset`, `seekDistanceBytes` and `largestSeekBytes` per call and per path, `readBytesPerSecond`
+  and `writeBytesPerSecond`, and `files.byDevice` splits the totals between `disc` (`D:`), `hard disk` (`C:`, `E:`,
+  `F:`, `G:`) and `cache` (`X:`–`Z:`). On this sample the scattered reads show large seek jumps and the read throughput;
+  `xodk profile compare` shows before/after differences.
+- **Span durations:** the slow frame's `level data` span appears in the duration histogram with p50, p99 and max; a
+  long tail is the hitch.
+- **Frame selection:** `xodk profile capture --frame 2` (or `--frame after-trigger` with `--trigger-frame-ms`) captures
+  a chosen frame, including one after a slow frame, and `--frame-draws N` limits its draw measurement to N draws.
+- **Console log and run lanes:** with `oxos_gdb` 1.3.5's log times, kernel and extension lines join the Log row; with
+  the kernel's switch hook the run lanes and each span's running/not running split show preemption during the stall.
 
 **Controls:** D-pad up/down selects a fix, A or left/right toggles it, BACK exits.

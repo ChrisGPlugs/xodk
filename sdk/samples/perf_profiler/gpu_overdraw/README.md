@@ -6,8 +6,8 @@ gpu_overdraw
 **Problem:** twelve full-screen alpha-blended haze layers. Every pixel is written thirteen times per frame, and the GPU
 spends 9.5 ms on an effect a single layer can reproduce. The CPU is mostly idle; the frame is fill-rate bound.
 
-**Covers:** GPU pass timing, GPU frame capture (per-draw GPU time and pixels written), overdraw, frame replay, GPU time
-by call site.
+**Covers:** GPU pass timing, GPU frame capture (per-draw GPU time and pixels written), choosing the captured frame
+and draw limit, overdraw, frame replay, GPU time by call site, automatic passes and zoom-following tables.
 
 ## 1. Run
 
@@ -67,5 +67,19 @@ Capture again with **GPU frame capture** only and compare. 1.4 console:
 | GPU frame (ms) | 12.77 | 4.11 |
 | captured frame GPU time (ms) | 10.26 | 1.70 |
 | overdraw | 12.25x | 1.24x |
+
+## 7. New in the updated view
+
+- **Frame choice and draw limit:** `--frame N` captures the Nth frame from now; `--frame after-trigger` with
+  `--trigger-frame-ms MS` captures the frame after the slow frame; `--frame-draws N` (1 to 8191, default 8191) sets how
+  many of its draws are measured. The GPU report buffer is 16 bytes a slot (132 KB); draw events take 32 KB, allocated
+  on the first captured draw.
+- **Automatic GPU passes:** with frame statistics active, a title that does not call `gl::BeginPass` gets a pass on
+  every render target change, named by target size and format, up to 32 passes/calls a frame.
+- **Tables follow zoom:** zoom to the slow captured frame and tick **Tables follow zoom** so the slowest frames,
+  spans, waits and GPU tables summarize that frame only; **Flame diff** compares CPU samples against another capture.
+- **Compare with…** includes resources by kind and outstanding allocations by site, so the merged-layer fix's resource
+  change and any allocations can be checked beside frame times.
+
 
 **Controls:** D-pad up/down selects a fix, A or left/right toggles it, BACK exits.
