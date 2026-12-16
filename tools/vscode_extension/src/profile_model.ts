@@ -24,7 +24,10 @@ export interface Capture {
     // CPU samples (xodk profile capture --samples): the stacks, each a list of name indexes innermost first, and the
     // samples as [time in cycles, thread, stack index].
     // frameStacks: the same stacks as codeFrames indexes, with their lines (captures since lines were recorded).
-    cpuSamples?: { hz: number; words: number; dropped: number; stacks: number[][]; frameStacks?: number[][]; samples: number[][] };
+    cpuSamples?: { hz: number; words: number; dropped: number; stacks: number[][]; frameStacks?: number[][]; samples: number[][];
+        levels?: number[]; counters?: { events: [string, string]; deltas: number[][] } };
+    // Counter totals without CPU samples (capture --counters without --samples): two OXOS-PMC info reads.
+    pmc?: { events: [string, string]; totals: [number, number]; seconds: number };
     pictures?: { format: string; items: [number, number, number, string][] };  // [offset, width, height, base64]
     // The functions of the capture's stacks: [function name index, "file:line" name index, kind (CODE_KIND)].
     codeFrames?: number[][];
@@ -86,6 +89,17 @@ export interface CpuSample {
     span: string;    // the innermost span open on its thread then
 }
 
+// A sample's context from the sampler's Where and IRQL fields (xodk.py's PROFILE_SAMPLE_LEVELS).
+export const SAMPLE_LEVELS = ['title passive', 'title dispatch or above', 'kernel passive or APC', 'kernel dispatch',
+    'kernel above dispatch', 'OXOS extension'] as const;
+
+export interface InterruptSample {
+    time: number;  // milliseconds from the capture's start
+    level: number;  // index into SAMPLE_LEVELS
+    name: string;
+    leaf: string;  // the innermost function on its stack
+}
+
 export interface Cpu {
     hz: number;
     dropped: number;
@@ -93,11 +107,14 @@ export interface Cpu {
     stacks: string[][];  // function names, innermost first
     lines: string[][];   // each stack frame's "file:line" ('' when unknown), as stacks
     samples: CpuSample[];
+    // Samples at dispatch level or above: the title's and the kernel's DPCs and interrupt routines.
+    interrupts: InterruptSample[];
     // Each thread's lines: the title's own its samples were in or called from, and the hottest anywhere.
     titleLines: { line: string; thread: number; samples: number; share: number; milliseconds: number }[];
     hottestLines: { line: string; thread: number; samples: number; share: number; milliseconds: number }[];
-    self: { function: string; samples: number; share: number }[];   // where the processor was, most first
-    total: { function: string; samples: number; share: number }[];  // on the stack, most first
+    counterEvents: string[];  // the two hardware counter events, when the capture counted them
+    self: { function: string; samples: number; share: number; counters?: [number, number] }[];   // where the processor was, most first
+    total: { function: string; samples: number; share: number; counters?: [number, number] }[];  // on the stack, most first
     bySpan: { span: string; samples: number; functions: { function: string; samples: number }[] }[];
 }
 
@@ -105,7 +122,8 @@ export interface Cpu {
 export const EVENT = {
     START: 1, BEGIN: 2, END: 3, MARK: 4, COUNT: 5, FRAME: 6, WAIT_BEGIN: 7, WAIT_END: 8, GPU_FRAME: 9, GPU_PASS: 10,
     DRAW: 11, DRAW_PARTS: 12, DRAW_STATE: 13, DRAW_GPU: 14, SNAPSHOT: 15, RESOURCE: 16, RESOURCE_SHAPE: 17,
-    FILE_BEGIN: 18, FILE_END: 19, DRAW_PICTURE: 20, DRAW_SETUP: 21, LOG: 22, VBLANK: 23,
+    FILE_BEGIN: 18, FILE_END: 19, DRAW_PICTURE: 20, DRAW_SETUP: 21, LOG: 22, VBLANK: 23, FRAME_COUNTERS: 24,
+    SCOPE_COUNTERS: 25,
 } as const;
 
 const FILE_OPERATIONS = ['open', 'read', 'write', 'seek'];
@@ -268,6 +286,7 @@ export interface Frame {
     end: number;
     gpu?: number;  // the GPU's time for the frame, when read
     passes: { name: string; milliseconds: number }[];
+    counters?: [number, number];  // the frame's FRAME_COUNTERS deltas
 }
 
 export interface Counter {
@@ -295,6 +314,7 @@ export interface Totals {
     selfMilliseconds: number;
     longest: number;
     value: number;  // the sum of the spans' Scope::SetValue values
+    counters: [number, number];  // the sum of the spans' SCOPE_COUNTERS deltas
 }
 
 export interface Summary {
@@ -327,6 +347,7 @@ export interface ProfileModel {
     frames: Frame[];
     tracks: Track[];
     threadNames: Record<number, string>;  // NameThread names by thread id, disambiguated
+    counterEvents: string[];  // the two hardware counter events (--counters), empty without them
     counters: Counter[];
     marks: MarkPoint[];
     log: LogEntry[];
@@ -359,7 +380,7 @@ interface Open {
 }
 
 function addTotals(table: Map<string, Totals>, name: string, total: number, self: number, value = 0): void {
-    const entry = table.get(name) ?? { calls: 0, milliseconds: 0, selfMilliseconds: 0, longest: 0, value: 0 };
+    const entry = table.get(name) ?? { calls: 0, milliseconds: 0, selfMilliseconds: 0, longest: 0, value: 0, counters: [0, 0] as [number, number] };
     entry.calls += 1;
     entry.milliseconds += total;
     entry.selfMilliseconds += self;
@@ -475,6 +496,26 @@ export function buildModel(capture: Capture): ProfileModel {
         case EVENT.VBLANK:
             vblanks.push(at(time));
             break;
+        case EVENT.FRAME_COUNTERS: {
+            const fields = event[5];
+            if (Array.isArray(fields)) {
+                const frame = framesByNumber.get(extra);
+                if (frame)
+                    frame.counters = [fields[0], fields[1]];
+            }
+            break;
+        }
+        case EVENT.SCOPE_COUNTERS: {
+            const fields = event[5];
+            if (Array.isArray(fields)) {
+                const totals = spanTotals.get(name);
+                if (totals) {
+                    totals.counters[0] += fields[0];
+                    totals.counters[1] += fields[1];
+                }
+            }
+            break;
+        }
         case EVENT.DRAW: {
             const open = stacks.get(thread) ?? [];
             const cycles = value % 0x100000000;
@@ -627,6 +668,7 @@ export function buildModel(capture: Capture): ProfileModel {
         frames,
         tracks,
         threadNames,
+        counterEvents: capture.cpuSamples?.counters?.events ?? capture.pmc?.events ?? [],
         counters: [...counters.values()],
         marks,
         log,
@@ -674,7 +716,8 @@ function buildCpu(capture: Capture, at: (time: number) => number, spansByThread:
     codeFrames: CodeFrame[], frameCount: number): Cpu {
     const cpu = capture.cpuSamples;
     if (!cpu || cpu.samples.length === 0) {
-        return { hz: 0, dropped: 0, mainThread, stacks: [], lines: [], samples: [], titleLines: [], hottestLines: [], self: [], total: [], bySpan: [] };
+        return { hz: 0, dropped: 0, mainThread, stacks: [], lines: [], samples: [], interrupts: [], counterEvents: [], titleLines: [], hottestLines: [],
+            self: [], total: [], bySpan: [] };
     }
     const frameStacks = cpu.frameStacks && codeFrames.length > 0
         ? cpu.frameStacks.map((stack) => stack.map((index) => codeFrames[index] ?? { function: '?', location: '', kind: CODE_KIND.OTHER }))
@@ -711,22 +754,46 @@ function buildCpu(capture: Capture, at: (time: number) => number, spansByThread:
         const milliseconds = at(time);
         return { time: milliseconds, thread, stack, span: spanAt(thread, milliseconds) };
     });
+    const interrupts: InterruptSample[] = [];
+    cpu.samples.forEach(([time], index) => {
+        const level = cpu.levels?.[index];
+        if (level === 1 || level === 3 || level === 4) {
+            const stack = stacks[samples[index].stack] ?? [];
+            interrupts.push({ time: samples[index].time, level, name: SAMPLE_LEVELS[level], leaf: stack[0] ?? '?' });
+        }
+    });
     const selfCounts = new Map<string, number>();
     const totalCounts = new Map<string, number>();
     const spanCounts = new Map<string, Map<string, number>>();
-    for (const sample of samples) {
+    const selfCounters = new Map<string, [number, number]>();
+    const totalCounters = new Map<string, [number, number]>();
+    const counterData = cpu.counters && cpu.counters.deltas.length === samples.length ? cpu.counters : undefined;
+    const addCounter = (table: Map<string, [number, number]>, name: string, delta: number[]) => {
+        const entry = table.get(name) ?? [0, 0] as [number, number];
+        entry[0] += delta[0];
+        entry[1] += delta[1];
+        table.set(name, entry);
+    };
+    for (let index = 0; index < samples.length; index++) {
+        const sample = samples[index];
         const stack = stacks[sample.stack] ?? [];
         const leaf = stack[0] ?? '?';
         selfCounts.set(leaf, (selfCounts.get(leaf) ?? 0) + 1);
+        if (counterData)
+            addCounter(selfCounters, leaf, counterData.deltas[index]);
         for (const name of new Set(stack)) {
             totalCounts.set(name, (totalCounts.get(name) ?? 0) + 1);
+            if (counterData)
+                addCounter(totalCounters, name, counterData.deltas[index]);
         }
         const inSpan = spanCounts.get(sample.span) ?? new Map<string, number>();
         inSpan.set(leaf, (inSpan.get(leaf) ?? 0) + 1);
         spanCounts.set(sample.span, inSpan);
     }
-    const ranked = (counts: Map<string, number>) => [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30)
-        .map(([name, number]) => ({ function: name, samples: number, share: number / samples.length }));
+    const counterEvents = counterData ? [...counterData.events] : [];
+    const ranked = (counts: Map<string, number>, counterTable: Map<string, [number, number]>) => [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30)
+        .map(([name, number]) => ({ function: name, samples: number, share: number / samples.length,
+            ...(counterData ? { counters: counterTable.get(name) ?? [0, 0] as [number, number] } : {}) }));
     // Each thread's lines: the innermost one in the title's own code (with what it calls) and the innermost anywhere.
     const titleCounts = new Map<string, number>();
     const hottestCounts = new Map<string, number>();
@@ -759,10 +826,12 @@ function buildCpu(capture: Capture, at: (time: number) => number, spansByThread:
         stacks,
         lines,
         samples,
+        interrupts,
+        counterEvents,
         titleLines: lineList(titleCounts),
         hottestLines: lineList(hottestCounts),
-        self: ranked(selfCounts),
-        total: ranked(totalCounts),
+        self: ranked(selfCounts, selfCounters),
+        total: ranked(totalCounts, totalCounters),
         bySpan: [...spanCounts.entries()].map(([span, counts]) => ({
             span,
             samples: [...counts.values()].reduce((sum, number) => sum + number, 0),

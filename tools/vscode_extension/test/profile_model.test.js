@@ -82,6 +82,27 @@ test('the frame budget: the capture\'s, else the START event\'s refresh rate', (
     assert.equal(buildModel(refreshed).budgetMs, 20);
 });
 
+test('hardware counters: per-function deltas, and the frame and span counter events', () => {
+    const counted = {
+        ...capture,
+        events: [...capture.events, [50, 14 * million, 7, 24, 0, [5, 6], 2], [51, 14 * million, 7, 25, 2, [30, 40], 0]],
+        cpuSamples: { ...capture.cpuSamples, counters: { events: ['INST_RETIRED', 'CPU_CLK_UNHALTED'], deltas: [[0, 0], [100, 200]] } },
+    };
+    const model = buildModel(counted);
+    assert.deepEqual(model.counterEvents, ['INST_RETIRED', 'CPU_CLK_UNHALTED']);
+    const work = model.cpu.self.find((entry) => entry.function === 'Work');
+    assert.deepEqual(work.counters, [100, 200]);
+    assert.deepEqual(model.frames[0].counters, [5, 6]);
+    const inner = model.summary.spans.find((entry) => entry.name === 'inner');
+    assert.deepEqual(inner.totals.counters, [30, 40]);
+});
+
+test('samples at dispatch level or above go to the interrupts row', () => {
+    const leveled = { ...capture, cpuSamples: { ...capture.cpuSamples, levels: [0, 3] } };
+    const interrupts = buildModel(leveled).cpu.interrupts;
+    assert.deepEqual(interrupts, [{ time: 7.5, level: 3, name: 'kernel dispatch', leaf: 'Work' }]);
+});
+
 test('vertical blank marks place on the frames row by their event time', () => {
     const blanked = { ...capture, events: [...capture.events, [16, 8 * million, 7, 23, 0, 0, 0]] };
     assert.deepEqual(buildModel(blanked).vblanks, [8]);

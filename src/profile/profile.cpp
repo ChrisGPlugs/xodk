@@ -113,6 +113,7 @@ std::atomic<bool> recordingDraws{false};
 std::atomic<bool> capturingFrame{false};
 std::atomic<bool> capturingPictures{false};
 std::atomic<bool> recordingAllocations{false};
+std::atomic<bool> recordingCounters{false};
 uint32_t drawCallSite = 0;
 }  // namespace detail
 
@@ -123,6 +124,7 @@ constexpr uint32_t OPTION_DRAWS = 1;
 constexpr uint32_t OPTION_CAPTURE_FRAME = 2;
 constexpr uint32_t OPTION_PICTURES = 4;
 constexpr uint32_t OPTION_ALLOCATIONS = 8;
+constexpr uint32_t OPTION_COUNTERS = 16;
 // What the PC writes into the request word.
 constexpr uint32_t REQUEST_START = 1;
 constexpr uint32_t REQUEST_STOP = 2;
@@ -222,6 +224,9 @@ constexpr size_t VBLANK_SLOTS = 64;
 VerticalBlankEntry verticalBlankEntries[VBLANK_SLOTS] = {};
 std::atomic<uint32_t> verticalBlankWritten{0};
 uint32_t verticalBlankRead = 0;
+// The counters' values at the previous EndFrame (or Start), for FRAME_COUNTERS.
+uint32_t frameCounterStart0 = 0;
+uint32_t frameCounterStart1 = 0;
 // Pictures asked for: taken in the first frame after the timed one (or after the next EndFrame without one), so their
 // waits for the GPU never reach the per-draw GPU times. Their memory, made at Start and given back at Stop.
 std::atomic<bool> picturesAsked{false};
@@ -480,6 +485,16 @@ void FlushVerticalBlanks()
     }
 }
 
+void WriteCounters(EventType type, const char *name, uint32_t start0, uint32_t start1, uint16_t extra)
+{
+    if (!recording.load(std::memory_order_relaxed) || !recordingCounters.load(std::memory_order_relaxed))
+        return;
+    uint32_t low0, low1;
+    ReadCounters(low0, low1);
+    uint64_t packed = static_cast<uint64_t>(low0 - start0) | (static_cast<uint64_t>(low1 - start1) << 32);
+    Write(type, name, static_cast<int64_t>(packed), extra);
+}
+
 void EndWaitEvent(const char *name)
 {
     uint32_t thread = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(KeGetCurrentThread()));
@@ -577,7 +592,8 @@ StartResult Start(const Settings &settings)
     drawFrameInterval = interval;
     recordingDrawsEnabled = draws;
     state.drawFrameInterval = interval;
-    state.options = (draws ? OPTION_DRAWS : 0) | (settings.captureFrame ? OPTION_CAPTURE_FRAME : 0) | (settings.pictures ? OPTION_PICTURES : 0);
+    state.options = (draws ? OPTION_DRAWS : 0) | (settings.captureFrame ? OPTION_CAPTURE_FRAME : 0) | (settings.pictures ? OPTION_PICTURES : 0)
+                    | (settings.counters ? OPTION_COUNTERS : 0);
     // The pictures' memory: what was asked for, at most a third of what is free.
     delete[] pictureMemory;
     pictureMemory = nullptr;
@@ -642,6 +658,9 @@ StartResult Start(const Settings &settings)
     state.options |= allocationSlots != nullptr ? OPTION_ALLOCATIONS : 0;
     detail::recording.store(true);
     detail::recordingAllocations.store(allocationSlots != nullptr);
+    detail::recordingCounters.store(settings.counters);
+    if (settings.counters)
+        detail::ReadCounters(frameCounterStart0, frameCounterStart1);
     // The display refresh rate in millihertz (0 without a mode): the PC takes the frame budget from it.
     int refreshMilliHz = graphics::video::GetMode().refreshHz * 1000;
     detail::Write(EventType::START, nullptr, static_cast<int64_t>(state.cyclesPerSecond),
@@ -684,6 +703,7 @@ void Freeze()
     picturesAsked.store(false);
     detail::recording.store(false);
     detail::recordingAllocations.store(false);
+    detail::recordingCounters.store(false);
     detail::drawCallSite = 0;
     recordingDrawsEnabled = false;
     xodk_profile_state.recording = 0;
@@ -700,6 +720,7 @@ void Stop()
     detail::recordingDraws.store(false);
     detail::capturingFrame.store(false);
     detail::capturingPictures.store(false);
+    detail::recordingCounters.store(false);
     frameCaptureAsked.store(false);
     picturesAsked.store(false);
     detail::recording.store(false);
@@ -763,6 +784,7 @@ void EndFrame()
             settings.pictures = (state.requestedOptions & OPTION_PICTURES) != 0;
             settings.allocations = (state.requestedOptions & OPTION_ALLOCATIONS) != 0;
             settings.drawFrameInterval = state.requestedDrawFrameInterval;
+            settings.counters = (state.requestedOptions & OPTION_COUNTERS) != 0;
             static_cast<void>(Start(settings));
         } else if (request == REQUEST_STOP) {
             Stop();
@@ -798,6 +820,14 @@ void EndFrame()
     // walks the heap, 0.27 ms a frame in a title with a large one on a 1.4.
     if (state.frames % HEAP_COUNT_FRAMES == 1)
         detail::Write(EventType::COUNT, "heap used", static_cast<int64_t>(mallinfo().uordblks));
+    if (detail::recordingCounters.load(std::memory_order_relaxed)) {
+        uint32_t low0, low1;
+        detail::ReadCounters(low0, low1);
+        uint64_t packed = static_cast<uint64_t>(low0 - frameCounterStart0) | (static_cast<uint64_t>(low1 - frameCounterStart1) << 32);
+        detail::Write(EventType::FRAME_COUNTERS, nullptr, static_cast<int64_t>(packed), static_cast<uint16_t>(state.frames));
+        frameCounterStart0 = low0;
+        frameCounterStart1 = low1;
+    }
     // Draws are recorded in every drawFrameInterval-th frame.
     detail::recordingDraws.store(recordingDrawsEnabled && (drawFrameInterval <= 1 || state.frames % drawFrameInterval == 0),
                                  std::memory_order_relaxed);

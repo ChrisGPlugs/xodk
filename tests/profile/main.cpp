@@ -101,7 +101,7 @@ void Frame(gl::FrameStatistics *statistics, int frame)
 {
     gl::BeginFrame(statistics);
     {
-        XODK_PROFILE_SCOPE("simulate");
+        XODK_PROFILE_COUNTER_SCOPE("simulate");
         Work(std::chrono::microseconds(2000));
     }
     {

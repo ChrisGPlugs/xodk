@@ -82,6 +82,12 @@ enum class EventType : uint8_t {
     LOG = 22,
     // A vertical blank at the GPU: time is the blank's time-stamp counter reading (written at the frame's EndFrame).
     VBLANK = 23,
+    // Per-frame hardware counters (Settings::counters): value: counter 0's delta (low 32 bits) and counter 1's (high 32
+    // bits); extra: the frame number's low 16 bits.
+    FRAME_COUNTERS = 24,
+    // A span's hardware counters (Scope): name: the span's name; value: counter 0's delta (low 32 bits) and counter 1's
+    // (high 32 bits); follows the span's SCOPE_END.
+    SCOPE_COUNTERS = 25,
 };
 
 enum class FileOperation : uint16_t {
@@ -128,6 +134,20 @@ void EndWaitEvent(const char *name);
 // Records a vertical blank's time in a small ring for EndFrame to write as VBLANK events. Safe in the GPU's interrupt
 // and DPC: a clock read and plain stores only (no SSE state), no waiting.
 void RecordVerticalBlank();
+// Whether the hardware counters are being read (Settings::counters, set by the PC only after OXOS-PMC on): rdpmc runs
+// only while this is true, because it faults where there are no counters.
+extern std::atomic<bool> recordingCounters;
+// Reads the low words of the two Pentium III counters (just enough for deltas shorter than 2^32 cycles).
+inline void ReadCounters(uint32_t &counter0, uint32_t &counter1)
+{
+    uint32_t high0, high1;
+    asm volatile("rdpmc" : "=a"(counter0), "=d"(high0) : "c"(0));
+    asm volatile("rdpmc" : "=a"(counter1), "=d"(high1) : "c"(1));
+    static_cast<void>(high0);
+    static_cast<void>(high1);
+}
+// Writes a counter event with the deltas since the two start values.
+void WriteCounters(EventType type, const char *name, uint32_t start0, uint32_t start1, uint16_t extra = 0);
 }  // namespace detail
 
 // One draw's detail, as the GL records it while Settings::draws is on.
@@ -307,6 +327,9 @@ struct Settings {
     // Record draws in every Nth frame (1: every frame); for long captures whose event rate would outrun the PC's
     // reads. The PC's streaming capture sets it by itself when the rate is high. Frame captures and pictures use every frame.
     uint32_t drawFrameInterval = 1;
+    // Read the Pentium III performance counters (rdpmc) into FRAME_COUNTERS and SCOPE_COUNTERS events. The PC sets
+    // the request's option bit 16 only after OXOS-PMC on; rdpmc faults where there are no counters.
+    bool counters = false;
     // The frame after recording starts is captured: each draw's GPU time and pixels, besides its record (draws turns on
     // with it). Its draws take a report slot each (up to gpu::PROFILE_REPORT_SLOTS).
     bool captureFrame = false;
@@ -445,9 +468,49 @@ private:
     int64_t value = 0;
 };
 
+// A span that also records the hardware counters' deltas (SCOPE_COUNTERS) while counters are on. It reads the counters
+// at both ends: about 260 cycles more than Scope, measured on a 1.4 with the counters running, so it is opt-in per span
+// (XODK_PROFILE_COUNTER_SCOPE), for the spans whose counter cost the title wants to see.
+class CounterScope {
+public:
+    explicit CounterScope(const char *name) : name(name)
+    {
+        if (detail::recordingCounters.load(std::memory_order_relaxed)) {
+            detail::ReadCounters(counter0, counter1);
+            counting = true;
+        }
+        BeginScope(name);
+    }
+
+    ~CounterScope()
+    {
+        EndScope(name, value);
+        if (counting && detail::recordingCounters.load(std::memory_order_relaxed))
+            detail::WriteCounters(EventType::SCOPE_COUNTERS, name, counter0, counter1);
+    }
+
+    void SetValue(int64_t spanValue)
+    {
+        value = spanValue;
+    }
+
+    CounterScope(const CounterScope &) = delete;
+    CounterScope &operator=(const CounterScope &) = delete;
+
+private:
+    const char *name;
+    int64_t value = 0;
+    uint32_t counter0 = 0;
+    uint32_t counter1 = 0;
+    bool counting = false;
+};
+
 }  // namespace xodk::profile
 
 #define XODK_PROFILE_JOIN_NAMES(first, second) first##second
 #define XODK_PROFILE_SCOPE_NAMED(name, line) ::xodk::profile::Scope XODK_PROFILE_JOIN_NAMES(profileScope, line)(name)
 // A span named name (a string literal) from here to the end of the block.
 #define XODK_PROFILE_SCOPE(name) XODK_PROFILE_SCOPE_NAMED(name, __LINE__)
+#define XODK_PROFILE_COUNTER_SCOPE_NAMED(name, line) ::xodk::profile::CounterScope XODK_PROFILE_JOIN_NAMES(profileCounterScope, line)(name)
+// A span that also records the hardware counters' deltas (--counters; SCOPE_COUNTERS).
+#define XODK_PROFILE_COUNTER_SCOPE(name) XODK_PROFILE_COUNTER_SCOPE_NAMED(name, __LINE__)

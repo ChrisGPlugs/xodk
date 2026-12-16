@@ -1,7 +1,7 @@
 perf_profiler
 =============
 
-Six small titles, each with one performance problem typical of real titles and a switch that fixes it. Each README is a
+Seven small titles, each with one performance problem typical of real titles and a switch that fixes it. Each README is a
 tutorial: run the sample on a console, capture it with the XODK profiler, diagnose the problem in VS Code's profile
 view, trace it to the line of code responsible, apply the fix and verify the result.
 [`docs/profiling.md`](../../docs/profiling.md) documents the profiler itself.
@@ -14,6 +14,7 @@ view, trace it to the line of code responsible, apply the fix and verify the res
 | [`audio_thread`](audio_thread/) | libm calls per sample in SDL's audio callback | worker-thread spans, CPU samples, source lines per thread | `main.cpp:94`, `sin` per partial per sample |
 | [`file_stalls`](file_stalls/) | unbuffered 2 KB reads on the main thread | frame outliers, file I/O by call site | `main.cpp:68`, unbuffered `fread` |
 | [`memory`](memory/) | a per-second leak, uncompressed textures | memory counters, outstanding allocations, resource inventory | `main.cpp:49`, the leaked buffer; `main.cpp:98`, the RGBA8 uploads |
+| [`cache_misses`](cache_misses/) | 8-byte data in 64-byte records: 4x the L1 and 11x the L2 line fills | hardware counters (`--counters cache`), per-span counter deltas, counter columns | `main.cpp:103`, the scattered read |
 
 **Workflow, common to all six:**
 

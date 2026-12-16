@@ -144,7 +144,7 @@ Each is a complete title with its own README, in [`sdk/samples/`](sdk/samples/).
 
 ### Profiling
 
-Six titles, each with one common performance problem and a switch that fixes it. Each README is a profiler tutorial: diagnosis, root cause to the source line, fix and verification ([`docs/profiling.md`](sdk/docs/profiling.md)).
+Seven titles, each with one common performance problem and a switch that fixes it. Each README is a profiler tutorial: diagnosis, root cause to the source line, fix and verification ([`docs/profiling.md`](sdk/docs/profiling.md)).
 
 <table>
 <tr>
@@ -156,6 +156,11 @@ Six titles, each with one common performance problem and a switch that fixes it.
 <td align="left" valign="top" width="33%"><a href="sdk/samples/perf_profiler/audio_thread/"><img src="sdk/samples/perf_profiler/audio_thread/screenshot.png" alt="audio_thread" width="300" height="225"></a><br><b><a href="sdk/samples/perf_profiler/audio_thread/">audio_thread</a></b><br><sub>worker-thread load: per-sample libm calls in the audio callback</sub></td>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/perf_profiler/file_stalls/"><img src="sdk/samples/perf_profiler/file_stalls/screenshot.png" alt="file_stalls" width="300" height="225"></a><br><b><a href="sdk/samples/perf_profiler/file_stalls/">file_stalls</a></b><br><sub>frame hitches from unbuffered file reads on the main thread</sub></td>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/perf_profiler/memory/"><img src="sdk/samples/perf_profiler/memory/screenshot.png" alt="memory" width="300" height="225"></a><br><b><a href="sdk/samples/perf_profiler/memory/">memory</a></b><br><sub>heap leak traced to its call site; uncompressed textures</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/perf_profiler/cache_misses/"><img src="sdk/samples/perf_profiler/cache_misses/screenshot.png" alt="cache_misses" width="300" height="225"></a><br><b><a href="sdk/samples/perf_profiler/cache_misses/">cache_misses</a></b><br><sub>cache misses: 64-byte padded records against packed arrays, measured with hardware counters</sub></td>
+<td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
 </tr>
 </table>
 

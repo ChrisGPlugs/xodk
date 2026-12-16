@@ -314,9 +314,11 @@ change it and verify the gain without anyone at the console.
   on the PC: profile directly after `make run`. "no profiler state ... not the running title's" means a different build
   is running.
 - `--samples` requires oxos_gdb 1.2.3 or later (`bin/xodk doctor` reports the version; older versions answer "does not
-  sample": fall back to spans). Take measurements on a console: under xemu, CPU times are the host's and there are no GPU
-  timings.
-- `samples/perf_profiler/` contains six titles with one known problem each and a fix switch (D-pad to select, A to
+  sample": fall back to spans). Add `--kernel-symbols PATH/oxoskrnl.elf` (or set `XODK_KERNEL_SYMBOLS` in the environment
+  or `local.mk`) to name kernel functions under their level frames; the file's kernel version is checked against
+  `kernel=` and a mismatch warns and keeps the level labels. Take measurements on a console: under xemu, CPU times are the
+  host's and there are no GPU timings.
+- `samples/perf_profiler/` contains seven titles with one known problem each and a fix switch (D-pad to select, A to
   toggle; `bin/xodk pad --console HOST`). Use them to validate the procedure below.
 
 **Procedure** (wrap every command in `timeout`; allow about 120 s per capture):
@@ -348,6 +350,15 @@ change it and verify the gain without anyone at the console.
    every frame: use vertex buffer objects), and `draws.bySite`: draws per call site with their CPU cost and the state
    groups they send. The counters `combiner set-ups ... a frame` say how the combiner set-ups came: many built a frame
    means their keys differ (mixed texture base formats, section 5 here), many replayed means set-up changes to cut.
+   **Hardware counters** (a console with counters, `oxos_gdb` 1.3.2 or later; xemu reports `pmc=0`): add
+   `--counters cache --samples` (`bin/xodk profile counters` lists the presets: `cache`, `branches`, `ipc`,
+   `stalls`, `float`, `bus`). `cpu.counters` gives `totals` and `rates` (the other event per 1,000 instructions
+   when `INST_RETIRED` is one of the pair, else per millisecond), `functions` self and total counts, `spans` from
+   `XODK_PROFILE_COUNTER_SCOPE` and `frames` averages. `cache` separates L1 data line fills (`DCU_LINES_IN`) from
+   L2 fills (`L2_LINES_IN`); counts are global and the per-sample attribution is statistical, and a preempted
+   span includes other threads' counts. The view adds counter columns to the function and span tables, a
+   `frame counters` timeline row and a table sorted by `DCU_LINES_IN`; `samples/perf_profiler/cache_misses` is
+   the tutorial.
 5. **GPU-bound:** capture `--frame`: `capturedFrame.overdraw` (above 3x is excess fill), `costliest` (per-draw GPU time,
    pixels written, call site), `bySite` (GPU time per call site), `gpu.passes`. Then `--frame --pictures` and
    `bin/xodk profile pictures FILE FOLDER` to inspect the images after the most expensive draws (the frame-replay frame
@@ -387,7 +398,9 @@ change it and verify the gain without anyone at the console.
   thread: 87% of samples truncated with an oxos_gdb whose scan did not keep return addresses first, 14% with one that
   does and a 32 KB scan, where inclusive draw time matched `--draws` (7.4 against 7.1 ms/frame). Check the truncated
   share before ranking by inclusive time; take per-draw cost from the `--draws` parts.
-  `(kernel)`: time in the kernel; its callers are below it in the tree.
+  `(kernel, passive or APC)`, `(kernel, dispatch)`, `(kernel, above dispatch)` or `(kernel)`: time in the kernel, split
+  by level (`cpu.levels` gives the shares; the view's interrupts/DPCs row shows the samples at dispatch level or above);
+  their callers are below them in the tree.
 - A title that presents frames without the SDK's swap (its own push buffer) must call `xodk::profile::EndFrame()` once
   per frame, or the capture contains no frames.
 - Following a running title without a capture: `bin/xodk profile live HOST --symbols build/bin/main.exe --json-lines`
@@ -750,7 +763,7 @@ Each sample in [`samples/`](samples/README.md) is a complete title with a README
 | skinned characters, particles | `gl_skinning`, `gl_particles` |
 | screen transitions (fades, wipes, shatter, dust) | `graphics_opengl/gl_transitions` |
 | everything together | `showcase/neon_alley` |
-| profiler tutorials: CPU hot spots, draw call overhead, overdraw, worker threads, file I/O hitches, leaks | `perf_profiler/cpu_hot_function`, `draw_calls`, `gpu_overdraw`, `audio_thread`, `file_stalls`, `memory` |
+| profiler tutorials: CPU hot spots, draw call overhead, overdraw, worker threads, file I/O hitches, leaks, cache misses with hardware counters | `perf_profiler/cpu_hot_function`, `draw_calls`, `gpu_overdraw`, `audio_thread`, `file_stalls`, `memory`, `cache_misses` |
 | video on a mesh | `media/video_on_mesh` |
 | 3D sound, effects, music | `audio/audio_spatial`, `audio_effects`, `audio_midi` |
 | loading on a thread, saves, files | `system/threads`, `system/saves`, `system/files` |

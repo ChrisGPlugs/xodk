@@ -111,6 +111,7 @@ pad: drives that pad from the terminal (`xodk pad press A`, `xodk pad stick LEFT
 Standard library only; every wait has a timeout.
 """
 import argparse
+import atexit
 import base64
 import bisect
 import collections
@@ -1863,6 +1864,70 @@ class DebuggerMemory:
         raise ConnectionError(f"no answer to OXOS-MEMW {address:x}")
 
 
+class PmcControl:
+    """OXOS-PMC on the debugger's UDP port (contract C3): programs, reads and clears the Pentium III performance
+    counters. `set` returns the masked selects and the counters' readings; `info` reads them without changing them."""
+
+    ANSWER = re.compile(r"OXOS-PMC on sel0=([0-9a-fA-F]{8}) sel1=([0-9a-fA-F]{8}) c0=([0-9a-fA-F]{16}) "
+                        r"c1=([0-9a-fA-F]{16}) tsc=([0-9a-fA-F]{16})")
+
+    def __init__(self, address, port, timeout=0.5):
+        self.address, self.port, self.timeout = address, port, timeout
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket.settimeout(timeout)
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+        self.socket.close()
+
+    def command(self, text):
+        question = f"OXOS-PMC {text}".encode()
+        for _ in range(3):
+            try:
+                self.socket.sendto(question, (self.address, self.port))
+            except OSError:
+                break
+            deadline = time.monotonic() + self.timeout
+            while time.monotonic() < deadline:
+                try:
+                    reply, _ = self.socket.recvfrom(2048)
+                except OSError:
+                    break
+                if not reply.startswith(b"OXOS-PMC "):
+                    continue
+                line = reply.decode(errors="replace").strip()
+                if line.startswith("OXOS-PMC error"):
+                    raise ConnectionError(line)
+                if line == "OXOS-PMC unsupported":
+                    raise ConnectionError("the debugger reports no usable performance counters on this console (OXOS-PMC unsupported)")
+                return line
+        raise ConnectionError(f"no answer to OXOS-PMC {text}")
+
+    def parse(self, line):
+        if line == "OXOS-PMC off":
+            return {"on": False}
+        match = self.ANSWER.fullmatch(line)
+        if not match:
+            raise ConnectionError(f"unexpected OXOS-PMC answer: {line}")
+        return {"on": True, "sel0": int(match.group(1), 16), "sel1": int(match.group(2), 16), "c0": int(match.group(3), 16),
+                "c1": int(match.group(4), 16), "tsc": int(match.group(5), 16)}
+
+    def set(self, select0, select1):
+        return self.parse(self.command(f"set {select0:x} {select1:x}"))
+
+    def info(self):
+        return self.parse(self.command("info"))
+
+    def off(self):
+        if self.closed:
+            return
+        try:
+            self.command("off")
+        except (OSError, ConnectionError):
+            pass
+
+
 def debugger_status(host, port):
     """The debugger at host:port's status as KEY: VALUE: over UDP when it answers there (nothing stops), else
     `monitor info`, which stops the console for a moment."""
@@ -2286,6 +2351,7 @@ PROFILE_OPTION_DRAWS = 1
 PROFILE_OPTION_CAPTURE_FRAME = 2
 PROFILE_OPTION_PICTURES = 4
 PROFILE_OPTION_ALLOCATIONS = 8
+PROFILE_OPTION_COUNTERS = 16
 PROFILE_REQUEST_SNAPSHOT = 3
 # The state groups a draw sent (DRAW_STATE's bits, <xodk/profile/profile.hpp> DrawGroup).
 PROFILE_DRAW_GROUPS = ("transform", "texture matrices", "lights", "fog", "texture stages", "combiners", "combiner constants", "raster",
@@ -2293,8 +2359,78 @@ PROFILE_DRAW_GROUPS = ("transform", "texture matrices", "lights", "fog", "textur
 PROFILE_EVENT_TYPES = {1: "start", 2: "begin", 3: "end", 4: "mark", 5: "count", 6: "frame", 7: "wait_begin", 8: "wait_end",
                        9: "gpu_frame", 10: "gpu_pass", 11: "draw", 12: "draw_parts", 13: "draw_state", 14: "draw_gpu",
                        15: "snapshot", 16: "resource", 17: "resource_shape", 18: "file_begin", 19: "file_end", 20: "draw_picture",
-                       21: "draw_setup", 22: "log", 23: "vblank"}
+                       21: "draw_setup", 22: "log", 23: "vblank", 24: "frame_counters", 25: "scope_counters"}
 PROFILE_VBLANK_EVENT = 23
+PROFILE_FRAME_COUNTERS = 24
+PROFILE_SCOPE_COUNTERS = 25
+# Pentium III performance counter events (contract C3; codes and unit masks from Intel's published P6 event list):
+# name: event code, unit mask, allowed counters, one-line meaning.
+PROFILE_COUNTER_EVENTS = {
+    "INST_RETIRED": (0xC0, 0x00, (0, 1), "instructions retired"),
+    "CPU_CLK_UNHALTED": (0x79, 0x00, (0, 1), "cycles not halted"),
+    "DCU_LINES_IN": (0x45, 0x00, (0, 1), "lines brought into the L1 data cache (data misses)"),
+    "DCU_MISS_OUTSTANDING": (0x48, 0x00, (0, 1), "cycles an L1 data miss was outstanding"),
+    "IFU_IFETCH_MISS": (0x81, 0x00, (0, 1), "L1 instruction fetch misses"),
+    "ITLB_MISS": (0x85, 0x00, (0, 1), "instruction TLB misses"),
+    "L2_LINES_IN": (0x24, 0x00, (0, 1), "lines brought into the L2 cache (L2 misses)"),
+    "L2_RQSTS": (0x2E, 0x0F, (0, 1), "L2 requests"),
+    "BUS_TRAN_MEM": (0x6F, 0x00, (0, 1), "memory bus transactions"),
+    "BUS_DRDY_CLOCKS": (0x62, 0x00, (0, 1), "bus busy cycles"),
+    "BR_INST_RETIRED": (0xC4, 0x00, (0, 1), "branches retired"),
+    "BR_MISS_PRED_RETIRED": (0xC5, 0x00, (0, 1), "mispredicted branches retired"),
+    "BTB_MISSES": (0xE2, 0x00, (0, 1), "branch target buffer misses"),
+    "RESOURCE_STALLS": (0xA2, 0x00, (0, 1), "cycles stalled on a full buffer"),
+    "PARTIAL_RAT_STALLS": (0xD2, 0x00, (0, 1), "partial-register stalls"),
+    "LD_BLOCKS": (0x03, 0x00, (0, 1), "loads blocked by an earlier store"),
+    "MISALIGN_MEM_REF": (0x05, 0x00, (0, 1), "misaligned memory references"),
+    "FP_ASSIST": (0x11, 0x00, (1,), "denormals and other microcode assists (counter 1 only)"),
+    "FP_MMX_TRANS": (0xCC, 0x00, (0, 1), "transitions between MMX and x87 (unit mask 0 or 1)"),
+    "EMON_KNI_PREF_MISS": (0x4B, 0x00, (0, 1), "SSE prefetches that missed"),
+    "HW_INT_RX": (0xC8, 0x00, (0, 1), "hardware interrupts received"),
+}
+PROFILE_COUNTER_PRESETS = {
+    "cache": ("DCU_LINES_IN", "L2_LINES_IN"),
+    "branches": ("BR_INST_RETIRED", "BR_MISS_PRED_RETIRED"),
+    "ipc": ("INST_RETIRED", "CPU_CLK_UNHALTED"),
+    "stalls": ("RESOURCE_STALLS", "PARTIAL_RAT_STALLS"),
+    "float": ("FP_MMX_TRANS", "FP_ASSIST"),
+    "bus": ("BUS_TRAN_MEM", "BUS_DRDY_CLOCKS"),
+}
+
+
+def profile_counter_setup(specification):
+    """(event names, [select0, select1]) for `--counters PRESET|EVENT,EVENT`: the two events to count, and the select
+    values for OXOS-PMC set (event, unit mask, and bits 16 and 17 for user and ring 0 counting; all code is ring 0)."""
+    text = specification.strip()
+    if text.lower() in PROFILE_COUNTER_PRESETS:
+        names = PROFILE_COUNTER_PRESETS[text.lower()]
+    else:
+        chosen = [part.strip() for part in text.split(",")]
+        if len(chosen) != 2 or any(not part for part in chosen):
+            fail(f"--counters {specification}: give a preset ({', '.join(sorted(PROFILE_COUNTER_PRESETS))}) or two events, EVENT,EVENT "
+                 "(`xodk profile counters` lists them)")
+        upper = {name.upper(): name for name in PROFILE_COUNTER_EVENTS}
+        names = tuple(upper.get(part.upper()) or fail(f"unknown counter event {part!r} (`xodk profile counters` lists them)") for part in chosen)
+    def select(name):
+        code, mask, _, _ = PROFILE_COUNTER_EVENTS[name]
+        return code | (mask << 8) | 0x00030000
+    allowed0 = PROFILE_COUNTER_EVENTS[names[0]][2]
+    allowed1 = PROFILE_COUNTER_EVENTS[names[1]][2]
+    if 0 in allowed0 and 1 in allowed1:
+        return names, [select(names[0]), select(names[1])]
+    if 0 in allowed1 and 1 in allowed0:
+        return (names[1], names[0]), [select(names[1]), select(names[0])]
+    fail(f"counter events {names[0]} and {names[1]} cannot share the two counters: "
+         + ", ".join(f"{name} may use counter {' or '.join(str(index) for index in PROFILE_COUNTER_EVENTS[name][2])}" for name in names))
+
+
+def profile_counters(arguments):
+    """Prints the Pentium III counter events and presets `--counters` takes."""
+    print("Pentium III performance counters (OXOS-PMC; ring 0 counting, bit 22 enables them):")
+    print(f"  {'name':<24} {'code':>6} {'mask':>6}  counter  meaning")
+    for name, (code, mask, counters, meaning) in PROFILE_COUNTER_EVENTS.items():
+        print(f"  {name:<24} 0x{code:02X}   0x{mask:02X}    {', '.join(str(index) for index in counters):<7}  {meaning}")
+    print("presets: " + ", ".join(f"{name}={','.join(events)}" for name, events in PROFILE_COUNTER_PRESETS.items()))
 PROFILE_LOG_EVENT = 22
 # The events whose name field holds a draw's sequence number, not a name's address.
 PROFILE_DRAW_LINKS = (14, 20)
@@ -2571,6 +2707,134 @@ class TitleCode:
         return frames
 
 
+class KernelSymbols:
+    """An oxoskrnl.elf's function symbols by address for resolving kernel samples (Where == 1): names from its symbol
+    table, C++ names demangled with LLVM's MSVC undecorator (llvm-undname). The file's kernel version, from the static
+    array SetKernelVersionText copies, is checked against the console's kernel= before its names are used."""
+
+    CONVENTIONS = ("__cdecl", "__stdcall", "__fastcall", "__thiscall", "__vectorcall")
+
+    def __init__(self, symbols):
+        clang = find_llvm_21()
+        if clang is None:
+            fail("LLVM 21 is needed to read the kernel's symbols (`xodk doctor` says how)")
+        self.path, self.tools = pathlib.Path(symbols), clang.parent
+        try:
+            listing = subprocess.run([str(self.tools / "llvm-nm"), "-n", "--defined-only", str(self.path)], capture_output=True, text=True,
+                                     timeout=60).stdout
+        except (OSError, subprocess.TimeoutExpired) as error:
+            fail(f"llvm-nm could not read {symbols}: {error}")
+        version_address = None
+        by_address = {}
+        for line in listing.splitlines():
+            parts = line.split()
+            if len(parts) != 3:
+                continue
+            address = int(parts[0], 16) if re.fullmatch(r"[0-9a-fA-F]+", parts[0]) else None
+            if address is None:
+                continue
+            if parts[1] in "tTwW":
+                by_address.setdefault(address, []).append(parts[2])
+            if "SetKernelVersionText" in parts[2] and "number@" in parts[2]:
+                version_address = address
+        if not by_address:
+            fail(f"{symbols} has no function symbols")
+        mangled = sorted({name for names in by_address.values() for name in names if name.startswith("?")})
+        demangled = {}
+        if mangled:
+            try:
+                output = subprocess.run([str(self.tools / "llvm-undname")], input="\n".join(mangled) + "\n", capture_output=True, text=True,
+                                        timeout=120).stdout.splitlines()
+            except (OSError, subprocess.TimeoutExpired):
+                output = []
+            position = 0
+            while position < len(output):
+                raw = output[position].strip()
+                position += 1
+                if not raw:
+                    continue
+                text = output[position].strip() if position < len(output) else ""
+                position += 1
+                demangled[raw] = self.short_name(text) if text and not text.startswith("error") else None
+        picked = {}
+        for address, names in by_address.items():
+            plain = next((name for name in names if not name.startswith(("?", "_", "@"))), None)
+            msvc = next((demangled.get(name) for name in names if name.startswith("?") and demangled.get(name)), None)
+            if plain is not None:
+                picked[address] = plain
+            elif msvc is not None:
+                picked[address] = msvc
+            else:
+                name = names[0]
+                picked[address] = re.sub(r"@\d+$", "", name[1:]) if name.startswith(("_", "@")) else name
+        ordered = sorted(picked.items())
+        self.starts = [address for address, _ in ordered]
+        self.names = [name for _, name in ordered]
+        self.version = self.read_version(version_address)
+
+    @classmethod
+    def short_name(cls, demangled):
+        """A demangled MSVC function name without its return type, calling convention and parameters."""
+        rest = demangled
+        for convention in cls.CONVENTIONS:
+            marker = f" {convention} "
+            if marker in rest:
+                rest = rest.split(marker, 1)[1]
+                break
+        depth = 0
+        for position, character in enumerate(rest):
+            if character == "<":
+                depth += 1
+            elif character == ">" and depth > 0:
+                depth -= 1
+            elif character == "(" and depth == 0:
+                return rest[:position].strip()
+        return rest.strip()
+
+    def read_version(self, version_address):
+        """The kernel's version string ("0.6.10", "DEV") from the array at version_address in the ELF, or None."""
+        if version_address is None:
+            return None
+        try:
+            image = self.path.read_bytes()
+            section_offset = struct.unpack_from("<I", image, 0x20)[0]
+            section_size, section_count = struct.unpack_from("<HH", image, 0x2E)
+        except (OSError, struct.error):
+            return None
+        if section_offset == 0 or section_size < 40:
+            return None
+        for index in range(section_count):
+            entry = section_offset + index * section_size
+            try:
+                address, offset, size = struct.unpack_from("<III", image, entry + 12)
+            except struct.error:
+                return None
+            if address <= version_address < address + size:
+                start = offset + version_address - address
+                raw = image[start:start + 24].split(b"\0", 1)[0]
+                try:
+                    text = raw.decode("ascii")
+                except UnicodeDecodeError:
+                    return None
+                return text if text and all(33 <= ord(character) < 127 for character in text) else None
+        return None
+
+    def lookup(self, address):
+        """The function name containing address, or None."""
+        index = bisect.bisect_right(self.starts, address) - 1
+        return self.names[index] if index >= 0 else None
+
+    def matches(self, kernel_status):
+        """Whether the ELF's version agrees with the console's kernel= status ("0.6.10+s" matches "0.6.10"; the suffix
+        says how the build runs, not which build it is). Unknown versions do not disagree."""
+        if self.version is None or not kernel_status:
+            return True
+        expected = kernel_status.split("/", 1)[0]
+        if expected.startswith("v"):
+            expected = expected[1:]
+        return expected.split("+", 1)[0] == self.version
+
+
 class CodeFrames:
     """The functions of a capture's stacks, each once: [function name, "file:line", kind] (TitleCode.OWN...), for the
     capture file's codeFrames (the names as indexes into its names)."""
@@ -2599,24 +2863,47 @@ class CodeFrames:
         return indexes
 
 
-SAMPLE_HEADER = re.compile(rb"OXOS-SAMPLES from=(\d+) next=(\d+) dropped=(\d+) size=(\d+)(?: scan=(\d+))?\n")
+SAMPLE_HEADER = re.compile(rb"OXOS-SAMPLES from=(\d+) next=(\d+) dropped=(\d+) size=(\d+)(?: scan=(\d+))?(?: pmc=(\d+))?\n")
 SAMPLE = struct.Struct("<QIIIIBBBB")  # time stamp, eip, esp, ebp, thread, where, IRQL, stack words read, flags
 # With a scan (scan=N), after the stack words: the entries kept and those left out (u16 each), then each entry's offset
 # from esp in words (u16) and the word (u32): the words found up the stack that are return addresses or stack addresses.
 SAMPLE_SCAN_COUNTS = struct.Struct("<HH")
 SAMPLE_SCAN_ENTRY = struct.Struct("<HI")
 SAMPLE_WHERE_TITLE = 0
+# A sample's context from Where and IRQL (passive 0, APC 1, dispatch 2; profile 26 and clock 28 are above dispatch).
+PROFILE_SAMPLE_LEVELS = ("title passive", "title dispatch or above", "kernel passive or APC", "kernel dispatch",
+                         "kernel above dispatch", "OXOS extension")
+PROFILE_LEVEL_FRAMES = {0: "(title)", 1: "(title, dispatch or above)", 2: "(kernel, passive or APC)", 3: "(kernel, dispatch)",
+                        4: "(kernel, above dispatch)", 5: "(OXOS extension)"}
+
+
+def profile_sample_level(where, irql):
+    """The sample's context: 0 title passive, 1 title dispatch or above, 2 kernel passive or APC, 3 kernel dispatch,
+    4 kernel above dispatch, 5 OXOS extension."""
+    if where == 0:
+        return 0 if irql < 2 else 1
+    if where == 3:
+        return 5
+    if irql < 2:
+        return 2
+    if irql == 2:
+        return 3
+    return 4
 
 
 class CpuSampler:
     """OXOS's CPU sampler (oxos_gdb 1.2.3 on; OXOS-SAMPLE and OXOS-SAMPLES? on UDP 2161, nothing stopped): started at HZ
     with WORDS stack words a sample, read on a thread of its own while a capture runs, stopped and read to its end."""
 
-    def __init__(self, address, port, hz, words, scan=0, code_range=None, depth=0, keep_seconds=0.0):
+    def __init__(self, address, port, hz, words, scan=0, code_range=None, depth=0, keep_seconds=0.0, pmc=False):
         self.address, self.port, self.hz, self.words = address, port, hz, words
         # How far up the stack the scan reads, in KB (oxos_gdb's depth=, 16 to 64; 0: the debugger's default).
         self.depth = depth
         self.start_line = None
+        # Count the hardware counters (oxos_gdb 1.3.2 on; OXOS-PMC must be on): records carry two delta words after the
+        # 28-byte header.
+        self.pmc = pmc
+        self.pmc_header = False
         # While waiting for a trigger a long time, only the last keep_seconds of samples are kept (0: all of them).
         self.keep_seconds = keep_seconds
         self.tsc_khz = 733333
@@ -2659,6 +2946,7 @@ class CpuSampler:
             first, following, dropped, size = (int(value) for value in match.groups()[:4])
             if self.position is not None and first < self.position:
                 continue  # a late answer to an earlier question
+            self.pmc_header = match.group(6) == b"1" or self.pmc_header
             self.dropped = dropped
             body = answer[match.end():]
             offset = 0
@@ -2689,15 +2977,16 @@ class CpuSampler:
 
     def start(self):
         line = None
+        pmc = " pmc" if self.pmc else ""
         if self.scan and self.code_range:
             depth = f" depth={self.depth}" if self.depth else ""
-            line = self.command(f"start {self.hz} {self.words} title scan={self.scan} code={self.code_range[0]:x}-{self.code_range[1]:x}{depth}")
-            if line is not None and "error" in line:
+            line = self.command(f"start {self.hz} {self.words} title scan={self.scan} code={self.code_range[0]:x}-{self.code_range[1]:x}{depth}{pmc}")
+            if line is not None and "error" in line and not self.pmc:
                 # A debugger from before the scan (oxos_gdb 1.2.3's first builds): the stack words alone, more of them.
                 self.scan, self.words = 0, 64
                 line = None
         if line is None:
-            line = self.command(f"start {self.hz} {self.words} title")
+            line = self.command(f"start {self.hz} {self.words} title{pmc}")
         if line is None or not line.split()[1:2] or line.split()[1] not in ("on", "starting"):
             return line
         rate = re.search(r"tsc_khz=(\d+)", line)
@@ -2764,34 +3053,47 @@ def write_raw_samples(path, sampler, code):
                                               "code": [f"{code.text_start:08x}", f"{text_end:08x}"], "samples": records}) + "\n")
 
 
-def profile_cpu_stacks(samples, code, words, frame_table, scanned=False, stops=None):
+def profile_cpu_stacks(samples, code, words, frame_table, scanned=False, stops=None, kernel_symbols=None, pmc=False):
     """The samples' stacks walked with the title's unwind rows and looked up in its line tables: (stacks as lists of
-    frame_table indexes innermost first, inlined functions included, samples as [time stamp, thread, stack index]).
-    scanned: the samples carry a scan of the stack after their words."""
+    frame_table indexes innermost first, inlined functions included, samples as [time stamp, thread, stack index],
+    levels as the context index of each sample in PROFILE_SAMPLE_LEVELS, and with pmc the counter deltas [c0, c1] of
+    each sample). scanned: the samples carry a scan of the stack after their words. kernel_symbols (KernelSymbols):
+    resolves a kernel sample's instruction pointer to its function name, placed inside the sample's kernel level frame
+    so it appears as its child in the call tree."""
     walked = []
+    levels = []
+    deltas = []
     for record in samples:
-        stamp, eip, esp, ebp, thread, where, _, read, _ = SAMPLE.unpack_from(record)
-        stack_words = dict(enumerate(struct.unpack_from(f"<{words}I", record, SAMPLE.size)[:read])) if words else {}
+        stamp, eip, esp, ebp, thread, where, irql, read, _ = SAMPLE.unpack_from(record)
+        level = profile_sample_level(where, irql)
+        levels.append(level)
+        kernel_leaf = kernel_symbols.lookup(eip) if kernel_symbols is not None and level in (2, 3, 4) else None
+        if pmc:
+            deltas.append(list(struct.unpack_from("<II", record, SAMPLE.size)))
+        stack_offset = SAMPLE.size + (8 if pmc else 0)
+        stack_words = dict(enumerate(struct.unpack_from(f"<{words}I", record, stack_offset)[:read])) if words else {}
         if scanned:
-            entries_at = SAMPLE.size + 4 * words
+            entries_at = stack_offset + 4 * words
             count = SAMPLE_SCAN_COUNTS.unpack_from(record, entries_at)[0]
             for entry in range(count):
                 offset, value = SAMPLE_SCAN_ENTRY.unpack_from(record, entries_at + SAMPLE_SCAN_COUNTS.size + entry * SAMPLE_SCAN_ENTRY.size)
                 stack_words[offset] = value
-        walked.append((stamp, thread, where, code.walk(eip, esp, ebp, stack_words, where == SAMPLE_WHERE_TITLE, stops)))
+        walked.append((stamp, thread, level, kernel_leaf, code.walk(eip, esp, ebp, stack_words, where == SAMPLE_WHERE_TITLE, stops)))
         if stops and "thread" not in stops[-1]:
             stops[-1].update({"thread": thread, "esp": f"{esp:08x}", "denseWords": read, "scanEntries": len(stack_words) - read})
     # Every address looked up at once: the first frame is where the processor was, the others return addresses.
-    code.locate({(frame - 1 if position else frame) for _, _, _, frames in walked for position, frame in enumerate(frames)
+    code.locate({(frame - 1 if position else frame) for _, _, _, _, frames in walked for position, frame in enumerate(frames)
                  if frame is not None and frame != TitleCode.DEEPER})
     stacks, indexes, kept = [], {}, []
-    for stamp, thread, where, frames in walked:
+    for stamp, thread, level, kernel_leaf, frames in walked:
         stack = []
         for position, frame in enumerate(frames):
             if frame == TitleCode.DEEPER:
                 stack.append(frame_table.add("(deeper than the sample)"))
             elif frame is None:
-                name = "(kernel)" if where != 3 else "(OXOS extension)"
+                if position == 0 and kernel_leaf is not None:
+                    stack.append(frame_table.add(kernel_leaf, "", TitleCode.OTHER))
+                name = PROFILE_LEVEL_FRAMES.get(level, "(kernel)")
                 if not stack or frame_table.frames[stack[-1]][0] != name:
                     stack.append(frame_table.add(name))
             else:
@@ -2801,7 +3103,7 @@ def profile_cpu_stacks(samples, code, words, frame_table, scanned=False, stops=N
             indexes[key] = len(stacks)
             stacks.append(stack)
         kept.append([stamp, thread, indexes[key]])
-    return stacks, kept
+    return stacks, kept, levels, deltas
 
 
 def stopped_reader(debugger):
@@ -3216,9 +3518,34 @@ def profile_capture(arguments):
         if udp is not None:
             mem = DebuggerMemory(*udp)
 
+    # Hardware counters: OXOS-PMC programs them before the title starts (so the recorder's rdpmc reads them) and
+    # OXOS-SAMPLE carries their deltas when sampling; without sampling two OXOS-PMC info reads give the totals.
+    counter_names, pmc, pmc_start, pmc_totals, pmc_seconds = None, None, None, None, None
+    if arguments.counters:
+        if arguments.from_ring:
+            fail("--from-ring cannot be used with --counters")
+        if not features.supports("pmc", 1):
+            if "pmc" in features.values:
+                fail(f"{debugger_name(host, port)}: no usable hardware counters on this machine (OXOS-FEATURES reports pmc=0)")
+            fail(features.missing("pmc", 1, "hardware counters", debugger_name(host, port)))
+        counter_names, counter_selects = profile_counter_setup(arguments.counters)
+        udp = debugger_udp_address(host, port)
+        if udp is None:
+            fail(f"{host} does not resolve")
+        pmc = PmcControl(*udp)
+        try:
+            pmc_state = pmc.set(*counter_selects)
+        except ConnectionError as error:
+            fail(f"{debugger_name(host, port)}: {error}")
+        if not pmc_state.get("on"):
+            fail(f"{debugger_name(host, port)}: OXOS-PMC set {counter_selects[0]:08x} {counter_selects[1]:08x} left the counters off")
+        atexit.register(pmc.off)
+        say(f"counting {counter_names[0]} and {counter_names[1]} (selects {counter_selects[0]:08x} {counter_selects[1]:08x})")
+
     options = ((PROFILE_OPTION_DRAWS if arguments.draws or arguments.frame or arguments.pictures else 0)
                | (PROFILE_OPTION_CAPTURE_FRAME if arguments.frame else 0) | (PROFILE_OPTION_PICTURES if arguments.pictures else 0)
-               | (PROFILE_OPTION_ALLOCATIONS if arguments.allocations else 0))
+               | (PROFILE_OPTION_ALLOCATIONS if arguments.allocations else 0)
+               | (PROFILE_OPTION_COUNTERS if counter_names else 0))
     if arguments.from_ring:
         if arguments.stream or arguments.trigger_frame_ms or arguments.samples:
             fail("--from-ring cannot be used with --stream, --trigger-frame-ms or --samples")
@@ -3267,7 +3594,8 @@ def profile_capture(arguments):
         words = arguments.sample_words or (16 if arguments.sample_scan else 64)
         keep_seconds = arguments.seconds if arguments.trigger_frame_ms else 0.0
         sampler = CpuSampler(sample_address, xemu_debugger_discovery_port(console) or DISCOVERY_PORT, arguments.samples, words, arguments.sample_scan,
-                             (code.text_start, code.text_start + len(code.text)), arguments.sample_depth, keep_seconds=keep_seconds)
+                             (code.text_start, code.text_start + len(code.text)), arguments.sample_depth, keep_seconds=keep_seconds,
+                             pmc=counter_names is not None)
         line = sampler.start()
         sampler.start_line = line
         if line is None or "error" in line:
@@ -3280,6 +3608,11 @@ def profile_capture(arguments):
         say("reading what the ring holds")
     else:
         say("the title was recording already" if not started else "asked the title to record (it starts at its next frame)")
+    if pmc is not None and not arguments.samples:
+        try:
+            pmc_start = pmc.info()
+        except ConnectionError as error:
+            fail(f"{debugger_name(host, port)}: {error}")
     gaps = []
     lost_events = 0
     if arguments.stream:
@@ -3344,6 +3677,18 @@ def profile_capture(arguments):
         state, events, names, lost_events, facts = profile_read_capture(host, port, features, mem, address, started, arguments)
     if not events:
         fail("the ring holds no events: the title ended no frame while recording")
+    if pmc is not None:
+        if not arguments.samples and pmc_start is not None:
+            try:
+                pmc_end = pmc.info()
+            except ConnectionError as error:
+                fail(f"{debugger_name(host, port)}: {error}")
+            if pmc_start.get("on") and pmc_end.get("on"):
+                pmc_totals = [(pmc_end["c0"] - pmc_start["c0"]) & 0xFFFFFFFFFF, (pmc_end["c1"] - pmc_start["c1"]) & 0xFFFFFFFFFF]
+                tsc_hz = (features.tsc_khz() or 733333) * 1000
+                pmc_seconds = max(0, pmc_end["tsc"] - pmc_start["tsc"]) / tsc_hz
+        pmc.off()
+        pmc.close()
     name_list = [""] + sorted(set(names.values()))
     name_index = {address_: name_list.index(text) for address_, text in names.items()}
     frame_table, call_stacks = CodeFrames(), []
@@ -3413,6 +3758,8 @@ def profile_capture(arguments):
         capture["lostEvents"] = lost_events
     if gaps:
         capture["gaps"] = gaps
+    if counter_names and not arguments.samples and pmc_totals is not None:
+        capture["pmc"] = {"events": list(counter_names), "totals": pmc_totals, "seconds": pmc_seconds}
     if state.get("threadTable") is not None:
         capture["threads"] = state["threadTable"]
     if state["version"] >= 5:
@@ -3440,9 +3787,22 @@ def profile_capture(arguments):
     if sampler and arguments.raw_samples:
         write_raw_samples(arguments.raw_samples, sampler, code)
         say(f"the sampler's raw records in {arguments.raw_samples}")
+    kernel_symbols = None
+    kernel_file = arguments.kernel_symbols or local_setting("XODK_KERNEL_SYMBOLS")
+    if kernel_file:
+        kernel_symbols = KernelSymbols(kernel_file)
+        if not kernel_symbols.matches(facts.get("kernel", "")):
+            say(f"warning: {kernel_file} is kernel {kernel_symbols.version}, the console runs {facts.get('kernel', '?')}: "
+                "kernel functions are not named")
+            kernel_symbols = None
+        elif kernel_symbols.version is not None:
+            say(f"kernel symbols from {kernel_file} (kernel {kernel_symbols.version})")
     if sampler:
         stops = [] if arguments.walk_report else None
-        stacks, samples = profile_cpu_stacks(sampler.samples, code, sampler.words, frame_table, sampler.scan > 0, stops)
+        stacks, samples, levels, deltas = profile_cpu_stacks(sampler.samples, code, sampler.words, frame_table, sampler.scan > 0, stops,
+                                                             kernel_symbols=kernel_symbols, pmc=counter_names is not None)
+        if counter_names is not None and not sampler.pmc_header:
+            fail(f"{debugger_name(host, port)}: the sampler's records carry no counter deltas (does it support pmc?)")
         if stops is not None:
             for stop in stops:
                 located = code.describe(int(stop["function"], 16), False)
@@ -3452,7 +3812,9 @@ def profile_capture(arguments):
         # stacks: the functions' names (as before code frames); frameStacks: the same frames with their lines.
         capture["cpuSamples"] = {"hz": arguments.samples, "words": sampler.words, "scan": sampler.scan, "dropped": sampler.dropped,
                                  "stacks": [[name_of(frame_table.frames[index][0]) for index in stack] for stack in stacks],
-                                 "frameStacks": stacks, "samples": samples}
+                                 "frameStacks": stacks, "samples": samples, "levels": levels}
+        if counter_names is not None:
+            capture["cpuSamples"]["counters"] = {"events": list(counter_names), "deltas": deltas}
         say(f"{len(samples)} CPU samples, {len(stacks)} different stacks" + (f", {sampler.dropped} dropped" if sampler.dropped else ""))
     if frame_table.frames:
         capture["codeFrames"] = [[name_of(function), name_of(location), kind] for function, location, kind in frame_table.frames]
@@ -3630,6 +3992,10 @@ def profile_event_value(event):
         # The text's position in the debug output ring and its length.
         value = event["value"] & 0xFFFFFFFFFFFFFFFF
         return [value & 0xFFFFFFFF, value >> 32]
+    if event["type"] in (PROFILE_FRAME_COUNTERS, PROFILE_SCOPE_COUNTERS):
+        # Counter 0's delta (low 32 bits) and counter 1's (high 32 bits).
+        value = event["value"] & 0xFFFFFFFFFFFFFFFF
+        return [value & 0xFFFFFFFF, value >> 32]
     return event["value"]
 
 
@@ -3685,6 +4051,7 @@ def profile_report_data(capture, budget_ms=None):
     call_stacks = capture.get("callStacks") or []
     frames, gpu_frames, gpu_passes, counters, marks = [], [], {}, {}, {}
     draws, last_draw, draws_by_sequence = [], {}, {}
+    frame_counters, scope_counters = [], {}
     snapshots, last_resource = {}, None
     file_stacks, file_calls = {}, []
     span_intervals = {}
@@ -3738,6 +4105,15 @@ def profile_report_data(capture, budget_ms=None):
             entry["last"] = value
         elif kind == "mark":
             marks[name] = marks.get(name, 0) + 1
+        elif kind in ("frame_counters", "scope_counters"):
+            fields = value if isinstance(value, list) else [value & 0xFFFFFFFF, (value & 0xFFFFFFFFFFFFFFFF) >> 32]
+            if kind == "frame_counters":
+                frame_counters.append((extra, fields))
+            else:
+                entry = scope_counters.setdefault(name, {"calls": 0, "total": [0, 0]})
+                entry["calls"] += 1
+                entry["total"][0] += fields[0]
+                entry["total"][1] += fields[1]
         elif kind == "draw":
             open_spans = stacks.get(thread) or []
             last_draw[thread] = {"cycles": value & 0xFFFFFFFF, "elements": value >> 32, "span": open_spans[-1][0] if open_spans else "",
@@ -3814,6 +4190,10 @@ def profile_report_data(capture, budget_ms=None):
         blanks = [0] * (max(counts) + 1)
         for count in counts:
             blanks[count] += 1
+    cpu_summary = profile_cpu_summary(capture, span_intervals, threads)
+    counter_summary = profile_counter_summary(capture, frame_counters, scope_counters)
+    if counter_summary:
+        cpu_summary["counters"] = counter_summary
     report = {
         "title": capture.get("title", ""), "console": capture.get("console", ""), "seconds": seconds, "threads": len(threads),
         "frames": {"count": len(frames), "averageMilliseconds": sum(frame_times) / len(frame_times) if frame_times else 0.0,
@@ -3832,7 +4212,7 @@ def profile_report_data(capture, budget_ms=None):
         "draws": profile_draw_summary(draws, cycles, max(len(frames), 1)),
         "files": profile_file_summary(file_calls),
         "pictures": profile_picture_summary(capture, [draw for draw in draws if "picture" in draw], cycles),
-        "cpu": profile_cpu_summary(capture, span_intervals, threads),
+        "cpu": cpu_summary,
         "allocations": profile_allocation_summary(capture, code_frames, max(len(frames), 1)),
         "memory": profile_memory_summary(counters),
         "resources": profile_resource_summary(snapshots),
@@ -3954,6 +4334,12 @@ def profile_cpu_summary(capture, span_intervals, threads):
                 node["lines"][location] = node["lines"].get(location, 0) + 1
         node["self"] += 1
     sample_milliseconds = 1000.0 / cpu.get("hz", 1000)
+    level_counts = {}
+    sample_levels = cpu.get("levels")
+    if sample_levels and len(sample_levels) == len(samples):
+        for level in sample_levels:
+            name = PROFILE_SAMPLE_LEVELS[level] if 0 <= level < len(PROFILE_SAMPLE_LEVELS) else "?"
+            level_counts[name] = level_counts.get(name, 0) + 1
 
     def tree(node, depth):
         children = sorted(node["children"].values(), key=lambda child: -child["samples"])
@@ -4001,12 +4387,84 @@ def profile_cpu_summary(capture, span_intervals, threads):
                  "milliseconds": number * sample_milliseconds / frame_count}
                 for (thread, line), number in sorted(counts.items(), key=lambda item: -item[1])[:20]]
     return {"samples": count, "hz": cpu.get("hz", 0), "dropped": cpu.get("dropped", 0), "callTree": tree(root, 0),
+            "levels": {name: {"samples": level_counts[name], "share": level_counts[name] / count}
+                       for name in PROFILE_SAMPLE_LEVELS if name in level_counts},
             "titleLines": lines(title_lines), "hottestLines": lines(hottest_lines),
             "threads": {thread_name(thread): number for thread, number in sorted(thread_counts.items(), key=lambda item: -item[1])},
             "self": ranked(self_counts, 30), "total": ranked(total_counts, 30),
             "bySpan": {span: {"samples": sum(counts.values()), "functions": [{"function": name, "samples": number} for name, number in
                                                                              sorted(counts.items(), key=lambda item: -item[1])[:8]]}
                        for span, counts in sorted(by_span.items(), key=lambda item: -sum(item[1].values()))}}
+
+
+def profile_counter_summary(capture, frame_counters, scope_counters):
+    """The hardware counters (--counters): totals, readable rates, per-function self and total from the samples' deltas,
+    and the per-frame and per-span totals the recorder's FRAME_COUNTERS and SCOPE_COUNTERS events hold."""
+    cpu = capture.get("cpuSamples") or {}
+    sample_counters = cpu.get("counters")
+    pmc = capture.get("pmc")
+    if not sample_counters and not pmc:
+        return None
+    events = list(sample_counters["events"]) if sample_counters else list(pmc["events"])
+    functions = []
+    if sample_counters:
+        deltas = sample_counters.get("deltas") or []
+        samples = cpu.get("samples") or []
+        stacks = cpu.get("stacks") or []
+        names = capture.get("names") or []
+        totals = [sum(delta[0] for delta in deltas), sum(delta[1] for delta in deltas)]
+        cycles_per_second = capture.get("cyclesPerSecond") or 1
+        seconds = (samples[-1][0] - samples[0][0]) / cycles_per_second if len(samples) > 1 and cycles_per_second else 0.0
+        hz = cpu.get("hz") or 1000
+        self_counters, total_counters, self_samples, total_samples = {}, {}, {}, {}
+        for index, (time_, thread, stack_index) in enumerate(samples):
+            if index >= len(deltas) or stack_index < 0 or stack_index >= len(stacks):
+                continue
+            stack = [names[entry] if 0 <= entry < len(names) else "?" for entry in stacks[stack_index]]
+            if not stack:
+                continue
+            pair = self_counters.setdefault(stack[0], [0, 0])
+            pair[0] += deltas[index][0]
+            pair[1] += deltas[index][1]
+            self_samples[stack[0]] = self_samples.get(stack[0], 0) + 1
+            for name in set(stack):
+                pair = total_counters.setdefault(name, [0, 0])
+                pair[0] += deltas[index][0]
+                pair[1] += deltas[index][1]
+                total_samples[name] = total_samples.get(name, 0) + 1
+        for function in set(self_counters) | set(total_counters):
+            functions.append({"function": function, "self": self_counters.get(function, [0, 0]),
+                              "total": total_counters.get(function, [0, 0]),
+                              "selfMilliseconds": self_samples.get(function, 0) * 1000.0 / hz,
+                              "totalMilliseconds": total_samples.get(function, 0) * 1000.0 / hz})
+        functions.sort(key=lambda entry: -sum(entry["total"]))
+        functions = functions[:30]
+    else:
+        totals = list(pmc.get("totals", [0, 0]))
+        seconds = float(pmc.get("seconds", 0.0))
+    summary = {"events": events, "totals": totals, "seconds": seconds,
+               "perSecond": [totals[0] / seconds if seconds > 0 else 0.0, totals[1] / seconds if seconds > 0 else 0.0],
+               "functions": functions}
+    if "INST_RETIRED" in events:
+        inst = events.index("INST_RETIRED")
+        other = 1 - inst
+        summary["rates"] = {"unit": "per 1000 instructions", "event": events[other],
+                            "value": totals[other] / totals[inst] * 1000.0 if totals[inst] else None}
+    else:
+        milliseconds = seconds * 1000.0
+        summary["rates"] = {"unit": "per millisecond",
+                            "values": {events[0]: totals[0] / milliseconds if milliseconds else 0.0,
+                                       events[1]: totals[1] / milliseconds if milliseconds else 0.0}}
+    if frame_counters:
+        values = [fields for _, fields in frame_counters]
+        summary["frames"] = {"count": len(values),
+                             "average": [sum(value[0] for value in values) / len(values), sum(value[1] for value in values) / len(values)],
+                             "highest": [max(value[0] for value in values), max(value[1] for value in values)]}
+    if scope_counters:
+        summary["spans"] = {name: {"calls": entry["calls"], "total": entry["total"],
+                                   "average": [entry["total"][0] / entry["calls"], entry["total"][1] / entry["calls"]]}
+                            for name, entry in sorted(scope_counters.items(), key=lambda item: -sum(item[1]["total"]))}
+    return summary
 
 
 def profile_code_frames(capture):
@@ -4340,6 +4798,9 @@ def profile_report(arguments):
     if cpu["samples"]:
         print(f"CPU samples: {cpu['samples']} at {cpu['hz']} Hz" + (f", {cpu['dropped']} dropped" if cpu["dropped"] else "") + "; "
               + ", ".join(f"{name} {number}" for name, number in cpu["threads"].items()))
+        if cpu.get("levels"):
+            print("  time by level: " + ", ".join(f"{name} {entry['share'] * 100:.1f}% ({entry['samples']})"
+                                                   for name, entry in cpu["levels"].items()))
         print("  functions by self time:")
         for entry in cpu["self"][:15]:
             print(f"    {entry['share'] * 100:5.1f}%  {entry['function']}")
@@ -4368,6 +4829,20 @@ def profile_report(arguments):
                                                                                                           else f"  [{entry['thread']}]"))
         for span, entry in list(cpu["bySpan"].items())[:6]:
             print(f"  in {span} ({entry['samples']} samples): " + ", ".join(f"{item['function']} {item['samples']}" for item in entry["functions"][:5]))
+    counters = cpu.get("counters")
+    if counters:
+        events_ = counters["events"]
+        rates = counters.get("rates", {})
+        if rates.get("unit") == "per 1000 instructions":
+            rate_text = (f"; {rates['event']} {rates['value']:.2f} per 1,000 instructions" if rates.get("value") is not None else "")
+        else:
+            rate_text = "; " + ", ".join(f"{name} {value:.2f} per ms" for name, value in rates.get("values", {}).items())
+        print(f"  hardware counters: {events_[0]} {counters['totals'][0]}, {events_[1]} {counters['totals'][1]} in {counters['seconds']:.2f} s{rate_text}")
+        for entry in counters.get("functions", [])[:10]:
+            print(f"    {entry['function']}: self {events_[0]} {entry['self'][0]}, {events_[1]} {entry['self'][1]}; "
+                  f"total {events_[0]} {entry['total'][0]}, {events_[1]} {entry['total'][1]}")
+        for span, entry in list(counters.get("spans", {}).items())[:10]:
+            print(f"    span {span}: {entry['calls']} calls, {events_[0]} {entry['total'][0]}, {events_[1]} {entry['total'][1]}")
     files = report["files"]
     if files["calls"]:
         print(f"files: {files['calls']} calls, {files['milliseconds']:.1f} ms, {files['readBytes'] / 1024:.0f} KB read, "
@@ -6182,6 +6657,8 @@ def main():
                                 help="frames recorded after the slow frame before recording freezes (default 2)")
     capture_parser.add_argument("--timeout", type=float, default=30.0, help="seconds to wait for the slow frame with --trigger-frame-ms (default 30)")
     capture_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")
+    capture_parser.add_argument("--kernel-symbols", metavar="OXOSKRNL_ELF",
+                                help="the console's oxoskrnl.elf, to name kernel functions in the CPU samples (default: XODK_KERNEL_SYMBOLS from the environment or local.mk)")
     capture_parser.add_argument("--out", metavar="FILE", help="the capture's file (default: profile-DATE-TIME.xprof here)")
     capture_parser.add_argument("--ring-bytes", type=int, help="the ring's size when the capture starts the recording (default 2 MB)")
     capture_parser.add_argument("--keep-recording", action="store_true", help="leave the title recording after the capture")
@@ -6203,6 +6680,8 @@ def main():
                                 help="a small picture of the screen after each draw of one frame, to step through it (the frame takes far longer)")
     capture_parser.add_argument("--frame", action="store_true",
                                 help="also capture one frame draw by draw: each draw's GPU time and the pixels it wrote (turns --draws on)")
+    capture_parser.add_argument("--counters", metavar="PRESET|EVENT,EVENT",
+                                help="count two Pentium III performance counter events (`xodk profile counters` lists them; needs oxos_gdb 1.3.2 or later and a console with counters)")
     capture_parser.add_argument("--allocations", action="store_true",
                                 help="record each heap allocation with its stack, to list the memory allocated while recording and never freed by where it "
                                      "was allocated (each allocation copies 500 bytes of its stack)")
@@ -6218,6 +6697,8 @@ def main():
     pictures_parser.add_argument("capture", help="a .xprof file from `xodk profile capture --pictures`")
     pictures_parser.add_argument("folder", help="where the PNG files go")
     pictures_parser.set_defaults(run=profile_pictures)
+    counters_parser = profile_commands.add_parser("counters", help="the Pentium III performance counter events and presets --counters takes")
+    counters_parser.set_defaults(run=profile_counters)
     live_parser = profile_commands.add_parser("live", help="follow a running title's frames and span totals without stopping it (oxos_gdb 1.3.1 or later)")
     live_parser.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk)")
     live_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")

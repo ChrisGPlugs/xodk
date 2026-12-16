@@ -45,7 +45,7 @@ build running on the console: profile directly after `make run`.
 ## Tutorial: eight lessons
 
 The samples in [`samples/perf_profiler/`](../samples/perf_profiler/) each contain one performance problem and a switch
-that fixes it. Each lesson introduces one part of the profiler; the sample's README is the full walkthrough with
+that fixes it; [`cache_misses`](../samples/perf_profiler/cache_misses/) covers the hardware counters (`--counters cache`). Each lesson introduces one part of the profiler; the sample's README is the full walkthrough with
 screenshots and console measurements. For each: `make run`, capture with the options listed, diagnose, trace the cost
 to its source line, enable the fix (D-pad to select, A to toggle), capture again and **Compare with…** the first
 capture.
@@ -128,6 +128,7 @@ search box and **Compare with…**.
 | frames | one box per frame, width proportional to its duration: green up to the budget, yellow up to twice it, red above; thin vertical lines mark the vertical blanks, so a frame that missed one shows the gap |
 | GPU | GPU time per frame, split into the passes the title times with `gl::BeginPass` (only when the title uses frame statistics) |
 | main thread, thread 1, … | spans, nested by depth and coloured by name; GPU waits in red (push buffer, staging ring, swap); file calls in blue; with **Draw calls**, a tick per draw under the spans, height proportional to its CPU cost |
+| interrupts/DPCs | samples taken at dispatch level or above (the title's or kernel's DPCs and interrupt routines), each a tick coloured by level, the innermost function in the tooltip |
 | counters | one graph per counter with its range: free memory, heap, GPU heap, staging and push buffer bytes per frame, and title counters |
 | Log | a tick per debug output line written while recording, its text in the tooltip; the Log table jumps to a line's time |
 
@@ -233,7 +234,7 @@ Work top-down: whether the frame is over budget, which processor is the bottlene
 | client arrays staged every frame | per-draw copies of client arrays | vertex buffer objects for static geometry |
 | overdraw above 3x, or single draws writing millions of pixels | fill-rate bound | front-to-back opaque geometry, 16-bit colour, smaller effect targets, merged full-screen passes |
 | an expensive GPU draw writing few pixels | texture bandwidth or vertex program cost | compressed, mipmapped textures; a shorter vertex program |
-| `(kernel)` high in the CPU tables | time in the kernel: interrupts or blocking calls | its callers in the flame graph |
+| `(kernel, passive or APC)`, `(kernel, dispatch)`, `(kernel, above dispatch)` or `(kernel)` high in the CPU tables | time in the kernel: calls for the thread, DPCs or interrupt routines | `cpu.levels` gives the split; the interrupts/DPCs row and its callers in the flame graph |
 | `audio: SDL mix` taking several ms/frame on the audio thread | software mixing or decoding on the CPU | lookup tables instead of per-sample libm calls; APU voices ([`audio.md`](audio.md)) |
 | file calls during gameplay: many small reads, seeks | blocking I/O on the main thread | load before gameplay, read in large blocks, store archive entries uncompressed |
 | free memory falling or heap rising over the capture | a leak | **Allocations**: outstanding allocations by call site |
@@ -263,6 +264,8 @@ end.
 | `--frame` (**GPU frame capture**) | per-draw GPU time and pixels written for one frame, overdraw | that frame only |
 | `--pictures` (**Frame replay**) | the render target after each draw of one frame | that frame stalls on the GPU after every draw |
 | `--samples [HZ]` (**CPU samples**) | sampled call stacks, 1000 Hz by default: call tree, flame graph, source lines | 1–3% of CPU, more for deep stacks |
+| `--counters PRESET\|EVENT,EVENT` | two Pentium III hardware counters into the samples, every frame (`FRAME_COUNTERS`) and every `XODK_PROFILE_COUNTER_SCOPE` span (`SCOPE_COUNTERS`), for the report's `cpu.counters`; `bin/xodk profile counters` lists the events and presets (`cache`, `branches`, `ipc`, `stalls`, `float`, `bus`) | the counters are read with `rdpmc` at each frame end and around each counter scope: 260 cycles (0.35 µs) more a span on a 1.4 (measured in `tests/profile`'s probe), so counter scopes are opt-in |
+| `--kernel-symbols FILE` | names kernel functions in CPU samples from the console's `oxoskrnl.elf` (checked against `kernel=` in the debugger's status line; on a mismatch it warns and keeps the kernel level labels without names); or set `XODK_KERNEL_SYMBOLS` in the environment or `local.mk` (VS Code: `xodk.kernelSymbols`) | none |
 | always | the title's debug output lines (`printf`, `OutputDebugStringA`, `xodk::debug::output::Print`) into a 64 KB text ring: the view's Log row and Log table | a copy per line and one event |
 | `--allocations` (**Allocations**) | every heap allocation (`new`, `malloc`) with a stack copy; outstanding allocations by call site | a 500-byte stack copy per allocation; 4 MB of heap for tracking records |
 | `--seconds N` | capture length (default 5) | |
@@ -314,6 +317,8 @@ options to capture with, the order in which to read the keys, thresholds, verifi
 | `cpu.callTree` | main-thread call tree: `function`, `totalMilliseconds` and `selfMilliseconds` per frame, `share`, `lines` (ms/frame per line), `children` | descend the largest `totalMilliseconds` to the node whose self time ≈ its total |
 | `cpu.titleLines`, `cpu.hottestLines` | per-thread title source lines (inclusive) and hottest lines (self): `line`, `thread`, `milliseconds` per frame, `share` of the thread | the first entries are the lines to change |
 | `cpu.self`, `cpu.total`, `cpu.bySpan`, `cpu.threads` | functions by self and inclusive share, top functions per span, samples per thread (by `NameThread` name when given) | hot functions and their threads |
+| `cpu.counters` | `--counters`: `events`, `totals`, `seconds`, `perSecond`, `rates` (the other event per 1,000 instructions when `INST_RETIRED` is one of the pair, else counts per millisecond), `functions` (self and total counts from the samples' deltas), `frames` (`average` and `highest` per frame from `FRAME_COUNTERS`) and `spans` (totals and averages from `SCOPE_COUNTERS`) | cache misses, branch mispredictions, instructions per cycle and stalls |
+| `cpu.levels` | samples and share per level: title passive, title dispatch or above, kernel passive or APC, kernel dispatch, kernel above dispatch, OXOS extension | interrupt and DPC time against time in the title |
 | `threadNames` | the title's `NameThread` names by thread id (8 hex digits), when it gave any | which thread a track is |
 | `draws` | `perFrame`, `averageMicroseconds`, `parts`, `groupsSent`, `stagedKilobytesPerFrame`, `bySpan`, `bySite` (`site`, `draws` per frame, `microsecondsPerFrame`, `sent`) | per-draw CPU cost, state thrashing, issuing lines |
 | `capturedFrame` | `gpuMilliseconds`, `overdraw`, `costliest` (GPU ms, pixels, `site`), `bySite`, `inOrder` | per-draw GPU cost and its lines |
@@ -360,6 +365,9 @@ void RunFrame()
   1,024 names of 64 bytes, kept for the title's lifetime). `Scope::SetValue(number)` or `EndScope(name, number)` attaches
   a number to a span (items processed, bytes loaded): summed per span name in the report and the span table, shown in the
   timeline's tooltip.
+- `XODK_PROFILE_COUNTER_SCOPE("name")` is a span that also records the hardware counters' deltas while `--counters`
+  is on (`SCOPE_COUNTERS`): it costs 260 cycles more a span on a 1.4, so it is opt-in per span; `XODK_PROFILE_SCOPE`
+  spans record no per-span counters. `--counters` also records `FRAME_COUNTERS` at every frame end automatically.
 - `profile::NameThread("ai worker")` names the calling thread (C: `xodk_profile_name_thread`): the timeline track, CPU
   samples, report and view show it instead of a thread id. Up to 27 bytes, 32 threads; works whether or not a recording
   runs. The SDK names its own threads: `main`, SDL's (`SDLAudioP1`, `SDLasyncio0`, ...) and lwIP's (`tcpip`).
@@ -387,6 +395,8 @@ The capture file's layout is documented in [`profiling_format.md`](profiling_for
 | XODK UI frame (`ui`, from `ui::BeginFrame` to the end of drawing) | XODK UI |
 | swap wait (vertical blank and a free back buffer) | same as frame boundaries |
 | vertical blank marks (their time) | the GPU's vertical blank handler, written as events at frame end |
+| per-frame hardware counter deltas (`FRAME_COUNTERS`) | the recorder's `EndFrame`, while `--counters` is on |
+| per-span hardware counter deltas (`SCOPE_COUNTERS`) | `XODK_PROFILE_COUNTER_SCOPE` spans, while `--counters` is on |
 | push buffer waits | every GPU client |
 | staging ring waits (client arrays staged faster than the GPU consumes them) | OpenGL draws |
 | GPU time per frame and per pass | frame statistics (`<xodk/graphics/gl/frame_statistics.hpp>`, `gl::BeginPass`) |
@@ -429,7 +439,9 @@ cannot be fully unwound ends in `(deeper than the sample)`. The scan covers 16 K
 oxos_gdb whose scan did not keep return addresses first, 87% of samples were truncated; with return addresses first and
 a 32 KB scan, 14%, and inclusive time under the draw calls matched `--draws` (7.4 against 7.1 ms/frame).
 `--walk-report FILE` writes where and why each short walk stopped, and `--raw-samples FILE` the sampler's records.
-Kernel time appears as `(kernel)`; the idle thread is excluded.
+Kernel time appears under `(kernel, passive or APC)`, `(kernel, dispatch)` or `(kernel, above dispatch)`; with
+`--kernel-symbols` (the console's `oxoskrnl.elf`, its version checked against `kernel=`), each kernel sample's function is
+named under its level frame. The idle thread is excluded.
 
 **Allocations** (`--allocations`): the C heap's `malloc`, `free`, `calloc`, `realloc` and aligned variants (and with
 them C++ `new` and `delete`) record each allocation made while recording, with a 488-byte stack copy, in a hash table of
@@ -453,6 +465,8 @@ staging ring and the framebuffers, with sizes, dimensions, mip levels and format
 | `--pictures` | rebuilt with an XODK whose recorder state block is version 2 (frame pictures) or later | the same | yes |
 | `--allocations` | rebuilt with an XODK whose recorder state block is version 3 (allocation records) or later; `xodk profile capture` refuses an older one and says so | the same | yes |
 | `--samples` | the `main.exe` the SDK builds, with unwind and line tables | `oxos_gdb` 1.2.3 or later; it answers `OXOS-SAMPLE` and `OXOS-SAMPLES?` on UDP 2161; `xodk profile capture` names the version when the answer is missing | yes; CPU times are the host PC's, not the console's |
+| `--kernel-symbols FILE` | the console's `oxoskrnl.elf` (every OXOS kernel ships it with function names) | `--samples` | yes |
+| `--counters PRESET\|EVENT,EVENT` | rebuilt with an XODK whose recorder knows option bit 16 (`FRAME_COUNTERS`, `SCOPE_COUNTERS`, `XODK_PROFILE_COUNTER_SCOPE`); sample deltas and totals work on any title with the profiler | `oxos_gdb` 1.3.2 or later (1.3.3 fixes its pmc status line), `OXOS-FEATURES?` `pmc=1`, a console whose counters work | no: `pmc=0` in xemu |
 | `--trigger-frame-ms MS` | rebuilt with an XODK whose recorder state block is version 6 or later (rolling-buffer trigger) | the same; `oxos_gdb` 1.3.1 or later polls the state without stopping (older debuggers are polled through gdb once a second, each poll stopping the title for a moment) | yes |
 | `--stream` | rebuilt with an XODK whose state block is version 7 or later (the frame summary ring; version 8 for the draw frame interval with `--draws`) | `oxos_gdb` 1.3.1 or later (`OXOS-MEM?` reads while the title runs, at most 1,000 queries a second: about 43 events each) | yes |
 | `live` (and VS Code's Profile Live) | rebuilt with an XODK whose state block is version 7 or later (the frame summary ring) | `oxos_gdb` 1.3.1 or later (`OXOS-MEM?`, about 20 reads a second) | yes |

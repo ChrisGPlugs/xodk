@@ -179,11 +179,55 @@ code.rows = [(0x1000, 0x1100, "ESP", 4, {}), (0x1100, 0x1200, "ESP", 400, {})]
 record = (xodk.SAMPLE.pack(1234, 0x1150, esp, 0, 7, 0, 0, 2, 0) + struct.pack("<2I", 0, 0) + xodk.SAMPLE_SCAN_COUNTS.pack(2, 0)
           + xodk.SAMPLE_SCAN_ENTRY.pack(99, 0x1015) + xodk.SAMPLE_SCAN_ENTRY.pack(100, 0x9999))
 frame_table = xodk.CodeFrames()
-scanned_stacks, scanned_samples = xodk.profile_cpu_stacks([record], code, 2, frame_table, True)
+scanned_stacks, scanned_samples, scanned_levels, scanned_deltas = xodk.profile_cpu_stacks([record], code, 2, frame_table, True)
 scanned_stacks = [[frame_table.frames[index][0] for index in stack] for stack in scanned_stacks]
 code.rows = [(0x1000, 0x1100, "ESP", 4, {}), (0x1100, 0x1200, "ESP", 12, {})]
-check(scanned_stacks == [["inner", "outer"]] and scanned_samples == [[1234, 7, 0]],
-      f"profile samples: a scanned sample walked to its outermost function ({scanned_stacks}, {scanned_samples})")
+check(scanned_stacks == [["inner", "outer"]] and scanned_samples == [[1234, 7, 0]] and scanned_levels == [0] and scanned_deltas == [],
+      f"profile samples: a scanned sample walked to its outermost function ({scanned_stacks}, {scanned_samples}, {scanned_levels})")
+# A sample record with hardware counter deltas (contract C3, sampler revision 2): the two 32-bit deltas follow the
+# 28-byte header and the stack words follow them.
+pmc_record = (xodk.SAMPLE.pack(1234, 0x1150, esp, 0, 7, 0, 0, 2, 0) + struct.pack("<2I", 100, 200) + struct.pack("<2I", 0, 0))
+pmc_table = xodk.CodeFrames()
+code.rows = [(0x1000, 0x1100, "ESP", 4, {}), (0x1100, 0x1200, "ESP", 12, {})]
+_, pmc_samples, _, pmc_deltas = xodk.profile_cpu_stacks([pmc_record], code, 2, pmc_table, pmc=True)
+check(pmc_samples == [[1234, 7, 0]] and pmc_deltas == [[100, 200]] and scanned_levels == [0],
+      f"profile samples: counter deltas after the sample header ({pmc_deltas}, {pmc_samples})")
+header_pmc = xodk.SAMPLE_HEADER.match(b"OXOS-SAMPLES from=5155 next=5160 dropped=0 size=36 pmc=1\n")
+header_both = xodk.SAMPLE_HEADER.match(b"OXOS-SAMPLES from=5160 next=5177 dropped=5160 size=40 scan=8 pmc=1\n")
+check(header_pmc and header_pmc.group(4) == b"36" and header_pmc.group(6) == b"1" and header_both and header_both.group(5) == b"8"
+      and header_both.group(6) == b"1", "profile samples: the sampler's pmc headers parse")
+names_ipc, selects_ipc = xodk.profile_counter_setup("ipc")
+names_float, selects_float = xodk.profile_counter_setup("float")
+names_custom, selects_custom = xodk.profile_counter_setup("dcu_lines_in,FP_ASSIST")
+check(names_ipc == ("INST_RETIRED", "CPU_CLK_UNHALTED") and selects_ipc == [0x000300C0, 0x00030079]
+      and names_float == ("FP_MMX_TRANS", "FP_ASSIST") and selects_float == [0x000300CC, 0x00030011]
+      and names_custom == ("DCU_LINES_IN", "FP_ASSIST") and selects_custom == [0x00030045, 0x00030011],
+      f"profile counters: presets and selects ({selects_ipc}, {selects_float}, {selects_custom})")
+# The sampler's Where and IRQL classify each sample, and kernel stretches are named by their level.
+classification = [xodk.SAMPLE.pack(1, 0x1150, esp, 0, 7, 0, 0, 0, 0), xodk.SAMPLE.pack(2, 0x1150, esp, 0, 7, 0, 26, 0, 0),
+                  xodk.SAMPLE.pack(3, 0x80012345, esp, 0, 7, 1, 0, 0, 0), xodk.SAMPLE.pack(4, 0x80012345, esp, 0, 7, 1, 2, 0, 0),
+                  xodk.SAMPLE.pack(5, 0x80012345, esp, 0, 7, 1, 28, 0, 0), xodk.SAMPLE.pack(6, 0x80012345, esp, 0, 7, 3, 2, 0, 0)]
+level_table = xodk.CodeFrames()
+level_stacks, level_samples, sample_levels, _ = xodk.profile_cpu_stacks(classification, code, 0, level_table)
+level_labels = [[level_table.frames[index][0] for index in stack] for stack in level_stacks]
+check(sample_levels == [0, 1, 2, 3, 4, 5] and level_labels[1][0] == "(kernel, passive or APC)"
+      and level_labels[2][0] == "(kernel, dispatch)" and level_labels[3][0] == "(kernel, above dispatch)"
+      and level_labels[4][0] == "(OXOS extension)",
+      f"profile samples: Where and IRQL split kernel and interrupt contexts ({sample_levels}, {level_labels})")
+# Kernel function names from oxoskrnl.elf: a kernel sample's instruction pointer becomes a child of its level frame.
+class StubKernelSymbols:
+    def lookup(self, address):
+        return "KeWaitForSingleObject" if address == 0x80012345 else None
+
+
+stub_table = xodk.CodeFrames()
+stub_stacks, _, _, _ = xodk.profile_cpu_stacks([xodk.SAMPLE.pack(9, 0x80012345, esp, 0, 7, 1, 2, 0, 0)], code, 0, stub_table,
+                                               kernel_symbols=StubKernelSymbols())
+stub_labels = [[stub_table.frames[index][0] for index in stack] for stack in stub_stacks]
+check(stub_labels == [["KeWaitForSingleObject", "(kernel, dispatch)"]]
+      and xodk.KernelSymbols.short_name("long __cdecl xk::filesystems::MountDiskVolume(struct _DEVICE_OBJECT *)") == "xk::filesystems::MountDiskVolume"
+      and xodk.KernelSymbols.short_name("unsigned char __cdecl CallTitleRoutine<unsigned char, void *>(void *, void *)") == "CallTitleRoutine<unsigned char, void *>",
+      f"profile samples: kernel functions from symbols under their level frame ({stub_labels})")
 # Interrupted in the kernel: its words are skipped up to the first one that returns into the title after a call.
 walked = code.walk(0x80012345, esp, 0, [0x80001111, 0x1016, 0x1015, 0x9999], False)
 check(walked == [None, 0x1015], f"profile samples: a kernel stretch skipped to the title's return address ({walked})")
@@ -207,6 +251,33 @@ with tempfile.TemporaryDirectory() as folder:
     check(written.returncode == 0 and png.is_file() and png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
           and "inner" in (pathlib.Path(folder) / "out" / "index.txt").read_text(), f"profile pictures: PNG files and an index ({written.stdout.strip()})")
 cpu = report["cpu"]
+leveled = json.loads(json.dumps(capture))
+leveled["cpuSamples"]["levels"] = [0, 3]
+leveled_cpu = xodk.profile_report_data(leveled)["cpu"]
+check(leveled_cpu["levels"] == {"title passive": {"samples": 1, "share": 0.5}, "kernel dispatch": {"samples": 1, "share": 0.5}},
+      f"profile report: samples by level ({leveled_cpu['levels']})")
+# Hardware counters: totals and per-function self and total from sample deltas, rates per 1,000 instructions or per ms;
+# per-frame and per-span totals from the recorder's counter events.
+counted = json.loads(json.dumps(capture))
+counted["cpuSamples"]["counters"] = {"events": ["INST_RETIRED", "CPU_CLK_UNHALTED"], "deltas": [[0, 0], [100, 200]]}
+counted["events"].append([99, 8 * million, 7, 25, 1, [30, 40], 0])
+counted["events"].append([100, 6 * million, 7, 24, 0, [5, 6], 2])
+counted_cpu = xodk.profile_report_data(counted)["cpu"]
+counter_report = counted_cpu.get("counters", {})
+work = next((entry for entry in counter_report.get("functions", []) if entry["function"] == "Work"), {})
+main_entry = next((entry for entry in counter_report.get("functions", []) if entry["function"] == "main"), {})
+check(counter_report.get("totals") == [100, 200] and counter_report.get("rates", {}).get("unit") == "per 1000 instructions"
+      and abs(counter_report["rates"]["value"] - 2000.0) < 1e-9 and work.get("self") == [100, 200] and work.get("total") == [100, 200]
+      and main_entry.get("self") == [0, 0] and main_entry.get("total") == [100, 200]
+      and counter_report.get("spans", {}).get("outer", {}).get("total") == [30, 40]
+      and counter_report.get("frames", {}).get("count") == 1 and counter_report["frames"]["highest"] == [5, 6],
+      f"profile report: hardware counters per function, span and frame ({counter_report})")
+totals_only = json.loads(json.dumps(capture))
+totals_only.pop("cpuSamples")
+totals_only["pmc"] = {"events": ["DCU_LINES_IN", "L2_LINES_IN"], "totals": [400, 100], "seconds": 2.0}
+totals_counters = xodk.profile_report_data(totals_only)["cpu"].get("counters", {})
+check(totals_counters.get("totals") == [400, 100] and abs(totals_counters["rates"]["values"]["DCU_LINES_IN"] - 0.2) < 1e-9
+      and totals_counters.get("functions") == [], f"profile report: counter totals without samples ({totals_counters})")
 calls = cpu["callTree"]["children"]
 check(len(calls) == 1 and calls[0]["function"] == "main" and calls[0]["totalMilliseconds"] == 2.0 and calls[0]["selfMilliseconds"] == 0.0
       and calls[0]["children"][0]["function"] == "Work" and calls[0]["children"][0]["selfMilliseconds"] == 2.0,
@@ -373,6 +444,23 @@ check(blank_frames["blanks"] == [1, 3, 1], f"profile report: frames by vertical 
 gapped = json.loads(json.dumps(capture))
 gapped["gaps"] = [[10, 20], [30, 30]]
 check(xodk.profile_report_data(gapped)["gaps"] == [[10, 20], [30, 30]], "profile report: streaming gaps are reported")
+# The exact S3 datagrams from OXOS's console: an OXOS-PMC info line, and a 5-record OXOS-SAMPLES datagram with pmc=1
+# (flags 0x0c on the first record, 0x04 after; two delta words after the 28-byte header).
+pmc_info = xodk.PmcControl.__new__(xodk.PmcControl)
+parsed_pmc = pmc_info.parse("OXOS-PMC on sel0=004300c0 sel1=00030079 c0=0000000000046c78 c1=00000000000b28dd tsc=0000000989251eb8")
+check(parsed_pmc == {"on": True, "sel0": 0x004300C0, "sel1": 0x00030079, "c0": 0x46C78, "c1": 0xB28DD, "tsc": 0x989251EB8},
+      f"profile counters: the OXOS-PMC info line parses ({parsed_pmc})")
+s3_header = b"OXOS-SAMPLES from=5155 next=5160 dropped=0 size=36 pmc=1\n"
+s3_match = xodk.SAMPLE_HEADER.match(s3_header)
+# The records OXOS decoded from its console datagram: flags 0x0c then 0x04, and the deltas per tick.
+s3_deltas_expected = [[0, 0], [542597, 733673], [378314, 733673], [458541, 733856], [395730, 733203]]
+s3_records = [xodk.SAMPLE.pack(5155 + index, 0x7BB31, 0xD007B390, 0xD007B41C, 0xD0017EB8, 0, 0, 0, 0x0C if index == 0 else 0x04)
+              + struct.pack("<II", *delta) for index, delta in enumerate(s3_deltas_expected)]
+s3_table = xodk.CodeFrames()
+_, s3_samples, _, s3_deltas = xodk.profile_cpu_stacks(s3_records, code, 0, s3_table, scanned=False, pmc=True)
+check(s3_match and s3_match.group(4) == b"36" and s3_match.group(5) is None and s3_match.group(6) == b"1"
+      and len(s3_samples) == 5 and s3_deltas == s3_deltas_expected,
+      f"profile samples: the S3 pmc header and records parse ({s3_match.groups() if s3_match else None}, {s3_deltas})")
 # The frame summary ring's records through OXOS-MEM?: field layout and old records that wrapped.
 summary_ring = bytearray(xodk.PROFILE_FRAME_SUMMARY_BYTES * 4)
 for index in range(4):

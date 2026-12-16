@@ -413,11 +413,12 @@ async function captureProfile(target: Console): Promise<void> {
         return;
     }
     const out = profilePath(target);
+    const kernelSymbols = settings().get<string>('kernelSymbols', '');
     let failure: string | undefined;
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `XODK: profiling ${target.name} for ${length}` }, () =>
         exclusive(target, async () => {
             const result = await tool(['profile', 'capture', target.debuggerAddress!, '--seconds', length.split(' ')[0], '--symbols', symbols, '--out', out,
-                ...detail.options], false, target);
+                ...(kernelSymbols ? ['--kernel-symbols', kernelSymbols] : []), ...detail.options], false, target);
             if (result.code !== 0) {
                 failure = result.output.split('\n').reverse().find((line) => line.startsWith('xodk: error: '))?.slice('xodk: error: '.length)
                     ?? 'see the XODK output';

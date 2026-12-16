@@ -30,6 +30,7 @@ Code extension's profile view read it. Profiles ([`profiling.md`](profiling.md))
 | `overwritten` | number | always | events overwritten in the ring before the capture read it |
 | `lostEvents` | number | when any | events left out because they failed the sequence/check test twice (a live read) |
 | `gaps` | array | when any | `[fromSequence, toSequence]` (inclusive) of events a streaming capture could not fetch before the ring overwrote them |
+| `pmc` | object | `--counters` without `--samples` | `events` (the two event names), `totals` (`[counter0, counter1]` deltas over the capture), `seconds` |
 | `budgetMs` | number | captures since the budget became a value | the frame budget in milliseconds: `--budget-ms`, else the display's frame period from the `start` event's refresh rate |
 | `cpuSamples` | object | `--samples` | CPU samples and their walked stacks |
 | `pictures` | object | `--pictures` | the frame-replay pictures |
@@ -88,6 +89,8 @@ or a slot being written when the capture read it. The main thread is the thread 
 | `draw_setup` | 21 | 0 | `[draw checks, GPU claim and texture bindings, vertex setup, push buffer block]` cycles | 0 |
 | `log` | 22 | 0 | `[position, length]` of the line in the debug output's 64 KB text ring | 0 |
 | `vblank` | 23 | 0 | 0; `time` is the vertical blank's time-stamp counter reading | 0 |
+| `frame_counters` | 24 | 0 | `[counter0, counter1]` deltas over the frame | the frame number, low 16 bits |
+| `scope_counters` | 25 | span name | `[counter0, counter1]` deltas over the span (`XODK_PROFILE_COUNTER_SCOPE`) | 0 |
 
 Details of the value encodings:
 
@@ -133,8 +136,11 @@ copy, and CPU samples and allocations do when they were captured.
 | `stacks` | stacks of `names` indices, innermost first |
 | `frameStacks` | the same stacks as `codeFrames` indices, innermost first; absent in captures from before lines were resolved |
 | `samples` | `[time, thread, stackIndex]`: the time-stamp counter, the kernel thread object address, and the index into `stacks` and `frameStacks` |
+| `counters` | `--counters` with `--samples`: `events` (the two event names) and `deltas` (`[counter0, counter1]` per sample, in step with `samples`) |
+| `levels` | one per sample: 0 title passive, 1 title dispatch or above, 2 kernel passive or APC, 3 kernel dispatch, 4 kernel above dispatch, 5 OXOS extension (from the sampler's Where and IRQL); absent in older captures |
 
-Special frames are plain `names` entries: `(kernel)` for a stretch in the kernel that the walk skipped,
+Special frames are plain `names` entries: `(kernel, passive or APC)`, `(kernel, dispatch)`, `(kernel, above dispatch)`
+or `(kernel)` for a stretch in the kernel that the walk skipped (named by the sample's level when `levels` is present),
 `(OXOS extension)` for the debugger extension's own code, and `(deeper than the sample)` when the stack went past what
 the sample held. At 1 ms sampling the frames are statistical: a sample stands for `1000 / hz` milliseconds.
 

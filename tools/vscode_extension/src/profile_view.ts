@@ -528,6 +528,10 @@ function layout() {
         rows.push({ top: top, height: GPU_ROW, kind: 'gpu', label: 'GPU' });
         top += GPU_ROW;
     }
+    if (model.frames.some(function (frame) { return frame.counters !== undefined; })) {
+        rows.push({ top: top, height: COUNTER_ROW, kind: 'framecounters', label: 'frame counters' });
+        top += COUNTER_ROW;
+    }
     top += TRACK_GAP;
     for (const track of model.tracks) {
         // A lane under the spans for the thread's draws, when it made any.
@@ -535,6 +539,10 @@ function layout() {
         const height = track.depths * SPAN_ROW + drawLane;
         rows.push({ top: top, height: height, kind: 'track', label: track.label, track: track, drawLane: drawLane });
         top += height + TRACK_GAP;
+    }
+    if (model.cpu.interrupts.length > 0) {
+        rows.push({ top: top, height: LOG_ROW, kind: 'interrupts', label: 'interrupts/DPCs' });
+        top += LOG_ROW + TRACK_GAP;
     }
     if (model.log.length > 0) {
         rows.push({ top: top, height: LOG_ROW, kind: 'log', label: 'Log' });
@@ -669,6 +677,46 @@ function drawTimeline() {
                 hits.push({ x0: x0, x1: x0 + frame.gpu * scale, y0: row.top, y1: row.top + row.height,
                     text: 'GPU for frame ' + frame.frame + ': ' + milliseconds(frame.gpu) + (passes ? ' (' + passes + ')' : '') });
             }
+        } else if (row.kind === 'framecounters') {
+            const names = model.counterEvents;
+            let highest = 1;
+            for (const frame of model.frames) {
+                if (frame.counters)
+                    highest = Math.max(highest, frame.counters[0], frame.counters[1]);
+            }
+            const colors = palette();
+            for (let counter = 0; counter < 2; counter++) {
+                context.strokeStyle = colors[counter];
+                context.lineWidth = 1.5;
+                context.beginPath();
+                let started = false;
+                for (const frame of model.frames) {
+                    if (!frame.counters)
+                        continue;
+                    if (!visible(frame.start, frame.end)) {
+                        started = false;
+                        continue;
+                    }
+                    const px = x(frame.start);
+                    const py = row.top + row.height - 3 - (frame.counters[counter] / highest) * (row.height - 6);
+                    if (!started) {
+                        context.moveTo(px, py);
+                        started = true;
+                    } else {
+                        context.lineTo(px, py);
+                    }
+                }
+                context.stroke();
+            }
+            context.lineWidth = 1;
+            for (const frame of model.frames) {
+                if (!frame.counters || !visible(frame.start, frame.end))
+                    continue;
+                const px = x(frame.start);
+                hits.push({ x0: px - 2, x1: px + 2, y0: row.top, y1: row.top + row.height,
+                    text: 'frame ' + frame.frame + ': ' + (names[0] || 'counter 0') + ' ' + frame.counters[0] + ', ' +
+                        (names[1] || 'counter 1') + ' ' + frame.counters[1] });
+            }
         } else if (row.kind === 'track') {
             for (const span of row.track.spans) {
                 if (!visible(span.start, span.end))
@@ -716,6 +764,16 @@ function drawTimeline() {
                 context.fill();
                 hits.push({ x0: position - 4, x1: position + 4, y0: row.top, y1: row.top + 8,
                     text: mark.name + ' (' + mark.value + ') at ' + milliseconds(mark.time) });
+            }
+        } else if (row.kind === 'interrupts') {
+            for (const entry of model.cpu.interrupts) {
+                if (!visible(entry.time, entry.time))
+                    continue;
+                const position = x(entry.time);
+                context.fillStyle = entry.level === 4 ? slow : entry.level === 3 ? late : waitColor;
+                context.fillRect(position, row.top + 2, 2, row.height - 4);
+                hits.push({ x0: position - 2, x1: position + 4, y0: row.top, y1: row.top + row.height,
+                    text: entry.leaf + ' (' + entry.name + ') at ' + milliseconds(entry.time) });
             }
         } else if (row.kind === 'log') {
             for (const entry of model.log) {
@@ -1250,15 +1308,22 @@ function showTables() {
     }
     if (summary.spans.length > 0) {
         const withValue = summary.spans.some(function (entry) { return entry.totals.value !== 0; });
+        const withCounters = model.counterEvents.length === 2 && summary.spans.some(function (entry) {
+            return entry.totals.counters && (entry.totals.counters[0] !== 0 || entry.totals.counters[1] !== 0);
+        });
         const headings = ['span', 'calls', 'inclusive', 'self', 'longest'];
         if (withValue)
             headings.push('value');
+        if (withCounters)
+            headings.push(model.counterEvents[0], model.counterEvents[1]);
         tables.appendChild(table('Spans (per frame)', headings, summary.spans.map(function (entry) {
             const totals = entry.totals;
             const row = [entry.name, (totals.calls / frames).toFixed(1), milliseconds(totals.milliseconds / frames),
                 milliseconds(totals.selfMilliseconds / frames), milliseconds(totals.longest)];
             if (withValue)
                 row.push(String(totals.value));
+            if (withCounters)
+                row.push(compact(totals.counters[0]), compact(totals.counters[1]));
             return row;
         })));
     }
@@ -1325,7 +1390,15 @@ function showTables() {
     }
     const cpu = model.cpu;
     if (cpu.samples.length > 0) {
-        const share = function (entry) { return [entry.function, (entry.share * 100).toFixed(1) + '%']; };
+        const counterColumns = model.cpu.counterEvents.length === 2;
+        const share = function (entry) {
+            const row = [entry.function, (entry.share * 100).toFixed(1) + '%'];
+            if (counterColumns) {
+                const counters = entry.counters || [0, 0];
+                row.push(compact(counters[0]), compact(counters[1]));
+            }
+            return row;
+        };
         const threadName = function (thread) {
             const track = model.tracks.find(function (item) { return item.thread === thread; });
             return track ? track.label : model.threadNames[thread] ?? (thread === cpu.mainThread ? 'main thread' : 'thread');
@@ -1341,8 +1414,23 @@ function showTables() {
             tables.appendChild(table('CPU: hottest source lines (self)', ['line', 'thread', 'ms/frame', '% of thread'],
                 lineRows(cpu.hottestLines)));
         }
-        tables.appendChild(table('CPU: functions by self time (' + cpu.samples.length + ' samples)', ['function', 'self'], cpu.self.map(share)));
-        tables.appendChild(table('CPU: functions by inclusive time', ['function', 'inclusive'], cpu.total.map(share)));
+        const selfHeadings = counterColumns ? ['function', 'self', ...model.cpu.counterEvents] : ['function', 'self'];
+        const totalHeadings = counterColumns ? ['function', 'inclusive', ...model.cpu.counterEvents] : ['function', 'inclusive'];
+        tables.appendChild(table('CPU: functions by self time (' + cpu.samples.length + ' samples)', selfHeadings, cpu.self.map(share)));
+        tables.appendChild(table('CPU: functions by inclusive time', totalHeadings, cpu.total.map(share)));
+        if (counterColumns) {
+            const byCounter = cpu.self.filter(function (entry) { return entry.counters && entry.counters[0] > 0; }).slice()
+                .sort(function (a, b) {
+                    const left = a.counters || [0, 0];
+                    const right = b.counters || [0, 0];
+                    return (right[0] - left[0]) || (right[1] - left[1]);
+                });
+            tables.appendChild(table('CPU: functions by ' + model.cpu.counterEvents[0] + ' (self)', ['function', ...model.cpu.counterEvents],
+                byCounter.map(function (entry) {
+                    const counters = entry.counters || [0, 0];
+                    return [entry.function, compact(counters[0]), compact(counters[1])];
+                })));
+        }
         tables.appendChild(table('CPU by span', ['span', 'samples', 'top functions'], cpu.bySpan.slice(0, 20).map(function (entry) {
             const mostly = entry.functions.slice(0, 2).map(function (item) { return item.function + ' ' + item.samples; });
             return [entry.span, String(entry.samples), mostly.join(', ')];

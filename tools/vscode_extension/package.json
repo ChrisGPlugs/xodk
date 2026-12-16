@@ -571,6 +571,11 @@
                     "default": "",
                     "description": "xemu (empty: xemu on the PATH)."
                 },
+                "xodk.kernelSymbols": {
+                    "type": "string",
+                    "default": "",
+                    "description": "The console's oxoskrnl.elf: names kernel functions in profile captures with CPU samples (checked against the console's kernel)."
+                },
                 "xodk.xemuWindow": {
                     "type": "boolean",
                     "default": true,
