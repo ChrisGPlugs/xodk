@@ -343,6 +343,8 @@ void RunFrame()
 
 ## Reference
 
+The capture file's layout is documented in [`profiling_format.md`](profiling_format.md).
+
 **Recorded by the SDK** while recording:
 
 | Event | Source |
@@ -407,6 +409,24 @@ started appear as "(a file opened before the recording)". Each call records a 48
 **Resources:** at the end of the capture (or at `profile::Snapshot()`): every texture with its creation site, buffer
 object (and any CPU-side copy kept for indices or reads), renderbuffer and display list, the multisample buffers, the
 staging ring and the framebuffers, with sizes, dimensions, mip levels and formats.
+
+**What each option needs:**
+
+| Capture option | Title | Console debugger | xemu |
+|---|---|---|---|
+| none (always) | XODK with the profiler: the symbol `xodk_profile_state` in `main.exe` (titles built with an XODK before the profiler have none) | any `oxos_gdb` that reads memory | yes; no GPU times |
+| `--draws` | the same; records the SDK's OpenGL draws | the same | yes; OpenGL draws only |
+| `--frame` | the same; GPU frame capture in the SDK's OpenGL | the same | yes: draws and pixels, no GPU times |
+| `--pictures` | rebuilt with an XODK whose recorder state block is version 2 (frame pictures) or later | the same | yes |
+| `--allocations` | rebuilt with an XODK whose recorder state block is version 3 (allocation records) or later; `xodk profile capture` refuses an older one and says so | the same | yes |
+| `--samples` | the `main.exe` the SDK builds, with unwind and line tables | `oxos_gdb` 1.2.3 or later; it answers `OXOS-SAMPLE` and `OXOS-SAMPLES?` on UDP 2161; `xodk profile capture` names the version when the answer is missing | yes; CPU times are the host PC's, not the console's |
+| `--sample-depth KB` | the same | `oxos_gdb` 1.2.3 or later with the scan's `depth=`; first builds of 1.2.3 without it fall back to stack words only | yes |
+
+`--ring-bytes`, `--keep-recording`, `--symbols`, `--out`, `--seconds`, `--sample-words`, `--sample-scan`,
+`--walk-report` and `--raw-samples` change what is read or where it is written, not what the console or the title needs.
+`xodk profile capture --samples` asks `OXOS-FEATURES?` (oxos_gdb 1.3.0) for the debugger's features; an older debugger
+that does not answer it is probed with `OXOS-SAMPLE info`, and the host names the `oxos_gdb` version a missing feature
+requires.
 
 **Limits:**
 

@@ -13,6 +13,7 @@ The prepare options name OXOS's files (default OXOS's release build; tests/commo
 import argparse
 import base64
 import json
+import os
 import pathlib
 import shutil
 import struct
@@ -36,8 +37,8 @@ def check(condition, what):
     print(f"profile_capture: {'PASS' if condition else 'FAIL'} {what}", flush=True)
 
 
-def tool(*arguments, seconds=120):
-    result = subprocess.run([sys.executable, "-I", str(TOOL), *arguments], capture_output=True, text=True, timeout=seconds)
+def tool(*arguments, seconds=120, env=None):
+    result = subprocess.run([sys.executable, "-I", str(TOOL), *arguments], capture_output=True, text=True, timeout=seconds, env=env)
     return result.returncode, (result.stdout + result.stderr).strip()
 
 
@@ -135,15 +136,18 @@ def main():
                   f"{pictures.get('failure', '')}")
             # CPU samples, where the debugger has OXOS's sampler (oxos_gdb 1.2.3): simulate's 2 ms a frame spin in Work.
             sampled = work / "samples.xprof"
+            # The tool finds the xemu's forwarded UDP port (the sampler's queries) through the work folder's status.json.
             code, output = tool("profile", "capture", status["xodk.consoleAddress"], "--seconds", "2", "--symbols", str(symbols),
-                                "--out", str(sampled), "--samples")
-            if code != 0 and "does not sample" in output:
+                                "--out", str(sampled), "--samples", env={**os.environ, "XODK_XEMU_FOLDER": str(work)})
+            if code != 0 and ("does not sample" in output or "oxos_gdb 1.2.3 or later is required" in output):
                 print(f"profile_capture: SKIP CPU samples ({output.strip().splitlines()[-1]})", flush=True)
             else:
                 code, output = tool("profile", "report", str(sampled), "--json") if code == 0 else (code, output)
                 cpu = json.loads(output).get("cpu", {}) if code == 0 else {"failure": output.strip().splitlines()[-1:]}
-                in_simulate = cpu.get("bySpan", {}).get("simulate", {}).get("functions", [{}])[0].get("function", "")
-                check(cpu.get("samples", 0) > 500 and "Work" in in_simulate,
+                functions = [entry.get("function", "") for entry in cpu.get("bySpan", {}).get("simulate", {}).get("functions", [])]
+                in_simulate = functions[0] if functions else ""
+                # Work spins in Clock::now(): its hottest leaf is the clock function, or Work itself where that is inlined.
+                check(cpu.get("samples", 0) > 500 and ("Work" in in_simulate or "steady_clock" in in_simulate),
                       f"CPU samples: {cpu.get('samples')}, in simulate mostly {in_simulate!r}, self {[entry['function'] for entry in cpu.get('self', [])[:4]]} "
                       f"{cpu.get('failure', '')}")
     finally:

@@ -142,6 +142,7 @@ and exceptions when the Makefile sets `XODK_EXCEPTIONS := yes` ([porting](docs/p
 | [`docs/system.md`](docs/system.md) | drives, D:, saves the dashboard lists |
 | [`docs/media.md`](docs/media.md) | video files: formats, playback, seeking |
 | [`docs/profiling.md`](docs/profiling.md) | the profiler: spans, counters and marks in a title, the SDK's frames, waits and GPU times, `xodk profile capture` and `report` |
+| [`docs/profiling_format.md`](docs/profiling_format.md) | the `.xprof` capture file: top-level keys, the event tuple and each event type's value, stacks, CPU samples, pictures and allocations |
 | [`docs/debugging.md`](docs/debugging.md) | gdb and VS Code on a console and in xemu, deploying, debug builds, logs and screenshots, driving a controller from the PC (`xodk pad`, VS Code's Virtual Controller) |
 | [`docs/porting.md`](docs/porting.md) | building libraries, what ported code sees, bundled libraries, the main thread's stack, title size |
 | [`PERFORMANCE.md`](PERFORMANCE.md) | making titles fast: measuring, 16-bit colour, the combiners, draw costs, the NV2A's rules |

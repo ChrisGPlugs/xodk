@@ -1450,6 +1450,10 @@ def doctor(arguments):
         usb = next((entry for entry in listed if entry["name"] == "oxos_usb"), None)
         check_line("held" in status, f"{debugger['console']}: oxos_gdb {version or ''} (OXOS {status.get('kernel', '?')})".replace("  ", " "),
                    "older than 1.2.1: update OXOS to v0.6.9 or later for `xodk log` and recovery from dropped gdb sessions")
+        host, debugger_port = host_and_port(debugger["console"], DEBUGGER_PORT)
+        features = debugger_features(host, debugger_port)
+        check_line(bool(features.values), f"{debugger['console']}: debugger features: {features.describe()}",
+                   "no answer: update OXOS for oxos_gdb 1.3.0 or later")
         check_line(status.get("waiting") != "1", f"{debugger['console']}: titles start without waiting for gdb",
                    "`make run` turns the wait off")
         if listed:
@@ -1605,6 +1609,143 @@ def quiet_status(host, port):
             if text.startswith("oxos_gdb "):
                 return parse_status_line(text)
     return None
+
+
+# --- The debugger's features (OXOS-FEATURES? on UDP 2161, contract C0)
+#
+# The debugger lists what its oxos_gdb can do as key=value tokens; a key absent or 0 cannot work on this console or
+# kernel. Tokens may come in any order and readers ignore keys they do not know. Each feature names the oxos_gdb version
+# that provides it, for the one line that says what is missing.
+
+FEATURES_QUESTION = b"OXOS-FEATURES?"
+FEATURE_TRY_SECONDS = 0.4
+# (key, revision): the oxos_gdb version that provides it, and the words `xodk doctor` prints for it.
+DEBUGGER_FEATURES = {
+    ("sample", 1): ("1.2.3", "CPU samples"),
+    ("sample", 2): ("1.3.2", "counters in samples"),
+    ("mem", 1): ("1.3.1", "memory reads while the title runs"),
+    ("mem", 2): ("1.3.1", "the request word written over UDP"),
+    ("pmc", 1): ("1.3.2", "hardware counters"),
+    ("threads", 1): ("1.3.3", "the thread list"),
+    ("switch", 1): ("1.3.4", "thread switch records"),
+    ("logtimes", 1): ("1.3.5", "time stamps of the log's lines"),
+    ("memory", 1): ("1.3.5", "memory held outside the title"),
+    ("irqs", 1): ("1.3.5", "interrupt counts"),
+}
+
+
+class DebuggerFeatures:
+    """What a debugger's oxos_gdb can do: the OXOS-FEATURES answer's key=value tokens (contract C0), or from the oxos_gdb
+    1.2.3 fallback only sample=1 (it answered OXOS-SAMPLE info). Unknown keys stay in values and are ignored."""
+
+    def __init__(self, values=None, version=None):
+        self.values = dict(values or {})
+        # The oxos_gdb version OXOS-FEATURES names (gdb=); None from the fallback or without an answer.
+        self.version = version
+
+    def revision(self, key):
+        """The revision a key reports (0: absent or not a number; both mean the feature cannot work here)."""
+        try:
+            return int(self.values.get(key, "0"))
+        except ValueError:
+            return 0
+
+    def supports(self, key, revision=1):
+        return self.revision(key) >= revision
+
+    def tsc_khz(self):
+        try:
+            return int(self.values.get("tsc_khz", "0"))
+        except ValueError:
+            return 0
+
+    def missing(self, key, revision, what, debugger="the debugger"):
+        """None when the feature is there, else one line saying what requires which oxos_gdb version and what this one is."""
+        if self.supports(key, revision):
+            return None
+        needed = DEBUGGER_FEATURES.get((key, revision), ("1.3.0", key))[0]
+        if self.version is not None:
+            found = f"this oxos_gdb is {self.version}"
+        elif self.values:
+            found = "this oxos_gdb is older than 1.3.0"
+        else:
+            found = "this one did not answer OXOS-FEATURES? or OXOS-SAMPLE info"
+        return f"{debugger}: oxos_gdb {needed} or later is required for {what} ({found})"
+
+    def describe(self):
+        """The features in words for `xodk doctor`, with the clock OXOS names when it does."""
+        if not self.values:
+            return "no answer to OXOS-FEATURES? or OXOS-SAMPLE info"
+        words = []
+        for (key, revision), (_, label) in DEBUGGER_FEATURES.items():
+            if self.supports(key, revision) and label not in words:
+                words.append(label)
+        clock = f", tsc {self.tsc_khz()} kHz" if self.tsc_khz() else ""
+        return ", ".join(words or ["no features reported"]) + clock + ("" if self.version else " (no feature list: oxos_gdb before 1.3.0)")
+
+
+def parse_features_line(text):
+    """The keys and values of an `OXOS-FEATURES ...` line in any order, or None when the line is not one."""
+    words = text.decode(errors="replace").strip().split()
+    if not words or words[0] != "OXOS-FEATURES":
+        return None
+    values = {}
+    for word in words[1:]:
+        key, equals, value = word.partition("=")
+        if equals and key and key not in values:
+            values[key] = value
+    return values
+
+
+debugger_features_cache = {}
+
+
+def debugger_features(host, port, exchange=None):
+    """The debugger at host:port's features: OXOS-FEATURES? on UDP 2161 at its address, up to three tries, else an
+    oxos_gdb 1.2.3 probed with OXOS-SAMPLE info (an answer means sample=1 and nothing else). Kept for the session.
+    exchange(question, seconds) answers a question (tests): the bytes, or None without an answer."""
+    console = f"{host}:{port}"
+    try:
+        address = socket.gethostbyname(host)
+    except OSError:
+        return DebuggerFeatures()
+    discovery_port = xemu_debugger_discovery_port(console) or DISCOVERY_PORT
+    cached = exchange is None
+    if cached and (address, discovery_port) in debugger_features_cache:
+        return debugger_features_cache[(address, discovery_port)]
+    probe = None
+    if cached:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+        def exchange(question, seconds):
+            try:
+                probe.sendto(question, (address, discovery_port))
+                probe.settimeout(seconds)
+                answer, _ = probe.recvfrom(2048)
+            except OSError:
+                return None
+            return answer
+    try:
+        features = None
+        for _ in range(3):
+            answer = exchange(FEATURES_QUESTION, FEATURE_TRY_SECONDS)
+            values = parse_features_line(answer) if answer is not None else None
+            if values is not None:
+                features = DebuggerFeatures(values, version=values.get("gdb"))
+                break
+        if features is None:
+            features = DebuggerFeatures()
+            for _ in range(3):
+                answer = exchange(b"OXOS-SAMPLE info", FEATURE_TRY_SECONDS)
+                if answer is not None and answer.startswith(b"OXOS-SAMPLE "):
+                    features = DebuggerFeatures({"sample": "1"})
+                    break
+    finally:
+        if probe is not None:
+            probe.close()
+    if cached:
+        debugger_features_cache[(address, discovery_port)] = features
+    return features
 
 
 def debugger_status(host, port):
@@ -2585,6 +2726,9 @@ def profile_capture(arguments):
     code, sampler = TitleCode(symbols), None
     # CPU samples from OXOS's sampler, read while the title records; their stacks walked afterwards with main.exe.
     if arguments.samples:
+        missing = debugger_features(host, port).missing("sample", 1, "CPU samples", debugger_name(host, port))
+        if missing:
+            fail(missing)
         try:
             sample_address = socket.gethostbyname(host)
         except OSError as error:
@@ -2595,7 +2739,7 @@ def profile_capture(arguments):
         line = sampler.start()
         sampler.start_line = line
         if line is None or "error" in line:
-            fail(f"the debugger at {host} does not sample ({line or 'no answer to OXOS-SAMPLE'}): CPU samples need oxos_gdb 1.2.3 or later")
+            fail(f"{debugger_name(host, port)} does not sample ({line or 'no answer to OXOS-SAMPLE'})")
         scan = f" and a scan of up to {sampler.scan} more" if sampler.scan else ""
         depth = re.search(r"depth=(\d+)", line or "")
         scan += f", {depth.group(1)} KB up the stack" if sampler.scan and depth else ""

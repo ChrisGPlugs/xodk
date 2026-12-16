@@ -258,6 +258,52 @@ check(held["outstanding"] == 2 and held["outstandingBytes"] == 500 and held["byS
 lined_calls = lined_report["cpu"]["callTree"]["children"][0]["children"][0]
 check(lined_report["cpu"]["titleLines"][0]["line"] == "Work (main.cpp:30)" and lined_report["cpu"]["titleLines"][0]["samples"] == 2
       and lined_calls["lines"][0]["line"] == "main.cpp:30", f"profile report: the title's lines in the CPU samples ({lined_report['cpu']['titleLines']})")
+# The debugger's features: OXOS-FEATURES? in any token order, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,
+# and no answer.
+def feature_exchange(replies):
+    asked = []
+
+    def exchange(question, seconds):
+        asked.append(question)
+        return replies.get(question)
+
+    return exchange, asked
+
+
+# The exact datagram an oxos_gdb 1.3.0 answers OXOS-FEATURES? with: 47 bytes, no LF.
+datagram = bytes.fromhex("4f584f532d4645415455524553206764623d312e332e302073616d706c653d31207473635f6b687a3d373333333333")
+published = xodk.debugger_features("127.0.0.1", 2159, feature_exchange({xodk.FEATURES_QUESTION: datagram})[0])
+check(published.version == "1.3.0" and published.values == {"gdb": "1.3.0", "sample": "1", "tsc_khz": "733333"}
+      and datagram.decode() == "OXOS-FEATURES gdb=1.3.0 sample=1 tsc_khz=733333" and len(datagram) == 47,
+      f"debugger features: the oxos_gdb 1.3.0 datagram ({published.values})")
+exchange, asked = feature_exchange({xodk.FEATURES_QUESTION: b"OXOS-FEATURES tsc_khz=733333 sample=1 gdb=1.3.0 crlf=1\r\n"})
+new = xodk.debugger_features("127.0.0.1", 2159, exchange)
+check(new.version == "1.3.0" and new.supports("sample") and not new.supports("sample", 2) and not new.supports("mem")
+      and new.tsc_khz() == 733333 and new.missing("sample", 1, "CPU samples") is None and asked == [xodk.FEATURES_QUESTION],
+      f"debugger features: OXOS-FEATURES tokens in any order, unknown keys ignored ({new.values}, {asked})")
+later = xodk.DebuggerFeatures(xodk.parse_features_line(
+    b"OXOS-FEATURES gdb=1.3.5 sample=2 mem=2 pmc=0 threads=1 switch=1 logtimes=1 memory=1 irqs=1 tsc_khz=733333\n"), version="1.3.5")
+missing = later.missing("pmc", 1, "hardware counters", "the debugger")
+check(later.supports("sample", 2) and later.supports("mem", 2) and not later.supports("pmc", 1)
+      and missing is not None and "oxos_gdb 1.3.2" in missing and "1.3.5" in missing,
+      f"debugger features: a compiled-in feature that cannot work here (pmc=0) names the version needed ({missing!r})")
+exchange, asked = feature_exchange({b"OXOS-SAMPLE info": b"OXOS-SAMPLE on hz=1000 words=16 mode=title size=32 ring=0 next=0 taken=0 idle=0 "
+                                                         b"skipped=0 missed=0 tsc_khz=733333 cycles=0"})
+old = xodk.debugger_features("127.0.0.1", 2159, exchange)
+check(old.version is None and old.supports("sample", 1) and not old.supports("sample", 2)
+      and old.missing("sample", 1, "CPU samples") is None
+      and asked == [xodk.FEATURES_QUESTION] * 3 + [b"OXOS-SAMPLE info"],
+      f"debugger features: an oxos_gdb 1.2.3 falls back to OXOS-SAMPLE info after three tries ({old.values}, {asked})")
+exchange, asked = feature_exchange({})
+none = xodk.debugger_features("127.0.0.1", 2159, exchange)
+problem = none.missing("sample", 1, "CPU samples", "the debugger at 1.2.3.4:2159")
+check(not none.supports("sample") and problem is not None and "oxos_gdb 1.2.3" in problem and "1.2.3.4:2159" in problem
+      and asked == [xodk.FEATURES_QUESTION] * 3 + [b"OXOS-SAMPLE info"] * 3,
+      f"debugger features: no answer names the version needed ({problem!r})")
+check("no answer" in xodk.DebuggerFeatures().describe() and "CPU samples" in old.describe()
+      and "hardware counters" not in later.describe() and "memory reads" in later.describe(),
+      f"debugger features: doctor's description ({xodk.DebuggerFeatures().describe()!r}, {old.describe()!r}, {later.describe()!r})")
+
 state = {"written": 6, "capacity": 4}
 ring = bytearray(4 * xodk.PROFILE_EVENT.size)
 for index in range(2, 6):

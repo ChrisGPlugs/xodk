@@ -1,0 +1,162 @@
+# The `.xprof` capture format
+
+`xodk profile capture` writes one JSON document: the events the title's recorder wrote into its ring during the capture,
+the strings their names point at, and the data the host tool collected through the debugger (CPU samples, stacks,
+pictures, outstanding allocations). `xodk profile report`, `xodk profile compare`, `xodk profile pictures` and the VS
+Code extension's profile view read it. Profiles ([`profiling.md`](profiling.md)) describes how to capture and read one.
+
+## Compatibility
+
+- The top-level value is an object with `"format": "xodk-profile"` and `"version": 1`.
+- New keys may be added at any time. Readers ignore keys they do not know and treat optional keys as absent.
+- `version` is raised only for a change an older reader would misread: an existing key's meaning or type changes, or the
+  layout of the event tuple changes. A reader refuses a version it does not know.
+- Event type numbers never change meaning. A new kind of event takes a new number.
+- JSON numbers are read as IEEE 754 doubles. Fields that can exceed 53 bits are split into arrays; the rest are single
+  numbers.
+
+## Top-level keys
+
+| Key | Type | Present | Meaning |
+|---|---|---|---|
+| `format` | string | always | `"xodk-profile"` |
+| `version` | number | always | `1` |
+| `cyclesPerSecond` | number | always | the processor's clock (time-stamp counter ticks a second), measured by the recorder |
+| `names` | string array | always | string table; index 0 is `""`; `name` fields index into it |
+| `events` | array | always | the ring's events, oldest first (see below) |
+| `title`, `console`, `kernel` | string | always | the debugger's facts at capture time; empty when unknown |
+| `capturedAt` | string | always | the PC's local time, `YYYY-MM-DD HH:MM:SS` |
+| `titleFolder` | string | always | the title's folder on the PC that captured it, for the view's file links |
+| `overwritten` | number | always | events overwritten in the ring before the capture read it |
+| `cpuSamples` | object | `--samples` | CPU samples and their walked stacks |
+| `pictures` | object | `--pictures` | the frame-replay pictures |
+| `codeFrames`, `callStacks` | arrays | when stacks were walked | resolved functions with source lines, and stacks of them |
+| `allocations` | object | `--allocations` | allocation counts and the outstanding allocations |
+
+Times on the event timeline are time-stamp counter ticks. To get milliseconds, subtract the first event's `time` and
+divide by `cyclesPerSecond / 1000`. The time-stamp counter is one clock for both XODK's recorder and OXOS's sampler: CPU
+sample times sit on the same timeline without conversion.
+
+## Events
+
+Each element of `events` is a tuple:
+
+```
+[sequence, time, thread, type, name, value, extra]
+```
+
+| Position | Type | Meaning |
+|---|---|---|
+| 0 | number | the event's number since recording started, from 1 |
+| 1 | number | the time-stamp counter at the event |
+| 2 | number | the kernel thread object address of the thread that wrote it; the same value as `Thread` in CPU samples |
+| 3 | number | the event type (table below) |
+| 4 | number | index into `names`, or 0 when the event has no name |
+| 5 | number or array | the event's value; an array for the types the table marks so |
+| 6 | number | a 16-bit field whose meaning depends on the type |
+
+Events are in the order they were written. `sequence` rises by one; a gap is an event that was overwritten in the ring,
+or a slot being written when the capture read it. The main thread is the thread that wrote the most `frame` events.
+
+| Type | Number | `name` | `value` | `extra` |
+|---|---|---|---|---|
+| `start` | 1 | 0 | `cyclesPerSecond` | 0 |
+| `begin` | 2 | span name | 0 | 0 |
+| `end` | 3 | span name | 0 | 0 |
+| `mark` | 4 | mark name | the mark's value | 0 |
+| `count` | 5 | counter name | the counter's value | 0 |
+| `frame` | 6 | 0 | the frame number since recording started, from 1 | 0 |
+| `wait_begin` | 7 | wait name (`swap`, `push buffer room`, `staging room`) | 0 | 0 |
+| `wait_end` | 8 | wait name | 0 | 0 |
+| `gpu_frame` | 9 | frame statistics' name | GPU nanoseconds | the frame number, low 16 bits |
+| `gpu_pass` | 10 | pass name | GPU nanoseconds | the frame number, low 16 bits |
+| `draw` | 11 | call-site label (see below) | `cycles` in bits 0 to 31, `elements` in bits 32 to 63 | 0 |
+| `draw_parts` | 12 | 0 | `[state groups, vertex program, texture stages, combiners]` cycles | client-array staging cycles / 16 |
+| `draw_state` | 13 | 0 | the `DrawGroup` bitmask | client-array bytes staged / 64, rounded up |
+| `draw_gpu` | 14 | 0 | `[drawSequence, gpuNanoseconds, pixelsWritten]` | 0 |
+| `snapshot` | 15 | owner (`OpenGL`) | the number of resources that follow | 0 |
+| `resource` | 16 | kind (`texture`, `buffer`, `renderbuffer`, `display list`, `staging ring`, `framebuffers`) | `bytes` in bits 0 to 31, GL name in bits 32 to 63 | mipmap levels |
+| `resource_shape` | 17 | creation-site label (see below) | `[width, height, depth, format]` | faces |
+| `file_begin` | 18 | path | the stack's index in `callStacks` plus 1 (1-based); 0 for none | operation: 0 open, 1 read, 2 write, 3 seek |
+| `file_end` | 19 | path | bytes moved; a seek's new position; -1 on failure | operation, as `file_begin` |
+| `draw_picture` | 20 | 0 | `[drawSequence, pictureOffset, upsideDown]` | 0 |
+| `draw_setup` | 21 | 0 | `[draw checks, GPU claim and texture bindings, vertex setup, push buffer block]` cycles | 0 |
+
+Details of the value encodings:
+
+- **Packed four-part cycle counts** (`draw_parts`, `draw_setup`): each part is a 16-bit count, clipped at 65 535. In
+  `draw_parts` the state-groups count includes the three parts after it; the readers subtract them to show "other state"
+  and put what the four miss from `draw`'s total in "rest of the draw call".
+- **`draw`**: `cycles` is the whole draw call's CPU time; `elements` is its indices, or vertices without indices. A
+  `draw` event is followed by its `draw_parts`, `draw_state` and `draw_setup` events.
+- **`draw_gpu` and `draw_picture`**: `drawSequence` is the `sequence` of the `draw` event they describe, not a `names`
+  index. `pictureOffset` is the `offset` of the entry in `pictures.items`.
+- **`resource_shape`**: the four fields are 16-bit numbers. `format` is the GL internal format for a texture or
+  renderbuffer, or a buffer's usage; the readers map the common GL constants to names. A `resource` event is followed by
+  its `resource_shape`.
+- **`draw_state` bits** (`DrawGroup`): 0 transform, 1 texture matrices, 2 lights, 3 fog, 4 texture stages, 5 combiners,
+  6 combiner constants, 7 raster, 8 blend, 9 depth, 10 stencil, 11 scissor, 12 vertex program, 13 program constants,
+  14 viewport, 15 other.
+- **Call-site labels** (`draw`, `resource_shape`): the host tool resolves the recorded code address to
+  `function (file:line)` in title code, else `function (file:line)` in the SDK or another non-library frame, else the
+  innermost library frame, and stores that string in `names`. 0 means the event had no address (the SDK's own draw).
+- **`file_begin`/`file_end`**: the value is the stack's index in `callStacks` plus 1 (1-based). `file_end`'s path
+  name is the same as the matching `file_begin`'s.
+
+## Stacks and code frames
+
+`codeFrames` and `callStacks` are present when the capture resolved code addresses: file calls always record a stack
+copy, and CPU samples and allocations do when they were captured.
+
+- `codeFrames[i]` is `[function, location, kind]`: two indices into `names` and a number: 0 library/runtime/profiler,
+  1 SDK or other non-title code, 2 title code. `location` is `""` or `"file:line"`, relative to `titleFolder` for the
+  title's own files, else the file's name.
+- `callStacks[i]` is a stack of `codeFrames` indices, innermost first.
+- A `file_begin` event's value is its stack's index plus 1: `callStacks[value - 1]`.
+- An entry of `allocations.outstanding` holds the stack's `callStacks` index directly, 0-based.
+
+## `cpuSamples`
+
+| Key | Meaning |
+|---|---|
+| `hz` | the sampling rate in hertz |
+| `words` | stack words the sampler read per sample |
+| `scan` | maximum scan entries kept up the stack; 0 without a scan |
+| `dropped` | samples the sampler lost |
+| `stacks` | stacks of `names` indices, innermost first |
+| `frameStacks` | the same stacks as `codeFrames` indices, innermost first; absent in captures from before lines were resolved |
+| `samples` | `[time, thread, stackIndex]`: the time-stamp counter, the kernel thread object address, and the index into `stacks` and `frameStacks` |
+
+Special frames are plain `names` entries: `(kernel)` for a stretch in the kernel that the walk skipped,
+`(OXOS extension)` for the debugger extension's own code, and `(deeper than the sample)` when the stack went past what
+the sample held. At 1 ms sampling the frames are statistical: a sample stands for `1000 / hz` milliseconds.
+
+## `pictures`
+
+```
+"pictures": {"format": "RGB565", "items": [[offset, width, height, base64], ...]}
+```
+
+Each item is a picture taken after one draw: `offset` is its offset in the console's picture memory (as `draw_picture`
+names it), `width` and `height` are its size, and `base64` decodes to `width * height * 2` bytes of little-endian
+RGB565 pixels, rows top to bottom as the memory held them. A `draw_picture` event's `upsideDown` is 1 when the rows run
+bottom to top (a framebuffer object's) and the readers flip them.
+
+## `allocations`
+
+```
+"allocations": {"made": 10, "untracked": 0, "bytesMade": 5000, "records": 100,
+                "outstanding": [[bytes, frame, callStacksIndex], ...]}
+```
+
+| Key | Meaning |
+|---|---|
+| `made` | allocations made while recording |
+| `untracked` | allocations made while recording that got no tracking record (the table was full) |
+| `bytesMade` | bytes those allocations asked for |
+| `records` | tracking records (slots) the table held |
+| `outstanding` | allocations made while recording and not freed by its end: bytes, the frame they were made in, and the `callStacks` index of their stack |
+
+## Version history
+
+- **Version 1:** the keys and event types above. Keys added later without changing an existing meaning stay version 1.
