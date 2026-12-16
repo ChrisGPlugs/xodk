@@ -22,7 +22,7 @@ arrays as a 128 x 64 grid of cells.
 
 ## 2. Capture
 
-Counters need a console with working performance counters and `oxos_gdb` 1.3.2 or later (in xemu `OXOS-FEATURES?`
+Counters need a console with working performance counters and `oxos_gdb` 1.2.3 or later (in xemu `OXOS-FEATURES?`
 reports `pmc=0` and `--counters` refuses). VS Code: right-click the console in the XODK Consoles view, **Profile**,
 5 seconds, select **CPU samples**; the command line adds the counter pair:
 
@@ -31,7 +31,7 @@ bin/xodk profile capture HOST --seconds 5 --symbols build/bin/main.exe --counter
 ```
 
 `--counters cache` counts `DCU_LINES_IN` (lines brought into the L1 data cache) and `L2_LINES_IN` (lines brought into
-the L2). `bin/xodk profile counters` lists every event and preset. With `oxos_gdb` 1.3.4 and the kernel's switch hook,
+the L2). `bin/xodk profile counters` lists every event and preset. With `oxos_gdb` 1.2.3 and the kernel's switch hook,
 the same capture also records thread switches: the view's exact run lanes and per-span running/not running split.
 
 ## 3. Diagnose

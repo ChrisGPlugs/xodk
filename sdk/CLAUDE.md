@@ -319,7 +319,32 @@ change it and verify the gain without anyone at the console.
   `kernel=` and a mismatch warns and keeps the level labels. Take measurements on a console: under xemu, CPU times are the
   host's and there are no GPU timings.
 - `samples/perf_profiler/` contains seven titles with one known problem each and a fix switch (D-pad to select, A to
-  toggle; `bin/xodk pad --console HOST`). Use them to validate the procedure below.
+  toggle; `bin/xodk pad --console HOST`). Use them to validate the procedure below. `xodk doctor` lists each console's
+  debugger features; optional data is left out with a warning when the debugger or kernel lacks it (thread list
+  `threads=1`, thread switches `switch=1`, hardware counters `pmc=1`, memory breakdown `memory=1`, console log times
+  `logtimes=1`).
+
+**Options and commands** (`docs/profiling.md` has every option, JSON key and error message):
+- Always recorded: frames, spans, GPU waits and passes, free-memory/heap/GPU-heap/staging/push-buffer counters, memory
+  snapshots and map, the resource inventory, file calls with call stacks, blocking waits, allocation/free counts a
+  frame, the debugger's thread table and the title's debug lines. `--samples [HZ]` (1000 by default) adds sampled
+  stacks, call tree, flame graph and source lines; `--sample-idle` adds 1 ms sampled run lanes when switch records are
+  absent. `--sample-depth KB` sets the starting scan depth; without it the host raises it to 32 KB (then 64 KB) when
+  more than 5% of the first second's samples were cut. `--kernel-symbols FILE` names kernel functions.
+- `--draws` records each draw's CPU parts and state sent; `--frame [N|after-trigger]` captures one frame per draw for
+  GPU time, pixels written and overdraw (N = the Nth frame from now, or the frame after `--trigger-frame-ms MS`'s slow
+  frame); `--frame-draws N` limits the draws measured (1 to 8191, default 8191); `--pictures` adds frame replay (the
+  captured frame is slow by design). Titles that do not call `gl::BeginPass` still get `gpu.passes` from automatic
+  passes at render target changes (up to 32).
+- `--counters PRESET|EVENT,EVENT` adds two hardware counters to frames, spans (`XODK_PROFILE_COUNTER_SCOPE`) and
+  samples; `bin/xodk profile counters` lists presets. `--allocations` records allocation call sites (4 MB of heap).
+  `--budget-ms MS` overrides the display's frame budget. `--stream` captures longer than the ring; `--from-ring` reads
+  a frozen rolling buffer (`--trigger-frame-ms` / `--after-frames`); `--ring-bytes N` sizes the ring.
+- `bin/xodk profile report FILE [--json]`; `profile compare BEFORE AFTER [--json]` (`a` = before, `b` = after);
+  `profile check FILE [--max-frame-ms MS] [--p99-ms MS] [--max-over-budget N] [--span NAME=MS] [--counter NAME=VALUE]`
+  exits 1 and prints failed limits as JSON; `profile export FILE --format chrome|speedscope|folded` (speedscope and
+  folded need `--samples`); `profile disassemble FILE --function NAME [--json]`; `profile pictures FILE FOLDER`;
+  `profile live HOST --symbols MAIN_EXE [--json-lines]` follows frames and spans without stopping the title.
 
 **Procedure** (wrap every command in `timeout`; allow about 120 s per capture):
 1. **Instrument:** `XODK_PROFILE_SCOPE("name")` around each subsystem in the frame (simulation, each render pass, audio,
@@ -356,18 +381,24 @@ change it and verify the gain without anyone at the console.
    every frame: use vertex buffer objects), and `draws.bySite`: draws per call site with their CPU cost and the state
    groups they send. The counters `combiner set-ups ... a frame` say how the combiner set-ups came: many built a frame
    means their keys differ (mixed texture base formats, section 5 here), many replayed means set-up changes to cut.
-   **Hardware counters** (a console with counters, `oxos_gdb` 1.3.2 or later; xemu reports `pmc=0`): add
+   **Hardware counters** (a console with counters, `oxos_gdb` 1.2.3 or later; xemu reports `pmc=0`): add
    `--counters cache --samples` (`bin/xodk profile counters` lists the presets: `cache`, `branches`, `ipc`,
    `stalls`, `float`, `bus`). `cpu.counters` gives `totals` and `rates` (the other event per 1,000 instructions
    when `INST_RETIRED` is one of the pair, else per millisecond), `functions` self and total counts, `spans` from
    `XODK_PROFILE_COUNTER_SCOPE` and `frames` averages. `cache` separates L1 data line fills (`DCU_LINES_IN`) from
    L2 fills (`L2_LINES_IN`); counts are global and the per-sample attribution is statistical, and a preempted
    span includes other threads' counts unless the capture's switch records carried counter snapshots, in which case
-   the report subtracts them from `spans`. The view adds counter columns to the function and span tables, a
-   `frame counters` timeline row and a table sorted by `DCU_LINES_IN`, and with switch records the run lanes and each
-   span's running/not running split; `samples/perf_profiler/cache_misses` is the tutorial.
-5. **GPU-bound:** capture `--frame`: `capturedFrame.overdraw` (above 3x is excess fill), `costliest` (per-draw GPU time,
-   pixels written, call site), `bySite` (GPU time per call site), `gpu.passes`. Then `--frame --pictures` and
+   the report subtracts them from `spans`. The view adds counter columns to the function, span and source-line tables,
+   a `frame counters` timeline row and a table sorted by `DCU_LINES_IN`; **Compare with…** adds per-frame and per-span
+   counter rows; clicking a function under **Disassemble a function** shows per-instruction samples and counter deltas
+   per instruction and source line (inlined functions are disassembled within their containing symbol; **only
+   instructions with samples** filters the table); `bin/xodk profile disassemble FILE --function NAME --json` gives
+   the same data to scripts. With switch records the view shows exact run lanes and each span's running/not running
+   split; `samples/perf_profiler/cache_misses` is the tutorial.
+5. **GPU-bound:** capture `--frame` (or `--frame N` / `--frame after-trigger` with `--trigger-frame-ms MS` to pick the
+   frame): `capturedFrame.overdraw` (above 3x is excess fill), `costliest` (per-draw GPU time, pixels written, call
+   site), `bySite` (GPU time per call site), `gpu.passes`. Passes are the title's `gl::BeginPass` times, or automatic
+   passes at render target changes up to 32 when the title times none. Then `--frame --pictures` and
    `bin/xodk profile pictures FILE FOLDER` to inspect the images after the most expensive draws (the frame-replay frame
    is slow by design; ignore its duration).
 6. **Outliers:** `frames.slowest[].at` gives the time (ms into the capture); `files.slowest[]` entries near it are that
@@ -392,34 +423,45 @@ change it and verify the gain without anyone at the console.
    functions are resolved; line numbers come from the `main.exe` of the running build.
 9. **Fix and verify:** change one thing, rebuild, capture `after.xprof` with the same options, and run
    `bin/xodk profile compare before.xprof after.xprof --json`. The targeted metric must improve and frame times must not
-   regress. Differences under 5% are within run-to-run noise: take two more captures before claiming them. Code layout
-   alone moves copy-bound timings by up to 20% between builds: compare builds in interleaved runs (A, B, A, B) and judge
-   by the parts the change touches (PERFORMANCE.md section 1).
+   regress. For scripts, `bin/xodk profile check after.xprof --max-frame-ms MS --p99-ms MS --max-over-budget N --span
+   NAME=MS --counter NAME=VALUE` exits 1 with the failed limits as JSON. Differences under 5% are within run-to-run
+   noise: take two more captures before claiming them. Code layout alone moves copy-bound timings by up to 20% between
+   builds: compare builds in interleaved runs (A, B, A, B) and judge by the parts the change touches (PERFORMANCE.md
+   section 1).
 10. **Report** before and after figures, the change and its rationale, and the `.xprof` files (VS Code opens them in the
-    profile view; **Compare with…** shows both side by side).
+    profile view; **Compare with…** shows the open capture as `before` and the picked one as `after` in one table, with
+    **Flame diff** colouring the flame graph by the change in self samples a frame — red: more in the after capture,
+    blue: fewer). Other view controls: **search** dims the timeline and flame graph and filters tables; **Tables follow
+    zoom** summarizes the visible timeline range; **Span durations** shows a span's histogram and clicking a bucket
+    zooms to it; the memory map legend and pie chart show the physical-memory blocks at the snapshot; N jumps to the
+    slowest frame.
 
 **Pitfalls:**
 - Overhead differs by option: `--draws` about 1.7 µs per draw, `--samples` about 2% of CPU, `--allocations` a 500-byte
   stack copy and a spin lock per allocation and free, 4 MB of heap for tracking and the call-site table. Compare only
   captures taken with the same options.
 - `overwritten` above 0: the event ring overflowed; shorten the capture or pass `--ring-bytes 8388608`.
-- With `oxos_gdb` 1.3.1 or later the capture's memory reads and request words use the debugger's memory service
+- With `oxos_gdb` 1.2.3 or later the capture's memory reads and request words use the debugger's memory service
   (`OXOS-MEM?`/`OXOS-MEMW`), so the title is not stopped; an older debugger pauses it for about two seconds at the end.
   A long frame at the very end belongs to the capture.
 - `(deeper than the sample)` at the top of a stack: the unwind stopped early, so inclusive times above that point are
-  undercounted. Titles with large stack frames need `--sample-depth 32` (32 KB scanned instead of 16). Quake3 port, main
-  thread: 87% of samples truncated with an oxos_gdb whose scan did not keep return addresses first, 14% with one that
-  does and a 32 KB scan, where inclusive draw time matched `--draws` (7.4 against 7.1 ms/frame). Check the truncated
-  share before ranking by inclusive time; take per-draw cost from the `--draws` parts.
+  undercounted. Without `--sample-depth`, the host watches the first second and restarts the sampler at 32 KB (then
+  64 KB) when more than 5% of samples had the scan cut; `--sample-depth KB` sets the starting depth (up to 64 KB).
+  Quake3 port, main thread: 87% of samples truncated with an oxos_gdb whose scan did not keep return addresses first,
+  14% with one that does and a 32 KB scan, where inclusive draw time matched `--draws` (7.4 against 7.1 ms/frame).
+  Check the truncated share before ranking by inclusive time; take per-draw cost from the `--draws` parts.
   `(kernel, passive or APC)`, `(kernel, dispatch)`, `(kernel, above dispatch)` or `(kernel)`: time in the kernel, split
   by level (`cpu.levels` gives the shares; the view's interrupts/DPCs row shows the samples at dispatch level or above);
   their callers are below them in the tree.
 - A title that presents frames without the SDK's swap (its own push buffer) must call `xodk::profile::EndFrame()` once
   per frame, or the capture contains no frames.
+- Captures need the matching `main.exe` (`--symbols`) to find the recorder and resolve names; a symbol-less XBE cannot
+  be profiled yet (planned: raw disassembly and the data that needs no names).
 - Following a running title without a capture: `bin/xodk profile live HOST --symbols build/bin/main.exe --json-lines`
-  prints a line per frame and once a second the span totals (`oxos_gdb` 1.3.1 or later; VS Code: Profile Live).
-- The capture file's `log` holds the title's debug output lines written while recording (the view's Log row and table);
-  the JSON report does not include them.
+  prints a line per frame and once a second the span totals (`oxos_gdb` 1.2.3 or later; VS Code: Profile Live).
+- The capture file's `log` holds the title's debug output lines written while recording, and `consoleLog` holds the
+  console's kernel and extension lines when the debugger answers `logtimes=1` (the view merges both into its Log row
+  and table); the JSON report includes neither.
 - Captures longer than the event ring: `--stream` fetches events while the title runs (the debugger's memory service
   carries at most 1,000 queries a second, about 43 events each; with `--draws` the host records draws in every Nth
   frame when the event rate is too high); `gaps` in the report names any stretch it could not fetch in time.

@@ -15,11 +15,15 @@ Debug XODK titles on original Xbox consoles and in xemu through OXOS's debugger 
 - **Profile** (on a console or xemu): records the running title for a few seconds (`xodk profile capture`) and opens
   the `.xprof` capture in XODK's profile view: the timeline (frames and budget, GPU passes, each thread's spans, GPU
   waits, blocking waits, file calls, run lanes, interrupts/DPCs, audio, counters, log, vertical blanks), the memory map
-  bar, the frame-time histogram, the flame graph and call tree, frame replay, and tables of slowest frames, spans,
-  waits, draws, the captured frame, CPU source lines and functions, file I/O, allocations, memory, resources and
-  counters. **Compare with…** shows a second capture beside it, the search box filters tables and dims the timeline, and
-  **Profile Live** follows a running title. `.xprof` files open in the same view. Captures go to the workspace's
-  `build/profiles/`; the title's symbols are its newest `build/bin/main.exe`. End a debug session first.
+  legend and pie chart, the frame-time and span-duration histograms, the flame graph and call tree, frame replay, and
+  tables of slowest frames, spans, waits, draws, the captured frame, CPU source lines and functions, file I/O,
+  allocations, memory, resources and counters. **Tables follow zoom** summarizes the visible range; **Disassemble a
+  function** shows per-instruction samples and counter deltas per instruction and source line (inlined functions
+  included), with **only instructions with samples**; **Compare with…** adds a table with the open capture as `before`
+  and the picked one as `after` and **Flame diff** colours the flame graph by the change in self samples a frame (red:
+  more in the after capture, blue: fewer); the search box filters tables and dims the timeline; and **Profile Live**
+  follows a running title. `.xprof` files open in the same view. Captures go to the workspace's `build/profiles/`; the
+  title's symbols are its newest `build/bin/main.exe`. End a debug session first.
 - **Virtual Controller** (on a console or a running xemu, its game-pad button, or the command palette): one panel with an
   Xbox pad that drives the active console and follows it when another is made active (an xemu's port 1, or a real
   console's port 1 to 4 through OXOS's remote pad, as for an xemu started without the virtual pad): click and hold the buttons, drag the sticks, slide the triggers, or use keys while the panel has

@@ -74,7 +74,7 @@ Capture again with the same options as `after.xprof`, then **Compare with…** i
   are statistical.
 - **Tables follow zoom:** tick the box in the header after zooming to a frame (N) to summarize the visible range in the
   tables instead of the whole capture.
-- **Run lanes:** with the kernel's switch hook and `oxos_gdb` 1.3.4, the exact per-thread run lanes and each span's
+- **Run lanes:** with the kernel's switch hook and `oxos_gdb` 1.2.3, the exact per-thread run lanes and each span's
   running / not running split appear in the view. On an older kernel, capture with `--sample-idle` (sampler mode `all`)
   for 1 ms sampled run lanes as the fallback.
 - **Live view:** **Profile Live** follows the running title without stopping it and can pause into a capture.

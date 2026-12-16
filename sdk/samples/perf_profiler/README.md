@@ -13,7 +13,7 @@ view, trace it to the line of code responsible, apply the fix and verify the res
 | [`gpu_overdraw`](gpu_overdraw/) | twelve full-screen blended layers | GPU frame capture, overdraw, frame replay, GPU time by call site | `main.cpp:133`, a full-screen quad per layer |
 | [`audio_thread`](audio_thread/) | libm calls per sample in SDL's audio callback | worker-thread spans, CPU samples, source lines per thread | `main.cpp:94`, `sin` per partial per sample |
 | [`file_stalls`](file_stalls/) | unbuffered 2 KB reads on the main thread | frame outliers, file I/O by call site | `main.cpp:68`, unbuffered `fread` |
-| [`memory`](memory/) | a per-second leak, uncompressed textures | memory counters, outstanding allocations, resource inventory | `main.cpp:49`, the leaked buffer; `main.cpp:98`, the RGBA8 uploads |
+| [`memory`](memory/) | a per-second leak, uncompressed textures | memory counters, memory map legend and pie chart, outstanding allocations, resource inventory | `main.cpp:49`, the leaked buffer; `main.cpp:98`, the RGBA8 uploads |
 | [`cache_misses`](cache_misses/) | 8-byte data in 64-byte records: 4x the L1 and 11x the L2 line fills | hardware counters (`--counters cache`), per-span counter deltas, counter columns, counter comparisons, disassembly with counter deltas | `main.cpp:103`, the scattered read |
 
 
@@ -46,4 +46,4 @@ view, trace it to the line of code responsible, apply the fix and verify the res
 6. **Verify:** **Compare with…** in the view, or `bin/xodk profile compare before.xprof after.xprof`.
 
 Measure on a console: under xemu, CPU times reflect the host PC and GPU timings are not available. All figures in the
-tutorials were measured on a 1.4 console.
+tutorials were measured on a console (1.4 unless the tutorial says 1.6).

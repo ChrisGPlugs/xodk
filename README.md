@@ -144,7 +144,7 @@ Each is a complete title with its own README, in [`sdk/samples/`](sdk/samples/).
 
 ### Profiling
 
-Seven titles, each with one common performance problem and a switch that fixes it. Each README is a profiler tutorial: diagnosis, root cause to the source line, fix and verification ([`docs/profiling.md`](sdk/docs/profiling.md)).
+Seven titles, each with one common performance problem and a switch that fixes it. Each README is a profiler tutorial: diagnosis, root cause to the source line, fix and verification ([`docs/profiling.md`](sdk/docs/profiling.md)). `bin/xodk profile capture HOST` records a running title through the debugger; captures open in the VS Code extension's profile view (timeline, flame graph, disassembly, memory map, hardware counters, before/after comparisons, live profile), and `profile report`, `check`, `compare`, `export`, `disassemble` and `pictures` serve scripts.
 
 <table>
 <tr>

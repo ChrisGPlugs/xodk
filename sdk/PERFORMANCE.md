@@ -41,14 +41,14 @@ port, the video player) taught about speed and memory on the original Xbox: a 73
   mixer at 5.5 ms/frame and its immediate-mode sprites and mist at 28% of main-thread time. With an older debugger, sample
   manually: attach gdb, take `bt`, detach, about once per second, 30 to 80 times; this found a 544-byte scratch array
   cleared on each of thousands of calls per frame in the Quake3 port (4 samples in 30).
-- **Hardware counters** (`bin/xodk profile capture --counters cache`, a console with counters and `oxos_gdb` 1.3.2 or
+- **Hardware counters** (`bin/xodk profile capture --counters cache`, a console with counters and `oxos_gdb` 1.2.3 or
   later): the Pentium III's counters per frame (`FRAME_COUNTERS`), per function from CPU samples, and per
   `XODK_PROFILE_COUNTER_SCOPE` span (`SCOPE_COUNTERS`). A counter scope reads both counters at its start and end:
   260 cycles (0.35 µs) more a span than `XODK_PROFILE_SCOPE` on a 1.4 (476 cycles recorded), so it is opt-in per
   span; `EndFrame` reads them for the frame's record. Attribution to a function is statistical (a sample's delta is
   the 1 ms interval ending at it) and the counters are global: a preempted span includes other threads' counts.
-  `samples/perf_profiler/cache_misses` shows padded records against packed arrays: 33 335 to 8 462 L1 data line
-  fills a frame in its `layout` span. On a kernel with the switch hook (`switch=1`, `oxos_gdb` 1.3.4 or later), a
+  `samples/perf_profiler/cache_misses` shows padded records against packed arrays: 33 365 to 8 477 L1 data line
+  fills a frame in its `layout` span (33 961 to 2 637 L2 line fills). On a kernel with the switch hook (`switch=1`, `oxos_gdb` 1.2.3 or later), a
   capture also records each thread switch (80 to 82 cycles a switch plain, 209 to 246 with counter snapshots, measured
   by OXOS on a console); the host subtracts other threads' counts from preempted counter scopes from those snapshots.
 - **Measure a controlled scene, not a match.** Freeze what moves on its own (bots, physics), put the thing measured in

@@ -511,7 +511,7 @@ shared = json.loads(json.dumps(capture))
 shared["threads"] = [[7, "same"], [9, "same"]]
 shared_report = xodk.profile_report_data(shared)
 check(shared_report["cpu"]["threads"] == {"same (00000007)": 2}, f"profile report: two threads with one name are told apart ({shared_report['cpu']['threads']})")
-# OXOS-THREADS? (contract C4a): the exact 749-byte answer from oxos_gdb 1.3.3 (8 threads, the idle one first with no
+# OXOS-THREADS? (contract C4a): the exact 749-byte answer from oxos_gdb 1.2.3 (8 threads, the idle one first with no
 # start), paged by FROM until count=0, and name merging with the capture's thread table: NameThread names win, an unnamed
 # thread takes its start routine's symbol from the title's code or the kernel's, else its address; switches and kernel
 # milliseconds are the end snapshot minus the start one.
@@ -579,7 +579,7 @@ check(len(thread_lines) == 8 and len(t) == 8 and listed["tsc"] == 0x45D3274CF an
       and t[1]["thread"] == 0xD0004558 and t[1]["state"] == 5 and t[1]["start"] == 0x80011F83
       and t[2]["start"] == 0 and t[3]["start"] == 0x6FC50 and t[6]["wait"] == 4
       and asked == [b"OXOS-THREADS? 0", b"OXOS-THREADS? 8"],
-      f"debugger threads: the oxos_gdb 1.3.3 answer ({len(t)} threads, {listed['tsc']:x}, {asked})")
+      f"debugger threads: the oxos_gdb 1.2.3 answer ({len(t)} threads, {listed['tsc']:x}, {asked})")
 server, stop, thread, asked = serve_threads(threads_page({0: (4, thread_lines[:4]), 4: (8, thread_lines[4:])}))
 try:
     paged = xodk.debugger_threads("127.0.0.1", server.getsockname()[1], timeout=0.5)
@@ -616,7 +616,7 @@ check(by_thread[0x80042208] == [0x80042208, "main", 2, 0, 22, 57]
       and by_thread[0xDEADBEEF] == [0xDEADBEEF, "gone", None, None, 0, 0] and len(merged) == 9
       and xodk.profile_merge_threads([[7, "a"]], None, None, StubCode()) == [[7, "a"]],
       f"profile merge threads: names from NameThread, the start routine's symbol or the address; deltas ({merged})")
-# Thread switches (contract C4b): the exact 20-byte and 28-byte datagrams from oxos_gdb 1.3.4, the command/query exchange
+# Thread switches (contract C4b): the exact 20-byte and 28-byte datagrams from oxos_gdb 1.2.3, the command/query exchange
 # with a local debugger, and the report's CPU time, preemptions, ready time and subtraction of other threads' counters
 # from a preempted span.
 switch_plain = bytes.fromhex("4f584f532d53574954434845532066726f6d3d363931206e6578743d3639322064726f707065643d302073697a653d32300a"
@@ -951,7 +951,7 @@ counter_rows = {row["name"]: (row["a"], row["b"]) for row in xodk.profile_compar
     if row["section"] == "hardware counters (per frame)"}
 check(counter_rows == {"DCU_LINES_IN": (10, 20), "L2_LINES_IN": (20, 30)},
       f"profile compare: hardware counter rows per frame ({counter_rows})")
-# The debugger's features: OXOS-FEATURES? in any token order,,,,,, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,, unknown keys ignored, 1.2.3's OXOS-SAMPLE info fallback,
+# The debugger's features: OXOS-FEATURES? in any token order, unknown keys ignored, the OXOS-SAMPLE info fallback,
 # and no answer.
 def feature_exchange(replies):
     asked = []
@@ -963,22 +963,22 @@ def feature_exchange(replies):
     return exchange, asked
 
 
-# The exact datagram an oxos_gdb 1.3.0 answers OXOS-FEATURES? with: 47 bytes, no LF.
-datagram = bytes.fromhex("4f584f532d4645415455524553206764623d312e332e302073616d706c653d31207473635f6b687a3d373333333333")
+# The exact datagram an oxos_gdb 1.2.3 answers OXOS-FEATURES? with: 47 bytes, no LF.
+datagram = bytes.fromhex("4f584f532d4645415455524553206764623d312e322e332073616d706c653d31207473635f6b687a3d373333333333")
 published = xodk.debugger_features("127.0.0.1", 2159, feature_exchange({xodk.FEATURES_QUESTION: datagram})[0])
-check(published.version == "1.3.0" and published.values == {"gdb": "1.3.0", "sample": "1", "tsc_khz": "733333"}
-      and datagram.decode() == "OXOS-FEATURES gdb=1.3.0 sample=1 tsc_khz=733333" and len(datagram) == 47,
-      f"debugger features: the oxos_gdb 1.3.0 datagram ({published.values})")
-exchange, asked = feature_exchange({xodk.FEATURES_QUESTION: b"OXOS-FEATURES tsc_khz=733333 sample=1 gdb=1.3.0 crlf=1\r\n"})
+check(published.version == "1.2.3" and published.values == {"gdb": "1.2.3", "sample": "1", "tsc_khz": "733333"}
+      and datagram.decode() == "OXOS-FEATURES gdb=1.2.3 sample=1 tsc_khz=733333" and len(datagram) == 47,
+      f"debugger features: the oxos_gdb 1.2.3 datagram ({published.values})")
+exchange, asked = feature_exchange({xodk.FEATURES_QUESTION: b"OXOS-FEATURES tsc_khz=733333 sample=1 gdb=1.2.3 crlf=1\r\n"})
 new = xodk.debugger_features("127.0.0.1", 2159, exchange)
-check(new.version == "1.3.0" and new.supports("sample") and not new.supports("sample", 2) and not new.supports("mem")
+check(new.version == "1.2.3" and new.supports("sample") and not new.supports("sample", 2) and not new.supports("mem")
       and new.tsc_khz() == 733333 and new.missing("sample", 1, "CPU samples") is None and asked == [xodk.FEATURES_QUESTION],
       f"debugger features: OXOS-FEATURES tokens in any order, unknown keys ignored ({new.values}, {asked})")
 later = xodk.DebuggerFeatures(xodk.parse_features_line(
-    b"OXOS-FEATURES gdb=1.3.5 sample=2 mem=2 pmc=0 threads=1 switch=1 logtimes=1 memory=1 irqs=1 tsc_khz=733333\n"), version="1.3.5")
+    b"OXOS-FEATURES gdb=1.2.3 sample=2 mem=2 pmc=0 threads=1 switch=1 logtimes=1 memory=1 irqs=1 tsc_khz=733333\n"), version="1.2.3")
 missing = later.missing("pmc", 1, "hardware counters", "the debugger")
 check(later.supports("sample", 2) and later.supports("mem", 2) and not later.supports("pmc", 1)
-      and missing is not None and "oxos_gdb 1.3.2" in missing and "1.3.5" in missing,
+      and missing is not None and "oxos_gdb 1.2.3" in missing and "this oxos_gdb is 1.2.3" in missing,
       f"debugger features: a compiled-in feature that cannot work here (pmc=0) names the version needed ({missing!r})")
 exchange, asked = feature_exchange({b"OXOS-SAMPLE info": b"OXOS-SAMPLE on hz=1000 words=16 mode=title size=32 ring=0 next=0 taken=0 idle=0 "
                                                          b"skipped=0 missed=0 tsc_khz=733333 cycles=0"})

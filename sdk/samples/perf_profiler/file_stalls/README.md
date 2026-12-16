@@ -79,7 +79,7 @@ Capture again with the same options and compare. 1.4 console:
   long tail is the hitch.
 - **Frame selection:** `xodk profile capture --frame 2` (or `--frame after-trigger` with `--trigger-frame-ms`) captures
   a chosen frame, including one after a slow frame, and `--frame-draws N` limits its draw measurement to N draws.
-- **Console log and run lanes:** with `oxos_gdb` 1.3.5's log times, kernel and extension lines join the Log row; with
+- **Console log and run lanes:** with `oxos_gdb` 1.2.3's log times, kernel and extension lines join the Log row; with
   the kernel's switch hook the run lanes and each span's running/not running split show preemption during the stall.
 
 **Controls:** D-pad up/down selects a fix, A or left/right toggles it, BACK exits.

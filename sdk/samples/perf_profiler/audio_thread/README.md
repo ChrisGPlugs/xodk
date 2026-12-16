@@ -38,7 +38,7 @@ bin/xodk profile capture HOST --seconds 5 --symbols build/bin/main.exe --samples
 
 ![Run lanes, the Audio row and the Log row](profile_audio_row.png)
 
-*1.4 console with the API 1.5 kernel and `oxos_gdb` 1.3.5: exact run lanes for the main, SDL audio (`SDLAudioP15`),
+*1.4 console with the API 1.5 kernel and `oxos_gdb` 1.2.3: exact run lanes for the main, SDL audio (`SDLAudioP15`),
 worker and idle threads from the thread switch records; the Audio row shows hardware voices in use (1 of 256), the SDL
 stream's buffered milliseconds (55 to 58 ms for its 43 to 64 ms ring) and the DSP load (1.9%, read from the GP DSP's
 idle counter); a red tick marks a stream running dry. The Log row places the title's debug lines.*
@@ -83,6 +83,6 @@ Capture again with the same options and compare. 1.4 console:
   instance on the timeline.
 - **Thread table, switches and logs:** with the debugger's thread list the report adds `threadsTable` (state, priority,
   switches, kernel ms) and with the switch hook `switches` (CPU time by thread, preemptions, ready time). Kernel and
-  extension debug lines appear in the Log row when `oxos_gdb` 1.3.5's log times are available.
+  extension debug lines appear in the Log row when `oxos_gdb` 1.2.3's log times are available.
 
 **Controls:** D-pad up/down selects a fix, A or left/right toggles it, BACK exits.

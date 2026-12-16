@@ -96,7 +96,7 @@ otherwise count toward the heap. With **Free buffers** enabled the memory counte
 
 - **Memory map:** under the timeline, a legend on the left and a pie chart next to it on the right, in one fixed
   colour per block: free, title image, heap used (with the profiler's own memory separated), GPU memory, kernel and
-  extensions, and the remainder. With `OXOS-MEMORY?` (`oxos_gdb` 1.3.5, `memory=1`) the kernel's own breakdown
+  extensions, and the remainder. With `OXOS-MEMORY?` (`oxos_gdb` 1.2.3, `memory=1`) the kernel's own breakdown
   (kernel, extensions, extension rings, virtual memory, title page tables, GPU contiguous memory, unlisted) replaces
   the computed block. The details below give the heap's and GPU heap's largest free blocks and free-block counts,
   plus the change since the recording's first snapshot (`memoryMap.change` in the report).

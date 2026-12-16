@@ -1456,7 +1456,7 @@ def doctor(arguments):
         host, debugger_port = host_and_port(debugger["console"], DEBUGGER_PORT)
         features = debugger_features(host, debugger_port)
         check_line(bool(features.values), f"{debugger['console']}: debugger features: {features.describe()}",
-                   "no answer: update OXOS for oxos_gdb 1.3.0 or later")
+                   "no answer: update OXOS for oxos_gdb 1.2.3 or later")
         check_line(status.get("waiting") != "1", f"{debugger['console']}: titles start without waiting for gdb",
                    "`make run` turns the wait off")
         if listed:
@@ -1625,15 +1625,15 @@ FEATURE_TRY_SECONDS = 0.4
 # (key, revision): the oxos_gdb version that provides it, and the words `xodk doctor` prints for it.
 DEBUGGER_FEATURES = {
     ("sample", 1): ("1.2.3", "CPU samples"),
-    ("sample", 2): ("1.3.2", "counters in samples"),
-    ("mem", 1): ("1.3.1", "memory reads while the title runs"),
-    ("mem", 2): ("1.3.1", "the request word written over UDP"),
-    ("pmc", 1): ("1.3.2", "hardware counters"),
-    ("threads", 1): ("1.3.3", "the thread list"),
-    ("switch", 1): ("1.3.4", "thread switch records"),
-    ("logtimes", 1): ("1.3.5", "time stamps of the log's lines"),
-    ("memory", 1): ("1.3.5", "memory held outside the title"),
-    ("irqs", 1): ("1.3.5", "interrupt counts"),
+    ("sample", 2): ("1.2.3", "counters in samples"),
+    ("mem", 1): ("1.2.3", "memory reads while the title runs"),
+    ("mem", 2): ("1.2.3", "the request word written over UDP"),
+    ("pmc", 1): ("1.2.3", "hardware counters"),
+    ("threads", 1): ("1.2.3", "the thread list"),
+    ("switch", 1): ("1.2.3", "thread switch records"),
+    ("logtimes", 1): ("1.2.3", "time stamps of the log's lines"),
+    ("memory", 1): ("1.2.3", "memory held outside the title"),
+    ("irqs", 1): ("1.2.3", "interrupt counts"),
 }
 
 
@@ -1666,11 +1666,11 @@ class DebuggerFeatures:
         """None when the feature is there, else one line saying what requires which oxos_gdb version and what this one is."""
         if self.supports(key, revision):
             return None
-        needed = DEBUGGER_FEATURES.get((key, revision), ("1.3.0", key))[0]
+        needed = DEBUGGER_FEATURES.get((key, revision), ("1.2.3", key))[0]
         if self.version is not None:
             found = f"this oxos_gdb is {self.version}"
         elif self.values:
-            found = "this oxos_gdb is older than 1.3.0"
+            found = "this oxos_gdb is older than 1.2.3"
         else:
             found = "this one did not answer OXOS-FEATURES? or OXOS-SAMPLE info"
         return f"{debugger}: oxos_gdb {needed} or later is required for {what} ({found})"
@@ -1684,7 +1684,7 @@ class DebuggerFeatures:
             if self.supports(key, revision) and label not in words:
                 words.append(label)
         clock = f", tsc {self.tsc_khz()} kHz" if self.tsc_khz() else ""
-        return ", ".join(words or ["no features reported"]) + clock + ("" if self.version else " (no feature list: oxos_gdb before 1.3.0)")
+        return ", ".join(words or ["no features reported"]) + clock + ("" if self.version else " (no feature list: oxos_gdb before 1.2.3)")
 
 
 def parse_features_line(text):
@@ -1771,7 +1771,7 @@ MEM_MAX_RATE = 1000
 
 
 class DebuggerMemory:
-    """The title's memory through oxos_gdb's OXOS-MEM? and OXOS-MEMW (contract C2, oxos_gdb 1.3.1 on): reads up to
+    """The title's memory through oxos_gdb's OXOS-MEM? and OXOS-MEMW (contract C2, oxos_gdb 1.2.3 on): reads up to
     1,400 bytes a query and writes one aligned 32-bit word below 0x80000000, without stopping the console. Queries are
     paced to at most 1,000 a second."""
 
@@ -1869,7 +1869,7 @@ THREAD_LINE = re.compile(rb"t=([0-9a-fA-F]{8})((?: [a-z]+=[^ \n]+)*)\n")
 
 
 def debugger_threads(address, port, timeout=0.5):
-    """The running threads through OXOS-THREADS? on UDP (contract C4a, oxos_gdb 1.3.3 on): {tsc, switches, threads},
+    """The running threads through OXOS-THREADS? on UDP (contract C4a, oxos_gdb 1.2.3 on): {tsc, switches, threads},
     each thread a dict with thread, state, priority, switches, kernelTime, wait, start, stackBase and stackLimit where
     the extension gave them; pages are followed until count=0."""
     threads = []
@@ -2196,7 +2196,7 @@ def decode_switch_answer(answer):
 
 
 class SwitchRecorder:
-    """OXOS's thread switch recording (oxos_gdb 1.3.4 on, contract C4b; OXOS-SWITCH and OXOS-SWITCHES? on UDP, nothing
+    """OXOS's thread switch recording (oxos_gdb 1.2.3 on, contract C4b; OXOS-SWITCH and OXOS-SWITCHES? on UDP, nothing
     stopped): started with the capture, its records read on a thread of its own while the capture runs, stopped and read to
     its end."""
 
@@ -3310,7 +3310,7 @@ class CpuSampler:
         # How far up the stack the scan reads, in KB (oxos_gdb's depth=, 16 to 64; 0: the debugger's default).
         self.depth = depth
         self.start_line = None
-        # Count the hardware counters (oxos_gdb 1.3.2 on; OXOS-PMC must be on): records carry two delta words after the
+        # Count the hardware counters (oxos_gdb 1.2.3 on; OXOS-PMC must be on): records carry two delta words after the
         # 28-byte header.
         self.pmc = pmc
         self.pmc_header = False
@@ -8252,7 +8252,7 @@ def main():
     capture_parser.add_argument("--seconds", type=float, default=5.0,
                                 help="how long to record (default 5; with --trigger-frame-ms, seconds of CPU samples kept while waiting)")
     capture_parser.add_argument("--stream", action="store_true",
-                                help="fetch events while the title runs, so the capture can be longer than the ring (oxos_gdb 1.3.1 or later)")
+                                help="fetch events while the title runs, so the capture can be longer than the ring (oxos_gdb 1.2.3 or later)")
     capture_parser.add_argument("--from-ring", action="store_true",
                                 help="read what the ring already holds without starting a recording (a frozen rolling buffer)")
     capture_parser.add_argument("--trigger-frame-ms", type=int, metavar="MS",
@@ -8289,7 +8289,7 @@ def main():
     capture_parser.add_argument("--frame-draws", type=int, metavar="N",
                                 help="the most draws a captured frame measures, 1 to 8191 (default 8191; the report buffer is 16 bytes a slot)")
     capture_parser.add_argument("--counters", metavar="PRESET|EVENT,EVENT",
-                                help="count two Pentium III performance counter events (`xodk profile counters` lists them; needs oxos_gdb 1.3.2 or later and a console with counters)")
+                                help="count two Pentium III performance counter events (`xodk profile counters` lists them; needs oxos_gdb 1.2.3 or later and a console with counters)")
     capture_parser.add_argument("--allocations", action="store_true",
                                 help="record each heap allocation with its stack, to list the memory allocated while recording and never freed by where it "
                                      "was allocated (each allocation copies 500 bytes of its stack)")
@@ -8308,7 +8308,7 @@ def main():
     pictures_parser.set_defaults(run=profile_pictures)
     counters_parser = profile_commands.add_parser("counters", help="the Pentium III performance counter events and presets --counters takes")
     counters_parser.set_defaults(run=profile_counters)
-    live_parser = profile_commands.add_parser("live", help="follow a running title's frames and span totals without stopping it (oxos_gdb 1.3.1 or later)")
+    live_parser = profile_commands.add_parser("live", help="follow a running title's frames and span totals without stopping it (oxos_gdb 1.2.3 or later)")
     live_parser.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk)")
     live_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")
     live_parser.add_argument("--json-lines", action="store_true", help="one JSON object per line: frame summaries and once a second span totals")
