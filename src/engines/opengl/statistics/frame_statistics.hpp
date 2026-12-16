@@ -42,9 +42,9 @@ namespace xodk::graphics::gl {
 struct FrameStatistics;
 
 // The most pass names a report holds (a name that comes again in a frame adds to its pass).
-inline constexpr int MAX_FRAME_PASSES = 8;
+inline constexpr int MAX_FRAME_PASSES = 32;
 // The most BeginPass calls a frame is measured in (a name used twice is two calls).
-inline constexpr int MAX_PASS_CALLS = 16;
+inline constexpr int MAX_PASS_CALLS = 32;
 
 struct FrameStatisticsSettings {
     float reportSeconds = 5.0f;       // a report at the first EndFrame this long after the last one

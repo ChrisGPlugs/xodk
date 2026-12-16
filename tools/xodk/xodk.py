@@ -2717,6 +2717,11 @@ PROFILE_REQUEST_DRAW_INTERVAL = 5
 # Version 9 adds the allocation call sites (address, entries of 528 bytes) and the memory snapshots ring (address,
 # entries of 136 bytes, snapshots written).
 PROFILE_PHASE6 = struct.Struct("<5I")
+# Version 10 adds the captured frame's draw limit, frame delay and after-trigger choice (effective and requested values).
+PROFILE_FRAME_CHOICE = struct.Struct("<6I")
+PROFILE_REQUESTED_CAPTURE_DRAWS_OFFSET = 184
+PROFILE_REQUESTED_CAPTURE_SKIP_OFFSET = 192
+PROFILE_REQUESTED_CAPTURE_TRIGGER_OFFSET = 200
 # A stack copy (StackCopy): the return address, the stack pointer then, the frame pointer, the words copied, then the words.
 PROFILE_STACK_COPY = struct.Struct("<IIIHH")
 PROFILE_STACK_WORDS = 122
@@ -3530,7 +3535,8 @@ def read_profile_state(read, address):
     extra = ((PROFILE_PICTURES.size if state["version"] >= 2 else 0) + (PROFILE_STACKS.size if state["version"] >= 3 else 0)
              + (PROFILE_THREADS.size if state["version"] >= 4 else 0) + (PROFILE_LOG.size if state["version"] >= 5 else 0)
              + (PROFILE_TRIGGER.size if state["version"] >= 6 else 0) + (PROFILE_FRAME_RING.size if state["version"] >= 7 else 0)
-             + (PROFILE_DRAW_INTERVAL.size if state["version"] >= 8 else 0) + (PROFILE_PHASE6.size if state["version"] >= 9 else 0))
+             + (PROFILE_DRAW_INTERVAL.size if state["version"] >= 8 else 0) + (PROFILE_PHASE6.size if state["version"] >= 9 else 0)
+             + (PROFILE_FRAME_CHOICE.size if state["version"] >= 10 else 0))
     data = read(address + PROFILE_STATE.size, extra) if extra else b""
     if len(data) < extra:
         raise ConnectionError(f"could not read the profiler state at 0x{address:08x} ({len(data)} of {extra} extra bytes)")
@@ -3576,6 +3582,12 @@ def read_profile_state(read, address):
         phase6 = PROFILE_PHASE6.unpack_from(data, offset)
         offset += PROFILE_PHASE6.size
     state.update(zip(("allocationSites", "allocationSiteSlots", "memorySnapshots", "memorySnapshotSlots", "memorySnapshotWritten"), phase6))
+    frame_choice = (8191, 0, 0, 0, 0, 0)
+    if state["version"] >= 10:
+        frame_choice = PROFILE_FRAME_CHOICE.unpack_from(data, offset)
+        offset += PROFILE_FRAME_CHOICE.size
+    state.update(zip(("frameCaptureDraws", "requestedFrameCaptureDraws", "frameCaptureSkip", "requestedFrameCaptureSkip",
+                      "captureFrameTrigger", "requestedCaptureFrameTrigger"), frame_choice))
     return state
 
 
@@ -3939,6 +3951,22 @@ def profile_stream_capture(host, port, features, mem, address, arguments, starte
     return state, events, names, lost_events, gaps, facts
 
 
+def profile_frame_choice(arguments):
+    """--frame's value: None (not used), "after-trigger", or N >= 1 (capture the Nth frame from now)."""
+    if arguments.frame is None:
+        return None
+    value = str(arguments.frame).strip().lower()
+    if value in ("after-trigger", "after_trigger"):
+        return "after-trigger"
+    try:
+        count = int(value)
+    except ValueError:
+        fail(f"--frame {arguments.frame!r}: give N (the Nth frame from now) or after-trigger")
+    if count < 1:
+        fail("--frame N wants N of at least 1")
+    return count
+
+
 def profile_capture(arguments):
     """Asks the running title to record (unless it does already), waits, then reads its ring through the debugger and
     writes a .xprof file: the events, their names and the clock, for `xodk profile report` and VS Code's view."""
@@ -3979,8 +4007,24 @@ def profile_capture(arguments):
         atexit.register(pmc.off)
         say(f"counting {counter_names[0]} and {counter_names[1]} (selects {counter_selects[0]:08x} {counter_selects[1]:08x})")
 
-    options = ((PROFILE_OPTION_DRAWS if arguments.draws or arguments.frame or arguments.pictures else 0)
-               | (PROFILE_OPTION_CAPTURE_FRAME if arguments.frame else 0) | (PROFILE_OPTION_PICTURES if arguments.pictures else 0)
+    frame_choice = profile_frame_choice(arguments)
+    frame_selected = frame_choice is not None
+    after_trigger = frame_choice == "after-trigger"
+    frame_delay = frame_choice - 1 if isinstance(frame_choice, int) else 0
+    if after_trigger and not arguments.trigger_frame_ms:
+        fail("--frame after-trigger needs --trigger-frame-ms MS")
+    if arguments.frame_draws is not None and not (1 <= arguments.frame_draws <= 8191):
+        fail("--frame-draws wants a limit from 1 to 8191")
+    needs_frame_fields = after_trigger or frame_delay > 0 or arguments.frame_draws is not None
+    frame_values = []
+    if frame_selected and after_trigger:
+        frame_values.append((PROFILE_REQUESTED_CAPTURE_TRIGGER_OFFSET, 1))
+    elif frame_selected and frame_delay > 0:
+        frame_values.append((PROFILE_REQUESTED_CAPTURE_SKIP_OFFSET, frame_delay))
+    if arguments.frame_draws is not None:
+        frame_values.append((PROFILE_REQUESTED_CAPTURE_DRAWS_OFFSET, arguments.frame_draws))
+    options = ((PROFILE_OPTION_DRAWS if arguments.draws or frame_selected or arguments.pictures else 0)
+               | (PROFILE_OPTION_CAPTURE_FRAME if frame_selected else 0) | (PROFILE_OPTION_PICTURES if arguments.pictures else 0)
                | (PROFILE_OPTION_ALLOCATIONS if arguments.allocations else 0)
                | (PROFILE_OPTION_COUNTERS if counter_names else 0))
     if arguments.from_ring:
@@ -3997,9 +4041,12 @@ def profile_capture(arguments):
         if started:
             if arguments.allocations and state["version"] < 3:
                 fail("the title was built with an XODK whose profiler does not record allocations: rebuild it")
+            if needs_frame_fields and state["version"] < 10:
+                fail("the title was built with an XODK whose profiler has no frame selection or capture draw limit: rebuild it")
             values = [(PROFILE_REQUESTED_OPTIONS_OFFSET, options)]
             if arguments.ring_bytes:
                 values.append((PROFILE_REQUESTED_BYTES_OFFSET, arguments.ring_bytes))
+            values.extend(frame_values)
             profile_request(host, port, features, mem, address, 1, values)
     else:
         def ask_to_record(debugger):
@@ -4010,7 +4057,11 @@ def profile_capture(arguments):
                 write_memory(debugger, address + PROFILE_REQUESTED_BYTES_OFFSET, struct.pack("<I", arguments.ring_bytes))
             if arguments.allocations and state_["version"] < 3:
                 fail("the title was built with an XODK whose profiler does not record allocations: rebuild it")
+            if needs_frame_fields and state_["version"] < 10:
+                fail("the title was built with an XODK whose profiler has no frame selection or capture draw limit: rebuild it")
             write_memory(debugger, address + PROFILE_REQUESTED_OPTIONS_OFFSET, struct.pack("<I", options))
+            for offset, value in frame_values:
+                write_memory(debugger, address + offset, struct.pack("<I", value))
             write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", 1))
             return True
 
@@ -4108,9 +4159,13 @@ def profile_capture(arguments):
                 if sampler:
                     sampler.stop()
                 fail("the title was built with an XODK whose profiler has no rolling-buffer trigger: rebuild it")
+            after_frames = max(0, arguments.after_frames)
+            if after_trigger and after_frames < 3:
+                say("recording 3 frames after the slow frame so the captured frame's GPU reports arrive")
+                after_frames = 3
             profile_request(host, port, features, mem, address, PROFILE_REQUEST_TRIGGER,
                             [(PROFILE_TRIGGER_MS_OFFSET, int(arguments.trigger_frame_ms)),
-                             (PROFILE_TRIGGER_AFTER_OFFSET, max(0, arguments.after_frames))])
+                             (PROFILE_TRIGGER_AFTER_OFFSET, after_frames)])
             say(f"waiting for a frame over {arguments.trigger_frame_ms} ms (up to {arguments.timeout:g} s)"
                 + ("" if mem is not None else "; each poll stops the title for a moment"))
             deadline = time.monotonic() + arguments.timeout
@@ -7998,8 +8053,10 @@ def main():
                                 help="also keep up to N words found further up the stack (return and stack addresses), for whole stacks; 0: none")
     capture_parser.add_argument("--pictures", action="store_true",
                                 help="a small picture of the screen after each draw of one frame, to step through it (the frame takes far longer)")
-    capture_parser.add_argument("--frame", action="store_true",
-                                help="also capture one frame draw by draw: each draw's GPU time and the pixels it wrote (turns --draws on)")
+    capture_parser.add_argument("--frame", nargs="?", const="1", metavar="N|after-trigger",
+                                help="also capture one frame draw by draw: each draw's GPU time and the pixels it wrote (turns --draws on); N is the Nth frame from now (default 1), after-trigger the frame after the rolling-buffer trigger's slow frame")
+    capture_parser.add_argument("--frame-draws", type=int, metavar="N",
+                                help="the most draws a captured frame measures, 1 to 8191 (default 8191; the report buffer is 16 bytes a slot)")
     capture_parser.add_argument("--counters", metavar="PRESET|EVENT,EVENT",
                                 help="count two Pentium III performance counter events (`xodk profile counters` lists them; needs oxos_gdb 1.3.2 or later and a console with counters)")
     capture_parser.add_argument("--allocations", action="store_true",

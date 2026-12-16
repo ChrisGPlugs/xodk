@@ -21,8 +21,8 @@ extern "C" {
 typedef struct xodk_gl_frame_statistics xodk_gl_frame_statistics;
 
 // The most pass names a report holds, and the most BeginPass calls a frame is measured in (a name used twice is two).
-#define XODK_GL_MAX_FRAME_PASSES 8
-#define XODK_GL_MAX_PASS_CALLS 16
+#define XODK_GL_MAX_FRAME_PASSES 32
+#define XODK_GL_MAX_PASS_CALLS 32
 
 typedef struct xodk_gl_pass_report {
     const char *name;

@@ -10,6 +10,7 @@
 // the vertices go into it (state/display_lists.h) and are drawn only in GL_COMPILE_AND_EXECUTE.
 
 #include "engines/opengl/geometry/geometry.h"
+#include "engines/opengl/statistics/automatic_pass.h"
 
 #include "engines/opengl/emit/emit_vertex_program.h"
 #include "engines/opengl/emit/emitter.h"
@@ -127,6 +128,7 @@ void DrawUnmeasured(Context &context, GLenum mode, const float (*vertices)[IMMED
 // vertices inline in the push buffer (no arrays copied).
 void Draw(Context &context, GLenum mode, const float (*vertices)[IMMEDIATE_VERTEX_FLOATS], uint32_t count)
 {
+    AutomaticPass(context);
     if (!profile::RecordsDraws()) [[likely]] {
         DrawUnmeasured(context, mode, vertices, count);
         return;

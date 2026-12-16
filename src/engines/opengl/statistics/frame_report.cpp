@@ -99,9 +99,14 @@ FramePeriod KeepPassNames(const FramePeriod &period)
 
 // --- Reports
 
+#if defined(__clang__)
+// LLVM 21.1.8's x86 instruction selection crashes on this function at -O2 with 32-pass reports.
+__attribute__((optnone))
+#endif
 FrameReport MakeFrameReport(const FramePeriod &period, double seconds, uint32_t freeMemoryBytes, uint32_t gpuHeapUsedBytes, uint32_t gpuHeapReservedBytes)
 {
-    FrameReport report{};
+    FrameReport report;
+    std::memset(&report, 0, sizeof(report));
     report.frames = period.frames;
     report.seconds = static_cast<float>(seconds);
     report.framesPerSecond = seconds > 0.0 ? static_cast<float>(period.frames / seconds) : 0.0f;
@@ -122,12 +127,15 @@ FrameReport MakeFrameReport(const FramePeriod &period, double seconds, uint32_t 
     report.gpuHeapReservedBytes = gpuHeapReservedBytes;
     report.averageUntimedGpuMilliseconds = Average(static_cast<double>(period.untimedGpuNanoseconds) / NANOSECONDS_PER_MILLISECOND, period.gpuFrames);
     report.passCount = static_cast<uint32_t>(period.passCount);
-    // Every entry, the unused ones all 0: bounded by passCount, LLVM 21.1.8 crashes compiling this loop for the
-    // Pentium III at -O2 (in x86 instruction selection).
-    for (int index = 0; index < MAX_FRAME_PASSES; index++) {
+    // Bounded by passCount: LLVM 21.1.8 crashes compiling a loop over the whole MAX_FRAME_PASSES array for the
+    // Pentium III at -O2 (in x86 instruction selection). The unused entries stay 0 from the memset.
+    for (int index = 0; index < period.passCount; index++) {
         const PassPeriod &pass = period.passes[index];
-        report.passes[index] = PassReport{pass.name, pass.frames, Average(static_cast<double>(pass.nanoseconds) / NANOSECONDS_PER_MILLISECOND, pass.frames),
-                                          Milliseconds(pass.longestNanoseconds)};
+        PassReport &entry = report.passes[index];
+        entry.name = pass.name;
+        entry.frames = pass.frames;
+        entry.averageMilliseconds = Average(static_cast<double>(pass.nanoseconds) / NANOSECONDS_PER_MILLISECOND, pass.frames);
+        entry.longestMilliseconds = Milliseconds(pass.longestNanoseconds);
     }
     return report;
 }

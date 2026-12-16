@@ -13,6 +13,7 @@
 // drawn in parts, each from its own lowest index, or gathered (every array staged in the indices' order).
 
 #include "engines/opengl/geometry/geometry.h"
+#include "engines/opengl/statistics/automatic_pass.h"
 
 #include "engines/opengl/emit/emit_vertex_program.h"
 #include "engines/opengl/emit/emitter.h"
@@ -1002,6 +1003,7 @@ void DrawArraysUnmeasured(Context &context, GLenum mode, GLint first, GLsizei co
 
 void DrawArrays(Context &context, GLenum mode, GLint first, GLsizei count)
 {
+    AutomaticPass(context);
     if (!profile::RecordsDraws()) [[likely]] {
         DrawArraysUnmeasured(context, mode, first, count);
         return;
@@ -1042,6 +1044,7 @@ void DrawElementsUnmeasured(Context &context, GLenum mode, GLsizei count, GLenum
 
 void DrawElements(Context &context, GLenum mode, GLsizei count, GLenum type, const void *indices, GLuint start, GLuint end)
 {
+    AutomaticPass(context);
     if (!profile::RecordsDraws()) [[likely]] {
         DrawElementsUnmeasured(context, mode, count, type, indices, start, end);
         return;
@@ -1083,6 +1086,7 @@ void DrawStoredGeometryUnmeasured(Context &context, StoredGeometry &geometry)
 
 void DrawStoredGeometry(Context &context, StoredGeometry &geometry)
 {
+    AutomaticPass(context);
     if (!profile::RecordsDraws()) [[likely]] {
         DrawStoredGeometryUnmeasured(context, geometry);
         return;

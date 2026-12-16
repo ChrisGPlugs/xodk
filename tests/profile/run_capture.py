@@ -161,6 +161,15 @@ def main():
             check(frame.get("draws") == 10 and frame.get("pixels", 0) > 0 and "scene" in frame.get("bySpan", {}),
                   f"a frame captured draw by draw: {frame.get('draws')} draws, {frame.get('pixels')} pixels, "
                   f"{frame.get('overdraw', 0):.2f} times the screen, in {list(frame.get('bySpan', {}))} {frame.get('failure', '')}")
+            # A chosen frame and draw limit (X5.1): the second frame from now, at most 5 of its draws measured.
+            limited = work / "frame_limited.xprof"
+            code, output = tool("profile", "capture", status["xodk.consoleAddress"], "--seconds", "1", "--symbols", str(symbols),
+                                "--out", str(limited), "--frame", "2", "--frame-draws", "5")
+            code, output = tool("profile", "report", str(limited), "--json") if code == 0 else (code, output)
+            limited_frame = json.loads(output).get("capturedFrame", {}) if code == 0 else {"failure": output.strip().splitlines()[-1:]}
+            check(limited_frame.get("draws") == 5 and limited_frame.get("pixels", 0) > 0,
+                  f"a chosen frame with a draw limit: {limited_frame.get('draws')} draws, {limited_frame.get('pixels')} pixels "
+                  f"{limited_frame.get('failure', '')}")
             # Pictures of one frame's draws: one a draw, the last showing the scene's quads over the clear colour.
             pictured = work / "pictures.xprof"
             code, output = tool("profile", "capture", status["xodk.consoleAddress"], "--seconds", "1", "--symbols", str(symbols),

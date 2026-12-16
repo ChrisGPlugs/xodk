@@ -684,6 +684,8 @@ struct Surface {
 
 // --- The context
 
+struct FrameStatistics;
+
 struct Context {
     uint64_t dirty = ALL_DIRTY;
     State state;
@@ -732,6 +734,7 @@ struct Context {
     DrawMeasure drawMeasure;
     FrameCapture frameCapture;
     ProfileFrameMarks profileMarks;
+    FrameStatistics *frameStatistics = nullptr;  // the active frame statistics, when a title measures frames
 
     Context();
     ~Context();

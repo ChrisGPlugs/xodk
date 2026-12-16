@@ -31,10 +31,11 @@
 extern "C" {
 struct xodk_profile_state_block {
     uint32_t magic = 0x46525058;          // "XPRF"
-    uint32_t version = 9;                 // the format's version (2: the pictures after requestedOptions; 3: the stacks and
+    uint32_t version = 10;                // the format's version (2: the pictures after requestedOptions; 3: the stacks and
                                           // allocations after them; 4: the thread names table; 5: the debug output ring; 6: the
                                           // rolling-buffer trigger; 7: the frame summary ring; 8: the draw frame interval; 9: the
-                                          // allocation call sites and the memory snapshots)
+                                          // allocation call sites and the memory snapshots; 10: the captured frame's draw limit,
+                                          // frame delay and after-trigger choice)
     uint32_t eventBytes = xodk::profile::EVENT_BYTES;
     uint32_t capacity = 0;                // events in the ring (a power of two); 0 before the first Start
     uint32_t ring = 0;                    // the ring's address
@@ -77,6 +78,12 @@ struct xodk_profile_state_block {
     uint32_t memorySnapshots = 0;         // the memory snapshots' ring: its address
     uint32_t memorySnapshotSlots = 0;     // its entries (MEMORY_SNAPSHOT_BYTES each)
     std::atomic<uint32_t> memorySnapshotWritten{0};  // snapshots written since Start (record N is in slot (N - 1) % slots)
+    uint32_t frameCaptureDraws = 8191;    // the most draws a captured frame measures (1 to 8191)
+    uint32_t requestedFrameCaptureDraws = 0;  // with a start request: the limit (0: 8191)
+    uint32_t frameCaptureSkip = 0;        // frames still to skip before the captured frame
+    uint32_t requestedFrameCaptureSkip = 0;  // with a start request: frames to skip before the captured frame
+    uint32_t captureFrameTrigger = 0;     // 1: the captured frame follows the rolling-buffer trigger's slow frame
+    uint32_t requestedCaptureFrameTrigger = 0;  // with a start request: 1 to capture the frame after the trigger
 };
 xodk_profile_state_block xodk_profile_state;
 
@@ -114,7 +121,13 @@ static_assert(offsetof(xodk_profile_state_block, drawFrameInterval) == 152
 static_assert(offsetof(xodk_profile_state_block, allocationSites) == 160 && offsetof(xodk_profile_state_block, allocationSiteSlots) == 164
               && offsetof(xodk_profile_state_block, memorySnapshots) == 168 && offsetof(xodk_profile_state_block, memorySnapshotSlots) == 172
               && offsetof(xodk_profile_state_block, memorySnapshotWritten) == 176);
-static_assert(sizeof(xodk_profile_state_block) == 184);
+static_assert(offsetof(xodk_profile_state_block, frameCaptureDraws) == 180
+              && offsetof(xodk_profile_state_block, requestedFrameCaptureDraws) == 184
+              && offsetof(xodk_profile_state_block, frameCaptureSkip) == 188
+              && offsetof(xodk_profile_state_block, requestedFrameCaptureSkip) == 192
+              && offsetof(xodk_profile_state_block, captureFrameTrigger) == 196
+              && offsetof(xodk_profile_state_block, requestedCaptureFrameTrigger) == 200);
+static_assert(sizeof(xodk_profile_state_block) == 208);
 static_assert(sizeof(xodk_profile_thread_name_entry) == 32 && sizeof(xodk_profile_thread_names) == 1028);
 
 namespace xodk::profile {
@@ -248,8 +261,13 @@ uint32_t frameCounterStart1 = 0;
 // waits for the GPU never reach the per-draw GPU times. Their memory, made at Start and given back at Stop.
 std::atomic<bool> picturesAsked{false};
 uint8_t *pictureMemory = nullptr;
-// A frame capture asked for: the frame after the next EndFrame is captured.
+// A frame capture asked for: frameCapturePending waits frameCaptureSkipRemaining frames; after a trigger,
+// frameCaptureAfterTrigger captures the frame after the slow frame.
 std::atomic<bool> frameCaptureAsked{false};
+std::atomic<bool> frameCapturePending{false};
+std::atomic<uint32_t> frameCaptureSkipRemaining{0};
+std::atomic<bool> frameCaptureAfterTriggerActive{false};
+std::atomic<bool> frameCaptureAfterTriggerDone{false};
 
 // The stacks' ring (RecordStack): slots of a stack's number, then its copy. The PC checks the number, so a slot written
 // again after a lap is not taken for the stack it held. Made at Start, given back at the next.
@@ -853,6 +871,14 @@ StartResult Start(const Settings &settings)
     }
     frameWaitCycles.store(0);
     frameDraws.store(0);
+    uint32_t captureDraws = std::clamp(settings.frameCaptureDraws, 1u, 8191u);
+    state.frameCaptureDraws = captureDraws;
+    state.frameCaptureSkip = settings.captureFrameAfterTrigger ? 0 : settings.captureFrameDelay;
+    state.captureFrameTrigger = settings.captureFrameAfterTrigger ? 1 : 0;
+    frameCapturePending.store(settings.captureFrame && !settings.captureFrameAfterTrigger);
+    frameCaptureSkipRemaining.store(state.frameCaptureSkip);
+    frameCaptureAfterTriggerActive.store(settings.captureFrame && settings.captureFrameAfterTrigger);
+    frameCaptureAfterTriggerDone.store(false);
     frameAllocations.store(0);
     frameFrees.store(0);
     frameAllocatedBytes.store(0);
@@ -870,7 +896,7 @@ StartResult Start(const Settings &settings)
     MakeAllocationRecords(settings);
     state.recording = 1;
     detail::recordingDraws.store(draws);
-    frameCaptureAsked.store(settings.captureFrame);
+    frameCaptureAsked.store(false);
     gpuDraws.store(0);
     state.options |= allocationSlots != nullptr ? OPTION_ALLOCATIONS : 0;
     detail::recording.store(true);
@@ -917,6 +943,8 @@ void Freeze()
     detail::capturingFrame.store(false);
     detail::capturingPictures.store(false);
     frameCaptureAsked.store(false);
+    frameCapturePending.store(false);
+    frameCaptureAfterTriggerActive.store(false);
     picturesAsked.store(false);
     detail::recording.store(false);
     detail::recordingAllocations.store(false);
@@ -939,6 +967,8 @@ void Stop()
     detail::capturingPictures.store(false);
     detail::recordingCounters.store(false);
     frameCaptureAsked.store(false);
+    frameCapturePending.store(false);
+    frameCaptureAfterTriggerActive.store(false);
     picturesAsked.store(false);
     detail::recording.store(false);
     detail::drawCallSite = 0;
@@ -956,6 +986,12 @@ void Stop()
 bool IsRecording()
 {
     return detail::recording.load();
+}
+
+uint32_t CapturedFrameDrawLimit()
+{
+    uint32_t limit = xodk_profile_state.frameCaptureDraws;
+    return limit >= 1 && limit <= 8191 ? limit : 8191;
 }
 
 void NameThread(const char *name)
@@ -998,6 +1034,9 @@ void EndFrame()
                 settings.ringBytes = state.requestedRingBytes;
             settings.draws = (state.requestedOptions & OPTION_DRAWS) != 0;
             settings.captureFrame = (state.requestedOptions & OPTION_CAPTURE_FRAME) != 0;
+            settings.frameCaptureDraws = state.requestedFrameCaptureDraws != 0 ? state.requestedFrameCaptureDraws : 8191;
+            settings.captureFrameDelay = state.requestedFrameCaptureSkip;
+            settings.captureFrameAfterTrigger = state.requestedCaptureFrameTrigger != 0;
             settings.pictures = (state.requestedOptions & OPTION_PICTURES) != 0;
             settings.allocations = (state.requestedOptions & OPTION_ALLOCATIONS) != 0;
             settings.drawFrameInterval = state.requestedDrawFrameInterval;
@@ -1024,8 +1063,18 @@ void EndFrame()
         return;
     // The vertical blanks since the last frame become events, each at its own time.
     detail::FlushVerticalBlanks();
-    // A captured frame ends here; one asked for is the next.
-    detail::capturingFrame.store(frameCaptureAsked.exchange(false));
+    // A captured frame ends here; one asked for is the next (after its skipped frames, or the frame after a trigger).
+    bool captureNow = false;
+    if (frameCapturePending.load(std::memory_order_relaxed)) {
+        uint32_t skip = frameCaptureSkipRemaining.load(std::memory_order_relaxed);
+        if (skip > 0) {
+            frameCaptureSkipRemaining.store(skip - 1, std::memory_order_relaxed);
+        } else {
+            captureNow = true;
+            frameCapturePending.store(false, std::memory_order_relaxed);
+        }
+    }
+    detail::capturingFrame.store(captureNow);
     // The pictures' frame: the first one that is not the timed one.
     bool pictures = !detail::capturingFrame.load() && picturesAsked.exchange(false);
     detail::capturingPictures.store(pictures);
@@ -1114,6 +1163,12 @@ void EndFrame()
                 countdown = static_cast<int32_t>(triggerAfterFrames.load(std::memory_order_relaxed));
                 triggerCountdown.store(countdown, std::memory_order_relaxed);
                 freeze = countdown == 0;
+                if (frameCaptureAfterTriggerActive.load(std::memory_order_relaxed)
+                    && !frameCaptureAfterTriggerDone.exchange(true, std::memory_order_relaxed)) {
+                    // The next frame is the captured one: its draws see capturingFrame set.
+                    detail::capturingFrame.store(true);
+                    frameCaptureAfterTriggerActive.store(false);
+                }
             }
         } else {
             countdown--;

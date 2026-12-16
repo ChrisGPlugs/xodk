@@ -186,6 +186,9 @@ struct DrawRecord {
     uint32_t blockCycles;      // the push buffer block reserved and ended
 };
 
+// The most draws one captured frame measures (Settings::frameCaptureDraws, 1 to 8191).
+[[nodiscard]] uint32_t CapturedFrameDrawLimit();
+
 // Whether the GL should measure its draws for RecordDraw (recording with Settings::draws).
 inline bool RecordsDraws()
 {
@@ -365,9 +368,15 @@ struct Settings {
     // Read the Pentium III performance counters (rdpmc) into FRAME_COUNTERS and SCOPE_COUNTERS events. The PC sets
     // the request's option bit 16 only after OXOS-PMC on; rdpmc faults where there are no counters.
     bool counters = false;
-    // The frame after recording starts is captured: each draw's GPU time and pixels, besides its record (draws turns on
-    // with it). Its draws take a report slot each (up to gpu::PROFILE_REPORT_SLOTS).
+    // A frame is captured: each draw's GPU time and pixels, besides its record (draws turns on with it). Its draws take
+    // a report slot each, up to frameCaptureDraws (1 to 8191; the report buffer is 16 bytes a slot and the draw events
+    // 4 bytes a draw, allocated at the GPU's start and the first captured draw). The frame captured is the next recorded
+    // frame after captureFrameDelay frames, or the first frame after the rolling-buffer trigger fires when
+    // captureFrameAfterTrigger is set.
     bool captureFrame = false;
+    uint32_t frameCaptureDraws = 8191;
+    uint32_t captureFrameDelay = 0;
+    bool captureFrameAfterTrigger = false;
     // A small picture of the render target after each draw of one frame (the frame after the captured one with
     // captureFrame), each about 160 pixels wide in RGB565, in at most pictureBytes (and a third of the free memory),
     // made at Start. The frame waits for the GPU after each draw and reads its pixels: it takes far longer than others.

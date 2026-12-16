@@ -12,7 +12,9 @@
 
 #include <xodk/graphics/gl/frame_statistics.hpp>
 
+#include "engines/opengl/statistics/automatic_pass.h"
 #include "engines/opengl/statistics/frame_period.h"
+#include "engines/opengl/state/state.h"
 
 #include <GL/gl.h>
 #include <GL/glext.h>
@@ -86,6 +88,9 @@ struct FrameStatistics {
     bool frameQueried = false;
     bool droppedPassSaid = false;   // the first pass dropped has been said in the debug output
     bool passOpen = false;
+    bool explicitPass = false;      // the title called BeginPass in this frame
+    bool automaticOpen = false;     // an automatic pass is open (the last one started by AutomaticPass)
+    uint64_t automaticSignature = 0;  // the registered target the automatic pass was opened on
 };
 
 namespace {
@@ -235,6 +240,7 @@ void DestroyFrameStatistics(FrameStatistics *statistics)
     if (statistics->queryContext != nullptr && statistics->queryContext == GetCurrentContext()) {
         for (FrameSlot &slot : statistics->slots)
             glDeleteQueries(STAMPS_PER_FRAME, slot.stamps);
+        statistics->queryContext->frameStatistics = nullptr;
     }
     delete statistics;
 }
@@ -243,6 +249,11 @@ void BeginFrame(FrameStatistics *statistics)
 {
     if (statistics == nullptr || statistics->inFrame)
         return;
+    statistics->explicitPass = false;
+    statistics->automaticOpen = false;
+    statistics->automaticSignature = 0;
+    if (Context *context = GetCurrentContext())
+        context->frameStatistics = statistics;
     Clock::time_point now = Clock::now();
     if (!statistics->started) {
         statistics->started = true;
@@ -289,7 +300,10 @@ void BeginFrame(FrameStatistics *statistics)
     glQueryCounter(slot.stamps[FRAME_START], GL_TIMESTAMP);
 }
 
-void BeginPass(FrameStatistics *statistics, const char *name)
+namespace {
+
+// Starts a pass (the title's or an automatic one); EndPass actually closes any pass already open.
+void StartPass(FrameStatistics *statistics, const char *name)
 {
     if (statistics == nullptr || !CanStamp(*statistics))
         return;
@@ -309,6 +323,17 @@ void BeginPass(FrameStatistics *statistics, const char *name)
     statistics->passOpen = true;
 }
 
+}  // namespace
+
+void BeginPass(FrameStatistics *statistics, const char *name)
+{
+    if (statistics == nullptr)
+        return;
+    statistics->explicitPass = true;
+    statistics->automaticOpen = false;
+    StartPass(statistics, name);
+}
+
 void EndPass(FrameStatistics *statistics)
 {
     if (statistics == nullptr || !statistics->passOpen || !CanStamp(*statistics))
@@ -317,6 +342,83 @@ void EndPass(FrameStatistics *statistics)
     glQueryCounter(slot.stamps[FIRST_PASS_STAMP + 2 * slot.passes + 1], GL_TIMESTAMP);
     slot.passes++;
     statistics->passOpen = false;
+    statistics->automaticOpen = false;
+}
+
+namespace {
+
+constexpr int AutomaticNameSlots = 64;
+constexpr int AutomaticNameBytes = 64;
+struct AutomaticName {
+    uint64_t signature;
+    char text[AutomaticNameBytes];
+};
+AutomaticName automaticNames[AutomaticNameSlots];
+int automaticNameCount = 0;
+
+uint64_t SurfaceSignature(const Surface &surface)
+{
+    uint64_t signature = surface.width;
+    signature = signature * 1000003u ^ surface.height;
+    signature = signature * 1000003u ^ surface.colorFormat;
+    signature = signature * 1000003u ^ (static_cast<uint32_t>(surface.hasColor) | (static_cast<uint32_t>(surface.hasDepth) << 1)
+                                         | (static_cast<uint32_t>(surface.hasStencil) << 2) | (static_cast<uint32_t>(surface.samples) << 4));
+    signature = signature * 1000003u ^ (static_cast<uint32_t>(surface.redBits) | (static_cast<uint32_t>(surface.greenBits) << 8)
+                                         | (static_cast<uint32_t>(surface.blueBits) << 16) | (static_cast<uint32_t>(surface.alphaBits) << 24));
+    signature = signature * 1000003u ^ (static_cast<uint32_t>(surface.depthBits) | (static_cast<uint32_t>(surface.stencilBits) << 8));
+    return signature;
+}
+
+const char *AutomaticPassName(uint64_t signature, const Surface &surface)
+{
+    for (int index = 0; index < automaticNameCount; index++) {
+        if (automaticNames[index].signature == signature)
+            return automaticNames[index].text;
+    }
+    if (automaticNameCount == AutomaticNameSlots)
+        return "render target";
+    AutomaticName &slot = automaticNames[automaticNameCount];
+    slot.signature = signature;
+    char *name = slot.text;
+    size_t length = 0;
+    if (surface.hasColor) {
+        const char *format = "C";
+        if (surface.redBits == 5 && surface.greenBits == 6 && surface.blueBits == 5)
+            format = "RGB565";
+        else if (surface.redBits == 5 && surface.greenBits == 5 && surface.blueBits == 5)
+            format = "RGB555";
+        else if (surface.redBits == 8 && surface.greenBits == 8 && surface.blueBits == 8)
+            format = surface.alphaBits == 8 ? "RGBA8888" : "RGB888";
+        else if (surface.redBits == 4 && surface.greenBits == 4 && surface.blueBits == 4)
+            format = "RGBA4444";
+        length = static_cast<size_t>(std::snprintf(name, AutomaticNameBytes, "%ux%u %s", surface.width, surface.height, format));
+    } else {
+        length = static_cast<size_t>(std::snprintf(name, AutomaticNameBytes, "%ux%u depth only", surface.width, surface.height));
+    }
+    if (length < AutomaticNameBytes && surface.samples > 1 && length + 4 < AutomaticNameBytes)
+        length += static_cast<size_t>(std::snprintf(name + length, AutomaticNameBytes - length, " x%d", surface.samples));
+    if (length < AutomaticNameBytes && surface.depthBits > 0 && length + 8 < AutomaticNameBytes)
+        std::snprintf(name + length, AutomaticNameBytes - length, " Z%d%s", surface.depthBits, surface.stencilBits > 0 ? "S8" : "");
+    automaticNameCount++;
+    return name;
+}
+
+}  // namespace
+
+void AutomaticPass(Context &context)
+{
+    FrameStatistics *statistics = context.frameStatistics;
+    if (statistics == nullptr || !statistics->inFrame || statistics->explicitPass)
+        return;
+    if (!CanStamp(*statistics))
+        return;
+    uint64_t signature = SurfaceSignature(context.surface);
+    if (statistics->automaticOpen && statistics->automaticSignature == signature)
+        return;
+    const char *name = AutomaticPassName(signature, context.surface);
+    statistics->automaticSignature = signature;
+    statistics->automaticOpen = true;
+    StartPass(statistics, name);
 }
 
 bool EndFrame(FrameStatistics *statistics)

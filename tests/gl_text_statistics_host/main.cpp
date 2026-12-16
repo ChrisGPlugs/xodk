@@ -268,10 +268,12 @@ void TestPasses()
     Check(std::strstr(line, ", gpu 2.00 ms (longest 2.00; floor 1.50, untimed 0.50), ") != nullptr, "a pass that did not run is left off the line", line);
 
     gl::FramePeriod full;
-    const char *names[gl::MAX_FRAME_PASSES + 1] = {"a", "b", "c", "d", "e", "f", "g", "h", "i"};
+    char nameStorage[gl::MAX_FRAME_PASSES + 1][8];
     int last = 0;
-    for (const char *name : names)
-        last = gl::FindPass(full, name);
+    for (int index = 0; index <= gl::MAX_FRAME_PASSES; index++) {
+        std::snprintf(nameStorage[index], sizeof(nameStorage[index]), "p%d", index);
+        last = gl::FindPass(full, nameStorage[index]);
+    }
     Check(full.passCount == gl::MAX_FRAME_PASSES && last == -1, "names past MAX_FRAME_PASSES have no entry", std::to_string(full.passCount));
     const int overlapping[2] = {0, -1};
     const uint64_t overlappingTimes[2] = {3000000, 9000000};

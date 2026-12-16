@@ -293,8 +293,9 @@ uint32_t WaitForVerticalBlank();
 inline constexpr uint32_t REPORT_SLOTS = 256;
 inline constexpr uint32_t REPORT_HANDLE = 18;
 // Slots from REPORT_SLOTS on, in the same report memory, that only the profiler's frame captures use (OpenGL's report
-// after each draw of a captured frame, <xodk/profile/profile.hpp>): a title's slots are 0 to REPORT_SLOTS - 1.
-inline constexpr uint32_t PROFILE_REPORT_SLOTS = 1024;
+// after each draw of a captured frame, <xodk/profile/profile.hpp>): a title's slots are 0 to REPORT_SLOTS - 1. 8,192
+// slots cover up to 8,191 draws of one captured frame; the report buffer is 16 bytes a slot (132 KB in all).
+inline constexpr uint32_t PROFILE_REPORT_SLOTS = 8192;
 
 // The offset of a report slot in the report memory the 3D engine writes to.
 [[nodiscard]] uint32_t ReportOffset(uint32_t slot);

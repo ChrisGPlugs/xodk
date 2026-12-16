@@ -56,7 +56,8 @@ void BeginCapturedDraw(Context &context)
     FrameCapture &capture = context.frameCapture;
     capture.drawMeasured = false;
     // One report slot a draw after the frame's first; a frame of more draws leaves the rest unmeasured.
-    if (!profile::CapturesFrame() || capture.collecting || PixelQueryActive(context) || capture.reports + 2 > gpu::PROFILE_REPORT_SLOTS)
+    if (!profile::CapturesFrame() || capture.collecting || PixelQueryActive(context)
+        || capture.reports >= profile::CapturedFrameDrawLimit() || capture.reports + 2 > gpu::PROFILE_REPORT_SLOTS)
         return;
     if (capture.reports == 0) {
         if (!capture.drawEvents)
