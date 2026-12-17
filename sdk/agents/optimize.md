@@ -116,6 +116,8 @@ choices in `build/profiles/target.md`.
   overheads; never compare a `quick` capture with a `draws` capture.
 - **Ring overflow:** a finding `ring_overflowed` prints first and `verdict.trust` is `reduced`. Shorten, use
   `--stream`, or raise `--ring-bytes`; do not rank findings from an incomplete capture.
+- **Events out of time:** `events_out_of_time` means the events and the CPU samples or switches are from different
+  recordings, so nothing lines up. Take the capture again; do not rank findings from it.
 - **Truncated stacks:** `stacks_truncated` undercounts inclusive time above the cut. Take the capture with the depth
   it asks for; rank by self time and draw records for draw costs.
 - **The measured frame:** `--for gpu` (or `--frame`) measures one frame draw by draw and paces it, so that frame
@@ -136,12 +138,12 @@ choices in `build/profiles/target.md`.
 ## Finding ids at a glance
 
 `findings.md` has every id with its meaning, confirmation, fixes in order, metric and sample. The groups are:
-capture quality (`ring_overflowed`, `stacks_truncated`, `timings_from_xemu`, `symbols_mismatch`, `feature_missing`);
-frame and bottleneck (`over_budget`, `hitches`, `headroom`, `cpu_bound`, `gpu_bound`, `push_buffer_waits`,
-`staging_waits`); CPU and threads (`span_dominates`, `hot_function`, `hot_line`, `kernel_time`,
-`worker_thread_load`, `lock_contention`, `preempted_span`, `sleep_in_frame`); draw submission
-(`immediate_mode_draws`, `state_resent_per_draw`, `combiner_setups_built`, `client_arrays_staged`); GPU
-(`overdraw`, `costly_draw_few_pixels`, `full_screen_passes`, and the `nv2a_*` pipeline findings); memory (`leak`,
+capture quality (`ring_overflowed`, `events_out_of_time`, `stacks_truncated`, `timings_from_xemu`,
+`symbols_mismatch`, `feature_missing`); frame and bottleneck (`over_budget`, `hitches`, `headroom`, `cpu_bound`,
+`gpu_bound`, `push_buffer_waits`, `staging_waits`); CPU and threads (`span_dominates`, `hot_function`, `hot_line`,
+`kernel_time`, `worker_thread_load`, `lock_contention`, `preempted_span`, `sleep_in_frame`); draw submission
+(`immediate_mode_draws`, `state_resent_per_draw`, `combiner_setups_built`, `client_arrays_staged`); GPU (`overdraw`,
+`costly_draw_few_pixels`, `full_screen_passes`, and the `nv2a_*` pipeline findings); memory (`leak`,
 `allocation_churn`, `fragmentation`, `uncompressed_textures`, `textures_without_mipmaps`); file I/O
 (`file_io_in_frame`, `small_reads`, `long_seeks`); audio (`software_mixing_cost`, `stream_underruns`); hardware
 counters (`cache_misses`, `branch_mispredictions`, `float_assists`, `partial_register_stalls`).

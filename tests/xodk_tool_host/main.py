@@ -1632,5 +1632,69 @@ check([round(draw.get("typicalGpuNanoseconds", 0) / 1e6, 3) for draw in typical_
       and [xodk.profile_draw_cost_ms(draw) for draw in typical_draws[2:]] == [1.0, 3.0],
       f"profile report: draws are scaled to their pass's median only when it is well below the measured frame ({typical_draws})")
 
+# Starting a recording: the title answers the request at its next frame. A title with too little free memory answers but
+# does not record (its ring still holds its last recording): a draws capture's 16 MB ring falls back to 8 MB, 4 MB and the
+# title's default, and the size is written every time so an earlier capture's size is not used again. A title that
+# records nothing at any size fails the capture rather than letting it save the old events.
+class FakeTitle:
+    def __init__(self, room):
+        self.room, self.asked, self.state = room, [], {"recording": 0, "request": 0}
+
+    def request(self, host, port, features, mem, address, word, values=()):
+        fields = dict(values)
+        self.asked.append(fields.get(xodk.PROFILE_REQUESTED_BYTES_OFFSET))
+        size = fields.get(xodk.PROFILE_REQUESTED_BYTES_OFFSET) or 2 * 1024 * 1024
+        self.state = {"recording": 1 if size <= self.room else 0, "request": 0}
+
+    def read(self, host, port, mem, address):
+        return dict(self.state)
+
+
+saved_functions = (xodk.profile_request, xodk.profile_read_state, xodk.say, xodk.fail)
+said = []
+try:
+    xodk.say = said.append
+    def fake_fail(message):
+        raise RuntimeError(message)
+    xodk.fail = fake_fail
+    short = FakeTitle(5 * 1024 * 1024)
+    xodk.profile_request, xodk.profile_read_state = short.request, short.read
+    ring = xodk.profile_start_recording("h", 1, None, object(), 0, [(xodk.PROFILE_REQUESTED_OPTIONS_OFFSET, 1)], 16 * 1024 * 1024, shrink=True)
+    check(ring == 4 * 1024 * 1024 and short.asked == [16 * 1024 * 1024, 8 * 1024 * 1024, 4 * 1024 * 1024]
+          and any("16 MB" in line for line in said),
+          f"profile capture: a title with no room for a 16 MB ring records with a smaller one ({ring}, {short.asked}, {said})")
+    plain = FakeTitle(64 * 1024 * 1024)
+    xodk.profile_request, xodk.profile_read_state = plain.request, plain.read
+    ring = xodk.profile_start_recording("h", 1, None, object(), 0, [(xodk.PROFILE_REQUESTED_OPTIONS_OFFSET, 0)])
+    check(ring == 0 and plain.asked == [0], f"profile capture: a capture without a ring size asks for the title's default ({plain.asked})")
+    full = FakeTitle(0)
+    xodk.profile_request, xodk.profile_read_state = full.request, full.read
+    try:
+        xodk.profile_start_recording("h", 1, None, object(), 0, [], 16 * 1024 * 1024, shrink=True)
+        message = ""
+    except RuntimeError as error:
+        message = str(error)
+    check("could not start recording" in message and full.asked == [16 * 1024 * 1024, 8 * 1024 * 1024, 4 * 1024 * 1024, 0],
+          f"profile capture: a title with no room for any ring fails the capture ({message!r}, {full.asked})")
+    silent = FakeTitle(0)
+    silent.request = lambda *arguments, **keywords: silent.state.update(request=1)
+    xodk.profile_request, xodk.profile_read_state = silent.request, silent.read
+    ring = xodk.profile_start_recording("h", 1, None, object(), 0, [], 0, wait=0.1)
+    check(ring is None, f"profile capture: a title that answers no request is reported as not answering ({ring})")
+finally:
+    xodk.profile_request, xodk.profile_read_state, xodk.say, xodk.fail = saved_functions
+
+# A capture whose events are from another recording than its CPU samples and switches (the samples start 1.2 s after
+# the last event) is flagged first and lowers trust; one whose samples fall inside the events is not.
+apart_capture = json.loads(json.dumps(capture))
+apart_capture["cpuSamples"]["samples"] = [[1213 * million, 7, 0], [1214 * million, 7, 0]]
+apart_capture["switches"] = [[1215 * million, 7, 9, 0, 0, 0, 0]]
+apart_report = xodk.profile_report_data(apart_capture)
+apart_ids = [finding["id"] for finding in apart_report["findings"]]
+check(apart_ids[:1] == ["events_out_of_time"] and abs(xodk.profile_events_apart_ms(apart_capture) - 1200) < 1e-6
+      and "events_out_of_time" not in [finding["id"] for finding in report["findings"]]
+      and xodk.profile_events_apart_ms(capture) == 0,
+      f"profile report: events from another recording than the samples are flagged ({apart_ids[:3]})")
+
 print(f"xodk_tool_host: done, {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

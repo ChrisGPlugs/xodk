@@ -2981,6 +2981,10 @@ PROFILE_FINDING_RULES = {
     "ring_overflowed": _finding_rule("capture", "high", "docs/profiler.md#file-io-and-hitches", "samples/perf_profiler/file_stalls",
                                      ["Capture with --for hitch/--stream or raise --ring-bytes."],
                                      {"minLost": 1}, capture_more="bin/xodk profile capture --for hitch"),
+    "events_out_of_time": _finding_rule("capture", "high", "docs/profiler/reference/messages.md", "",
+                                        ["Take the capture again. A title short of memory may have no room for a draws "
+                                         "capture's 16 MB ring: free memory in the title or pass --ring-bytes."],
+                                        {"minApartMs": 100}, capture_more="bin/xodk profile capture --for quick"),
     "stacks_truncated": _finding_rule("capture", "medium", "docs/profiler.md#cpu-sampling", "samples/perf_profiler/cache_misses",
                                       ["Raise --sample-depth or --sample-scan."],
                                       {"minCutShare": 0.05}, capture_more="bin/xodk profile capture --for cpu --sample-depth 64"),
@@ -3069,6 +3073,7 @@ PROFILE_FINDING_MEANINGS = {
     'float_assists': 'Floating-point microcode assists run at a high rate (denormals, unsupported values).',
     'partial_register_stalls': 'The processor stalls on partial-register writes/reads at a high rate.',
     'ring_overflowed': 'The event ring overwrote events before the capture fetched them.',
+    'events_out_of_time': "The title's events and the debugger's CPU samples or thread switches come from different times, so their lanes do not line up.",
     'stacks_truncated': 'A significant share of CPU stacks stopped before reaching the outermost function.',
     'timings_from_xemu': 'The capture comes from xemu, so timings describe the host PC and only counts, bytes, pixels and static facts are valid.',
     'symbols_mismatch': 'CPU stacks were recorded but could not be named because symbols do not match the running build.',
@@ -4079,6 +4084,38 @@ def profile_request(host, port, features, mem, address, word, values=()):
     profile_session(host, port, write)
 
 
+# The event ring sizes a draws capture tries in turn when the title has no room for the one before (0: the title's
+# default, which reuses the ring it already has).
+PROFILE_RING_FALLBACKS = (8 * 1024 * 1024, 4 * 1024 * 1024, 0)
+
+
+def profile_start_recording(host, port, features, mem, address, values=(), ring_bytes=0, shrink=False, wait=3.0):
+    """Asks the title to record and waits for its answer (it reads the request word at its next frame). The ring's size
+    is always written, so a size an earlier capture asked for is not used again. A title with no room for the ring
+    answers but does not record, and its ring still holds the last recording: with shrink, smaller rings are tried
+    (PROFILE_RING_FALLBACKS), else the capture fails rather than read old events. Returns the ring size it started with,
+    or None when the title did not answer within wait seconds (it ended no frame)."""
+    sizes = [ring_bytes] + ([size for size in PROFILE_RING_FALLBACKS if size < ring_bytes] if shrink and ring_bytes else [])
+    poll = 0.02 if mem is not None else 0.25
+    for size in sizes:
+        profile_request(host, port, features, mem, address, 1, list(values) + [(PROFILE_REQUESTED_BYTES_OFFSET, size)])
+        deadline = time.monotonic() + wait
+        state = None
+        while time.monotonic() < deadline:
+            time.sleep(poll)
+            state = profile_read_state(host, port, mem, address)
+            if state["recording"] or state["request"] == 0:
+                break
+        if state is None or (not state["recording"] and state["request"] != 0):
+            return None
+        if state["recording"]:
+            return size
+        megabytes = f"{size / (1024 * 1024):g} MB" if size else "default"
+        say(f"the title had no room for a {megabytes} event ring")
+    fail("the title could not start recording: it has no free memory for the event ring (its last recording is still "
+         "in the ring, so nothing was saved). Free memory in the title, or ask for a smaller ring with --ring-bytes")
+
+
 def profile_read_state(host, port, mem, address):
     """The recorder's state block: through OXOS-MEM? when mem is given (nothing stops), else through gdb."""
     if mem is not None:
@@ -4615,41 +4652,23 @@ def profile_capture(arguments):
             fail("the title has not recorded: it ends no frames through XODK (SDL_GL_SwapWindow, the canvas, SDL's renderer) "
                  "or xodk::profile::EndFrame")
         started = False
-    elif mem is not None:
-        state = read_profile_state(mem.read, address)
-        started = not state["recording"]
-        if started:
-            if arguments.allocations and state["version"] < 3:
-                fail("the title was built with an XODK whose profiler does not record allocations: rebuild it")
-            if needs_frame_fields and state["version"] < 10:
-                fail("the title was built with an XODK whose profiler has no frame selection or capture draw limit: rebuild it")
-            values = [(PROFILE_REQUESTED_OPTIONS_OFFSET, options)]
-            if arguments.ring_bytes:
-                values.append((PROFILE_REQUESTED_BYTES_OFFSET, arguments.ring_bytes))
-            if state["version"] >= 8:
-                values.append((PROFILE_REQUESTED_DRAW_INTERVAL_OFFSET, 1))
-            values.extend(frame_values)
-            profile_request(host, port, features, mem, address, 1, values)
     else:
-        def ask_to_record(debugger):
-            state_ = read_profile_state(stopped_reader(debugger), address)
-            if state_["recording"]:
-                return False
-            if arguments.ring_bytes:
-                write_memory(debugger, address + PROFILE_REQUESTED_BYTES_OFFSET, struct.pack("<I", arguments.ring_bytes))
-            if arguments.allocations and state_["version"] < 3:
-                fail("the title was built with an XODK whose profiler does not record allocations: rebuild it")
-            if needs_frame_fields and state_["version"] < 10:
-                fail("the title was built with an XODK whose profiler has no frame selection or capture draw limit: rebuild it")
-            write_memory(debugger, address + PROFILE_REQUESTED_OPTIONS_OFFSET, struct.pack("<I", options))
-            if state_["version"] >= 8:
-                write_memory(debugger, address + PROFILE_REQUESTED_DRAW_INTERVAL_OFFSET, struct.pack("<I", 1))
-            for offset, value in frame_values:
-                write_memory(debugger, address + offset, struct.pack("<I", value))
-            write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", 1))
-            return True
-
-        started = profile_session(host, port, ask_to_record)
+        state = profile_read_state(host, port, mem, address)
+        started = not state["recording"]
+    answered = True
+    if started and not arguments.from_ring:
+        if arguments.allocations and state["version"] < 3:
+            fail("the title was built with an XODK whose profiler does not record allocations: rebuild it")
+        if needs_frame_fields and state["version"] < 10:
+            fail("the title was built with an XODK whose profiler has no frame selection or capture draw limit: rebuild it")
+        values = [(PROFILE_REQUESTED_OPTIONS_OFFSET, options)]
+        if state["version"] >= 8:
+            values.append((PROFILE_REQUESTED_DRAW_INTERVAL_OFFSET, 1))
+        values.extend(frame_values)
+        ring = profile_start_recording(host, port, features, mem, address, values, arguments.ring_bytes or 0, shrink=auto_ring)
+        answered = ring is not None
+        if auto_ring and ring is not None and ring != arguments.ring_bytes:
+            say(f"draw records: ring sized to {ring // (1024 * 1024) if ring else 2} MB, the most the title had room for")
 
     # The title's code (unwind rows, line tables), for the stacks of CPU samples, file calls and allocations and the draws'
     # call sites.
@@ -4681,7 +4700,8 @@ def profile_capture(arguments):
     if arguments.from_ring:
         say("reading what the ring holds")
     else:
-        say("the title was recording already" if not started else "asked the title to record (it starts at its next frame)")
+        say("the title was recording already" if not started else "the title is recording" if answered
+            else "warning: the title has not answered the request to record (it starts at its next frame, and ends none yet)")
     if pmc is not None and not arguments.samples:
         try:
             pmc_start = pmc.info()
@@ -5124,13 +5144,9 @@ def profile_live(arguments):
         fail("the title was built with an XODK whose profiler has no frame summary ring: rebuild it")
     started = not state["recording"]
     if started:
-        profile_request(host, port, features, mem, address, 1, [(PROFILE_REQUESTED_OPTIONS_OFFSET, 0)])
         # The title starts at its next frame and resets the ring's counters: read the state once it is recording.
-        for _ in range(100):
-            time.sleep(0.02)
+        if profile_start_recording(host, port, features, mem, address, [(PROFILE_REQUESTED_OPTIONS_OFFSET, 0)]) is not None:
             state = read_profile_state(mem.read, address)
-            if state["recording"]:
-                break
     # The budget: --budget, else the title's own (its FRAME_BUDGET events, read as the spans are; the console's
     # over-budget flag already uses it), else the display's frame period.
     if arguments.budget_ms is not None:
@@ -5586,18 +5602,13 @@ def profile_what_if(arguments):
         if state["version"] < 11:
             fail(f"the title's profiler state block is version {state['version']}: the what-if switches need version 11 (rebuild the title with this XODK)")
         if not state["recording"]:
-            profile_request(host, port, features, mem, address, 1, [(PROFILE_REQUESTED_OPTIONS_OFFSET, 0)])
             started = True
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline:
-                time.sleep(0.02)
-                try:
-                    state = read_profile_state(mem.read, address)
-                except ConnectionError as error:
-                    fail(f"{debugger_name(host, port)}: {error}")
-                if state["recording"]:
-                    break
-            else:
+            try:
+                ring = profile_start_recording(host, port, features, mem, address, [(PROFILE_REQUESTED_OPTIONS_OFFSET, 0)], wait=5.0)
+                state = read_profile_state(mem.read, address)
+            except ConnectionError as error:
+                fail(f"{debugger_name(host, port)}: {error}")
+            if ring is None:
                 fail("the title did not start recording: it ends no frames through XODK or xodk::profile::EndFrame")
         # Prime the engine's own GPU frame timing: a site change with no switch active leaves every draw as it is.
         previous_active = state["whatIfActive"]
@@ -5765,6 +5776,21 @@ def profile_parse_budget(text):
 PROFILE_REPORT_VERSION = 1
 
 
+def profile_events_apart_ms(capture):
+    """How far apart (ms) the title's events are from the debugger's CPU samples and thread switches, which share the
+    events' clock: 0 when they overlap, None when the capture has no samples or switches. A title that could not start
+    recording leaves its last recording in the ring, and a capture that read it holds events from another time."""
+    events = capture.get("events") or []
+    times = [event[1] for event in events if isinstance(event[1], (int, float))]
+    others = [sample[0] for sample in (capture.get("cpuSamples") or {}).get("samples") or []]
+    others += [switch[0] for switch in capture.get("switches") or []]
+    cycles = (capture.get("cyclesPerSecond") or 0) / 1000
+    if not times or not others or cycles <= 0:
+        return None
+    gap = max(min(others) - max(times), min(times) - max(others), 0)
+    return gap / cycles
+
+
 def profile_finding(rule_id, summary, cost=0.0, evidence=(), where=(), severity=None, confidence=None, **extra):
     """One finding from the rules table: the rule's severity, fixes, learn and sample links, plus this report's
     summary, measured cost (ms a frame), evidence (metric, value, threshold), where and captureMore."""
@@ -5843,6 +5869,14 @@ def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=
             "ring_overflowed", f"{overwritten} events were lost to ring overflow; the capture is incomplete",
             evidence=[{"metric": "overwritten", "value": overwritten, "threshold": rule("ring_overflowed")["minLost"]}],
             confidence="measured", captureMore="bin/xodk profile capture --for hitch --stream"))
+    apart = profile_events_apart_ms(capture)
+    if apart is not None and apart > rule("events_out_of_time")["minApartMs"]:
+        problems.append("the events and the CPU samples or thread switches come from different times")
+        quality_findings.append(profile_finding(
+            "events_out_of_time", f"the title's events and the debugger's CPU samples or thread switches are {apart / 1000:.2f} s apart: "
+            "the events are from another recording, and the GPU lane, CPU rows and samples do not line up with them",
+            evidence=[{"metric": "apartMs", "value": round(apart, 1), "threshold": rule("events_out_of_time")["minApartMs"]}],
+            confidence="measured", captureMore="bin/xodk profile capture --for quick"))
     cpu = report.get("cpu") or {}
     samples_block = capture.get("cpuSamples") or {}
     stack_cut = samples_block.get("stackCut")

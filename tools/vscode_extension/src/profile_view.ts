@@ -693,6 +693,7 @@ header { padding: 8px 12px; border-bottom: 1px solid var(--vscode-panel-border);
 header h1 { font-size: 1.2em; margin: 0 0 4px 0; }
 .chips span { display: inline-block; margin: 2px 12px 2px 0; opacity: 0.9; }
 .chips b { font-weight: 600; }
+.chips span.warning { color: var(--vscode-editorWarning-foreground, var(--vscode-charts-orange)); opacity: 1; }
 .controls { margin-top: 6px; display: flex; gap: 8px; align-items: center; }
 .controls input { width: 260px; padding: 2px 6px; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
                   border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
@@ -2886,8 +2887,11 @@ function showHeader() {
         chips.push(['GPU', 'average ' + milliseconds(summary.averageGpu) + ', longest ' + milliseconds(summary.longestGpu)]);
     if (model.overwritten > 0)
         chips.push(['ring overflow', model.overwritten + ' events lost']);
+    if (model.eventsApartMs !== null && model.eventsApartMs > 100)
+        chips.push(['out of step', 'the CPU samples, GPU lane and CPU rows are ' + (model.eventsApartMs / 1000).toFixed(2) +
+            ' s away from the events, which are from another recording: take the capture again', 'warning']);
     document.getElementById('chips').innerHTML = chips.map(function (chip) {
-        return '<span>' + escapeText(chip[0]) + ': <b>' + escapeText(chip[1]) + '</b></span>';
+        return '<span' + (chip[2] ? ' class="' + chip[2] + '"' : '') + '>' + escapeText(chip[0]) + ': <b>' + escapeText(chip[1]) + '</b></span>';
     }).join('');
 }
 

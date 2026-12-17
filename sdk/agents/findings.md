@@ -17,6 +17,16 @@ fires on xemu timings. Work through the loop in `optimize.md`.
 - **Thresholds:** `minLost` 1.
 - **Learn and try:** [guide](../docs/profiler.md#file-io-and-hitches), [sample](../samples/perf_profiler/file_stalls/README.md).
 
+### events_out_of_time
+
+- **Means:** The title's events and the debugger's CPU samples or thread switches come from different times, so their lanes do not line up.
+- **Severity, confidence:** high, measured.
+- **Confirm:** Read `where` and `evidence` (metric, value, threshold) in the report; check `verdict.trust` first. If the data is missing, capture with `bin/xodk profile capture --for quick`.
+- **Fixes, cheapest first:** Take the capture again. A title short of memory may have no room for a draws capture's 16 MB ring: free memory in the title or pass --ring-bytes.
+- **Metric that must move:** overwritten, captureQuality.trust or gaps.
+- **Thresholds:** `minApartMs` 100.
+- **Learn and try:** [guide](../docs/profiler/reference/messages.md).
+
 ### stacks_truncated
 
 - **Means:** A significant share of CPU stacks stopped before reaching the outermost function.

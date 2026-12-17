@@ -8,6 +8,10 @@ the console or debugger lacks say what `xodk doctor` shows for that console.
 | `no profiler state at ... (the symbols are not the running title's)` | `main.exe` or `--symbols` does not match the running build; profile directly after `make run`. |
 | no `xodk_profile_state` in `main.exe` | The symbols are from a title built without the profiler; rebuild with XODK. |
 | `the title has not recorded: it ends no frames through XODK ...` | The title never presented a frame through the SDK or calls `xodk::profile::EndFrame()` itself. |
+| `the title had no room for a 16 MB event ring` | A draws capture asks for a 16 MB ring. The title had too little free memory, so the capture tries 8 MB, 4 MB and the title's own 2 MB ring in turn and says which it got. |
+| `the title could not start recording: it has no free memory for the event ring ...` | No ring size fitted. The ring still holds the last recording, so nothing is saved. Free memory in the title, or pass a smaller `--ring-bytes`. |
+| `warning: the title has not answered the request to record ...` | The title ended no frame within three seconds of the request; the capture goes on and fails if no events arrive. |
+| finding `events_out_of_time`, or the view's "out of step" note | The events and the CPU samples or thread switches come from different times, so the lanes do not line up. Captures from an older `xodk` read the last recording when the title could not start; take the capture again. |
 | `the ring holds no events: the title ended no frame while recording` | Recording started but no frame ended before the read stopped (stalled title or a custom presenter without `EndFrame`). |
 | `the title was built with an XODK whose profiler does not record allocations` / `has no rolling-buffer trigger` / `has no frame summary ring: rebuild it` | The title's recorder state block is older than the option needs; rebuild with the current XODK. |
 | `--from-ring cannot be used with --stream, --trigger-frame-ms or --samples` / `--from-ring cannot be used with --counters` / `--stream and --trigger-frame-ms cannot be used together` | Conflicting capture options; remove one. |

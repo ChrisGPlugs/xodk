@@ -658,6 +658,9 @@ export interface ProfileModel {
     capturedAt: string;
     seconds: number;
     overwritten: number;
+    // How far (ms) the title's events are from the debugger's CPU samples and thread switches (0: they overlap; null:
+    // none of those). Over a tenth of a second, the events are from another recording and the lanes do not line up.
+    eventsApartMs: number | null;
     budgetMs: number;  // the frame budget in milliseconds: frames above it are over budget
     budgetSource: string;  // where the budget came from: '--budget', 'set by the title', the display's rate or assumed
     frames: Frame[];
@@ -1365,6 +1368,28 @@ function summarizeGpuLane(capture: Capture, at: (time: number) => number): GpuLa
     return { hz: cpu.hz || 1000, resolutionMilliseconds: 1000 / (cpu.hz || 1000), points };
 }
 
+// How far (ms) the title's events are from the debugger's CPU samples and thread switches, which share the events'
+// clock: 0 when they overlap, null without samples or switches. A title that could not start recording keeps its last
+// recording in the ring, so a capture that read it holds events from another time than its samples.
+export function eventsApartMs(capture: Capture): number | null {
+    const cyclesPerMillisecond = (capture.cyclesPerSecond || 0) / 1000;
+    let eventFirst = Infinity, eventLast = -Infinity, otherFirst = Infinity, otherLast = -Infinity;
+    for (const event of capture.events) {
+        const time = event[1] as number;
+        eventFirst = Math.min(eventFirst, time);
+        eventLast = Math.max(eventLast, time);
+    }
+    const others = [...(capture.cpuSamples?.samples ?? []), ...(capture.switches ?? [])];
+    for (const record of others) {
+        const time = record[0] as number;
+        otherFirst = Math.min(otherFirst, time);
+        otherLast = Math.max(otherLast, time);
+    }
+    if (eventFirst === Infinity || otherFirst === Infinity || cyclesPerMillisecond <= 0)
+        return null;
+    return Math.max(otherFirst - eventLast, eventFirst - otherLast, 0) / cyclesPerMillisecond;
+}
+
 export function buildModel(capture: Capture): ProfileModel {
     const cyclesPerMillisecond = capture.cyclesPerSecond / 1000;
     const first = capture.events.length > 0 ? capture.events[0][1] as number : 0;
@@ -1939,6 +1964,7 @@ export function buildModel(capture: Capture): ProfileModel {
         capturedAt: capture.capturedAt ?? '',
         seconds,
         overwritten: capture.overwritten ?? 0,
+        eventsApartMs: eventsApartMs(capture),
         budgetMs,
         budgetSource: budget.source,
         frames,

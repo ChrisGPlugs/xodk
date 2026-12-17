@@ -14,6 +14,7 @@ carries the same text.
 | Finding | What it means | What to change | Read | Sample |
 |---|---|---|---|---|
 | `ring_overflowed` | The event ring overwrote events before the capture fetched them. | Capture with --for hitch/--stream or raise --ring-bytes. | [File I/O and hitches](../profiler.md#file-io-and-hitches) | [file_stalls](../../samples/perf_profiler/file_stalls/README.md) |
+| `events_out_of_time` | The title's events and the debugger's CPU samples or thread switches come from different times, so their lanes do not line up. | Take the capture again. A title short of memory may have no room for a draws capture's 16 MB ring: free memory in the title or pass --ring-bytes. | [Messages](reference/messages.md) |  |
 | `stacks_truncated` | A significant share of CPU stacks stopped before reaching the outermost function. | Raise --sample-depth or --sample-scan. | [CPU sampling](../profiler.md#cpu-sampling) | [cache_misses](../../samples/perf_profiler/cache_misses/README.md) |
 | `timings_from_xemu` | The capture comes from xemu, so timings describe the host PC and only counts, bytes, pixels and static facts are valid. | Take timing captures on a console. | [How you use it](../profiler.md#how-you-use-it) |  |
 | `symbols_mismatch` | CPU stacks were recorded but could not be named because symbols do not match the running build. | Use the main.exe from the running build. | [Messages](reference/messages.md) |  |
