@@ -16,7 +16,8 @@ export interface ProfilerSettings {
     kernelSymbols: string;    // the console's oxoskrnl.elf; empty: the xodk.kernelSymbols setting
     budget: string;           // empty: the title's own (SetFrameBudget), else the display's; else 33.3, 33.3ms, 30fps, 50hz
     // Capture and auto
-    preset: ProfilerPreset;
+    preset: ProfilerPreset;   // capture: a question, or custom (the options below)
+    autoPreset: Exclude<ProfilerPreset, 'custom'>;  // auto: its first capture's question (follow-ups only from quick)
     seconds: string;          // empty: the preset's length
     out: string;              // empty: build/profiles/<console>_<date>.xprof (auto: the folder build/profiles)
     // What to record (capture), on top of what the preset records
@@ -92,7 +93,7 @@ export const WHATIF_SWITCHES: [string, string, string][] = [
 export function defaultProfilerSettings(): ProfilerSettings {
     return {
         mode: 'capture', console: '', symbols: '', kernelSymbols: '', budget: '',
-        preset: 'quick', seconds: '', out: '',
+        preset: 'quick', autoPreset: 'quick', seconds: '', out: '',
         samples: false, sampleHz: '', draws: false, frame: false, frameWhich: '', pictures: false, allocations: false, counters: '',
         stream: false, fromRing: false, trigger: false, triggerFrameMs: '25', afterFrames: '', timeout: '', keepRecording: false,
         maxFrameMs: '', p99Ms: '', maxOverBudget: '', spanLimits: '', counterLimits: '',
@@ -126,6 +127,9 @@ export function withDefaults(saved: unknown): ProfilerSettings {
     }
     if (settings.preset !== 'custom' && !(settings.preset in PROFILER_PRESETS)) {
         settings.preset = 'quick';
+    }
+    if (!(settings.autoPreset in PROFILER_PRESETS)) {
+        settings.autoPreset = 'quick';
     }
     return settings;
 }
@@ -207,7 +211,11 @@ export function profilerCommand(settings: ProfilerSettings, host: string, symbol
         return { args, problems };
     }
     if (settings.mode === 'auto') {
-        args.push('profile', 'auto', host, '--symbols', symbols, '--for', settings.preset === 'custom' ? 'quick' : settings.preset);
+        // `profile auto` takes a question, not single options: its follow-up capture chooses its own.
+        if (!(settings.autoPreset in PROFILER_PRESETS)) {
+            problems.push('First capture: choose one of the questions');
+        }
+        args.push('profile', 'auto', host, '--symbols', symbols, '--for', settings.autoPreset);
         number(settings.seconds, '--seconds', 'Record for');
         args.push(...budgetArgs, '--out-dir', out, '--json');
         return { args, problems };

@@ -20,8 +20,10 @@ Debug XODK titles on original Xbox consoles and in xemu through OXOS's debugger 
   title's own, else the display's, or 60, 50, 30 or 25 fps, or any milliseconds), the question (a preset) and what to
   record on top of it (CPU samples and their rate, draw calls, one GPU frame draw by draw, frame replay, allocations,
   hardware counters), long captures (stream, read the ring as it is, wait for a slow frame), limits that fail the
-  capture, tuning, the what-if switches, frames and call site, and where the capture goes. What the question already
-  records shows ticked and greyed; what the console's debugger cannot do is marked. The form shows the `bin/xodk
+  capture, tuning, the what-if switches, frames and call site, and where the capture goes. The form shows only what
+  the chosen run uses: an auto run takes one question for its first capture (its follow-up chooses its own, and only
+  after Quick look), so Custom and the single options are for Capture. What the question already records shows ticked
+  and greyed; what the console's debugger cannot do is marked. The form shows the `bin/xodk
   profile` command the choices make and anything the tool would refuse, keeps the last choices, and Start runs it.
   Captures go to the workspace's `build/profiles/`. End a debug session first.
 - **The profile view** (a `.xprof` file, or the end of a capture): the timeline (frames and budget, with a frame the

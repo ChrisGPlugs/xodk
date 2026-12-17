@@ -6,7 +6,7 @@
 // goes, shows the `bin/xodk profile` command the choices make, and starts it. The last choices are kept.
 
 import * as vscode from 'vscode';
-import { COUNTER_PRESETS, defaultProfilerSettings, PROFILER_PRESETS, ProfilerSettings, WHATIF_SWITCHES, withDefaults } from './profiler_options';
+import { COUNTER_PRESETS, defaultProfilerSettings, PROFILER_PRESETS, ProfilerMode, ProfilerSettings, WHATIF_SWITCHES, withDefaults } from './profiler_options';
 
 export const PROFILER_SETTINGS_KEY = 'xodk.profilerSettings';
 
@@ -119,6 +119,19 @@ function nonce(): string {
     return text;
 }
 
+// Which runs show each part of the form: an element with one of these classes is hidden in every other run. A field
+// the command of a run reads must be shown in that run, and one it does not read hidden (test/profiler_form.test.js).
+export const SHOWN_IN: Record<string, ProfilerMode[]> = {
+    'only-capture': ['capture'],
+    'only-auto': ['auto'],
+    'only-live': ['live'],
+    'only-whatif': ['whatif'],
+    'capture-or-auto': ['capture', 'auto'],
+    'capture-or-live': ['capture', 'live'],
+    'not-whatif': ['capture', 'auto', 'live'],
+    'has-out': ['capture', 'auto', 'live'],
+};
+
 // The form's page. Every field has the id of its setting; the script reads them all into one settings object.
 export function formPage(): string {
     const key = nonce();
@@ -197,9 +210,9 @@ pre { white-space: pre-wrap; word-break: break-all; margin: 4px 0 8px 0; padding
 <span id="consoleNote" class="note"></span></div></div>
 <div class="row"><label for="symbols">Title's main.exe</label>
 <div class="inline"><input type="text" id="symbols"><button data-pick="symbols">Browse...</button></div></div>
-<div class="row only-capture"><label for="kernelSymbols">Console's oxoskrnl.elf</label>
+<div class="row capture-or-live"><label for="kernelSymbols">Console's oxoskrnl.elf</label>
 <div class="inline"><input type="text" id="kernelSymbols"><button data-pick="kernelSymbols">Browse...</button></div></div>
-<div class="row only-capture"><span></span><span class="note">Optional: names kernel functions in the CPU samples.</span></div>
+<div class="row capture-or-live"><span></span><span class="note">Optional: names kernel functions in the CPU samples.</span></div>
 </section>
 
 <section class="not-whatif">
@@ -219,9 +232,12 @@ over budget. The capture records which budget was used, and the profile view can
 
 <section class="capture-or-auto">
 <h2>What to record</h2>
-<div class="row"><label for="preset">Question</label>
+<div class="row only-capture"><label for="preset">Question</label>
 <div class="inline"><select id="preset"></select></div></div>
-<div class="row"><span></span><span class="note" id="presetNote"></span></div>
+<div class="row only-capture"><span></span><span class="note" id="presetNote"></span></div>
+<div class="row only-auto"><label for="autoPreset">First capture</label>
+<div class="inline"><select id="autoPreset"></select></div></div>
+<div class="row only-auto"><span></span><span class="note" id="autoPresetNote"></span></div>
 <div class="row"><label for="seconds">Record for (seconds)</label>
 <div class="inline"><input type="text" id="seconds" class="short"><span class="note" id="secondsNote"></span></div></div>
 <div class="only-capture">
@@ -311,6 +327,7 @@ title recording after the capture</label></div></div>
 </section>
 
 <script nonce="${key}">
+const SHOWN_IN = ${JSON.stringify(SHOWN_IN)};
 ${FORM_SCRIPT}
 </script>
 </body>
@@ -352,6 +369,7 @@ function read() {
     for (const field of BOX_FIELDS)
         next[field] = byId(field).checked;
     next.preset = byId('preset').value;
+    next.autoPreset = byId('autoPreset').value;
     const choice = byId('budgetChoice').value;
     next.budget = choice === 'other' ? byId('budget').value : choice;
     if (!byId('countersOn').checked)
@@ -372,6 +390,7 @@ function fill() {
     for (const field of BOX_FIELDS)
         byId(field).checked = !!settings[field];
     byId('preset').value = settings.preset;
+    byId('autoPreset').value = settings.autoPreset;
     const known = ['', '60fps', '50fps', '30fps', '25fps'];
     if (known.indexOf(settings.budget) >= 0) {
         byId('budgetChoice').value = settings.budget;
@@ -424,20 +443,19 @@ function shape() {
         for (const element of document.querySelectorAll(selector))
             element.classList.toggle('hidden', !on);
     };
-    show('.only-capture', mode === 'capture');
-    show('.capture-or-auto', mode === 'capture' || mode === 'auto');
-    show('.only-live', mode === 'live');
-    show('.only-whatif', mode === 'whatif');
-    show('.not-whatif', mode !== 'whatif');
-    show('.has-out', mode !== 'whatif');
+    for (const name of Object.keys(SHOWN_IN))
+        show('.' + name, SHOWN_IN[name].indexOf(mode) >= 0);
     byId('outHeading').textContent = mode === 'auto' ? 'Where they go' : 'Where it goes';
     byId('outLabel').textContent = mode === 'auto' ? 'Captures folder' : mode === 'live' ? 'Pause\'s capture file' : 'Capture file';
     byId('out').placeholder = mode === 'auto' ? (defaults.outDir || 'build/profiles') : (defaults.out || 'build/profiles/...xprof');
     byId('symbols').placeholder = defaults.symbols ? defaults.symbols + ' (the newest build)' : 'the title\'s build/bin/main.exe';
     byId('kernelSymbols').placeholder = defaults.kernelSymbols || 'none';
     byId('budget').classList.toggle('hidden', byId('budgetChoice').value !== 'other');
-    const preset = presets[settings.preset];
+    const preset = presets[mode === 'auto' ? settings.autoPreset : settings.preset];
     byId('presetNote').textContent = preset ? preset.question : 'Choose each option yourself below.';
+    const autoPreset = presets[settings.autoPreset];
+    byId('autoPresetNote').textContent = (autoPreset ? autoPreset.question + ' ' : '') + (settings.autoPreset === 'quick'
+        ? 'Its verdict then picks one follow-up capture.' : 'Only a Quick look first capture takes a follow-up.');
     byId('secondsNote').textContent = preset ? 'empty: ' + preset.seconds + ' s' : 'empty: 5 s';
     if (mode === 'auto')
         byId('secondsNote').textContent += ' for the first capture; the follow-up keeps its own length';
@@ -528,11 +546,14 @@ window.addEventListener('message', function (event) {
         switches = message.switches;
         consoles = message.consoles;
         const presetSelect = byId('preset');
+        const autoSelect = byId('autoPreset');
         for (const name of Object.keys(presets)) {
-            const option = document.createElement('option');
-            option.value = name;
-            option.textContent = presets[name].label + ' (' + presets[name].seconds + ' s)';
-            presetSelect.appendChild(option);
+            for (const select of [presetSelect, autoSelect]) {
+                const option = document.createElement('option');
+                option.value = name;
+                option.textContent = presets[name].label + ' (' + presets[name].seconds + ' s)';
+                select.appendChild(option);
+            }
         }
         const custom = document.createElement('option');
         custom.value = 'custom';

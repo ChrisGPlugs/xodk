@@ -119,7 +119,7 @@ test('the budget reads as xodk profile reads it', () => {
 test('live, auto and what-if runs', () => {
     assert.deepEqual(command({ mode: 'live', budget: '50fps', liveSeconds: '20' }).args,
         ['profile', 'live', 'xemu.local:2159', '--symbols', 'build/bin/main.exe', '--json-lines', '--budget', '50fps', '--seconds', '20']);
-    assert.deepEqual(profilerCommand(settings({ mode: 'auto', preset: 'gpu', budget: '33.3' }), 'H', 'S', 'build/profiles', '').args,
+    assert.deepEqual(profilerCommand(settings({ mode: 'auto', autoPreset: 'gpu', budget: '33.3' }), 'H', 'S', 'build/profiles', '').args,
         ['profile', 'auto', 'H', '--symbols', 'S', '--for', 'gpu', '--budget', '33.3', '--out-dir', 'build/profiles', '--json']);
     assert.deepEqual(command({ mode: 'whatif', whatifSwitches: ['anisotropy-off', 'one-combiner-stage'], whatifFrames: '120',
         whatifSite: 'main.cpp:288' }).args,
@@ -168,7 +168,7 @@ test('xodk\'s own parser takes every command the form makes', () => {
     space = parsed(command({ mode: 'live', budget: '50fps', liveSeconds: '20' }).args);
     assert.equal(space.budget_ms, 20);
     assert.equal(space.json_lines, true);
-    space = parsed(profilerCommand(settings({ mode: 'auto', preset: 'gpu' }), 'H', 'S', 'build/profiles', '').args);
+    space = parsed(profilerCommand(settings({ mode: 'auto', autoPreset: 'gpu' }), 'H', 'S', 'build/profiles', '').args);
     assert.equal(space.out_dir, 'build/profiles');
     space = parsed(command({ mode: 'whatif', whatifSwitches: ['anisotropy-off'], whatifFrames: '30', whatifSite: 'main.cpp:288' }).args);
     assert.equal(space.frames, 30);
