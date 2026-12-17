@@ -21,8 +21,9 @@ No console? Open the shipped `captures/before.xprof` in VS Code instead.
 ## 3. Read the verdict
 
 ```text
-Verdict: OVER BUDGET, GPU-bound. 35.3 ms average against 16.7 ms, 102 of 103 frames over.
-  1. 36.07 ms  Overdraw 38.2x: 62 draws write 11742323 pixels for a 307200-pixel target   DrawHazeLayer (main.cpp:134)
+Verdict: OVER BUDGET, GPU-bound. 35.6 ms average against 16.7 ms, 102 of 102 frames over.
+         Not counted: 1 frame the profiler measured draw by draw.
+  1. 35.32 ms  Overdraw 38.2x: 62 draws write 11742323 pixels for a 307200-pixel target   DrawHazeLayer (main.cpp:134)
 ```
 
 GPU-bound: more CPU work would not make this frame slower, and less would not make it faster.
@@ -61,7 +62,7 @@ bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof 
 ```
 
 ```text
-frames average:   35.30 ms -> 16.62 ms  (-53%)  improved
+frames average:   35.61 ms -> 16.68 ms  (-53%)  improved
 GPU passes haze:  35.03 ms ->  0.77 ms  (-98%)  improved
 ```
 

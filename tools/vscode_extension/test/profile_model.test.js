@@ -506,3 +506,28 @@ test('another file or another version is refused', () => {
     assert.throws(() => parseCapture('{"format":"other","events":[],"names":[]}'), /not an XODK profile capture/);
     assert.throws(() => parseCapture('{"format":"xodk-profile","version":2,"events":[],"names":[]}'), /version 2/);
 });
+
+// The shipped NV2A sample captures, read as `xodk profile report` reads them: the frame measured draw by draw is marked
+// and left out of the frame statistics, and an NV2A finding's call sites come costliest first.
+test('the frame measured draw by draw is marked and not counted; NV2A finding sites come costliest first', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const captures = path.join(__dirname, '..', '..', '..', 'sdk', 'samples', 'perf_profiler', 'nv2a_pipeline', 'captures');
+    const after = buildModel(parseCapture(fs.readFileSync(path.join(captures, 'after.xprof'), 'utf8')));
+    const measured = after.frames.filter((frame) => frame.measured);
+    assert.equal(measured.length, 1);
+    assert.ok(measured[0].end - measured[0].start > after.budgetMs * 1.03);
+    assert.deepEqual(after.summary.measuredFrames, measured);
+    assert.ok(after.summary.longestFrame <= after.budgetMs * 1.03);
+    assert.ok(after.summary.slowest.every((frame) => !frame.measured));
+    // The fixed capture has no NV2A finding, in the view as in the report (the two use the same thresholds).
+    assert.deepEqual(after.nv2a.findings.map((entry) => entry.id), []);
+    const before = buildModel(parseCapture(fs.readFileSync(path.join(captures, 'before.xprof'), 'utf8')));
+    const finding = (id) => before.nv2a.findings.find((entry) => entry.id === id);
+    assert.match(finding('F1').where, /main\.cpp:264/);
+    assert.match(finding('F1').sites[1].site, /main\.cpp:288/);
+    assert.equal(finding('F1').sites[1].costMilliseconds, 0);
+    assert.ok(finding('F1').sites[1].gpuMilliseconds > 50);
+    assert.match(finding('F9').where, /main\.cpp:288/);
+    assert.ok(finding('F9').sites[0].costMilliseconds > 50);
+});

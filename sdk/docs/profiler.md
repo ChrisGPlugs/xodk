@@ -161,6 +161,9 @@ The GPU row shows when the GPU is busy. If it is busy for the whole frame while 
 GPU-bound. `--for gpu` then measures one frame draw by draw: GPU time and pixels written for each draw, and overdraw,
 the number of times the average pixel is written. Overdraw above 3 is worth fixing.
 
+The profiler paces that one frame, so the verdict does not count it and the frames row draws it hatched grey. Where
+it ran a draw slower than usual, the report gives the draw's time on a typical frame, with the measured time beside it.
+
 ![A GPU-bound frame that writes each pixel 38 times](../samples/perf_profiler/gpu_overdraw/view_before.png)
 
 Capture with `--for gpu`. GPU times need a console. Sample:
@@ -174,6 +177,9 @@ and depth settings. Anything the profiler has a finding for is red: combiner sta
 long vertex program over many vertices, anisotropic filtering, a texture that is bound and never read.
 
 ![The NV2A pipeline panel, one card for each call site](../samples/perf_profiler/nv2a_pipeline/view_before.png)
+
+An NV2A finding lists every call site that carries it, costliest first. Combiner, texture and filter findings are
+paid per pixel, so they do not count a draw that covers little of the screen and has a heavy vertex load.
 
 Capture with `--for gpu`. Sample: [nv2a_pipeline](../samples/perf_profiler/nv2a_pipeline/README.md).
 

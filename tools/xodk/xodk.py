@@ -5769,6 +5769,13 @@ def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=
     average = float(frames.get("averageMilliseconds") or 0.0)
     longest = float(frames.get("longestMilliseconds") or 0.0)
     over_budget = int(frames.get("overBudget") or 0)
+    # A frame measured draw by draw is paced by the profiler, not the title, and is not counted against the budget.
+    counted = int(frames.get("counted", frames.get("count", 0)) or 0)
+    measured_count = len(frames.get("measured") or [])
+    measured_note = ""
+    if measured_count:
+        measured_note = (f" Not counted: {measured_count} frame{'s' if measured_count != 1 else ''} the profiler measured "
+                         f"draw by draw.")
     console = str(report.get("console") or capture.get("console") or "")
     xemu = bool(capture.get("isXemu")) or "xemu" in console.lower()
     timings_ok = not xemu and frames.get("count", 0) > 0
@@ -5842,12 +5849,12 @@ def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=
 
     if timings_ok:
         if over_budget >= rule("over_budget")["minOverBudgetFrames"]:
-            add("over_budget", f"{over_budget} of {frames.get('count', 0)} frames are over the {budget:g} ms budget",
+            add("over_budget", f"{over_budget} of {counted} frames are over the {budget:g} ms budget",
                 evidence=[{"metric": "frames.overBudget", "value": over_budget, "threshold": rule("over_budget")["minOverBudgetFrames"]},
                           {"metric": "frames.averageMilliseconds", "value": round(average, 2), "threshold": budget}])
-        if (frames.get("count", 0) >= 4 and budget > 0 and longest > budget * rule("hitches")["minLongestOverBudgetRatio"]
+        if (counted >= 4 and budget > 0 and longest > budget * rule("hitches")["minLongestOverBudgetRatio"]
                 and longest - budget >= rule("hitches")["minLongestOverBudgetMs"]
-                and over_budget <= (frames.get("count", 0)) * rule("hitches")["maxOverBudgetShare"]):
+                and over_budget <= counted * rule("hitches")["maxOverBudgetShare"]):
             slowest = (frames.get("slowest") or [{}])[0]
             hitch_extra = {} if (capture.get("captureOptions") or {}).get("preset") == "hitch" else {
                 "captureMore": "bin/xodk profile capture --for hitch"}
@@ -5856,7 +5863,7 @@ def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=
                 evidence=[{"metric": "frames.longestMilliseconds", "value": round(longest, 2),
                            "threshold": round(budget * rule("hitches")["minLongestOverBudgetRatio"], 2)}],
                 where=[f"frame {slowest.get('frame', '?')} at {slowest.get('at', 0) / 1000:.2f} s"], **hitch_extra)
-        if over_budget == 0 and frames.get("count", 0) >= 4 and budget > 0 and average <= budget * rule("headroom")["maxAverageBudgetRatio"]:
+        if over_budget == 0 and counted >= 4 and budget > 0 and average <= budget * rule("headroom")["maxAverageBudgetRatio"]:
             add("headroom", f"Headroom: {average:.1f} ms a frame against a {budget:g} ms budget")
         # Bottleneck findings. A span that owns the frame is CPU work, whatever the GPU query reports around it.
         swap_wait = wait_per_frame("swap")[1]
@@ -6007,7 +6014,7 @@ def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=
     if captured.get("draws", 0) and captured.get("screenPixels", 0):
         screen_pixels = captured["screenPixels"]
         measured = [draw for draw in raw_draws if "gpuNanoseconds" in draw]
-        gpu_ms = captured.get("gpuMilliseconds", 0.0) if timings_ok else 0.0
+        gpu_ms = captured.get("typicalGpuMilliseconds", captured.get("gpuMilliseconds", 0.0)) if timings_ok else 0.0
         thresholds = rule("overdraw")
         if captured.get("overdraw", 0.0) > thresholds["minOverdraw"]:
             sites = [entry.get("site", "") for entry in (captured.get("bySite") or [])[:3]]
@@ -6016,7 +6023,7 @@ def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=
                 evidence=[{"metric": "capturedFrame.overdraw", "value": round(captured["overdraw"], 2), "threshold": thresholds["minOverdraw"]}],
                 where=sites)
         full_screen = [draw for draw in measured if draw.get("pixels", 0) >= screen_pixels * rule("full_screen_passes")["pixelShare"]]
-        full_gpu_ms = sum(draw.get("gpuNanoseconds", 0) for draw in full_screen) / 1e6 if timings_ok else 0.0
+        full_gpu_ms = sum(profile_draw_cost_ms(draw) for draw in full_screen) if timings_ok else 0.0
         thresholds = rule("full_screen_passes")
         if len(full_screen) >= thresholds["minFullScreenDraws"] and (not timings_ok or full_gpu_ms >= thresholds["minGpuMs"]):
             sites = sorted({draw.get("site", "") for draw in full_screen if draw.get("site")})[:3]
@@ -6025,12 +6032,14 @@ def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=
                 evidence=[{"metric": "capturedFrame.fullScreenDraws", "value": len(full_screen),
                            "threshold": thresholds["minFullScreenDraws"]}], where=sites)
         if measured:
-            top = max(measured, key=lambda draw: draw.get("gpuNanoseconds", 0))
-            top_gpu_ms = top.get("gpuNanoseconds", 0) / 1e6 if timings_ok else 0.0
+            top = max(measured, key=profile_draw_cost_ms)
+            top_gpu_ms = profile_draw_cost_ms(top) if timings_ok else 0.0
             top_pixels = top.get("pixels", 0)
             thresholds = rule("costly_draw_few_pixels")
             if top_gpu_ms >= thresholds["minGpuMs"] and top_pixels <= screen_pixels * thresholds["maxPixelsShare"]:
-                add("costly_draw_few_pixels", f"A draw of {top_pixels} pixels takes {top_gpu_ms:.2f} ms of GPU time",
+                slowed = (f" ({top['gpuNanoseconds'] / 1e6:.2f} ms in the frame measured draw by draw)"
+                          if "typicalGpuNanoseconds" in top else "")
+                add("costly_draw_few_pixels", f"A draw of {top_pixels} pixels takes {top_gpu_ms:.2f} ms of GPU time{slowed}",
                     cost=top_gpu_ms,
                     evidence=[{"metric": "capturedFrame.costliest[].gpuMilliseconds", "value": round(top_gpu_ms, 2),
                                "threshold": thresholds["minGpuMs"]}], where=[top.get("site") or ""])
@@ -6276,15 +6285,26 @@ def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=
         summary = entry.get("what", rule_id).replace("-", " ")
         if detail_text:
             summary += f" ({detail_text})"
-        cost = entry.get("gpuMilliseconds", 0.0) if timings_ok else 0.0
-        where = [site.get("site", "") for site in (entry.get("sites") or [])[:3] if site.get("site")]
-        if entry.get("where"):
-            where = [entry["where"]] + where
+        cost = entry.get("costMilliseconds", entry.get("gpuMilliseconds", 0.0)) if timings_ok else 0.0
+        # Every call site that carries the finding, the costliest first, each with the GPU time counted for it.
+        sites = [site for site in (entry.get("sites") or []) if site.get("site")]
+        where = [site["site"] for site in sites[:3]]
+        site_rows = []
+        for site in sites:
+            site_ms = site.get("costMilliseconds", site.get("gpuMilliseconds", 0.0)) if timings_ok else 0.0
+            row = {"site": site["site"], "draws": site.get("draws", 0), "costMs": round(site_ms, 3)}
+            if site["site"] in (entry.get("vertexBoundSites") or []) and site_ms <= 0:
+                row["note"] = "not counted: this draw's GPU time is its vertex work"
+            site_rows.append(row)
+        if not where and entry.get("where"):
+            where = [entry["where"]]
+        extra = {"sites": site_rows} if len(site_rows) > 1 else {}
         add(rule_id, summary, cost=cost,
-            evidence=[{"metric": "nv2a.findings[].gpuMilliseconds", "value": round(entry.get("gpuMilliseconds", 0.0), 3),
+            evidence=[{"metric": "nv2a.findings[].costMilliseconds", "value": round(cost, 3), "threshold": 0},
+                      {"metric": "nv2a.findings[].gpuMilliseconds", "value": round(entry.get("gpuMilliseconds", 0.0), 3),
                        "threshold": 0}],
-            where=where[:3], confidence="measured" if entry.get("gpuMilliseconds", 0.0) > 0 else "static",
-            source_finding=entry.get("id"))
+            where=where, confidence="measured" if entry.get("gpuMilliseconds", 0.0) > 0 else "static",
+            source_finding=entry.get("id"), **extra)
 
     # --- Order: capture-quality first; specific causes before a span that merely owns the frame; severity, then cost.
     severity_rank = {"high": 0, "medium": 1, "low": 2, "info": 3}
@@ -6320,12 +6340,12 @@ def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=
             bottleneck = "unknown"
             label = "budget exceeded"
         summary = (f"OVER BUDGET, {label}. {average:.1f} ms average against {budget:g} ms, "
-                   f"{over_budget} of {frames.get('count', 0)} frames over.")
+                   f"{over_budget} of {counted} frames over.{measured_note}")
     else:
         status = "within_budget"
         bottleneck = "none"
         summary = (f"ON BUDGET. {average:.1f} ms average against {budget:g} ms, "
-                   f"{over_budget} of {frames.get('count', 0)} frames over.")
+                   f"{over_budget} of {counted} frames over.{measured_note}")
     if performance and status == "within_budget":
         # Nothing to fix on a capture that holds its budget: the findings then only say where the time that is left goes.
         next_step = "no action needed; the frame is within budget, and the findings show where the rest of its time goes"
@@ -6417,8 +6437,9 @@ def profile_report_data(capture, budget_ms=None, finding_settings=None):
         elif kind == "gpu_frame":
             gpu_frames.append({"frame": extra, "milliseconds": value / 1e6})
         elif kind == "gpu_pass":
-            entry = gpu_passes.setdefault(name, {"frames": 0, "milliseconds": 0.0, "longest": 0.0})
+            entry = gpu_passes.setdefault(name, {"frames": 0, "milliseconds": 0.0, "longest": 0.0, "values": []})
             entry["frames"] += 1
+            entry["values"].append(value / 1e6)
             entry["milliseconds"] += value / 1e6
             entry["longest"] = max(entry["longest"], value / 1e6)
         elif kind == "count":
@@ -6537,6 +6558,7 @@ def profile_report_data(capture, budget_ms=None, finding_settings=None):
     measured_draws = [draw for draw in draws if "gpuNanoseconds" in draw]
     captured_frame_number = unmeasured_frame if unmeasured_frame is not None else (measured_draws[0].get("frame") if measured_draws else None)
     captured_frame_draws = [draw for draw in draws if captured_frame_number is not None and draw.get("frame") == captured_frame_number]
+    profile_typical_draw_times(measured_draws, gpu_passes)
     if unmeasured_counts:
         # A measured draw's GPU time runs from the report after the draw before to its own report: unmeasured draws
         # between the two are charged to it. Unmeasured draws before the first measured draw are before its first
@@ -6574,7 +6596,19 @@ def profile_report_data(capture, budget_ms=None, finding_settings=None):
                                         finding_settings, targets=targets, count_series=count_series,
                                         hardware=capture.get("nv2aHardware"))
     gpu_sampling = profile_gpu_sampling_summary(capture, draws, nv2a_summary, frame_positions, cycles)
-    frame_times = [frame["milliseconds"] for frame in frames]
+    # The frame the profiler measures draw by draw waits for the GPU after every draw, so its length is the profiler's
+    # and not the title's. It stays in the frame list, marked, and out of the frame statistics and the over-budget count.
+    measured_frame_numbers = {draw.get("frame") for draw in measured_draws}
+    if unmeasured_frame is not None:
+        measured_frame_numbers.add(unmeasured_frame)
+    measured_frames = [frame for frame in frames if frame["frame"] in measured_frame_numbers]
+    if measured_frames and len(measured_frames) * 2 <= len(frames):
+        for frame in measured_frames:
+            frame["measured"] = True
+    else:
+        measured_frames = []
+    counted_frames = [frame for frame in frames if not frame.get("measured")]
+    frame_times = [frame["milliseconds"] for frame in counted_frames]
     seconds = (capture["events"][-1][1] - first_time) / cycles / 1000.0 if capture["events"] else 0.0
     budget_ms = float(budget_ms if budget_ms is not None else capture.get("budgetMs", profile_default_budget_ms(capture["events"], capture.get("video", ""))))
     sorted_times = sorted(frame_times)
@@ -6626,12 +6660,15 @@ def profile_report_data(capture, budget_ms=None, finding_settings=None):
         entry["longestMilliseconds"] = entry["longest"]
     report = {
         "title": capture.get("title", ""), "console": capture.get("console", ""), "seconds": seconds, "threads": len(threads),
-        "frames": {"count": len(frames), "averageMilliseconds": sum(frame_times) / len(frame_times) if frame_times else 0.0,
+        "frames": {"count": len(frames), "counted": len(counted_frames),
+                   "averageMilliseconds": sum(frame_times) / len(frame_times) if frame_times else 0.0,
                    "longestMilliseconds": max(frame_times, default=0.0), "budgetMs": budget_ms,
                    "p50Milliseconds": percentile(50), "p90Milliseconds": percentile(90), "p95Milliseconds": percentile(95),
                    "p99Milliseconds": percentile(99), "overBudget": sum(over_budget), "longestOverBudgetRun": longest_run,
                    "histogram": histogram, "blanks": blanks,
-                   "slowest": sorted(frames, key=lambda frame: -frame["milliseconds"])[:10]},
+                   "slowest": sorted(counted_frames, key=lambda frame: -frame["milliseconds"])[:10],
+                   "measured": [{"frame": frame["frame"], "milliseconds": frame["milliseconds"], "at": frame["at"]}
+                                for frame in measured_frames]},
         "spans": dict(sorted(spans.items(), key=lambda item: -item[1]["selfMilliseconds"])),
         "waits": dict(sorted(waits.items(), key=lambda item: -item[1]["milliseconds"])),
         "gpu": {"frames": len(gpu_frames), "averageMilliseconds": sum(frame["milliseconds"] for frame in gpu_frames) / len(gpu_frames)
@@ -6747,7 +6784,8 @@ def profile_cpu_summary(capture, span_intervals, threads):
         stack = [names[index] for index in stacks[stack_index]]
         leaf = stack[0] if stack else "?"
         self_counts[leaf] = self_counts.get(leaf, 0) + 1
-        for name in set(stack):
+        # Each function once a sample, outermost first, so functions with equal counts list in call order on every run.
+        for name in dict.fromkeys(reversed(stack)):
             total_counts[name] = total_counts.get(name, 0) + 1
         thread_counts[thread] = thread_counts.get(thread, 0) + 1
         # The innermost span open on the sample's thread at its time: the latest started one that has not ended.
@@ -7051,12 +7089,12 @@ def profile_counter_summary(capture, frame_counters, scope_counters):
             pair[0] += deltas[index][0]
             pair[1] += deltas[index][1]
             self_samples[stack[0]] = self_samples.get(stack[0], 0) + 1
-            for name in set(stack):
+            for name in dict.fromkeys(reversed(stack)):
                 pair = total_counters.setdefault(name, [0, 0])
                 pair[0] += deltas[index][0]
                 pair[1] += deltas[index][1]
                 total_samples[name] = total_samples.get(name, 0) + 1
-        for function in set(self_counters) | set(total_counters):
+        for function in dict.fromkeys(list(total_counters) + list(self_counters)):
             functions.append({"function": function, "self": self_counters.get(function, [0, 0]),
                               "total": total_counters.get(function, [0, 0]),
                               "selfMilliseconds": self_samples.get(function, 0) * 1000.0 / hz,
@@ -7432,6 +7470,35 @@ def profile_resource_summary(snapshots):
             "largest": sorted(resources, key=lambda resource: -resource["bytes"])[:30]}
 
 
+def profile_typical_draw_times(measured_draws, gpu_passes):
+    """Sets typicalGpuNanoseconds on the measured frame's draws whose GPU pass runs faster on the other frames.
+
+    The frame measured draw by draw is slowed by the measurement, so a draw's time in it can exceed what its whole pass
+    takes on every other frame. Where the draws of a span add up to more than the span's GPU pass takes on a typical
+    frame (the median of the pass over the capture), each of those draws is scaled down by the same factor. A finding's
+    cost uses the typical time; gpuNanoseconds stays as measured."""
+    totals, frames_seen = {}, {}
+    for draw in measured_draws:
+        totals[draw["span"]] = totals.get(draw["span"], 0.0) + draw["gpuNanoseconds"] / 1e6
+        frames_seen.setdefault(draw["span"], set()).add(draw.get("frame"))
+    for span, total in totals.items():
+        values = sorted((gpu_passes.get(span) or {}).get("values") or [])
+        measured = total / max(len(frames_seen[span]), 1)
+        if len(values) < 4 or measured <= 0:
+            continue
+        typical = (values[(len(values) - 1) // 2] + values[len(values) // 2]) / 2
+        if typical >= measured * 0.9:
+            continue
+        for draw in measured_draws:
+            if draw["span"] == span:
+                draw["typicalGpuNanoseconds"] = draw["gpuNanoseconds"] * typical / measured
+
+
+def profile_draw_cost_ms(draw):
+    """A measured draw's GPU time for a finding's cost: its typical time when the measured frame ran it slower."""
+    return draw.get("typicalGpuNanoseconds", draw.get("gpuNanoseconds", 0)) / 1e6
+
+
 def profile_captured_frame(draws, cycles, screen_pixels, unmeasured=None, frame_draws=None):
     """The frame captured draw by draw (--frame): each draw's GPU time (from the end of the draw before) and the pixels it
     wrote, the costliest first, and the frame's overdraw (pixels written over the screen's). unmeasured: counts of draws
@@ -7449,6 +7516,8 @@ def profile_captured_frame(draws, cycles, screen_pixels, unmeasured=None, frame_
                  "sent": [name for bit, name in enumerate(PROFILE_DRAW_GROUPS) if draw["groups"] & (1 << bit)]}
         if draw.get("includesUnmeasured"):
             entry["includesUnmeasured"] = True
+        if "typicalGpuNanoseconds" in draw:
+            entry["typicalGpuMilliseconds"] = draw["typicalGpuNanoseconds"] / 1e6
         listed.append(entry)
     spans, sites = {}, {}
     for entry in listed:
@@ -7458,6 +7527,7 @@ def profile_captured_frame(draws, cycles, screen_pixels, unmeasured=None, frame_
             group["gpuMilliseconds"] += entry["gpuMilliseconds"]
             group["pixels"] += entry["pixels"]
     result = {"draws": len(draws), "gpuMilliseconds": gpu, "pixels": pixels, "screenPixels": screen_pixels,
+              "typicalGpuMilliseconds": sum(profile_draw_cost_ms(draw) for draw in draws),
               "overdraw": pixels / screen_pixels if screen_pixels else 0.0,
               "bySpan": dict(sorted(spans.items(), key=lambda item: -item[1]["gpuMilliseconds"])),
               "bySite": [dict(site=site, **entry) for site, entry in sorted(sites.items(), key=lambda item: -item[1]["gpuMilliseconds"])],
@@ -7582,12 +7652,17 @@ def profile_decode_sampling(value, extra):
     return {"units": units, "runsWithoutTexture": profile_bits(extra, 4)}
 
 
+# The NV2A findings whose cost is paid per pixel: combiner stages, texture reads and filtering, texture shaders.
+PROFILE_NV2A_PIXEL_FINDINGS = frozenset({"F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"})
+
+
 class _ProfileFinding:
     """One finding's draws, the call sites they came from, and its captured-frame pixels and GPU time."""
     def __init__(self, code, what, advice):
         self.code, self.what, self.advice = code, what, advice
         self.indices, self.sites, self.details = set(), {}, {}
         self.events = 0
+        self.measured = {}  # draw index -> (site, cost ms, pixels, target) for the draws measured draw by draw
 
     def add(self, draw, index, detail=None, amount=1):
         if index in self.indices:
@@ -7599,17 +7674,32 @@ class _ProfileFinding:
         if "gpuNanoseconds" in draw:
             entry["pixels"] += draw.get("pixels", 0)
             entry["gpuMilliseconds"] += draw["gpuNanoseconds"] / 1e6
+            self.measured[index] = (site, profile_draw_cost_ms(draw), draw.get("pixels", 0), draw.get("target"))
         if detail is not None:
             self.details[detail] = self.details.get(detail, 0) + amount
 
-    def finish(self):
+    def finish(self, not_counted=frozenset()):
+        """The finding's row. Its call sites come costliest first. costMilliseconds is the typical GPU time of the draws
+        that carry the finding, without the draws in not_counted (for a per-pixel finding, the draws whose time is their
+        vertex work); gpuMilliseconds stays the time measured for every draw that carries it."""
         if not self.indices and not self.events:
             return None
-        sites = sorted(self.sites.values(), key=lambda entry: (-entry["draws"], -entry["pixels"], entry["site"]))
-        return {"id": self.code, "what": self.what, "where": sites[0]["site"] if sites else "",
-                "draws": len(self.indices) if self.indices else self.events,
-                "pixels": sum(entry["pixels"] for entry in sites), "gpuMilliseconds": sum(entry["gpuMilliseconds"] for entry in sites),
-                "sites": sites[:8], "advice": self.advice, "details": self.details}
+        for entry in self.sites.values():
+            entry["costMilliseconds"] = 0.0
+        for index, (site, cost, _pixels, _target) in self.measured.items():
+            if index not in not_counted:
+                self.sites[site]["costMilliseconds"] += cost
+        sites = sorted(self.sites.values(), key=lambda entry: (-entry["costMilliseconds"], -entry["gpuMilliseconds"], -entry["pixels"],
+                                                               -entry["draws"], entry["site"]))
+        row = {"id": self.code, "what": self.what, "where": sites[0]["site"] if sites else "",
+               "draws": len(self.indices) if self.indices else self.events,
+               "pixels": sum(entry["pixels"] for entry in sites), "gpuMilliseconds": sum(entry["gpuMilliseconds"] for entry in sites),
+               "costMilliseconds": sum(entry["costMilliseconds"] for entry in sites),
+               "sites": sites[:8], "advice": self.advice, "details": self.details}
+        left_out = sorted({self.measured[index][0] for index in not_counted if index in self.measured})
+        if left_out:
+            row["vertexBoundSites"] = left_out
+        return row
 
 
 def profile_target_culling_reasons(target):
@@ -8008,9 +8098,19 @@ def profile_nv2a_summary(draws, combiner_setups, programs, captured_unmeasured, 
     sampling["byFilter"] = sorted(sampling["byFilter"].values(), key=lambda entry: -entry["draws"])
     sampling["byAnisotropy"] = sorted(sampling["byAnisotropy"].values(), key=lambda entry: entry["anisotropy"])
     sampling["byMinify"] = sorted(sampling["byMinify"].values(), key=lambda entry: entry["minify"])
+    # A measured draw with a heavy vertex load that covers a small part of its target spends its GPU time on vertices:
+    # the per-pixel findings (combiner stages, texture reads, filtering) list its call site but do not count its time.
+    vertex_bound = set()
+    if "F9" in findings:
+        share = PROFILE_FINDING_RULES["costly_draw_few_pixels"]["thresholds"]["maxPixelsShare"]
+        for index, (_site, _cost, pixels, target) in findings["F9"].measured.items():
+            info = target_info.get(target) or {}
+            target_pixels = (info.get("width") or 0) * (info.get("height") or 0)
+            if target_pixels and pixels <= target_pixels * share:
+                vertex_bound.add(index)
     finding_list = []
     for code in sorted(findings, key=lambda value: int(value[1:])):
-        finished = findings[code].finish()
+        finished = findings[code].finish(vertex_bound if code in PROFILE_NV2A_PIXEL_FINDINGS else frozenset())
         if finished is not None:
             finding_list.append(finished)
     result = {"combinerSetups": setup_rows, "programs": program_rows, "drawPipeline": draw_pipeline, "sampling": sampling,
@@ -8987,8 +9087,8 @@ def profile_report_summary(report):
         "verdict": report.get("verdict"),
         "captureQuality": report.get("captureQuality"),
         "findings": findings[:5], "totalFindings": len(findings),
-        "frames": {key: frames.get(key) for key in ("count", "averageMilliseconds", "longestMilliseconds", "budgetMs",
-                                                     "overBudget", "p99Milliseconds")},
+        "frames": {key: frames.get(key) for key in ("count", "counted", "averageMilliseconds", "longestMilliseconds", "budgetMs",
+                                                     "overBudget", "p99Milliseconds", "measured")},
         "topSpans": [{"name": name, "calls": entry.get("calls"), "milliseconds": entry.get("milliseconds"),
                       "msPerFrame": entry.get("msPerFrame"), "selfMilliseconds": entry.get("selfMilliseconds"),
                       "selfMsPerFrame": entry.get("selfMsPerFrame"), "longestMilliseconds": entry.get("longestMilliseconds")}
@@ -9033,6 +9133,11 @@ def profile_report(arguments):
             where = finding.get("where") or []
             place = f"  {where[0]}" if where else ""
             print(f" {index:2d}. {cost:>8}  {finding['severity'].upper():6}  {finding['summary']}{place}")
+            for site in (finding.get("sites") or [])[:4]:
+                amount = f"{site['costMs']:.2f} ms" if site.get("costMs", 0) > 0 else site.get("note", "")
+                print(f"      {site['site']}: {amount}" if amount else f"      {site['site']}")
+            if len(finding.get("sites") or []) > 4:
+                print(f"      and {len(finding['sites']) - 4} more call sites")
             if finding.get("captureMore"):
                 print(f"      captureMore: {finding['captureMore']}")
         print(f"Next: {verdict.get('next', '')}")
@@ -9068,6 +9173,9 @@ def profile_report(arguments):
         print("  vertical blanks per frame: " + ", ".join(f"{count}: {number}" for count, number in enumerate(frames["blanks"]) if number))
     for frame in frames["slowest"][:5]:
         print(f"  frame {frame['frame']}: {frame['milliseconds']:.2f} ms at {frame['at'] / 1000:.2f} s")
+    for frame in frames.get("measured") or []:
+        print(f"  frame {frame['frame']}: {frame['milliseconds']:.2f} ms at {frame['at'] / 1000:.2f} s, measured draw by draw: "
+              f"its length is the profiler's, so it is not in the numbers above")
     gaps = report.get("gaps") or []
     if gaps:
         shown = ", ".join(f"{first}..{last}" for first, last in gaps[:8])

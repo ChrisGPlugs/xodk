@@ -1514,7 +1514,7 @@ reference_expectations = {
     "file_stalls": ("file_io_in_frame", "main.cpp:69"),
     "memory": ("leak", "main.cpp:50"),
     "cache_misses": ("cache_misses", "main.cpp:103"),
-    "nv2a_pipeline": ("nv2a_dead_combiner_stage", "main.cpp:264"),
+    "nv2a_pipeline": ("nv2a_heavy_vertex_load", "main.cpp:288"),
 }
 reference_problems = []
 for sample, (expected_id, expected_line) in reference_expectations.items():
@@ -1535,6 +1535,48 @@ for sample, (expected_id, expected_line) in reference_expectations.items():
             if sample == "nv2a_pipeline" and any(finding["category"] == "nv2a" for finding in performance):
                 reference_problems.append(f"{sample}/after: an NV2A finding remains")
 check(not reference_problems, f"reference captures: planted finding and line come first, and are gone after the fix ({reference_problems[:4]})")
+
+# The frame measured draw by draw is paced by the profiler: it is listed, and left out of the frame statistics and the
+# verdict. The NV2A sample's fixed capture has one such frame of 27.5 ms and no other frame over budget.
+nv2a_captures = sdk_root / "samples" / "perf_profiler" / "nv2a_pipeline" / "captures"
+nv2a_after = xodk.profile_report_data(xodk.read_profile_capture(nv2a_captures / "after.xprof"))
+after_frames = nv2a_after["frames"]
+check(nv2a_after["verdict"]["status"] == "within_budget" and after_frames["overBudget"] == 0
+      and len(after_frames["measured"]) == 1 and after_frames["measured"][0]["milliseconds"] > after_frames["budgetMs"] * 1.03
+      and after_frames["counted"] == after_frames["count"] - 1
+      and after_frames["longestMilliseconds"] <= after_frames["budgetMs"] * 1.03
+      and all(frame["frame"] != after_frames["measured"][0]["frame"] for frame in after_frames["slowest"])
+      and "Not counted: 1 frame" in nv2a_after["verdict"]["summary"]
+      and not any(finding["id"] in ("hitches", "over_budget") for finding in nv2a_after["findings"]),
+      f"profile report: the frame measured draw by draw is not counted against the budget ({nv2a_after['verdict']['summary']})")
+# A finding's cost is the draws' time on a typical frame: no draw costs more than its GPU pass takes on the other frames.
+after_costly = [finding for finding in nv2a_after["findings"] if finding["id"] == "costly_draw_few_pixels"]
+after_terrain = nv2a_after["gpu"]["passes"]["terrain"]["averageMilliseconds"]
+check(len(after_costly) == 1 and after_costly[0]["costMsPerFrame"] <= after_terrain
+      and nv2a_after["capturedFrame"]["typicalGpuMilliseconds"] < nv2a_after["capturedFrame"]["gpuMilliseconds"]
+      and "in the frame measured draw by draw" in after_costly[0]["summary"],
+      f"profile report: a measured draw's cost is its typical time ({after_costly and after_costly[0]['summary']})")
+# An NV2A finding names its call sites costliest first. A per-pixel finding lists a vertex-bound draw's call site
+# without counting its GPU time, so the terrain's vertex load ranks ahead of the floor's combiner and filter findings.
+nv2a_before = xodk.profile_report_data(xodk.read_profile_capture(nv2a_captures / "before.xprof"))
+before_nv2a = {finding["id"]: finding for finding in nv2a_before["findings"] if finding["category"] == "nv2a"}
+dead_stage = before_nv2a.get("nv2a_dead_combiner_stage", {})
+vertex_load = before_nv2a.get("nv2a_heavy_vertex_load", {})
+dead_sites = dead_stage.get("sites") or []
+check(len(dead_sites) == 2 and "main.cpp:264" in dead_sites[0]["site"] and dead_sites[0]["costMs"] > 0
+      and "main.cpp:288" in dead_sites[1]["site"] and dead_sites[1]["costMs"] == 0 and "vertex work" in dead_sites[1].get("note", "")
+      and "main.cpp:264" in dead_stage["where"][0] and "main.cpp:288" in dead_stage["where"][1]
+      and "main.cpp:288" in vertex_load["where"][0]
+      and vertex_load["costMsPerFrame"] > 10 * dead_stage["costMsPerFrame"]
+      and vertex_load["costMsPerFrame"] <= nv2a_before["frames"]["averageMilliseconds"],
+      f"profile report: NV2A findings name every call site, costliest first ({dead_sites}, {vertex_load.get('costMsPerFrame')})")
+typical_draws = [{"span": "terrain", "frame": 2, "gpuNanoseconds": 20e6}, {"span": "terrain", "frame": 2, "gpuNanoseconds": 5e6},
+                 {"span": "floor", "frame": 2, "gpuNanoseconds": 1e6}, {"span": "sky", "frame": 2, "gpuNanoseconds": 3e6}]
+xodk.profile_typical_draw_times(typical_draws, {"terrain": {"values": [5.0, 5.0, 25.0, 5.0, 5.0]},
+                                                "floor": {"values": [1.0, 1.0, 1.0, 1.0]}, "sky": {"values": [1.0, 1.0]}})
+check([round(draw.get("typicalGpuNanoseconds", 0) / 1e6, 3) for draw in typical_draws] == [4.0, 1.0, 0, 0]
+      and [xodk.profile_draw_cost_ms(draw) for draw in typical_draws[2:]] == [1.0, 3.0],
+      f"profile report: draws are scaled to their pass's median only when it is well below the measured frame ({typical_draws})")
 
 print(f"xodk_tool_host: done, {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

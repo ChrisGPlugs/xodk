@@ -1160,6 +1160,7 @@ function drawTimeline() {
     const fileColor = themeColor('--vscode-charts-blue', '#3794ff');
     const blockColor = themeColor('--vscode-charts-purple', '#b180d7');
     const runColor = themeColor('--vscode-charts-green', '#89d185');
+    const measuredColor = themeColor('--vscode-disabledForeground', '#6b6b6b');
     for (const row of rows) {
         context.fillStyle = foreground;
         context.globalAlpha = 0.85;
@@ -1181,9 +1182,28 @@ function drawTimeline() {
                 const length = frame.end - frame.start;
                 const x0 = x(frame.start);
                 const x1 = x(frame.end);
-                context.fillStyle = length <= model.budgetMs * 1.03 ? good : length <= model.budgetMs * 2.04 ? late : slow;
-                context.fillRect(x0 + 0.5, row.top + 3, Math.max(x1 - x0 - 1, 1), row.height - 6);
-                if (histSelected !== -1 && Math.floor(length) === histSelected) {
+                if (frame.measured) {
+                    // The frame measured draw by draw is paced by the profiler: grey and hatched, not a budget colour.
+                    context.fillStyle = measuredColor;
+                    context.fillRect(x0 + 0.5, row.top + 3, Math.max(x1 - x0 - 1, 1), row.height - 6);
+                    context.save();
+                    context.beginPath();
+                    context.rect(x0 + 0.5, row.top + 3, Math.max(x1 - x0 - 1, 1), row.height - 6);
+                    context.clip();
+                    context.strokeStyle = foreground;
+                    context.globalAlpha = 0.45;
+                    context.beginPath();
+                    for (let stripe = x0 - row.height; stripe < x1; stripe += 5) {
+                        context.moveTo(stripe, row.top + row.height - 3);
+                        context.lineTo(stripe + row.height - 6, row.top + 3);
+                    }
+                    context.stroke();
+                    context.restore();
+                } else {
+                    context.fillStyle = length <= model.budgetMs * 1.03 ? good : length <= model.budgetMs * 2.04 ? late : slow;
+                    context.fillRect(x0 + 0.5, row.top + 3, Math.max(x1 - x0 - 1, 1), row.height - 6);
+                }
+                if (!frame.measured && histSelected !== -1 && Math.floor(length) === histSelected) {
                     context.strokeStyle = foreground;
                     context.lineWidth = 2;
                     context.strokeRect(x0 + 1, row.top + 4, Math.max(x1 - x0 - 2, 1), row.height - 8);
@@ -1194,6 +1214,7 @@ function drawTimeline() {
                     context.fillText(milliseconds(length), x0 + 4, row.top + row.height / 2);
                 }
                 hits.push({ x0: x0, x1: x1, y0: row.top, y1: row.top + row.height, text: 'frame ' + frame.frame + ': ' + milliseconds(length) +
+                    (frame.measured ? ' (measured draw by draw: its length is the profiler\'s, so it is not counted against the budget)' : '') +
                     (frame.gpu !== undefined ? ', GPU ' + milliseconds(frame.gpu) : '') +
                     (frame.cpuWaitMilliseconds !== undefined ? ', CPU waits for GPU ' + milliseconds(frame.cpuWaitMilliseconds) : '') +
                     (frame.gpuIdleMilliseconds !== undefined ? ', GPU waits for CPU (idle) ' + milliseconds(frame.gpuIdleMilliseconds) +
@@ -1370,7 +1391,9 @@ function drawTimeline() {
                 const findings = draw.findings && draw.findings.length ? '; findings ' + draw.findings.join(', ') : '';
                 hits.push({ x0: position - 2, x1: position + 2, y0: row.top + row.height - 10, y1: row.top + row.height,
                     text: 'draw: ' + (draw.milliseconds * 1000).toFixed(1) + ' µs, ' + draw.elements + ' elements, ' + draw.site +
-                        (draw.gpuMilliseconds !== undefined ? '; GPU ' + draw.gpuMilliseconds.toFixed(3) + ' ms, ' + draw.pixels + ' pixels' : '') +
+                        (draw.gpuMilliseconds !== undefined ? '; GPU ' + draw.gpuMilliseconds.toFixed(3) + ' ms' +
+                            (draw.typicalGpuMilliseconds !== undefined ? ' in the measured frame (' + draw.typicalGpuMilliseconds.toFixed(3) + ' ms on a typical frame)' : '') +
+                            ', ' + draw.pixels + ' pixels' : '') +
                         (draw.includesUnmeasured ? '; GPU time includes unmeasured draws before it' : '') + pipeline + findings +
                         (sent ? '; sent ' + sent : '') + (draw.stagedBytes ? '; ' + draw.stagedBytes + ' bytes copied' : '') });
             }
@@ -1622,6 +1645,8 @@ function drawHistogram() {
     const buckets = new Map();
     let lastBucket = 0;
     for (const frame of model.frames) {
+        if (frame.measured)
+            continue;
         const length = frame.end - frame.start;
         const bucket = Math.floor(length);
         lastBucket = Math.max(lastBucket, bucket);
@@ -1847,14 +1872,16 @@ function nv2aCards() {
         if (!card) {
             card = { site: draw.site, time: draw.time, pipeline: pipeline, setup: setup || null, units: units,
                 program: pipeline.program ? programs.get(pipeline.programSerial) || null : null,
-                draws: 0, elements: 0, measured: 0, gpuMilliseconds: 0, pixels: 0, findings: new Map() };
+                draws: 0, elements: 0, measured: 0, gpuMilliseconds: 0, measuredMilliseconds: 0, pixels: 0, findings: new Map() };
             cards.set(key, card);
         }
         card.draws++;
         card.elements += draw.elements || 0;
         if (draw.gpuMilliseconds !== undefined) {
+            // The card's time is the draws' time on a typical frame; the time in the measured frame is kept beside it.
             card.measured++;
-            card.gpuMilliseconds += draw.gpuMilliseconds;
+            card.gpuMilliseconds += draw.typicalGpuMilliseconds !== undefined ? draw.typicalGpuMilliseconds : draw.gpuMilliseconds;
+            card.measuredMilliseconds += draw.gpuMilliseconds;
             card.pixels += draw.pixels || 0;
         }
         for (const id of draw.findings || [])
@@ -1952,7 +1979,8 @@ function drawNv2a() {
         let x = text(shortSite(card.site), 0, top + 14, foreground, search && !matches(card.site) ? 0.35 : 1, true);
         const screen = model.nv2a && model.nv2a.targets && model.nv2a.targets.length > 0 ? model.nv2a.targets[0].width * model.nv2a.targets[0].height : 0;
         const fill = screen > 0 && card.pixels >= 1.5 * screen ? ' (' + (card.pixels / screen).toFixed(1) + ' times the ' + model.nv2a.targets[0].width + 'x' + model.nv2a.targets[0].height + ' target)' : '';
-        const cost = card.measured > 0 ? milliseconds(card.gpuMilliseconds) + ' GPU, ' + grouped(card.pixels) + ' pixels written' + fill : 'GPU time not captured';
+        const slowed = card.measuredMilliseconds > card.gpuMilliseconds * 1.1 ? ' (' + milliseconds(card.measuredMilliseconds) + ' in the measured frame)' : '';
+        const cost = card.measured > 0 ? milliseconds(card.gpuMilliseconds) + ' GPU' + slowed + ', ' + grouped(card.pixels) + ' pixels written' + fill : 'GPU time not captured';
         const perFrame = Math.abs(card.drawsPerFrame - Math.round(card.drawsPerFrame)) < 0.05 ? String(Math.round(card.drawsPerFrame)) : card.drawsPerFrame.toFixed(1);
         x = text('   ' + cost + ', ' + perFrame + ' draw' + (perFrame === '1' ? '' : 's') + ' a frame', x, top + 14, foreground, 0.85);
         const barLeft = NV2A_LABEL, barWidth = Math.max(width - NV2A_LABEL - 12, 40);
@@ -2396,8 +2424,13 @@ function showTables() {
         tables.appendChild(table('NV2A findings', ['id', 'finding', 'draws', 'GPU ms', 'pixels', 'where', 'details', 'advice'],
             findings.map(function (finding) {
                 const details = Object.keys(finding.details).map(function (name) { return name + ': ' + finding.details[name]; }).join(', ');
+                // Every call site that carries the finding, the costliest first, each with the GPU time counted for it.
+                const where = finding.sites.length > 1 ? finding.sites.slice(0, 3).map(function (site) {
+                    return site.site + ((site.costMilliseconds || 0) > 0 ? ' (' + site.costMilliseconds.toFixed(2) + ' ms)'
+                        : site.gpuMilliseconds > 0 ? ' (not counted: vertex work)' : '');
+                }).join('; ') + (finding.sites.length > 3 ? '; and ' + (finding.sites.length - 3) + ' more' : '') : finding.where;
                 return [finding.id, finding.what, String(finding.draws), finding.gpuMilliseconds.toFixed(2), String(finding.pixels),
-                    finding.where, details, finding.advice];
+                    where, details, finding.advice];
             }), function (index) {
                 const finding = findings[index];
                 if (finding.draw !== undefined && model.draws[finding.draw])
@@ -2435,9 +2468,12 @@ function showTables() {
         return titleOnly ? entries.filter(function (entry) { return titleFunction(entry.function); }) : entries;
     };
     const visibleLog = rangeTables ? model.log.filter(function (entry) { return entry.time >= view.start && entry.time <= view.end; }) : model.log;
-    tables.appendChild(table('Slowest frames', ['frame', 'time', 'GPU', 'at'], summary.slowest.map(function (frame) {
-        return [String(frame.frame), milliseconds(frame.end - frame.start), frame.gpu !== undefined ? milliseconds(frame.gpu) : '-', milliseconds(frame.start)];
-    }), function (index) { goToFrame(summary.slowest[index]); }));
+    // The frames measured draw by draw come last, labelled: their length is the profiler's, so they are not ranked with the title's own.
+    const frameRows = summary.slowest.concat(summary.measuredFrames || []);
+    tables.appendChild(table('Slowest frames', ['frame', 'time', 'GPU', 'at'], frameRows.map(function (frame) {
+        return [String(frame.frame) + (frame.measured ? ' (measured draw by draw, not counted)' : ''), milliseconds(frame.end - frame.start),
+            frame.gpu !== undefined ? milliseconds(frame.gpu) : '-', milliseconds(frame.start)];
+    }), function (index) { goToFrame(frameRows[index]); }));
     if (visibleLog.length > 0) {
         tables.appendChild(table('Log', ['time', 'text'], visibleLog.map(function (entry) {
             return [milliseconds(entry.time), entry.text];

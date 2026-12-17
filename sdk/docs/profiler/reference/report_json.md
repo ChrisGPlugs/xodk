@@ -50,13 +50,14 @@
 | `verdict.trust`, `verdict.trustSummary` | word, string | `good`, `reduced` or `counts`, and the reason. |
 | `verdict.capturedWith` | list | Options as in the header. |
 | `captureQuality.trust`, `summary`, `problems`, `overwritten`, `gaps`, `stacksCutShare`, `xemu`, `omittedFeatures` | mixed | Capture trust and its causes. |
-| `findings[]` | object | `id`, `category`, `severity`, `costMsPerFrame`, `summary`, `evidence` (`metric`, `value`, `threshold`), `where[]`, `fix[]`, `learn`, `sample`, `confidence`, optional `captureMore`. |
+| `findings[]` | object | `id`, `category`, `severity`, `costMsPerFrame`, `summary`, `evidence` (`metric`, `value`, `threshold`), `where[]` (costliest call site first), `fix[]`, `learn`, `sample`, `confidence`, optional `captureMore`, optional `sites[]` (`site`, `draws`, `costMs`, optional `note`) when an NV2A finding has more than one call site. |
 
 ## Frames, spans and waits
 
 | Key | Unit | Meaning |
 |---|---|---|
-| `frames.count` | count | Ended frames. |
+| `frames.count`, `counted` | count | Ended frames, and the frames the statistics below count. |
+| `frames.measured[]` | object | Frames measured draw by draw (`frame`, `milliseconds`, `at`). The profiler paces them, so they are not in `counted`, the distribution, `overBudget` or `slowest`. |
 | `frames.averageMilliseconds`, `longestMilliseconds`, `budgetMs`, `p50Milliseconds`, `p90Milliseconds`, `p95Milliseconds`, `p99Milliseconds` | ms | Distribution and budget. |
 | `frames.overBudget`, `longestOverBudgetRun` | count | Frames over budget and longest run. |
 | `frames.slowest[]` | object | `frame`, `milliseconds`, `at` (ms into capture). |
@@ -71,8 +72,9 @@
 | `gpu.frames`, `averageMilliseconds`, `longestMilliseconds` | count, ms | GPU frame times. |
 | `gpu.passes[NAME]` | object | `frames`, `totalMilliseconds`, `msPerFrame`, `longestMilliseconds`, `averageMilliseconds`. |
 | `capturedFrame.draws`, `gpuMilliseconds`, `pixels`, `screenPixels`, `overdraw`, `upsideDown` | count, ms, pixels, ratio, flag | Captured frame totals. |
+| `capturedFrame.typicalGpuMilliseconds` | ms | The draws' GPU time on a typical frame: where a span's draws add up to more than its GPU pass takes on the other frames (median), they are scaled down to it. Finding costs use this. |
 | `capturedFrame.bySpan`, `bySite` | object/list | Draws, GPU ms and pixels by span or call site. |
-| `capturedFrame.costliest[]`, `inOrder[]` | list | `draw`, `span`, `site`, `gpuMilliseconds`, `pixels`, `cpuMicroseconds`, `elements`, `sent`, optional `includesUnmeasured`. |
+| `capturedFrame.costliest[]`, `inOrder[]` | list | `draw`, `span`, `site`, `gpuMilliseconds`, `pixels`, `cpuMicroseconds`, `elements`, `sent`, optional `includesUnmeasured`, optional `typicalGpuMilliseconds` (set when the measured frame ran the draw slower than a typical frame). |
 | `capturedFrame.unmeasured`, `totalDraws` | object, count | Draws without GPU time by cause (`query`, `slots`, `collecting`). |
 
 ## Draws and files
@@ -106,7 +108,7 @@
 
 | Key | Unit | Meaning |
 |---|---|---|
-| `nv2a.findings[]` | object | Legacy NV2A finding (`id` F1 to F17, `what`, `advice`, `draws`, `pixels`, `gpuMilliseconds`, `where`, `details`); also mirrored in unified `findings` with `source_finding`. |
+| `nv2a.findings[]` | object | Legacy NV2A finding (`id` F1 to F17, `what`, `advice`, `draws`, `pixels`, `gpuMilliseconds`, `costMilliseconds`, `where`, `sites[]`, `details`, optional `vertexBoundSites`); also mirrored in unified `findings` with `source_finding`. `gpuMilliseconds` is the measured GPU time of every draw that carries the finding. `costMilliseconds` is their typical time, and for a per-pixel finding (F1 to F8) it leaves out draws with a heavy vertex load that cover a quarter of the target or less. `sites[]` and `where` put the costliest call site first. |
 | `nv2a.targets[]` | list | Render target size, samples, formats, depth source, tile, compression tags, culling and reasons. |
 | `nv2a.combinerSetups[]`, `programs[]`, `sampling`, `drawPipeline`, `geometry` | mixed | Combiner, program, sampling, pipeline and vertex-cache records. |
 | `nv2a.hardwareCheck` | object | `available`, `targetsChecked`, `mismatches`. |

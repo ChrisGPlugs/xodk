@@ -301,6 +301,9 @@ export interface Draw {
     // the pixels it wrote.
     gpuMilliseconds?: number;
     pixels?: number;
+    // Set when the measured frame ran the draw slower than a typical frame: the draw's share of what its span's GPU
+    // pass takes on the other frames (the median), as in `xodk profile report`.
+    typicalGpuMilliseconds?: number;
     // In the pictures' frame (xodk profile capture --pictures): the picture of the render target after it.
     picture?: number;
     upsideDown?: boolean;
@@ -460,7 +463,8 @@ export interface Nv2aFinding {
     draws: number;
     pixels: number;
     gpuMilliseconds: number;
-    sites: { site: string; draws: number; pixels: number; gpuMilliseconds: number }[];
+    // Costliest first. costMilliseconds leaves out, for a per-pixel finding, the draws whose GPU time is vertex work.
+    sites: { site: string; draws: number; pixels: number; gpuMilliseconds: number; costMilliseconds?: number }[];
     advice: string;
     details: Record<string, number>;
     draw?: number;
@@ -559,6 +563,9 @@ export interface Frame {
     cpuWaitMilliseconds?: number;
     gpuBusyMilliseconds?: number;
     gpuIdleMilliseconds?: number;
+    // The frame the profiler measured draw by draw: it waits for the GPU after every draw, so its length is the
+    // profiler's and not the title's, and it is left out of the frame statistics.
+    measured?: boolean;
 }
 
 export interface GpuLanePoint {
@@ -606,6 +613,7 @@ export interface Summary {
     averageFrame: number;
     longestFrame: number;
     slowest: Frame[];
+    measuredFrames: Frame[];  // frames measured draw by draw: not in frameCount's statistics (average, longest, slowest)
     gpuFrames: number;
     averageGpu: number;
     longestGpu: number;
@@ -691,9 +699,10 @@ const PROGRAM_OUTPUTS: Record<number, string> = {
 };
 const MINIFY_CLASSES = ['nearest', 'linear', 'mip nearest', 'mip linear'];
 const SHADER_MODE_CLASSES = ['none', 'plain', 'dependent read', 'dot product', 'cull or clip plane', 'depth replace'];
+// The same thresholds as the NV2A rules of `xodk profile report` (PROFILE_FINDING_RULES in tools/xodk/xodk.py).
 const FINDING_DEFAULTS = {
     longStageCount: 4, longStageMinPixels: 10000, largeTextureSizeClass: 3, linearTextureSizeClass: 2,
-    heavyProgramLoad: 100000, heavyLightingLoad: 20000, alwaysDepthMinPixels: 10000, largeMeshVertices: 1000,
+    heavyProgramLoad: 2000000, heavyLightingLoad: 20000, alwaysDepthMinPixels: 10000, largeMeshVertices: 1000,
     fatVertexBytes: 32, vertexCacheMissRatio: 1.5,
 };
 
@@ -851,8 +860,13 @@ function decodeSampling(value: number | number[], extra: number): SamplingState 
     return { units, runsWithoutTexture: runs };
 }
 
-interface FindingSite { site: string; draws: number; pixels: number; gpuMilliseconds: number; }
+interface FindingSite { site: string; draws: number; pixels: number; gpuMilliseconds: number; costMilliseconds?: number; }
+// The findings whose cost is paid per pixel: combiner stages, texture reads and filtering, texture shaders.
+const PIXEL_FINDINGS = new Set(['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8']);
+// A measured draw covering at most this share of its target, with a heavy vertex load, spends its GPU time on vertices.
+const VERTEX_BOUND_PIXEL_SHARE = 0.25;
 interface FindingBuilder {
+    measured?: Map<number, { site: string; gpuMilliseconds: number; pixels: number; target?: number }>;
     id: string;
     what: string;
     advice: string;
@@ -931,6 +945,8 @@ function summarizeNv2a(draws: Draw[], combinerSetups: Map<number, Nv2aCombinerSe
         if (draw.gpuMilliseconds !== undefined) {
             entry.pixels += draw.pixels ?? 0;
             entry.gpuMilliseconds += draw.gpuMilliseconds;
+            builder.measured = builder.measured ?? new Map();
+            builder.measured.set(index, { site, gpuMilliseconds: draw.gpuMilliseconds, pixels: draw.pixels ?? 0, target: draw.target });
         }
         builder.sites.set(site, entry);
         if (detail !== undefined)
@@ -1225,12 +1241,29 @@ function summarizeNv2a(draws: Draw[], combinerSetups: Map<number, Nv2aCombinerSe
             findings.set('F11', builder);
         }
     }
+    // As in `xodk profile report`: a measured draw with a heavy vertex load that covers a small part of its target spends
+    // its GPU time on vertices, so the per-pixel findings list its call site without counting its time. A finding's
+    // call sites come costliest first.
+    const vertexBound = new Set<number>();
+    for (const [index, entry] of findings.get('F9')?.measured ?? []) {
+        const target = entry.target !== undefined ? targets.get(entry.target) : undefined;
+        const targetPixels = target ? target.width * target.height : 0;
+        if (targetPixels > 0 && entry.pixels <= targetPixels * VERTEX_BOUND_PIXEL_SHARE)
+            vertexBound.add(index);
+    }
     const finishedFindings: Nv2aFinding[] = [];
     for (const id of [...findings.keys()].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))) {
         const builder = findings.get(id)!;
         if (builder.indices.size === 0 && (builder.events ?? 0) === 0)
             continue;
-        const sites = [...builder.sites.values()].sort((a, b) => b.draws - a.draws || b.pixels - a.pixels || a.site.localeCompare(b.site));
+        for (const site of builder.sites.values())
+            site.costMilliseconds = 0;
+        for (const [index, entry] of builder.measured ?? []) {
+            if (!(PIXEL_FINDINGS.has(id) && vertexBound.has(index)))
+                builder.sites.get(entry.site)!.costMilliseconds! += entry.gpuMilliseconds;
+        }
+        const sites = [...builder.sites.values()].sort((a, b) => (b.costMilliseconds ?? 0) - (a.costMilliseconds ?? 0)
+            || b.gpuMilliseconds - a.gpuMilliseconds || b.pixels - a.pixels || b.draws - a.draws || a.site.localeCompare(b.site));
         const finding: Nv2aFinding = {
             id, what: builder.what, where: sites[0]?.site ?? '', draws: builder.indices.size > 0 ? builder.indices.size : builder.events ?? 0,
             pixels: sites.reduce((sum, site) => sum + site.pixels, 0),
@@ -1764,6 +1797,49 @@ export function buildModel(capture: Capture): ProfileModel {
     }
     const measuredDraws = draws.filter((draw) => draw.gpuMilliseconds !== undefined);
     const capturedFrameNumber = unmeasuredCounts ? unmeasuredFrame : measuredDraws[0]?.frame;
+    // The measured frame's draws on a typical frame: where a span's draws add up to more than its GPU pass takes on
+    // the other frames (the median of the pass over the capture), each is scaled down by the same factor.
+    const measuredBySpan = new Map<string, { total: number; frames: Set<number | undefined> }>();
+    for (const draw of measuredDraws) {
+        const entry = measuredBySpan.get(draw.span) ?? { total: 0, frames: new Set() };
+        entry.total += draw.gpuMilliseconds ?? 0;
+        entry.frames.add(draw.frame);
+        measuredBySpan.set(draw.span, entry);
+    }
+    for (const [span, entry] of measuredBySpan) {
+        const values: number[] = [];
+        for (const frame of frames) {
+            for (const pass of frame.passes) {
+                if (pass.name === span)
+                    values.push(pass.milliseconds);
+            }
+        }
+        values.sort((a, b) => a - b);
+        const measuredMs = entry.total / Math.max(entry.frames.size, 1);
+        if (values.length < 4 || measuredMs <= 0)
+            continue;
+        const typical = (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2;
+        if (typical >= measuredMs * 0.9)
+            continue;
+        for (const draw of measuredDraws) {
+            if (draw.span === span)
+                draw.typicalGpuMilliseconds = (draw.gpuMilliseconds ?? 0) * typical / measuredMs;
+        }
+    }
+    // Mark the frames measured draw by draw (as `xodk profile report` does): they stay in the frames row and out of
+    // the frame statistics, unless they are most of the capture.
+    const measuredNumbers = new Set<number>();
+    for (const draw of measuredDraws) {
+        if (draw.frame !== undefined)
+            measuredNumbers.add(draw.frame);
+    }
+    if (unmeasuredCounts && unmeasuredFrame !== undefined)
+        measuredNumbers.add(unmeasuredFrame);
+    const measuredFrames = frames.filter((frame) => measuredNumbers.has(frame.frame));
+    if (measuredFrames.length > 0 && measuredFrames.length * 2 <= frames.length) {
+        for (const frame of measuredFrames)
+            frame.measured = true;
+    }
     if (unmeasuredCounts) {
         // A measured draw's GPU time runs from the report after the draw before to its own report: unmeasured draws
         // between the two are charged to it. Unmeasured draws before the first measured draw are before its first
@@ -2273,7 +2349,8 @@ function summarizeMemoryMap(capture: Capture, snapshots: Map<string, { at: numbe
 function summarize(frames: Frame[], spanTotals: Map<string, Totals>, waitTotals: Map<string, Totals>, draws: Draw[],
     screenPixels: number, counters: Map<string, Counter>, snapshots: Map<string, { at: number; resources: Resource[] }>,
     fileCalls: FileCall[], allocations: Allocations, unmeasured?: CapturedFrame['unmeasured'], capturedFrameNumber?: number): Summary {
-    const times = frames.map((frame) => frame.end - frame.start);
+    const counted = frames.filter((frame) => !frame.measured);
+    const times = counted.map((frame) => frame.end - frame.start);
     const gpuFrames = frames.filter((frame) => frame.gpu !== undefined);
     const passes = new Map<string, { total: number; longest: number; frames: number }>();
     for (const frame of gpuFrames) {
@@ -2289,7 +2366,8 @@ function summarize(frames: Frame[], spanTotals: Map<string, Totals>, waitTotals:
         frameCount: frames.length,
         averageFrame: times.length > 0 ? times.reduce((sum, time) => sum + time, 0) / times.length : 0,
         longestFrame: times.length > 0 ? Math.max(...times) : 0,
-        slowest: [...frames].sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, 10),
+        slowest: [...counted].sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, 10),
+        measuredFrames: frames.filter((frame) => frame.measured),
         gpuFrames: gpuFrames.length,
         averageGpu: gpuFrames.length > 0 ? gpuFrames.reduce((sum, frame) => sum + frame.gpu!, 0) / gpuFrames.length : 0,
         longestGpu: gpuFrames.length > 0 ? Math.max(...gpuFrames.map((frame) => frame.gpu!)) : 0,
@@ -2449,7 +2527,8 @@ export function summarizeRange(model: ProfileModel, start: number, end: number):
             passes.set(pass.name, entry);
         }
     }
-    const times = frames.map((frame) => frame.end - frame.start);
+    const counted = frames.filter((frame) => !frame.measured);
+    const times = counted.map((frame) => frame.end - frame.start);
     const screenPixels = model.summary.capturedFrame.screenPixels;
     const captured = model.summary.capturedFrame;
     const capturedInRange = captured.frame !== undefined && model.draws.some((draw) => draw.frame === captured.frame && draw.time >= start && draw.time <= end);
@@ -2457,7 +2536,8 @@ export function summarizeRange(model: ProfileModel, start: number, end: number):
         frameCount: frames.length,
         averageFrame: times.length > 0 ? times.reduce((sum, time) => sum + time, 0) / times.length : 0,
         longestFrame: times.length > 0 ? Math.max(...times) : 0,
-        slowest: [...frames].sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, 10),
+        slowest: [...counted].sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, 10),
+        measuredFrames: frames.filter((frame) => frame.measured),
         gpuFrames: gpuFrames.length,
         averageGpu: gpuFrames.length > 0 ? gpuFrames.reduce((sum, frame) => sum + frame.gpu!, 0) / gpuFrames.length : 0,
         longestGpu: gpuFrames.length > 0 ? Math.max(...gpuFrames.map((frame) => frame.gpu!)) : 0,
