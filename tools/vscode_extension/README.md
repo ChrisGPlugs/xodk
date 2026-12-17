@@ -15,7 +15,8 @@ Debug XODK titles on original Xbox consoles and in xemu through OXOS's debugger 
 - **Profile** (on a console or xemu): records the running title for a few seconds (`xodk profile capture`) and opens
   the `.xprof` capture in XODK's profile view: the timeline (frames and budget, GPU passes, each thread's spans, GPU
   waits, blocking waits, file calls, run lanes, interrupts/DPCs, audio, counters, log, vertical blanks), the memory map
-  legend and pie chart, the frame-time and span-duration histograms, the flame graph and call tree, frame replay, and
+  legend and pie chart, the NV2A pipeline panel (one card for each call site: vertices and vertex program, texture
+  units, combiner stages and output state, red where a finding applies), the frame-time and span-duration histograms, the flame graph and call tree, frame replay, and
   tables of slowest frames, spans, waits, draws, the captured frame, CPU source lines and functions, file I/O,
   allocations, memory, resources and counters. **Tables follow zoom** summarizes the visible range; **Disassemble a
   function** shows per-instruction samples and counter deltas per instruction and source line (inlined functions

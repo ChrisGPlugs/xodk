@@ -716,6 +716,10 @@ header h1 { font-size: 1.2em; margin: 0 0 4px 0; }
 #flameTip { position: absolute; pointer-events: none; display: none; padding: 4px 8px; white-space: nowrap;
             background: var(--vscode-editorHoverWidget-background); color: var(--vscode-editorHoverWidget-foreground);
             border: 1px solid var(--vscode-editorHoverWidget-border); }
+#nv2a { position: relative; display: none; padding: 0 12px 8px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+#nv2a h2 { font-size: 1em; margin: 8px 0 4px 0; }
+#nv2a canvas { display: block; width: 100%; cursor: pointer; }
+#nv2aNote { opacity: 0.8; margin-top: 2px; }
 #steps { display: none; padding: 0 12px 8px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
 #steps h2 { font-size: 1em; margin: 8px 0 4px 0; }
 #steps .stepper { display: flex; gap: 16px; align-items: flex-start; }
@@ -759,6 +763,7 @@ tr.go:hover { background: var(--vscode-list-hoverBackground); }
 <section id="summary"><div id="verdict" class="verdict"></div><div id="trust" class="trust"></div>
 <div id="captureQuality" class="capture-quality"></div><div id="findings"></div></section>
 <div id="timeline"><canvas id="canvas"></canvas><div id="tip"></div></div>
+<section id="nv2a"><h2 id="nv2aHeading"></h2><canvas id="nv2aCanvas"></canvas><div id="nv2aNote"></div></section>
 <section id="memory" style="display:none"><h2 id="memoryHeading"></h2>
 <div id="memoryPanel"><div id="memoryLegend"></div><div id="memoryChart"><canvas id="memoryPie"></canvas></div></div>
 <div id="memoryText"></div></section>
@@ -823,6 +828,7 @@ let spanRequestId = 0;
 let disasmRequestId = 0;
 let disasmData = null;
 let disasmError = '';
+let nv2aHits = [];         // the NV2A panel's cards as last drawn: { y0, y1, card }
 let step = 0;              // the draw the frame's pictures show (its place among the draws with a picture)
 const STEP_SCALE = 3;      // the pictures' size on the page  // the flame graph's boxes as last drawn, for its hover
 const FLAME_ROW = 16;
@@ -952,6 +958,7 @@ function draw() {
     drawHistogram();
     drawMemory();
     drawSpanHistogram();
+    drawNv2a();
     if (rangeTables)
         requestRange();
 }
@@ -1799,6 +1806,292 @@ function drawFlame() {
 }
 
 // The pictures of a frame's draws: the one after the draw step names, scaled up, with the draw's details beside it.
+// A call site without its namespace and folders: DrawTerrain (main.cpp:288).
+function shortSite(site) {
+    return String(site || '').replace(/\(anonymous namespace\)::/g, '').replace(/\(([^()]*[\\/])?([^()\\/]+:\d+)\)/, '($2)');
+}
+
+function grouped(value) {
+    return Math.round(value).toLocaleString('en-US');
+}
+
+// The NV2A pipeline panel's cards: the draws that carry pipeline facts, grouped by call site and by what the GPU was
+// set up to do for them (vertex source and program, texture units, combiner stages, output tests). GPU time and pixels
+// come from the captured frame's draws; counts are per frame over the whole capture. The costliest card comes first.
+function nv2aCards() {
+    if (!model || !model.nv2a)
+        return [];
+    const setups = new Map();
+    for (const setup of model.nv2a.combinerSetups)
+        setups.set(setup.setup, setup);
+    const programs = new Map();
+    for (const program of model.nv2a.programs)
+        programs.set(program.serial, program);
+    const findingNames = new Map();
+    for (const finding of model.nv2a.findings)
+        findingNames.set(finding.id, finding.what);
+    const drawnFrames = new Set();
+    const cards = new Map();
+    for (const draw of model.draws) {
+        const pipeline = draw.pipeline;
+        if (!pipeline)
+            continue;
+        drawnFrames.add(draw.frame);
+        const setup = setups.get(pipeline.setup);
+        const units = draw.sampling ? draw.sampling.units : [];
+        const key = [draw.site, pipeline.primitive, pipeline.indexed, pipeline.vertexSource, pipeline.vertexBytes, pipeline.program,
+            pipeline.programSerial, pipeline.lights, pipeline.depthCulling, pipeline.blend, pipeline.alphaTest, pipeline.depthWrite,
+            setup ? [setup.stages, setup.deadStages.join(','), setup.copyOnlyStages.join(','), setup.readsTextureUnits.join(',')].join('/') : '',
+            units.map(function (unit) { return [unit.enabled, unit.minify, unit.anisotropy, unit.mipmaps, unit.compressed].join('/'); }).join(';')].join('|');
+        let card = cards.get(key);
+        if (!card) {
+            card = { site: draw.site, time: draw.time, pipeline: pipeline, setup: setup || null, units: units,
+                program: pipeline.program ? programs.get(pipeline.programSerial) || null : null,
+                draws: 0, elements: 0, measured: 0, gpuMilliseconds: 0, pixels: 0, findings: new Map() };
+            cards.set(key, card);
+        }
+        card.draws++;
+        card.elements += draw.elements || 0;
+        if (draw.gpuMilliseconds !== undefined) {
+            card.measured++;
+            card.gpuMilliseconds += draw.gpuMilliseconds;
+            card.pixels += draw.pixels || 0;
+        }
+        for (const id of draw.findings || [])
+            card.findings.set(id, findingNames.get(id) || id);
+    }
+    // A single copy-only stage is the normal fixed-function set-up, so it is no finding without a dead stage (the report says the same).
+    for (const card of cards.values()) {
+        if (card.findings.has('F1') && !(card.setup && card.setup.deadStages.length > 0))
+            card.findings.delete('F1');
+    }
+    const frames = Math.max(drawnFrames.size, 1);
+    const list = [...cards.values()];
+    for (const card of list) {
+        card.drawsPerFrame = card.draws / frames;
+        card.elementsPerFrame = card.elements / frames;
+        card.slotLoad = card.program && card.program.slots ? card.program.slots * card.elementsPerFrame : 0;
+    }
+    list.sort(function (a, b) {
+        return b.gpuMilliseconds - a.gpuMilliseconds || b.slotLoad - a.slotLoad || b.elementsPerFrame - a.elementsPerFrame;
+    });
+    return list;
+}
+
+const NV2A_CARD = 150;         // one card's height
+const NV2A_LABEL = 84;         // the row labels' column
+const NV2A_PROGRAM_SLOTS = 136;
+const NV2A_STAGES = 8;
+const NV2A_SHOWN = 6;          // cards drawn; the rest are counted under the panel
+
+function showNv2a() {
+    const section = document.getElementById('nv2a');
+    const cards = nv2aCards();
+    if (cards.length === 0) {
+        section.style.display = 'none';
+        return;
+    }
+    section.style.display = 'block';
+    const measured = cards.some(function (card) { return card.measured > 0; });
+    document.getElementById('nv2aHeading').textContent = 'NV2A pipeline by call site' +
+        (measured ? ' (GPU time and pixels from the captured frame, costliest first)' : ' (no captured frame: capture with --for gpu for GPU time and pixels)');
+    const hidden = cards.length - Math.min(cards.length, NV2A_SHOWN);
+    document.getElementById('nv2aNote').textContent = 'Combiner stages: filled = its result reaches the pixel, struck = dead (computed, never used), ' +
+        'striped = copy only, outline = not enabled. Click a card to open its call site.' +
+        (hidden > 0 ? ' ' + hidden + ' more call site' + (hidden === 1 ? '' : 's') + ' with less GPU time are in the tables below.' : '');
+    drawNv2a();
+}
+
+function drawNv2a() {
+    const canvas = document.getElementById('nv2aCanvas');
+    const width = canvas.clientWidth;
+    if (!model || !model.nv2a || width === 0)
+        return;
+    const cards = nv2aCards().slice(0, NV2A_SHOWN);
+    if (cards.length === 0)
+        return;
+    const ratio = window.devicePixelRatio || 1;
+    const height = cards.length * NV2A_CARD;
+    canvas.style.height = height + 'px';
+    canvas.width = Math.floor(width * ratio);
+    canvas.height = Math.floor(height * ratio);
+    const context = canvas.getContext('2d');
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    const family = getComputedStyle(document.body).fontFamily;
+    const foreground = themeColor('--vscode-foreground', '#ccc');
+    const border = themeColor('--vscode-panel-border', '#555');
+    const good = themeColor('--vscode-charts-green', '#89d185');
+    const warn = themeColor('--vscode-charts-yellow', '#cca700');
+    const bad = themeColor('--vscode-charts-red', '#f14c4c');
+    const blue = themeColor('--vscode-charts-blue', '#3794ff');
+    const maxGpu = Math.max.apply(null, cards.map(function (card) { return card.gpuMilliseconds; }).concat([0.001]));
+    const text = function (value, x, y, color, alpha, bold) {
+        context.font = (bold ? '600 ' : '') + '12px ' + family;
+        context.fillStyle = color || foreground;
+        context.globalAlpha = alpha === undefined ? 1 : alpha;
+        context.fillText(value, x, y);
+        const measuredWidth = context.measureText(value).width;
+        context.globalAlpha = 1;
+        return x + measuredWidth;
+    };
+    context.textBaseline = 'middle';
+    nv2aHits = [];
+    cards.forEach(function (card, index) {
+        const top = index * NV2A_CARD;
+        const has = function (id) { return card.findings.has(id); };
+        nv2aHits.push({ y0: top, y1: top + NV2A_CARD, card: card });
+        if (index > 0) {
+            context.strokeStyle = border;
+            context.beginPath();
+            context.moveTo(0, top + 0.5);
+            context.lineTo(width, top + 0.5);
+            context.stroke();
+        }
+        // Title: the call site, then what it cost in the captured frame, and a bar of its share of the costliest card.
+        let x = text(shortSite(card.site), 0, top + 14, foreground, search && !matches(card.site) ? 0.35 : 1, true);
+        const screen = model.nv2a && model.nv2a.targets && model.nv2a.targets.length > 0 ? model.nv2a.targets[0].width * model.nv2a.targets[0].height : 0;
+        const fill = screen > 0 && card.pixels >= 1.5 * screen ? ' (' + (card.pixels / screen).toFixed(1) + ' times the ' + model.nv2a.targets[0].width + 'x' + model.nv2a.targets[0].height + ' target)' : '';
+        const cost = card.measured > 0 ? milliseconds(card.gpuMilliseconds) + ' GPU, ' + grouped(card.pixels) + ' pixels written' + fill : 'GPU time not captured';
+        const perFrame = Math.abs(card.drawsPerFrame - Math.round(card.drawsPerFrame)) < 0.05 ? String(Math.round(card.drawsPerFrame)) : card.drawsPerFrame.toFixed(1);
+        x = text('   ' + cost + ', ' + perFrame + ' draw' + (perFrame === '1' ? '' : 's') + ' a frame', x, top + 14, foreground, 0.85);
+        const barLeft = NV2A_LABEL, barWidth = Math.max(width - NV2A_LABEL - 12, 40);
+        context.globalAlpha = 0.25;
+        context.fillStyle = border;
+        context.fillRect(barLeft, top + 26, barWidth, 6);
+        context.globalAlpha = 1;
+        if (card.measured > 0) {
+            context.fillStyle = card.gpuMilliseconds >= model.budgetMs * 0.5 ? bad : card.gpuMilliseconds >= model.budgetMs * 0.15 ? warn : blue;
+            context.fillRect(barLeft, top + 26, Math.max(barWidth * card.gpuMilliseconds / maxGpu, 2), 6);
+        }
+        text('GPU time', 0, top + 29, foreground, 0.7);
+
+        // Vertices: how many, how large, where from, and the vertex program's length against the NV2A's 136 slots.
+        const pipeline = card.pipeline;
+        let y = top + 48;
+        text('Vertices', 0, y, foreground, 0.7);
+        const heavy = has('F9');
+        x = text(grouped(card.elementsPerFrame) + ' a frame, ' + pipeline.vertexBytes + ' B each, ' + (pipeline.indexed ? 'indexed ' : '') + pipeline.primitive +
+            ' from ' + (pipeline.vertexSource === 'immediate' ? 'glBegin' : 'a ' + pipeline.vertexSource), NV2A_LABEL, y, foreground);
+        if (card.program && card.program.slots) {
+            const slots = card.program.slots;
+            x += 16;
+            const slotWidth = width < 1200 ? 1.5 : 2, stripWidth = NV2A_PROGRAM_SLOTS * slotWidth;
+            context.strokeStyle = border;
+            context.strokeRect(x + 0.5, y - 5.5, stripWidth, 11);
+            context.fillStyle = heavy ? bad : slots > 60 ? warn : good;
+            context.fillRect(x + 1, y - 5, Math.min(slots, NV2A_PROGRAM_SLOTS) * slotWidth - 1, 10);
+            x += stripWidth + 8;
+            text('vertex program: ' + slots + ' of ' + NV2A_PROGRAM_SLOTS + ' slots, ' + compact(Math.round(card.slotLoad)) + ' slot runs a frame',
+                x, y, heavy ? bad : foreground);
+        } else {
+            text(',  ' + (pipeline.program ? 'vertex program' : 'fixed function' + (pipeline.lights ? ', ' + pipeline.lights + ' light' + (pipeline.lights === 1 ? '' : 's') : '')),
+                x, y, foreground, 0.85);
+        }
+
+        // Textures: the four units, with what each costs to sample.
+        y = top + 68;
+        text('Textures', 0, y, foreground, 0.7);
+        const reads = card.setup ? card.setup.readsTextureUnits.concat(card.setup.shaderReadTextureUnits || []) : null;
+        const unitWidth = Math.min(Math.floor((width - NV2A_LABEL - 12) / 4) - 6, 230);
+        for (let unit = 0; unit < 4; unit++) {
+            const state = card.units[unit];
+            const left = NV2A_LABEL + unit * (unitWidth + 6);
+            const unread = state && state.enabled && reads !== null && reads.indexOf(unit) < 0;
+            const costly = state && state.enabled && ((state.anisotropy > 1 && has('F4')) || (!state.mipmaps && has('F5')) || (unread && has('F2')));
+            context.strokeStyle = costly ? bad : border;
+            context.globalAlpha = state && state.enabled ? 1 : 0.5;
+            context.strokeRect(left + 0.5, y - 8.5, unitWidth, 17);
+            context.globalAlpha = 1;
+            let label = unit + ': off';
+            if (state && state.enabled) {
+                label = unit + ': ' + state.minify + (state.mipmaps ? '' : ', no mipmaps') + (state.anisotropy > 1 ? ', ' + state.anisotropy + 'x anisotropic' : '') +
+                    (state.compressed ? ', compressed' : '') + (unread ? ', never read' : '');
+            }
+            text(label, left + 5, y, costly ? bad : foreground, state && state.enabled ? 1 : 0.5);
+        }
+
+        // Combiners: the eight stages and the final combiner.
+        y = top + 90;
+        text('Combiners', 0, y, foreground, 0.7);
+        const setup = card.setup;
+        const box = 22, gap = 4;
+        let live = 0;
+        for (let stage = 0; stage < NV2A_STAGES; stage++) {
+            const left = NV2A_LABEL + stage * (box + gap);
+            const enabled = setup && setup.stages !== null && stage < setup.stages;
+            const dead = enabled && setup.deadStages.indexOf(stage) >= 0;
+            const copy = enabled && !dead && setup.copyOnlyStages.indexOf(stage) >= 0;
+            if (enabled && !dead && !copy) {
+                live++;
+                context.fillStyle = good;
+                context.fillRect(left, y - 9, box, 18);
+            } else if (dead) {
+                context.globalAlpha = 0.3;
+                context.fillStyle = foreground;
+                context.fillRect(left, y - 9, box, 18);
+                context.globalAlpha = 1;
+                context.strokeStyle = bad;
+                context.lineWidth = 2;
+                context.beginPath();
+                context.moveTo(left + 2, y + 7);
+                context.lineTo(left + box - 2, y - 7);
+                context.stroke();
+                context.lineWidth = 1;
+            } else if (copy) {
+                context.strokeStyle = has('F1') ? warn : border;
+                context.strokeRect(left + 0.5, y - 8.5, box - 1, 17);
+                context.beginPath();
+                for (let stripe = 4; stripe < box; stripe += 5) {
+                    context.moveTo(left + stripe, y - 8);
+                    context.lineTo(left + stripe, y + 8);
+                }
+                context.stroke();
+            } else {
+                context.globalAlpha = 0.4;
+                context.strokeStyle = border;
+                context.strokeRect(left + 0.5, y - 8.5, box - 1, 17);
+                context.globalAlpha = 1;
+            }
+            context.font = '11px ' + family;
+            context.fillStyle = enabled && !dead && !copy ? '#000' : foreground;
+            context.globalAlpha = enabled ? 1 : 0.4;
+            context.fillText(String(stage), left + box / 2 - 3, y);
+            context.globalAlpha = 1;
+        }
+        x = NV2A_LABEL + NV2A_STAGES * (box + gap) + 4;
+        x = text('→', x, y, foreground, 0.7) + 6;
+        context.strokeStyle = border;
+        context.strokeRect(x + 0.5, y - 8.5, 40, 17);
+        text('final', x + 6, y, foreground, 0.9);
+        x += 52;
+        if (setup && setup.stages !== null) {
+            const deadCount = setup.deadStages.length, copyCount = setup.copyOnlyStages.length;
+            const wasteful = has('F1');
+            text(setup.stages + ' stage' + (setup.stages === 1 ? '' : 's') + ' enabled, ' + live + ' used' +
+                (deadCount ? ', ' + deadCount + ' dead' : '') + (copyCount ? ', ' + copyCount + ' copy only' : '') +
+                (setup.readsTextureUnits.length ? ', reads texture ' + setup.readsTextureUnits.join(' and ') : ', reads no texture'),
+                x, y, wasteful ? bad : foreground);
+        } else {
+            text('combiner set-up not recorded', x, y, foreground, 0.6);
+        }
+
+        // Output: the tests and writes each pixel goes through.
+        y = top + 112;
+        text('Output', 0, y, foreground, 0.7);
+        const culling = pipeline.depthCulling ? 'depth culling on' : 'depth culling off (' + pipeline.depthCullingOff.join(', ') + ')';
+        x = text(culling, NV2A_LABEL, y, pipeline.depthCulling ? foreground : bad);
+        x = text(', blending ' + (pipeline.blend ? 'on' : 'off') + ', alpha test ' + (pipeline.alphaTest ? 'on' : 'off') + ', depth write ' +
+            (pipeline.depthWrite ? 'on' : 'off') + (pipeline.stencil ? ', stencil on' : ''), x, y, foreground, 0.85);
+        y = top + 132;
+        text('Findings', 0, y, foreground, 0.7);
+        if (card.findings.size > 0)
+            text([...card.findings.values()].join(' · '), NV2A_LABEL, y, bad);
+        else
+            text('none', NV2A_LABEL, y, foreground, 0.6);
+    });
+}
+
 function showStep() {
     const section = document.getElementById('steps');
     const pictures = model.pictures;
@@ -2100,7 +2393,7 @@ function showTables() {
         tables.appendChild(comparisonTable());
     if (model.nv2a && model.nv2a.findings.length > 0) {
         const findings = model.nv2a.findings;
-        tables.appendChild(table('Findings', ['id', 'finding', 'draws', 'GPU ms', 'pixels', 'where', 'details', 'advice'],
+        tables.appendChild(table('NV2A findings', ['id', 'finding', 'draws', 'GPU ms', 'pixels', 'where', 'details', 'advice'],
             findings.map(function (finding) {
                 const details = Object.keys(finding.details).map(function (name) { return name + ': ' + finding.details[name]; }).join(', ');
                 return [finding.id, finding.what, String(finding.draws), finding.gpuMilliseconds.toFixed(2), String(finding.pixels),
@@ -2541,6 +2834,15 @@ document.getElementById('stepSlider').addEventListener('input', function (event)
     step = Number(event.target.value);
     showStep();
 });
+document.getElementById('nv2aCanvas').addEventListener('click', function (event) {
+    const box = event.target.getBoundingClientRect();
+    const py = event.clientY - box.top;
+    const hit = nv2aHits.find(function (item) { return py >= item.y0 && py < item.y1; });
+    if (hit) {
+        goToTime(hit.card.time);
+        vscodeApi.postMessage({ type: 'source', site: hit.card.site });
+    }
+});
 document.getElementById('compare').addEventListener('click', function () { vscodeApi.postMessage({ type: 'compare' }); });
 window.addEventListener('keydown', function (event) {
     if (!model || event.target === searchBox || event.ctrlKey || event.metaKey || event.altKey)
@@ -2683,6 +2985,7 @@ window.addEventListener('message', function (event) {
     showHeader();
     showHistogram();
     showSpanHistogram();
+    showNv2a();
     showStep();
     showTables();
     draw();
