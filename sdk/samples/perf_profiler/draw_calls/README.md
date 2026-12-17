@@ -1,93 +1,77 @@
 # Draw calls
 
-With the fixes off the meter shows OVER BUDGET at about 30 fps and 490 draws are submitted a frame; the crate field updates slowly.
+Too many small draws: the GPU has little to do, but the CPU spends the frame feeding it. This sample shows how
+**draw call records** point at the call site. [Profiler guide](../../../docs/profiler.md#draw-calls)
 
-**Measured on a 1.6 console.** Every figure in this README is from that console.
+## 1. See the problem
 
-![Draw calls: the problem state on screen](screenshot.png)
+![A field of crates at about 30 fps, meter reading OVER BUDGET](screenshot.png)
 
-*The problem state: the shared frame meter, the scene and the fix panel.*
+The meter reads OVER BUDGET. The scene is only a field of textured crates.
 
-## What you see
-
-With the fixes off the meter shows OVER BUDGET at about 30 fps and 490 draws are submitted a frame; the crate field updates slowly.
-
-The meter is the same in every `perf_profiler` sample: a bar for frame time against the 16.7 ms budget, a large OVER BUDGET
-or ON BUDGET status, the longest frame and a moving sweep. Additional bars appear when the cost is outside the frame
-time (audio or memory). The fix panel sits at the bottom right.
-
-## Capture
-
-Command line (the `draws` preset):
+## 2. Capture it
 
 ```sh
+make run
 bin/xodk profile capture HOST --for draws --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
-With `make profile FOR=draws` the same capture is written to
-`build/profiles/before.xprof` and reported in one step. Open the file in VS Code or run
-`bin/xodk profile report build/profiles/before.xprof`; the report starts with the verdict and findings.
+No console? Open the shipped `captures/before.xprof` in VS Code instead.
 
-## Diagnose
+## 3. Read the verdict
 
-![Profiler report before the fix](profile_before.png)
-
-*The current text report for the problem capture: verdict, trust, first finding and call site.*
-
-1. Run the sample and watch the meter: with both fixes off it reads OVER BUDGET at about 30 fps.
-2. Capture with the `draws` preset. Read `Verdict` (`OVER BUDGET, CPU-bound`) and `Trust`; the ring is sized automatically for draw records.
-3. Read the first finding: `immediate_mode_draws`, about 490 draws a frame submitted vertex by vertex at `DrawCrateImmediately (main.cpp:189)`. The **draw calls by call site** table shows the same site; `state_resent_per_draw` reports transform state sent by every draw.
-4. Confirm with the `crates` span: it takes about 35 ms a frame of the 36 ms frame.
-
-The finding points to the draw calls by call site and state groups sent. The view shows the same finding in its summary panel; clicking the call
-site opens the source line.
-
-## Root cause
-
-`DrawCrateImmediately` calls `glBegin` at `main.cpp:189` once per crate, and binds, enables and disables state around every crate.
-
-## Fix
-
-**Static VBO** pre-transforms the crates into one vertex buffer and draws with `glDrawArrays`; **Sort by texture** groups crates by texture and sets texture and blending per group. Both on gives 3 draws and 60 fps.
-
-At the console, plug the remote pad and play the script, or press the switches by hand:
-
-```sh
-bin/xodk pad --console HOST plug
-bin/xodk pad --console HOST play fix.pad
+```text
+Verdict: OVER BUDGET, CPU-bound. 36.0 ms average against 16.7 ms, 82 of 82 frames over.
+  1. 10.49 ms  491 draws a frame are submitted vertex by vertex   DrawCrateImmediately (main.cpp:189)
+  3.  2.01 ms  100% of draws resend transform state               DrawCrateImmediately (main.cpp:189)
 ```
 
-Or press A once, then D-pad down and A between switches. Each switch prints a line such as
-`draw_calls: <switch> on`; `bin/xodk log HOST` shows it.
+CPU-bound, and the first finding is about how the draws are sent, not about what they draw.
 
-![The fixed state on screen](screenshot_fixed.png)
+## 4. Find the cause
 
-*The fixed state after toggling the switch: the meter shows ON BUDGET and the symptom is gone.*
+![Timeline and NV2A panel before the fix](view_before.png)
 
-## Verify
+1. Every frame is red, about 36.9 ms.
+2. The `crates` span is 35.2 ms of it.
+3. The lane under the span has one tick for each draw call. It is a solid comb: hundreds of draws inside one span.
+4. The NV2A pipeline panel names the call site: `DrawCrateImmediately` issues 484 draws a frame, each a few quads
+   sent through `glBegin`.
 
-![Compare output after the fix](verify.png)
+`main.cpp:189` is one `glBegin` for each crate, with its own matrix:
 
-*The compare command with the expected metric and regression check: exit 0 only after the fix.*
-
-![Profiler report after the fix](profile_after.png)
-
-*The report after the fix: the verdict and findings for the fixed capture.*
-
-Capture `after.xprof` with the same preset after the fix and compare:
-
-```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:crates<2ms" --fail-on-regression
-bin/xodk profile check build/profiles/after.xprof
+```cpp
+glPushMatrix();
+glTranslatef(crate.x, CRATE_HALF, crate.z);
+glBegin(GL_QUADS);
+for (const CrateVertex &corner : crates.model) { ... glVertex3f(corner.x, corner.y, corner.z); }
+glEnd();
+glPopMatrix();
 ```
 
-The compare prints a verdict line, exits 0 after the fix, and exits 1 before it (the expectation or a regression fails).
-`profile check` uses the default limit of no more than one frame over budget; with the budget headroom you agreed,
-put `maxFrameMs`, `p99Ms`, `maxOverBudget`, `span` and `counter` limits in `profile_limits.json` beside the title and
-it is picked up. `make verify` runs the compare on the reference captures shipped here.
+## 5. Fix it
 
-## Reference captures
+Turn on **Static VBO** and **Sort by texture** (`bin/xodk pad --console HOST play fix.pad`). All crates go into one
+vertex buffer at start-up and are drawn with one call for each texture.
 
-`captures/before.xprof` and `captures/after.xprof` are console captures of the problem and fix states. With no
-console, run `bin/xodk profile report captures/before.xprof --summary`, `bin/xodk profile compare captures/before.xprof
-captures/after.xprof --expect "span:crates<2ms" --fail-on-regression`, or `make verify`.
+![The same crates at 60 fps, meter reading ON BUDGET](screenshot_fixed.png)
+
+## 6. Prove the fix
+
+![Timeline and NV2A panel after the fix](view_after.png)
+
+1. Every frame is green at 16.7 ms.
+2. The draw lane has two ticks a frame.
+3. The panel shows the same 11,616 vertices a frame, in 2 draws from a buffer.
+
+```sh
+bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:crates<2ms"
+```
+
+```text
+draws per frame: 490.91 ->  3.02      (-99%)  improved
+frames average:  36.00 ms -> 16.61 ms (-54%)  improved
+spans  crates:   34.90 ms ->  0.31 ms (-99%)  improved
+```
+
+`make verify` runs the same compare on the shipped captures.

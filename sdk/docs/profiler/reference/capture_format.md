@@ -3,7 +3,7 @@
 `xodk profile capture` writes one JSON document: the events the title's recorder wrote into its ring during the capture,
 the strings their names point at, and the data the host tool collected through the debugger (CPU samples, stacks,
 pictures, outstanding allocations). `xodk profile report`, `xodk profile compare`, `xodk profile pictures` and the VS
-Code extension's profile view read it. Profiles ([the profiler guide](../README.md)) describes how to capture and read one.
+Code extension's profile view read it. [The profiler guide](../../profiler.md) describes how to capture and read one.
 
 ## Compatibility
 

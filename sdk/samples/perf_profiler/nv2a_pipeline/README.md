@@ -1,93 +1,94 @@
 # NV2A pipeline
 
-With the fixes off the meter shows OVER BUDGET at about 30 fps; the GPU window shows terrain about 32 ms with push buffer waits, and the terrain moves slowly.
+The GPU is the limit, and overdraw is low. The cost is in how the NV2A is set up: the vertex program, the register
+combiners and the texture filter. This sample shows how the **NV2A pipeline panel** tells them apart.
+[Profiler guide](../../../docs/profiler.md#nv2a-pipeline)
 
-**Measured on a 1.6 console.** Every figure in this README is from that console.
+## 1. See the problem
 
-![NV2A pipeline: the problem state on screen](screenshot.png)
+![A terrain mound on a checkered floor at 30 fps, meter reading OVER BUDGET](screenshot.png)
 
-*The problem state: the shared frame meter, the scene and the fix panel.*
+The meter reads OVER BUDGET at 30 fps, for one small mound and a floor.
 
-## What you see
-
-With the fixes off the meter shows OVER BUDGET at about 30 fps; the GPU window shows terrain about 32 ms with push buffer waits, and the terrain moves slowly.
-
-The meter is the same in every `perf_profiler` sample: a bar for frame time against the 16.7 ms budget, a large OVER BUDGET
-or ON BUDGET status, the longest frame and a moving sweep. Additional bars appear when the cost is outside the frame
-time (audio or memory). The fix panel sits at the bottom right.
-
-## Capture
-
-Command line (the `gpu` preset):
+## 2. Capture it
 
 ```sh
+make run
 bin/xodk profile capture HOST --for gpu --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
-With `make profile FOR=gpu` the same capture is written to
-`build/profiles/before.xprof` and reported in one step. Open the file in VS Code or run
-`bin/xodk profile report build/profiles/before.xprof`; the report starts with the verdict and findings.
+No console? Open the shipped `captures/before.xprof` in VS Code instead.
 
-## Diagnose
+## 3. Read the verdict
 
-![Profiler report before the fix](profile_before.png)
-
-*The current text report for the problem capture: verdict, trust, first finding and call site.*
-
-1. Run the sample and watch the meter: with the fixes off it reads OVER BUDGET at about 30 fps, and frame statistics show terrain GPU time and push buffer waits.
-2. Capture with the `gpu` preset. Read `Verdict` (`OVER BUDGET, GPU-bound`).
-3. Read the first findings: `nv2a_dead_combiner_stage`, `nv2a_long_combiner_setup` and `nv2a_anisotropy_on` at `DrawFloor (main.cpp:264)`, then `nv2a_heavy_vertex_load` at `DrawTerrain (main.cpp:288)`.
-4. Confirm in the **NV2A** findings and tables: the combiner set-up has dead stages and 8 stages, texture sampling is 8x anisotropic, and the terrain program has 105 slots. The `terrain` span takes about 22 ms a frame from push buffer waits.
-
-The finding points to the NV2A findings, combiner/program tables and captured frame. The view shows the same finding in its summary panel; clicking the call
-site opens the source line.
-
-## Root cause
-
-`DrawFloor` at `main.cpp:264` uses an eight-stage combiner set-up with dead stages and 8x anisotropy; `DrawTerrain` at `main.cpp:288` runs a 105-slot vertex program over a large indexed grid.
-
-## Fix
-
-**Short program** uses the 8-slot program, **Minimal combiner** keeps one stage, and **Anisotropy off** sets anisotropy to 1. GPU frame time falls from about 34 ms to about 4 ms and the frame holds 60 fps.
-
-At the console, plug the remote pad and play the script, or press the switches by hand:
-
-```sh
-bin/xodk pad --console HOST plug
-bin/xodk pad --console HOST play fix.pad
+```text
+Verdict: OVER BUDGET, GPU-bound. 34.1 ms average against 16.7 ms, 106 of 106 frames over.
+  1. 55.45 ms  dead or copy only combiner stage          DrawFloor (main.cpp:264)
+  2. 55.45 ms  long combiner set up over many pixels     DrawFloor (main.cpp:264)
+  3. 55.45 ms  anisotropic filtering on                  DrawFloor (main.cpp:264)
+  4. 54.12 ms  heavy vertex load                         DrawTerrain (main.cpp:288)
 ```
 
-Or press A once, then D-pad down and A between switches. Each switch prints a line such as
-`nv2a_pipeline: <switch> on`; `bin/xodk log HOST` shows it.
+Four findings, all real. The number beside an NV2A finding is the GPU time of the draws that carry it, not what
+fixing it saves, and it lists the first call site only. The panel shows which of the four the time is in.
 
-![The fixed state on screen](screenshot_fixed.png)
+## 4. Find the cause
 
-*The fixed state after toggling the switch: the meter shows ON BUDGET and the symptom is gone.*
+![Timeline and NV2A pipeline panel before the fix](view_before.png)
 
-## Verify
+1. Frames take 33.6 or 49.8 ms.
+2. The CPU spends 28 ms inside the `terrain` span.
+3. Under it are `push buffer room` waits: the CPU is waiting for the GPU to take more commands. GPU-bound.
+4. The panel has one card for each call site, costliest first. `DrawTerrain` has the whole GPU bar: 54.1 ms for
+   only 24,204 pixels.
+5. Its vertex program uses 105 of the 136 slots and runs on 217,800 vertices a frame.
+6. Texture unit 0 is filtered with 8x anisotropy.
+7. Eight combiner stages are enabled and seven are dead (struck through): nothing reads their output.
+8. `DrawFloor` has the same combiner set-up and the same filter over seven times the pixels, and costs 1.33 ms.
 
-![Compare output after the fix](verify.png)
+Step 8 settles it. Pixel work is cheap in this scene, so the terrain's time is vertex work: the long program at
+`main.cpp:288`, run 217,800 times a frame.
 
-*The compare command with the expected metric and regression check: exit 0 only after the fix.*
+## 5. Fix it
 
-![Profiler report after the fix](profile_after.png)
+Turn the switches on in the order the panel gives (`bin/xodk pad --console HOST play fix.pad` turns on all three):
 
-*The report after the fix: the verdict and findings for the fixed capture.*
+- **Short program** cuts the vertex program from 105 slots to 8. This is the fix that matters.
+- **Minimal combiner** enables one stage in place of eight.
+- **Anisotropy off** uses plain trilinear filtering.
 
-Capture `after.xprof` with the same preset after the fix and compare:
+![The same scene at 60 fps, meter reading ON BUDGET](screenshot_fixed.png)
+
+## 6. Prove the fix
+
+![Timeline and NV2A pipeline panel after the fix](view_after.png)
+
+1. Every frame is green at 16.7 ms.
+2. The vertex program is 8 slots: 1.7 million slot runs a frame, down from 22.9 million.
+3. Unit 0 is `mip linear` with no anisotropy.
+4. One combiner stage is enabled, and it is used.
 
 ```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:terrain<10ms" --fail-on-regression
-bin/xodk profile check build/profiles/after.xprof
+bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:terrain<10ms"
 ```
 
-The compare prints a verdict line, exits 0 after the fix, and exits 1 before it (the expectation or a regression fails).
-`profile check` uses the default limit of no more than one frame over budget; with the budget headroom you agreed,
-put `maxFrameMs`, `p99Ms`, `maxOverBudget`, `span` and `counter` limits in `profile_limits.json` beside the title and
-it is picked up. `make verify` runs the compare on the reference captures shipped here.
+```text
+frames average:       34.15 ms -> 16.69 ms  (-51%)  improved
+GPU passes terrain:   32.50 ms ->  2.52 ms  (-92%)  improved
+GPU passes floor:      1.24 ms ->  0.48 ms  (-61%)  improved
+```
 
-## Reference captures
+The floor row is the combiner and filter fixes on their own: 0.76 ms. The terrain row is nearly all the short
+program.
 
-`captures/before.xprof` and `captures/after.xprof` are console captures of the problem and fix states. With no
-console, run `bin/xodk profile report captures/before.xprof --summary`, `bin/xodk profile compare captures/before.xprof
-captures/after.xprof --expect "span:terrain<10ms" --fail-on-regression`, or `make verify`.
+Two things to know when reading this capture:
+
+- The GPU times in the panel come from the one frame the profiler measures draw by draw. In both captures that
+  frame's terrain draw reads about 22 ms higher than the terrain pass does on every other frame, which is why the
+  card still shows 25.1 ms after the fix. Use the panel to rank call sites and the GPU passes for the real cost.
+- That measured frame is also the `1 of 222 frames over` in the after capture's verdict.
+
+With a console, **Profile What-if** turns each of these three settings off on the running title and shows what each
+one gains before you change any code. No what-if run is shipped with this sample.
+
+`make verify` runs the same compare on the shipped captures.

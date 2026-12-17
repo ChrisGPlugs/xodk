@@ -22,5 +22,5 @@ Add these once, before optimising.
 8. **No debugger stops during a capture.** Screenshots and gdb pause the title; space them out and keep captures
    between them. A capture's last long frame belongs to reading the capture.
 
-A title built this way can be profiled by `docs/profiler/README.md` and the loop in `optimize.md` with nobody at the
+A title built this way can be profiled by `docs/profiler.md` and the loop in `optimize.md` with nobody at the
 console.

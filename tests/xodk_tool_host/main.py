@@ -1321,7 +1321,7 @@ auto_reports = [
 followups = [xodk.profile_auto_followup(item) for item in auto_reports]
 check(followups == ["gpu", "draws", "hitch", "memory"], f"profile auto: the one follow-up a verdict calls for ({followups})")
 
-# Documentation tests: the profiler guide stays in step with the tool (docs/profiler/README.md).
+# Documentation tests: the profiler guide (docs/profiler.md) and its pages stay in step with the tool.
 sdk_root = pathlib.Path(__file__).resolve().parents[2] / "sdk"
 profiler_docs = sdk_root / "docs" / "profiler"
 help_text = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "capture", "--help"],
@@ -1353,44 +1353,74 @@ unknown_tokens = sorted(token for token in doc_tokens if token not in tool_sourc
 check(not missing_keys and not unknown_tokens,
       f"profiler docs: report JSON keys match the tool ({missing_keys[:8]}, {unknown_tokens[:8]})")
 
+# The guide is one page. A heading's anchor is its text in lower case, punctuation dropped, spaces as hyphens.
+guide_path = sdk_root / "docs" / "profiler.md"
+guide_doc = guide_path.read_text()
+guide_sections = {}
+for part in re.split(r"^(?=#{2,3} )", guide_doc, flags=re.M)[1:]:
+    heading, _, body = part.partition("\n")
+    guide_sections[re.sub(r"[^a-z0-9 -]", "", heading.lstrip("# ").lower()).replace(" ", "-")] = body
+
 findings_doc = (profiler_docs / "findings.md").read_text()
-missing_findings = [rule_id for rule_id in xodk.PROFILE_FINDING_RULES if f"### {rule_id}\n" not in findings_doc]
+missing_findings = [rule_id for rule_id in xodk.PROFILE_FINDING_RULES if f"\n| `{rule_id}` | " not in findings_doc]
 bad_rules = []
 for rule_id, rule in xodk.PROFILE_FINDING_RULES.items():
-    if not (sdk_root / rule["learn"].replace("docs/", "docs/")).is_file():
+    learn_page, _, learn_section = rule["learn"].partition("#")
+    if not (sdk_root / learn_page).is_file() or (learn_section and learn_section not in guide_sections):
+        bad_rules.append((rule_id, rule["learn"]))
+    if learn_section and learn_page != "docs/profiler.md":
         bad_rules.append((rule_id, rule["learn"]))
     if rule.get("sample") and not (sdk_root / rule["sample"]).is_dir():
         bad_rules.append((rule_id, rule["sample"]))
 check(not missing_findings and not bad_rules,
-      f"profiler docs: every finding id has a section and valid learn and sample links ({missing_findings[:5]}, {bad_rules[:3]})")
+      f"profiler docs: every finding id has a table row and valid learn and sample links ({missing_findings[:5]}, {bad_rules[:3]})")
+findings_check = subprocess.run([sys.executable, "-I", str(TOOL.parents[2] / "tools" / "generate_agent_findings.py"), "--check"],
+                                capture_output=True, text=True, timeout=60)
+check(findings_check.returncode == 0, f"profiler docs: both findings pages match the rules table ({findings_check.stderr.strip()})")
 
-feature_headings = ["What it tells you", "When to reach for it", "Capture", "Read it", "Try it", "What to change",
-                    "Needs and limits", "For scripts and agents"]
-feature_problems = []
-feature_files = sorted((profiler_docs / "features").glob("*.md"))
-for path in feature_files:
+# Every feature has a short section in the guide that links a sample, and the guide stays one short page with pictures
+# of the profile view. A section that shows a picture shows one that exists.
+guide_features = ["frame-timeline", "spans", "cpu-sampling", "hardware-counters", "threads-and-waits", "draw-calls", "gpu-frame",
+                  "nv2a-pipeline", "what-if", "memory", "file-io-and-hitches", "audio", "compare-and-check"]
+guide_problems = []
+for name in ["what-a-profiler-is", "how-you-use-it", "tools-and-features", "verdict-and-findings", "reference"] + guide_features:
+    if name not in guide_sections:
+        guide_problems.append(f"no section #{name}")
+for name in guide_features:
+    body = guide_sections.get(name, "")
+    if "samples/perf_profiler/" not in body and "Every sample" not in body:
+        guide_problems.append(f"#{name}: no sample link")
+    if len(body.split()) > 170:
+        guide_problems.append(f"#{name}: {len(body.split())} words")
+if len(guide_doc.split()) > 2200:
+    guide_problems.append(f"{len(guide_doc.split())} words")
+guide_pictures = re.findall(r"!\[[^\]]+\]\(([^)]+\.png)\)", guide_doc)
+if len(guide_pictures) < 9 or "images/profiler_view.png" not in guide_pictures:
+    guide_problems.append(f"{len(guide_pictures)} pictures")
+if any(len(line) > 120 for line in guide_doc.splitlines() if not line.startswith("|")):
+    guide_problems.append("line longer than 120")
+check(not guide_problems, f"profiler docs: the guide is one short page with a section, sample and pictures for the features ({guide_problems[:4]})")
+
+# Every sample README walks the same six steps and shows the title and the profile view before and after the fix.
+sample_steps = ["1. See the problem", "2. Capture it", "3. Read the verdict", "4. Find the cause", "5. Fix it", "6. Prove the fix"]
+sample_problems = []
+sample_readmes = sorted((sdk_root / "samples" / "perf_profiler").glob("*/README.md"))
+for path in sample_readmes:
     text = path.read_text()
-    lines = text.splitlines()
-    headings = [line[3:].strip() for line in lines if line.startswith("## ")]
-    if headings != feature_headings:
-        feature_problems.append(f"{path.name}: headings {headings}")
-    if len(lines) > 120 or len(text.split()) > 800:
-        feature_problems.append(f"{path.name}: {len(lines)} lines, {len(text.split())} words")
-    if any(len(line) > 120 for line in lines):
-        feature_problems.append(f"{path.name}: line longer than 120")
-    for line in lines:
-        if line.startswith("|"):
-            cells = [cell.strip() for cell in line.strip("|").split("|")]
-            if any(len(cell.split()) > 25 for cell in cells):
-                feature_problems.append(f"{path.name}: table cell over 25 words")
-    if "samples/perf_profiler/" not in text:
-        feature_problems.append(f"{path.name}: no sample link")
-check(len(feature_files) >= 13 and not feature_problems,
-      f"profiler docs: every feature page has the eight headings, limits and a sample ({feature_problems[:4]})")
+    name = path.parent.name
+    if [line[3:].strip() for line in text.splitlines() if line.startswith("## ")] != sample_steps:
+        sample_problems.append(f"{name}: steps")
+    for picture in ("screenshot.png", "screenshot_fixed.png", "view_before.png", "view_after.png"):
+        if f"]({picture})" not in text or not (path.parent / picture).is_file():
+            sample_problems.append(f"{name}: {picture}")
+    if "docs/profiler.md#" not in text or len(text.split()) > 800:
+        sample_problems.append(f"{name}: guide link or {len(text.split())} words")
+check(len(sample_readmes) == 8 and not sample_problems,
+      f"profiler docs: every sample README has the six steps and its four pictures ({sample_problems[:4]})")
 
 banned = re.compile(r"\b(new|recently|updated|now|added|newly)\b", re.I)
 banned_hits = []
-for path in list(profiler_docs.rglob("*.md")) + sorted((sdk_root / "samples" / "perf_profiler").glob("*/README.md")) + [sdk_root / "samples" / "perf_profiler" / "README.md"]:
+for path in [guide_path] + list(profiler_docs.rglob("*.md")) + sample_readmes + [sdk_root / "samples" / "perf_profiler" / "README.md"]:
     for number, line in enumerate(path.read_text().splitlines(), 1):
         match = banned.search(line)
         if match:
@@ -1398,16 +1428,17 @@ for path in list(profiler_docs.rglob("*.md")) + sorted((sdk_root / "samples" / "
 check(not banned_hits, f"profiler docs: no changelog words ({banned_hits[:6]})")
 
 link_problems = []
-for path in list(profiler_docs.rglob("*.md")) + [sdk_root / "samples" / "perf_profiler" / "README.md"] + sorted((sdk_root / "samples" / "perf_profiler").glob("*/README.md")):
+for path in [guide_path] + list(profiler_docs.rglob("*.md")) + [sdk_root / "samples" / "perf_profiler" / "README.md"] + sample_readmes:
     for target in re.findall(r"\]\(([^)]+)\)", path.read_text()):
-        if target.startswith(("http:", "https:", "#", "mailto:")):
+        if target.startswith(("http:", "https:", "mailto:")):
             continue
-        clean = target.split("#", 1)[0]
-        if not clean:
-            continue
-        if not (path.parent / clean).exists():
+        clean, _, section = target.partition("#")
+        linked = (path.parent / clean).resolve() if clean else path
+        if not linked.exists():
             link_problems.append(f"{path.relative_to(sdk_root)} -> {target}")
-check(not link_problems, f"profiler docs: every relative link resolves ({link_problems[:6]})")
+        elif section and linked == guide_path.resolve() and section not in guide_sections:
+            link_problems.append(f"{path.relative_to(sdk_root)} -> {target}")
+check(not link_problems, f"profiler docs: every relative link and guide section resolves ({link_problems[:6]})")
 
 t13_problems = [text for text, bad in (("1 023rd", "1 023rd"), ("eight lessons", "eight lessons")) if bad in "".join(p.read_text() for p in profiler_docs.rglob("*.md"))]
 check(not t13_problems, f"profiler docs: corrected numbers stay corrected ({t13_problems})")

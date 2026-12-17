@@ -30,14 +30,14 @@ port, the video player) taught about speed and memory on the original Xbox: a 73
   with its split, the camera and what was in view (lights, models, surfaces), found three things in the Quake3 port
   that five-second averages had not: one dynamic light costing 4.7 ms of CPU, sound mixed in 5 ms bursts every third
   frame (mix a little every frame instead), and a 9.3-second freeze each time the music looped (section 8).
-- **Split the CPU by kind of work.** Spans of the profiler (`XODK_PROFILE_SCOPE`, [`docs/profiler/README.md`](docs/profiler/README.md))
+- **Split the CPU by kind of work.** Spans of the profiler (`XODK_PROFILE_SCOPE`, [`docs/profiler.md`](docs/profiler.md))
   around each kind of work (world, models, 2D, sound) and `bin/xodk profile capture` show each one's time a frame and
   the frames where it spiked; the frame statistics' passes do the same for the GPU (`gl::BeginPass`). The Quake3 port
   made every decision from such numbers (summed by hand with the time stamp counter before the profiler existed).
   Inside one draw, section 5 shows where the time goes.
 - **Sample call stacks when spans do not explain the cost.** The profiler's CPU sampling (`bin/xodk profile capture
   --samples`, 1000 Hz, oxos_gdb 1.2.3 or later) gives inclusive and self time per function and per source line, in a
-  call tree and a flame graph ([`docs/profiler/features/cpu_sampling.md`](docs/profiler/features/cpu_sampling.md)). It found `neon_alley`'s software
+  call tree and a flame graph ([`docs/profiler.md`](docs/profiler.md#cpu-sampling)). It found `neon_alley`'s software
   mixer at 5.5 ms/frame and its immediate-mode sprites and mist at 28% of main-thread time. With an older debugger, sample
   manually: attach gdb, take `bt`, detach, about once per second, 30 to 80 times; this found a 544-byte scratch array
   cleared on each of thousands of calls per frame in the Quake3 port (4 samples in 30).

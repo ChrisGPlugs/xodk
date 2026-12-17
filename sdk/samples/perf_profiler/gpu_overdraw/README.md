@@ -1,93 +1,68 @@
 # GPU overdraw
 
-With the fix off the meter shows OVER BUDGET at about 30 fps; the frame is GPU-bound and the haze layers fill the screen 38 times.
+The CPU is idle and the frame is still late: the GPU is filling the same pixels again and again. This sample shows
+how the **GPU frame capture** measures overdraw. [Profiler guide](../../../docs/profiler.md#gpu-frame)
 
-**Measured on a 1.6 console.** Every figure in this README is from that console.
+## 1. See the problem
 
-![GPU overdraw: the problem state on screen](screenshot.png)
+![Towers behind thick haze at 30 fps, meter reading OVER BUDGET](screenshot.png)
 
-*The problem state: the shared frame meter, the scene and the fix panel.*
+The meter reads OVER BUDGET. The scene is a few boxes behind haze.
 
-## What you see
-
-With the fix off the meter shows OVER BUDGET at about 30 fps; the frame is GPU-bound and the haze layers fill the screen 38 times.
-
-The meter is the same in every `perf_profiler` sample: a bar for frame time against the 16.7 ms budget, a large OVER BUDGET
-or ON BUDGET status, the longest frame and a moving sweep. Additional bars appear when the cost is outside the frame
-time (audio or memory). The fix panel sits at the bottom right.
-
-## Capture
-
-Command line (the `gpu` preset):
+## 2. Capture it
 
 ```sh
+make run
 bin/xodk profile capture HOST --for gpu --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
-With `make profile FOR=gpu` the same capture is written to
-`build/profiles/before.xprof` and reported in one step. Open the file in VS Code or run
-`bin/xodk profile report build/profiles/before.xprof`; the report starts with the verdict and findings.
+No console? Open the shipped `captures/before.xprof` in VS Code instead.
 
-## Diagnose
+## 3. Read the verdict
 
-![Profiler report before the fix](profile_before.png)
-
-*The current text report for the problem capture: verdict, trust, first finding and call site.*
-
-1. Run the sample and watch the meter: with the fix off it reads OVER BUDGET at about 30 fps and frame statistics name the GPU as busy.
-2. Capture with the `gpu` preset. Read `Verdict` (`OVER BUDGET, GPU-bound`).
-3. Read the first finding: `overdraw`, 38x, about 62 draws writing 11.7 million pixels for a 307 200-pixel target, at `DrawHazeLayer (main.cpp:134)`. `full_screen_passes` names the same call site.
-4. Confirm in the **captured frame** table: the 38 haze draws take about 35 ms of GPU time, about 0.9 ms each and all 307 200 pixels.
-
-The finding points to the captured frame costliest draws, overdraw and GPU passes. The view shows the same finding in its summary panel; clicking the call
-site opens the source line.
-
-## Root cause
-
-`DrawHazeLayer` issues a full-screen blended quad at `main.cpp:134` for each of 38 layers instead of one layer with the combined opacity.
-
-## Fix
-
-**Merge layers** draws one haze layer with opacity `1 - (1 - 0.06)^38`. GPU frame time falls from about 35 ms to under 2 ms and the frame holds 60 fps.
-
-At the console, plug the remote pad and play the script, or press the switches by hand:
-
-```sh
-bin/xodk pad --console HOST plug
-bin/xodk pad --console HOST play fix.pad
+```text
+Verdict: OVER BUDGET, GPU-bound. 35.3 ms average against 16.7 ms, 102 of 103 frames over.
+  1. 36.07 ms  Overdraw 38.2x: 62 draws write 11742323 pixels for a 307200-pixel target   DrawHazeLayer (main.cpp:134)
 ```
 
-Or press A once, then D-pad down and A between switches. Each switch prints a line such as
-`gpu_overdraw: <switch> on`; `bin/xodk log HOST` shows it.
+GPU-bound: more CPU work would not make this frame slower, and less would not make it faster.
 
-![The fixed state on screen](screenshot_fixed.png)
+## 4. Find the cause
 
-*The fixed state after toggling the switch: the meter shows ON BUDGET and the symptom is gone.*
+![Timeline and NV2A panel before the fix](view_before.png)
 
-## Verify
+1. Frames take 33.4 or 50.1 ms: two or three screen refreshes each.
+2. The GPU row is busy for the whole frame.
+3. On the CPU side the frame is one long `swap` span. The CPU has finished and is waiting for the GPU. That is what
+   GPU-bound looks like.
+4. The NV2A pipeline panel shows where the GPU time goes: `DrawHazeLayer` writes 11,673,600 pixels a frame, 38 times
+   the 640x480 target, in 35.1 ms.
+5. Blending is on and depth write is off, so every layer is drawn in full over the one before. Nothing is culled.
 
-![Compare output after the fix](verify.png)
+`main.cpp:134` draws one full-screen quad, and it is called for each of 38 haze layers.
 
-*The compare command with the expected metric and regression check: exit 0 only after the fix.*
+## 5. Fix it
 
-![Profiler report after the fix](profile_after.png)
+Turn on **Merge layers** (press A, or `bin/xodk pad --console HOST play fix.pad`). The haze becomes one layer with
+the combined opacity of the 38.
 
-*The report after the fix: the verdict and findings for the fixed capture.*
+![The same scene at 60 fps, meter reading ON BUDGET](screenshot_fixed.png)
 
-Capture `after.xprof` with the same preset after the fix and compare:
+## 6. Prove the fix
+
+![Timeline and NV2A panel after the fix](view_after.png)
+
+1. Every frame is green at 16.7 ms.
+2. The GPU is busy for a sliver of each frame.
+3. The haze is no longer the costliest call site. The boxes are, at 0.84 ms.
 
 ```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "overdraw<3" --fail-on-regression
-bin/xodk profile check build/profiles/after.xprof
+bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "overdraw<3"
 ```
 
-The compare prints a verdict line, exits 0 after the fix, and exits 1 before it (the expectation or a regression fails).
-`profile check` uses the default limit of no more than one frame over budget; with the budget headroom you agreed,
-put `maxFrameMs`, `p99Ms`, `maxOverBudget`, `span` and `counter` limits in `profile_limits.json` beside the title and
-it is picked up. `make verify` runs the compare on the reference captures shipped here.
+```text
+frames average:   35.30 ms -> 16.62 ms  (-53%)  improved
+GPU passes haze:  35.03 ms ->  0.77 ms  (-98%)  improved
+```
 
-## Reference captures
-
-`captures/before.xprof` and `captures/after.xprof` are console captures of the problem and fix states. With no
-console, run `bin/xodk profile report captures/before.xprof --summary`, `bin/xodk profile compare captures/before.xprof
-captures/after.xprof --expect "overdraw<3" --fail-on-regression`, or `make verify`.
+`make verify` runs the same compare on the shipped captures and fails if overdraw is 3x or more.

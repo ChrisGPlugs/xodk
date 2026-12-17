@@ -1213,7 +1213,7 @@ function summarizeNv2a(draws: Draw[], combinerSetups: Map<number, Nv2aCombinerSe
         const total = unmeasured.query + unmeasured.slots + unmeasured.collecting;
         if (total > 0) {
             const builder: FindingBuilder = { id: 'F11', what: 'unmeasured draws in the captured frame',
-                advice: "docs/profiler/features/gpu_frame.md: shorten the captured frame, raise --frame-draws, or end the title's pixel query before the captured frame.",
+                advice: "docs/profiler.md, GPU frame: shorten the captured frame, raise --frame-draws, or end the title's pixel query before the captured frame.",
                 indices: new Set(), sites: new Map(), details: {} };
             for (let index = 0; index < total; index++)
                 builder.indices.add(-1 - index);

@@ -60,7 +60,7 @@ Set with `SDL_GL_SetAttribute` before `SDL_CreateWindow` (`gl::ContextAttributes
   profiler's what-if switches (`WHAT_IF_*` in `gl.hpp`) from the title's own code: they change how draws are sent, on
   purpose and wrongly, to measure what each part costs. Applied at the next `EndFrame`; `site` (0: every draw) limits
   them to the draws called from one call site. `xodk profile whatif` drives them from the PC
-  ([`docs/profiler/features/what_if.md`](profiler/features/what_if.md)).
+  ([`docs/profiler.md`](profiler.md#what-if)).
 - `xodk::graphics::gl::SetVertexCacheSize(entries)` (`xodk_gl_set_vertex_cache_size`) and `GetVertexCacheSize` set the
   entries (1 to 1024; default 16) of the profiler's captured-frame FIFO vertex cache model; it changes no drawing.
 - OpenGL ES 1.1 titles keep `glContextInit` and `glFlipNV2A`. While no OpenGL context is current, the shared entry

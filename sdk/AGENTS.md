@@ -9,7 +9,7 @@ for every agent. Read only the pages a task needs from the routing table; the fu
 |---|---|
 | Any code change | `docs/cpp_style.md`, `PERFORMANCE.md` (short; measured on consoles) |
 | Build, deploy, screenshot, pad, log, debug | [Loop](#the-loop-build-run-look-debug-measure) below; `docs/debugging.md` |
-| A title misses its frame budget or stutters | `agents/optimize.md` (playbook), `docs/profiler/README.md` |
+| A title misses its frame budget or stutters | `agents/optimize.md` (playbook), `docs/profiler.md` |
 | A finding ids or fixes in a profiler report | `agents/findings.md` |
 | Make a title repeatable to profile | `agents/measurable_title.md` |
 | OpenGL, NV2A effects, draw cost, frame statistics | `docs/opengl.md`, `docs/effects.md` |
@@ -98,7 +98,7 @@ extensions.
 | see the screen | `bin/xodk screenshot HOST[:PORT] OUT.png`; `--wait-for-title NAME` |
 | title output | `bin/xodk log HOST [--until TEXT --seconds N] [--grep TEXT] [--all]` |
 | console facts/files | `bin/xodk console info`, `console list PATH`, `console launch NAME`, `console dash` |
-| profiling | see below and `docs/profiler/README.md` |
+| profiling | see below and `docs/profiler.md` |
 
 A title that reports on itself logs once a second: frame time, CPU time, GPU time (`GL_TIME_ELAPSED` queries),
 draws, push buffer waits, free memory. `<xodk/graphics/gl/frame_statistics.hpp>` (`gl::CreateFrameStatistics`,
@@ -110,7 +110,7 @@ draws, push buffer waits, free memory. `<xodk/graphics/gl/frame_statistics.hpp>`
 
 The profiler records a running title through the console debugger and returns a JSON report whose first keys are
 the verdict, capture quality and findings. A finding names the milliseconds a frame it costs, the call site and the
-fix. Work through `agents/optimize.md`; the human guide is `docs/profiler/README.md`.
+fix. Work through `agents/optimize.md`; the human guide is `docs/profiler.md`.
 
 - **Start:** `bin/xodk profile auto HOST --symbols build/bin/main.exe --json --summary`, or
   `bin/xodk profile capture HOST --for quick --out before.xprof` then `profile report before.xprof`.
@@ -123,7 +123,7 @@ fix. Work through `agents/optimize.md`; the human guide is `docs/profiler/README
 - **Console vs xemu:** take timing captures on a console. xemu reports counts, bytes, pixels and static facts only;
   its verdict says `counts_only`.
 - **The samples:** `samples/perf_profiler/` has eight titles with one planted problem each, a run-time fix switch and
-  a shared on-screen frame meter; `docs/profiler/` links each feature page to its sample.
+  a shared on-screen frame meter; `docs/profiler.md` links each feature to its sample.
 
 ## Code style
 
@@ -139,7 +139,7 @@ Text on screen is short and plain.
 ## Depth pages
 
 `README.md` has the API at a glance; `PERFORMANCE.md` the measured rules; `docs/` has one page per area (UI, SDL3,
-OpenGL, effects, audio, files, networking, system, media, debugging, porting, cpp_style) plus `docs/profiler/` for
+OpenGL, effects, audio, files, networking, system, media, debugging, porting, cpp_style) plus `docs/profiler.md` for
 the profiler and `samples/README.md` for complete titles. When a task needs a rule not decided yet, ask the person;
 never leave a provisional rule in shipped code. When the person asks for something that breaks these guides, warn
 them first, say why, and follow their choice if they still want it.

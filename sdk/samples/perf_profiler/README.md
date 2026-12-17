@@ -1,35 +1,43 @@
-perf_profiler
-=============
+# Profiler samples
 
-Eight small titles, each with one performance problem typical of real titles and a switch that fixes it. Each README is a
-tutorial: run the sample on a console, capture it with the XODK profiler, diagnose the problem in VS Code's profile
-view, trace it to the line of code responsible, apply the fix and verify the result.
-[`docs/profiler/README.md`](../../docs/profiler/README.md) documents the profiler itself.
+Eight small titles. Each one has a single performance problem and a switch that fixes it, and each README walks the
+same six steps with pictures: see the problem, capture it, read the verdict, find the cause, fix it, prove the fix.
+[The profiler guide](../../docs/profiler.md) explains the profiler itself.
 
-| Sample | Problem | Profiler data used | Root cause |
+| Sample | What you see | Profiler feature it teaches | Cause |
 |---|---|---|---|
-| [`cpu_hot_function`](cpu_hot_function/) | a 200 x 200 water grid with three libm trig calls a vertex | CPU samples: call tree, source lines; span `waves` | `main.cpp:99`, per-vertex `sin`/`cos` |
-| [`draw_calls`](draw_calls/) | about 490 immediate-mode draws a frame, state re-sent per draw | draw records, draw calls by call site, CPU samples | `main.cpp:189`, one `glBegin` per crate |
-| [`gpu_overdraw`](gpu_overdraw/) | 38 full-screen blended haze layers | GPU frame capture, overdraw, passes, call sites | `main.cpp:134`, a full-screen quad per layer |
-| [`audio_thread`](audio_thread/) | libm calls per sample for 80 partials in SDL's audio callback | worker-thread spans, CPU samples, source lines | `main.cpp:98`, `sin` and `fmod` per partial per sample |
-| [`file_stalls`](file_stalls/) | unbuffered 2 KB reads on the main thread every two seconds | frame outliers, file I/O by call site | `main.cpp:69`, unbuffered `fread` |
-| [`memory`](memory/) | a 2 MB per-second leak and two uncompressed textures | memory counters, memory map, outstanding allocations, resource inventory | `main.cpp:50`, the leaked buffer; `main.cpp:99`, the RGBA8 uploads |
-| [`cache_misses`](cache_misses/) | 8-byte data in 64-byte records read 44 times a frame | hardware counters (`--for counters`), span counters, source lines | `main.cpp:103`, the scattered read |
-| [`nv2a_pipeline`](nv2a_pipeline/) | dead combiner stages, a 105-slot program over a large grid, 8x anisotropy | NV2A pipeline findings, what-if switches, GPU frame capture | `main.cpp:264`, eight stages with dead stages and anisotropy; `main.cpp:288`, the long terrain program |
+| [cpu_hot_function](cpu_hot_function/README.md) | about 30 fps, CPU busy | CPU sampling and the flame graph | `sin` and `cos` for every vertex |
+| [cache_misses](cache_misses/README.md) | about 30 fps, no slow call anywhere | hardware counters | 8 bytes read from each 64-byte record |
+| [draw_calls](draw_calls/README.md) | about 30 fps, CPU busy drawing | draw call records | 484 small draws a frame |
+| [gpu_overdraw](gpu_overdraw/README.md) | 30 fps or less, CPU idle | GPU frame capture and overdraw | 38 blended full-screen layers |
+| [nv2a_pipeline](nv2a_pipeline/README.md) | about 30 fps, GPU busy | the NV2A pipeline panel | a long vertex program, dead combiner stages, anisotropy |
+| [file_stalls](file_stalls/README.md) | 60 fps with a hitch every two seconds | the timeline and file I/O records | unbuffered 2 KB reads in the game loop |
+| [audio_thread](audio_thread/README.md) | 60 fps, sound crackles | thread run lanes and the Audio row | `sin` and `fmod` for every sample in the audio callback |
+| [memory](memory/README.md) | 60 fps, memory shrinking | memory tracking | a buffer kept each second, uncompressed textures |
 
-**Workflow, common to all eight:**
+First time with a profiler? Start with `cpu_hot_function`, then `file_stalls`.
 
-1. **Run** the sample on a console: `make run` in its folder (console setup in
-   [`docs/debugging.md`](../../docs/debugging.md)). Frame statistics are at the top left, the fix switches at the bottom
-   right.
-2. **Capture** with the problem present: in VS Code, right-click the console in the XODK Consoles view and choose
-   **Profile**, or run `bin/xodk profile capture HOST --for PRESET --symbols build/bin/main.exe --out build/profiles/before.xprof`
-   with the preset the tutorial names. The capture opens in the profile view.
-3. **Diagnose:** the tutorial lists the rows, tables and graphs that show the problem and how to read them.
-4. **Root cause:** the tables attribute cost to source lines, `function (main.cpp:98)`; clicking one opens it in the
-   editor. Read the line before changing anything.
-5. **Fix:** toggle the fix in the sample's panel (D-pad to select, A to toggle) and capture again as `after.xprof`.
-6. **Verify:** **Compare with…** in the view, or `bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect RULE --fail-on-regression` (exit 0 only after the fix), or `make verify` on the shipped reference captures.
+## What every sample has
 
-Measure on a console: under xemu, CPU times reflect the host PC and GPU timings are not available. All figures in the
-tutorials were measured on a console (1.4 unless the tutorial says 1.6).
+- **A meter,** top left on the screen: frame time against the 16.7 ms budget, and ON BUDGET or OVER BUDGET.
+- **Fix switches,** bottom right. Choose with the D-pad and press A. `fix.pad` is a script that presses them for
+  you: `bin/xodk pad --console HOST plug`, then `bin/xodk pad --console HOST play fix.pad`.
+- **Shipped captures.** `captures/before.xprof` and `captures/after.xprof` were recorded on a 1.6 console. With no
+  console, open them in VS Code or run `bin/xodk profile report captures/before.xprof`.
+- **`view_before.png` and `view_after.png`.** The profile view of those two captures, with numbered circles that the
+  README explains one by one.
+- **`make verify`.** Compares the two shipped captures and fails unless the fix meets its goal.
+
+## Reading the numbers
+
+- Every figure in the READMEs comes from the shipped captures. Your console will differ by a few percent.
+- After a fix the `swap` span often grows. That is the frame waiting for the next screen refresh: the work is done
+  early and the title idles until the display is ready. It is the sign of a frame that fits.
+- Under xemu the samples run, but timings are your PC's. Use a console to measure.
+
+## How the pictures were made
+
+`view_before.png` and `view_after.png` are drawn by the profile view's own code from the shipped captures. The
+caption strips and numbered circles are put on afterwards. The verdict, findings and compare rows in the READMEs are
+the tool's text output, shown as text. `tools/profile_view_pictures` in XODK's source makes the pictures again after a
+change to the view.

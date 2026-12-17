@@ -1,93 +1,82 @@
 # Cache misses
 
-With the fix off the meter shows OVER BUDGET at about 30 fps; the scattered-record layout makes the layout span take most of the frame.
+A plain loop with no slow call in it takes 30 ms. CPU sampling says where the time is. This sample shows how
+**hardware counters** say why. [Profiler guide](../../../docs/profiler.md#hardware-counters)
 
-**Measured on a 1.6 console.** Every figure in this README is from that console.
+## 1. See the problem
 
-![Cache misses: the problem state on screen](screenshot.png)
+![Two data layouts side by side at 31 fps, meter reading OVER BUDGET](screenshot.png)
 
-*The problem state: the shared frame meter, the scene and the fix panel.*
+The meter reads OVER BUDGET at about 31 fps. The work is one pass over 8,192 items, 44 times a frame.
 
-## What you see
-
-With the fix off the meter shows OVER BUDGET at about 30 fps; the scattered-record layout makes the layout span take most of the frame.
-
-The meter is the same in every `perf_profiler` sample: a bar for frame time against the 16.7 ms budget, a large OVER BUDGET
-or ON BUDGET status, the longest frame and a moving sweep. Additional bars appear when the cost is outside the frame
-time (audio or memory). The fix panel sits at the bottom right.
-
-## Capture
-
-Command line (the `counters` preset):
+## 2. Capture it
 
 ```sh
+make run
 bin/xodk profile capture HOST --for counters --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
-With `make profile FOR=counters` the same capture is written to
-`build/profiles/before.xprof` and reported in one step. Open the file in VS Code or run
-`bin/xodk profile report build/profiles/before.xprof`; the report starts with the verdict and findings.
+No console? Open the shipped `captures/before.xprof` in VS Code instead.
 
-## Diagnose
+## 3. Read the verdict
 
-![Profiler report before the fix](profile_before.png)
-
-*The current text report for the problem capture: verdict, trust, first finding and call site.*
-
-1. Run the sample and watch the meter: with the fix off it reads OVER BUDGET at about 30 fps.
-2. Capture with the `counters` preset. Read `Verdict` (`OVER BUDGET, CPU-bound`) and the first finding: `cache_misses`, about 22 700 cache line fills per ms at `ComputeLayout (main.cpp:103)`.
-3. In the view, read the counter columns on the functions and span tables and the frame counters row; `cpu.counters` gives the per-span `DCU_LINES_IN` and `L2_LINES_IN`.
-4. Confirm with the `layout` span, about 30 ms a frame, and the `ComputeLayout (main.cpp:103)` source line.
-
-The finding points to the hardware counter columns, span counters and source lines. The view shows the same finding in its summary panel; clicking the call
-site opens the source line.
-
-## Root cause
-
-`ComputeLayout` reads the scattered records at `main.cpp:103`: each useful 8-byte record sits in its own 64-byte cache line, so each pass fills four times the L1 and eleven times the L2 lines.
-
-## Fix
-
-**Packed layout** keeps values and tags in two contiguous arrays that stay in the L2. The `layout` span falls from about 30 ms to about 9 ms a frame and the frame holds 60 fps.
-
-At the console, plug the remote pad and play the script, or press the switches by hand:
-
-```sh
-bin/xodk pad --console HOST plug
-bin/xodk pad --console HOST play fix.pad
+```text
+Verdict: OVER BUDGET, CPU-bound. 34.0 ms average against 16.7 ms, 178 of 178 frames over.
+  1.        -  Cache line fills run at 22747.4 per ms         ComputeLayout (main.cpp:103)
+  2. 29.99 ms  ComputeLayout is 88% of CPU samples (4410 samples)
 ```
 
-Or press A once, then D-pad down and A between switches. Each switch prints a line such as
-`cache_misses: <switch> on`; `bin/xodk log HOST` shows it.
+The second finding is the usual hot function. The first is the reason: the function is filling cache lines at a
+rate no working loop should.
 
-![The fixed state on screen](screenshot_fixed.png)
+## 4. Find the cause
 
-*The fixed state after toggling the switch: the meter shows ON BUDGET and the symptom is gone.*
+![Timeline and flame graph before the fix](view_before.png)
 
-## Verify
+1. Every frame is red, about 34.4 ms.
+2. The `layout` span is 30.2 ms of it.
+3. With `--for counters` the timeline gains a frame counters row, and the span and function tables gain a column
+   for each counter.
+4. `ComputeLayout` has nothing under it in the flame graph. There is no slow callee to blame. Its own loop is slow.
 
-![Compare output after the fix](verify.png)
+The counters for the `layout` span, from the report:
 
-*The compare command with the expected metric and regression check: exit 0 only after the fix.*
-
-![Profiler report after the fix](profile_after.png)
-
-*The report after the fix: the verdict and findings for the fixed capture.*
-
-Capture `after.xprof` with the same preset after the fix and compare:
-
-```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:layout<15ms" --fail-on-regression
-bin/xodk profile check build/profiles/after.xprof
+```text
+layout L2_LINES_IN:   371005 a frame     (lines fetched from memory into the L2 cache)
+layout DCU_LINES_IN:  366653 a frame     (lines fetched into the L1 data cache)
 ```
 
-The compare prints a verdict line, exits 0 after the fix, and exits 1 before it (the expectation or a regression fails).
-`profile check` uses the default limit of no more than one frame over budget; with the budget headroom you agreed,
-put `maxFrameMs`, `p99Ms`, `maxOverBudget`, `span` and `counter` limits in `profile_limits.json` beside the title and
-it is picked up. `make verify` runs the compare on the reference captures shipped here.
+That is about one cache line for every item read. `main.cpp:103` reads 8 bytes out of a 64-byte record, so each
+item is on a line of its own:
 
-## Reference captures
+```cpp
+const ScatteredRecord &record = layout.scattered[static_cast<size_t>(index)];
+uint32_t tag = record.tag & 63u;
+total += record.value * (1.0f + 0.001f * static_cast<float>(tag)) + time;
+```
 
-`captures/before.xprof` and `captures/after.xprof` are console captures of the problem and fix states. With no
-console, run `bin/xodk profile report captures/before.xprof --summary`, `bin/xodk profile compare captures/before.xprof
-captures/after.xprof --expect "span:layout<15ms" --fail-on-regression`, or `make verify`.
+## 5. Fix it
+
+Turn on **Packed layout** (press A, or `bin/xodk pad --console HOST play fix.pad`). The same values are read from
+two tight arrays, 64 KB in place of 512 KB.
+
+![The same scene at 60 fps, meter reading ON BUDGET](screenshot_fixed.png)
+
+## 6. Prove the fix
+
+![Timeline and flame graph after the fix](view_after.png)
+
+1. Every frame is green at 16.7 ms.
+2. `ComputeLayout` is still the widest bar, and it fits in the frame.
+
+```sh
+bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:layout<15ms"
+```
+
+```text
+spans  layout:        30.12 ms -> 9.34 ms   (-69%)  improved
+layout L2_LINES_IN:   371005   -> 4211      (-99%)  improved
+```
+
+The same code runs three times faster because it touches 99% fewer lines. `make verify` runs the same compare on
+the shipped captures.

@@ -1,8 +1,8 @@
 # The optimization playbook
 
 Use this when a title misses its frame budget or has a measured bottleneck. It is the loop an agent runs from a
-capture to a kept, verified fix. The human guide is `docs/profiler/README.md`; the readings of every finding are in
-`findings.md`; the method behind the steps is `docs/profiler/workflow.md`.
+capture to a kept, verified fix. The human guide is `docs/profiler.md`; the readings of every finding are in
+`findings.md`.
 
 ## Guard rails
 

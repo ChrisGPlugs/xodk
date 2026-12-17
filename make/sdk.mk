@@ -116,7 +116,7 @@ $(XODK_SDK)/lib/%.a: $(LIBRARIES)/%.a
 
 # --- The fragment, the documents and the samples
 
-XODK_SDK_DOCS := $(patsubst $(XODK)/sdk/%,$(XODK_SDK)/%,$(wildcard $(XODK)/sdk/docs/*.md $(XODK)/sdk/docs/profiler/*.md $(XODK)/sdk/docs/profiler/features/*.md $(XODK)/sdk/docs/profiler/reference/*.md))
+XODK_SDK_DOCS := $(patsubst $(XODK)/sdk/%,$(XODK_SDK)/%,$(wildcard $(XODK)/sdk/docs/*.md $(XODK)/sdk/docs/profiler/*.md $(XODK)/sdk/docs/profiler/reference/*.md))
 # XODK's code style (docs/cpp_style.md), which the SDK's code and samples follow and the agent guide asks titles to follow.
 XODK_SDK_STYLE_GUIDE := $(XODK_SDK)/docs/cpp_style.md
 XODK_SDK_AGENT_DOCS := $(XODK_SDK)/AGENTS.md $(XODK_SDK)/agents/optimize.md $(XODK_SDK)/agents/findings.md $(XODK_SDK)/agents/measurable_title.md

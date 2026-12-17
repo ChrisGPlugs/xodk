@@ -1,93 +1,75 @@
 # Memory
 
-With the fixes off free memory falls about 2 MB every second and the meter runs toward out of memory, showing OVER BUDGET and "Leak: buffers kept every second"; two RGBA8 panels take 2 MB.
+Nothing is slow. The console has 64 MB, and this title loses 2 MB of it every second. This sample shows how
+**memory tracking** finds a leak and oversized textures before they become a crash.
+[Profiler guide](../../../docs/profiler.md#memory)
 
-**Measured on a 1.6 console.** Every figure in this README is from that console.
+## 1. See the problem
 
-![Memory: the problem state on screen](screenshot.png)
+![Two textured panels at 61 fps, with the memory bar growing](screenshot.png)
 
-*The problem state: the shared frame meter, the scene and the fix panel.*
+The meter reads ON BUDGET. Its second bar, memory used, grows every second: 18.1 of 64 MB here.
 
-## What you see
-
-With the fixes off free memory falls about 2 MB every second and the meter runs toward out of memory, showing OVER BUDGET and "Leak: buffers kept every second"; two RGBA8 panels take 2 MB.
-
-The meter is the same in every `perf_profiler` sample: a bar for frame time against the 16.7 ms budget, a large OVER BUDGET
-or ON BUDGET status, the longest frame and a moving sweep. Additional bars appear when the cost is outside the frame
-time (audio or memory). The fix panel sits at the bottom right.
-
-## Capture
-
-Command line (the `memory` preset):
+## 2. Capture it
 
 ```sh
+make run
 bin/xodk profile capture HOST --for memory --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
-With `make profile FOR=memory` the same capture is written to
-`build/profiles/before.xprof` and reported in one step. Open the file in VS Code or run
-`bin/xodk profile report build/profiles/before.xprof`; the report starts with the verdict and findings.
+No console? Open the shipped `captures/before.xprof` in VS Code instead.
 
-## Diagnose
+## 3. Read the verdict
 
-![Profiler report before the fix](profile_before.png)
-
-*The current text report for the problem capture: verdict, trust, first finding and call site.*
-
-1. Run the sample and watch the meter: free memory falls about 2 MB every second, the memory bar climbs and the meter reads OVER BUDGET with the leak note.
-2. Capture with the `memory` preset. Read `Verdict` (`ON BUDGET` for frame time) and the first finding: `leak`, about 18 MB in 60 blocks still allocated, at `UseBuffer (main.cpp:50)`.
-3. Read the next findings: `uncompressed_textures` and `textures_without_mipmaps` at `UploadPictures (main.cpp:99)`.
-4. Confirm in the **outstanding allocations** table by call site and the **largest resources** table with their creation sites.
-
-The finding points to the memory counters, outstanding allocations and resources. The view shows the same finding in its summary panel; clicking the call
-site opens the source line.
-
-## Root cause
-
-`UseBuffer` at `main.cpp:50` keeps each 2 MB buffer instead of releasing it, and `UploadPictures` at `main.cpp:99` uploads two 512 x 512 RGBA8 textures without mipmaps.
-
-## Fix
-
-**Free buffers** releases each buffer after use; **DXT1** compresses both images to DXT1 with full mip chains. The leak findings and both texture findings disappear.
-
-At the console, plug the remote pad and play the script, or press the switches by hand:
-
-```sh
-bin/xodk pad --console HOST plug
-bin/xodk pad --console HOST play fix.pad
+```text
+Verdict: ON BUDGET. 16.6 ms average against 16.7 ms, 0 of 523 frames over.
+  1. -  18433 KB in 60 blocks is still allocated at the end      UseBuffer (main.cpp:50)
+  2. -  2 uncompressed textures take 2048 KB                     UploadPictures (main.cpp:99)
+  3. -  2 textures of 512 pixels or more have no mipmaps         UploadPictures (main.cpp:99)
 ```
 
-Or press A once, then D-pad down and A between switches. Each switch prints a line such as
-`memory: <switch> on`; `bin/xodk log HOST` shows it.
+The findings have no milliseconds because they cost memory, not time. Each one names the line that allocated it.
 
-![The fixed state on screen](screenshot_fixed.png)
+## 4. Find the cause
 
-*The fixed state after toggling the switch: the meter shows ON BUDGET and the symptom is gone.*
+![Whole capture before the fix](view_before.png)
 
-## Verify
+1. Every frame is green. Frame time says nothing here.
+2. Free memory goes down a step every second, from 41.0 MB to 22.1 MB in under nine seconds.
+3. Allocated bytes a frame spikes to 2.1 MB once a second. Freed bytes a frame, the row under it, stays near zero.
+4. `KB kept`, a counter the sample publishes itself, climbs in the same steps.
 
-![Compare output after the fix](verify.png)
+The first finding names `main.cpp:50`, where each second's buffer is kept and never released:
 
-*The compare command with the expected metric and regression check: exit 0 only after the fix.*
-
-![Profiler report after the fix](profile_after.png)
-
-*The report after the fix: the verdict and findings for the fixed capture.*
-
-Capture `after.xprof` with the same preset after the fix and compare:
-
-```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "allocations:outstanding<64kb" --fail-on-regression
-bin/xodk profile check build/profiles/after.xprof
+```cpp
+auto buffer = std::make_unique_for_overwrite<uint8_t[]>(LEAK_BYTES);
+if (!freeBuffers && kept.size() < LEAK_LIMIT)
+    kept.push_back(std::move(buffer));
 ```
 
-The compare prints a verdict line, exits 0 after the fix, and exits 1 before it (the expectation or a regression fails).
-`profile check` uses the default limit of no more than one frame over budget; with the budget headroom you agreed,
-put `maxFrameMs`, `p99Ms`, `maxOverBudget`, `span` and `counter` limits in `profile_limits.json` beside the title and
-it is picked up. `make verify` runs the compare on the reference captures shipped here.
+Findings 2 and 3 name `main.cpp:99`: two 512x512 pictures uploaded as RGBA8 with no mipmaps, 1 MB each.
 
-## Reference captures
+## 5. Fix it
 
-`captures/before.xprof` and `captures/after.xprof` are console captures of the problem and fix states. With no
-console, run `bin/xodk profile report captures/before.xprof --summary`, `bin/xodk profile compare captures/before.xprof
-captures/after.xprof --expect "allocations:outstanding<64kb" --fail-on-regression`, or `make verify`.
+Turn on **Free buffers** and **DXT1** (`bin/xodk pad --console HOST play fix.pad`). The buffers are released, and the
+pictures are compressed with mipmaps.
+
+![The same scene with a flat memory bar](screenshot_fixed.png)
+
+## 6. Prove the fix
+
+![Whole capture after the fix](view_after.png)
+
+1. Free memory is a flat line.
+2. Allocated bytes still spikes each second, and freed bytes spikes with it.
+
+```sh
+bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "allocations:outstanding<64kb"
+```
+
+```text
+allocations outstanding at end:  18433.30 KB ->     0.42 KB  (-100%)  improved
+memory min free memory:          21552 KB    -> 43064 KB     (+100%)  improved
+```
+
+`make verify` runs the same compare on the shipped captures.

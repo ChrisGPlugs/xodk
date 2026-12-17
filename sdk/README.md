@@ -141,7 +141,7 @@ and exceptions when the Makefile sets `XODK_EXCEPTIONS := yes` ([porting](docs/p
 | [`docs/networking.md`](docs/networking.md) | POSIX and Winsock sockets, `xodk::network`, limits, TLS and HTTPS |
 | [`docs/system.md`](docs/system.md) | drives, D:, saves the dashboard lists |
 | [`docs/media.md`](docs/media.md) | video files: formats, playback, seeking |
-| [`docs/profiler.md`](docs/profiler.md) | the profiler guide: quick start, workflow, findings, view, one page per feature and the reference pages (capture options, report JSON, capture format, messages, overhead, internals) |
+| [`docs/profiler.md`](docs/profiler.md) | the profiler guide on one page: what a profiler is, how to use it, each feature with its picture and sample, and links to the findings table and the reference pages (capture options, report JSON, capture format, messages, overhead, internals) |
 | [`docs/profiler/reference/capture_format.md`](docs/profiler/reference/capture_format.md) | the `.xprof` capture file: every top-level key, the event tuple and every event type, stacks, CPU samples, pictures, allocations, memory snapshots, threads, logs and switches |
 | [`docs/debugging.md`](docs/debugging.md) | gdb and VS Code on a console and in xemu, deploying, debug builds, logs and screenshots, driving a controller from the PC (`xodk pad`, VS Code's Virtual Controller) |
 | [`docs/porting.md`](docs/porting.md) | building libraries, what ported code sees, bundled libraries, the main thread's stack, title size |
