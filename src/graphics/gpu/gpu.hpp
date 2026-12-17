@@ -254,7 +254,8 @@ struct RenderTarget {
 [[nodiscard]] RenderTarget GetRenderTarget();
 [[nodiscard]] const void *GetCpuView(const void *memory);
 
-// The viewport: pixels x to x + width, y to y + height, depth zNear to zFar (0 to 1).
+// The viewport: pixels x to x + width, y to y + height of the current render target (cut to its size, which may be larger
+// than the screen), depth zNear to zFar (0 to 1).
 void SetViewport(int x, int y, int width, int height, float zNear, float zFar);
 
 // Fills a rectangle of the target with color (A8R8G8B8; converted to the framebuffer's format).

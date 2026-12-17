@@ -436,6 +436,9 @@ InitializeResult CreateFramebuffers(const video::VideoMode &mode)
     driver.surfaceFormat = 0x100 | (driver.depthFormat << 4) | driver.colorFormat;
     driver.width = mode.width;
     driver.height = mode.height;
+    // No render target until TargetBackBuffer: the first viewport is cut to this mode's screen, not to a target of the
+    // mode the GPU ran at before.
+    driver.renderTarget = RenderTarget{};
 
     SurfaceLayout color = LayoutFor((colorBits * driver.width) >> 3);
     driver.pitch = color.pitch;
