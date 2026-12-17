@@ -183,22 +183,10 @@
                 "icon": "$(device-camera)"
             },
             {
-                "command": "xodk.profile",
-                "title": "Profile",
+                "command": "xodk.profiler",
+                "title": "Profiler",
                 "category": "XODK",
                 "icon": "$(pulse)"
-            },
-            {
-                "command": "xodk.profileLive",
-                "title": "Profile Live",
-                "category": "XODK",
-                "icon": "$(pulse)"
-            },
-            {
-                "command": "xodk.profileWhatIf",
-                "title": "Profile What-if",
-                "category": "XODK",
-                "icon": "$(sliders)"
             },
             {
                 "command": "xodk.virtualController",
@@ -214,6 +202,11 @@
         ],
         "menus": {
             "view/title": [
+                {
+                    "command": "xodk.profiler",
+                    "when": "view == xodkConsoles",
+                    "group": "navigation@9"
+                },
                 {
                     "command": "xodk.refreshConsoles",
                     "when": "view == xodkConsoles",
@@ -352,19 +345,9 @@
                     "group": "2_console@3"
                 },
                 {
-                    "command": "xodk.profile",
+                    "command": "xodk.profiler",
                     "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "2_console@4"
-                },
-                {
-                    "command": "xodk.profileLive",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
-                    "group": "2_console@5"
-                },
-                {
-                    "command": "xodk.profileWhatIf",
-                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
-                    "group": "2_console@6"
                 },
                 {
                     "command": "xodk.virtualController",

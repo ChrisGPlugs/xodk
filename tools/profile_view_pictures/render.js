@@ -6,7 +6,8 @@
 // extension does, and writes each canvas the page shows as a PNG, plus view.json with the text of the summary panel
 // and tables. Nothing is drawn here: every pixel comes from the view's own code.
 //   node render.js CAPTURE.xprof OUTDIR [--compare OTHER.xprof] [--width 1040] [--zoom START_MS END_MS] [--hover TEXT]
-// --hover moves the mouse over the first thing on the timeline whose hover text starts with TEXT, the way a person
+// --hover moves the mouse over the first thing on the timeline whose hover text starts with TEXT (and that starts
+// inside the window, where there is one), the way a person
 // would, and writes the text the view's hover box then shows, with where it is, to view.json as "hover". A TEXT that
 // starts "flame:" looks in the flame graph instead.
 const fs = require('fs');
@@ -136,7 +137,11 @@ async function main() {
     if (hover) {
         const flame = hover[0].startsWith('flame:');
         const wanted = flame ? hover[0].slice('flame:'.length) : hover[0];
-        const found = window.eval(flame ? 'flameHits' : 'hits').find((hit) => hit.text.startsWith(wanted));
+        // On the timeline, the first match that starts inside the window: one cut by its left edge shows only part.
+        const all = window.eval(flame ? 'flameHits' : 'hits');
+        const matching = all.filter((hit) => typeof hit.text === 'string' && hit.text.startsWith(wanted));
+        const rowLeft = (hit) => Math.min(...all.filter((other) => other.y0 === hit.y0).map((other) => other.x0));
+        const found = (flame ? undefined : matching.find((hit) => hit.x0 > rowLeft(hit) + 1)) ?? matching[0];
         if (!found)
             throw new Error(`nothing in the ${flame ? 'flame graph' : 'timeline'} has hover text starting "${wanted}"`);
         const canvas = window.document.getElementById(flame ? 'flameCanvas' : 'canvas');

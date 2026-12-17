@@ -34,12 +34,15 @@ The CPU is the limit, and one line has two thirds of the samples.
 
 ![Timeline and flame graph before the fix](view_before.png)
 
-1. Every frame is red and takes 34.7 ms, two frame budgets.
-2. The `waves` span is 27.4 ms of each frame, so the cost is in the wave update, not in drawing.
-3. In the flame graph, width is time. `UpdateWaves` is the widest bar under `main`.
-4. Under it, nearly all the time is `sinf` and `cosf` from the C library.
+1. **frames:** every frame is red, about 34.6 ms against a 16.7 ms budget.
+2. **The `waves` span:** hover it. It lasts 27.4 ms, and its thread had the CPU for all but 0.07 ms of it. Nothing
+   waits: the CPU is busy in this one span, so the cost is in updating the waves, not in drawing them.
+3. **The flame graph:** width is time. The widest bar under `main` is `UpdateWaves`. Hover it: 78.8% of the
+   samples, mostly at `main.cpp:99` (86% of them). Click the bar to open the line.
+4. **Under it:** most of the width is `sinf` and `cosf` from the C library, so the time goes into the calls the
+   line makes.
 
-Clicking the bar opens `main.cpp:99`:
+`main.cpp:99`:
 
 ```cpp
 height = 0.45f * std::sin(0.45f * x + 1.7f * time) * std::cos(0.38f * z + 1.1f * time)
@@ -57,20 +60,37 @@ Turn on **Sine table** (press A, or `bin/xodk pad --console HOST play fix.pad`).
 
 ## 6. Prove the fix
 
-Capture again as `after.xprof`, or open `captures/after.xprof`.
+Capture again with the fix on, as `after.xprof`. Open it beside the first, and look at the same 110 ms.
 
-![Timeline and flame graph after the fix](view_after.png)
+![The same 110 ms before and after, and the flame graph after the fix](view_after.png)
 
-1. Every frame is green at 16.7 ms.
-2. `UpdateWaves` is narrower than `DrawWaves`: the hot spot is gone, and what is left is drawing.
+1. **Before:** frames of 34.6 ms.
+2. **Before:** `waves` spans of 27.4 ms.
+3. **After, the same place:** every frame 16.6 to 16.8 ms.
+4. **After, the `waves` span:** hover it, 5.20 ms.
+5. **After, the flame graph:** `UpdateWaves` is narrower than `DrawWaves`. Hover it: 41.9% of the samples, mostly
+   at `main.cpp:107`, the line that colours each vertex. The `sinf` and `cosf` bars are gone.
+
+| | Before | After |
+|---|---|---|
+| Frame, average | 34.41 ms | 16.67 ms |
+| Frame, longest | 35.07 ms | 16.78 ms |
+| `waves` span, average | 27.45 ms | 5.22 ms |
 
 ```sh
 bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:waves<15ms"
 ```
 
 ```text
-frames average: 34.41 ms -> 16.67 ms  (-52%)  improved
-spans  waves:   27.45 ms ->  5.22 ms  (-81%)  improved
+frames:
+  average: 34.41 ms -> 16.67 ms  -17.75 (-52%)  improved
+  longest: 35.07 ms -> 16.78 ms  -18.29 (-52%)  improved
+spans (self, ms/frame):
+  waves: 27.45 ms -> 5.22 ms  -22.23 (-81%)  improved
+GPU waits (ms/frame):
+  swap: 0.04 ms -> 4.31 ms  +4.27 (+10352%)  regressed
 ```
 
-`make verify` runs the same compare on the shipped captures and fails if the `waves` span is not under 15 ms.
+The compare also lists the `swap` wait growing from 0.04 ms to 4.31 ms a frame as a regression. That is the
+spare time: the frame is ready early and waits for the display. `make verify` runs the same compare on the shipped
+captures and fails if the `waves` span is not under 15 ms.

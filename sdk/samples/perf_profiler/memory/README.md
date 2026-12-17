@@ -34,20 +34,25 @@ The findings have no milliseconds because they cost memory, not time. Each one n
 
 ![Whole capture before the fix](view_before.png)
 
-1. Every frame is green. Frame time says nothing here.
-2. Free memory goes down a step every second, from 41.0 MB to 22.1 MB in under nine seconds.
-3. Allocated bytes a frame spikes to 2.1 MB once a second. Freed bytes a frame, the row under it, stays near zero.
-4. `KB kept`, a counter the sample publishes itself, climbs in the same steps.
+1. **frames:** every frame is green. Frame time says nothing here.
+2. **free memory:** it goes down a step every second, from 41.0 MB to 22.1 MB in under nine seconds.
+3. **allocated bytes a frame:** a 2.1 MB spike once a second, at the same moments as the steps.
+4. **freed bytes a frame:** the row under it. Its scale is 0 to 32 bytes: almost nothing comes back.
+5. **KB kept:** a counter the sample publishes itself climbs from 4,096 to 20,500 in the same steps.
 
-The first finding names `main.cpp:50`, where each second's buffer is kept and never released:
+So something allocates 2 MB a second and keeps it. To find what, click the first finding in the view's findings
+list. It says 18,433 KB is still allocated at the end, and opens `main.cpp:50`, the line that allocated it. In the
+report, `outstanding allocations by site` puts 18,432 KB, the nine 2 MB buffers made during the capture, on that line:
 
 ```cpp
 auto buffer = std::make_unique_for_overwrite<uint8_t[]>(LEAK_BYTES);
+std::memset(buffer.get(), static_cast<int>(kept.size()), LEAK_BYTES);
 if (!freeBuffers && kept.size() < LEAK_LIMIT)
     kept.push_back(std::move(buffer));
 ```
 
-Findings 2 and 3 name `main.cpp:99`: two 512x512 pictures uploaded as RGBA8 with no mipmaps, 1 MB each.
+Each second's buffer goes into `kept` and is never released. Findings 2 and 3 open `main.cpp:99`: two 512x512
+pictures uploaded as RGBA8 with no mipmaps, 1 MB each.
 
 ## 5. Fix it
 
@@ -58,18 +63,35 @@ pictures are compressed with mipmaps.
 
 ## 6. Prove the fix
 
-![Whole capture after the fix](view_after.png)
+Capture again with the fixes on, as `after.xprof`, and compare the same rows over the whole capture.
 
-1. Free memory is a flat line.
-2. Allocated bytes still spikes each second, and freed bytes spikes with it.
+![The memory rows before and after the fix](view_after.png)
+
+1. **Before, free memory:** a step down every second.
+2. **Before, freed bytes a frame:** almost nothing.
+3. **After, free memory:** one drop at start-up, then flat at 44.1 to 44.2 MB.
+4. **After, allocated bytes a frame:** still a 2.1 MB spike every second, because the sample still uses a buffer.
+5. **After, freed bytes a frame:** the same 2.1 MB spike at the same moments. Each buffer is released.
+
+| | Before | After |
+|---|---|---|
+| Least free memory | 21,552 KB | 43,064 KB |
+| Still allocated at the end | 18,433 KB | 0.42 KB |
+| Peak GPU heap | 4,846 KB | 3,140 KB |
 
 ```sh
 bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "allocations:outstanding<64kb"
 ```
 
 ```text
-allocations outstanding at end:  18433.30 KB ->     0.42 KB  (-100%)  improved
-memory min free memory:          21552 KB    -> 43064 KB     (+100%)  improved
+memory:
+  min free memory: 21552.00 KB -> 43064.00 KB  +21512.00 (+100%)  improved
+  peak GPU heap: 4846.50 KB -> 3140.00 KB  -1706.50 (-35%)  improved
+allocations:
+  outstanding at end: 18433.30 KB -> 0.42 KB  -18432.88 (-100%)  improved
+resources:
+  texture: 2056.00 KB -> 349.36 KB  -1706.64 (-83%)  improved
 ```
 
-`make verify` runs the same compare on the shipped captures.
+The textures shrink from 2,056 KB to 349 KB, which is why the GPU heap peak drops. `make verify` runs the same
+compare on the shipped captures.

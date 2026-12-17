@@ -32,7 +32,7 @@ the console or debugger lacks say what `xodk doctor` shows for that console.
 |---|---|
 | CPU samples | The debugger needs `OXOS-SAMPLE` and the full stack scan. Use spans or frame statistics. |
 | Hardware counters | A console with working counters and the debugger's counter interface are required; xemu has none. |
-| Thread table and switches | The debugger's thread table and, for exact run lanes, the kernel's switch hook; the capture leaves them out and continues. |
+| Thread table and switches | The debugger's thread table and, for exact CPU rows, the kernel's switch hook; the capture leaves them out and continues. |
 | Kernel memory breakdown | The debugger's memory query; the memory map uses one computed kernel and extensions block. |
 | Console log lines | The debugger's log timestamps; the title's own debug output is still recorded. |
 | GPU sampling fields | The debugger's GPU sample fields; CPU samples still work. |

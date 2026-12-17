@@ -134,9 +134,11 @@ export interface LiveProfileOptions {
     cwd: string;
     env: Record<string, string>;
     title: string;
+    extra?: string[];         // more `xodk profile live` options from the Profiler form: --budget, --seconds
+    captureExtra?: string[];  // more options for Pause's capture: --kernel-symbols, --budget
 }
 
-// The live view (Profile Live): runs `xodk profile live --json-lines` for the title on a console and draws its frame
+// The live view (the Profiler form's Live run): runs `xodk profile live --json-lines` for the title on a console and draws its frame
 // summaries in a rolling graph with the budget line. Pause stops the live stream and takes a normal capture of what
 // the ring holds (--from-ring), opening it in the profile view.
 export function openLiveProfile(options: LiveProfileOptions): void {
@@ -154,7 +156,8 @@ export function openLiveProfile(options: LiveProfileOptions): void {
     };
     const spawnTool = (args: string[]) => spawn('python3', ['-I', options.tool, ...args],
         { cwd: options.cwd, env: { ...process.env, ...options.env } });
-    const live = spawnTool(['profile', 'live', options.debuggerAddress, '--symbols', options.symbols, '--json-lines']);
+    const live = spawnTool(['profile', 'live', options.debuggerAddress, '--symbols', options.symbols, '--json-lines',
+        ...(options.extra ?? [])]);
     let liveText = '';
     let liveBuffer = '';
     const takeLines = (text: string, final: boolean) => {
@@ -195,7 +198,7 @@ export function openLiveProfile(options: LiveProfileOptions): void {
     });
     const runCapture = (): Promise<{ code: number; output: string }> => new Promise((resolve) => {
         const capture = spawnTool(['profile', 'capture', options.debuggerAddress, '--from-ring', '--symbols', options.symbols,
-            '--out', options.out]);
+            '--out', options.out, ...(options.captureExtra ?? [])]);
         let output = '';
         capture.stdout.on('data', (data: Buffer) => {
             output += data.toString();
@@ -246,6 +249,8 @@ export interface WhatIfOptions {
     cwd: string;
     env: Record<string, string>;
     title: string;
+    // From the Profiler form: the switches, frames and call site to start with, measured at once.
+    initial?: { switches: string[]; frames: number; site: string };
 }
 
 // The What-if panel: picks switches, a call site and a frame count, runs `xodk profile whatif --json` and shows the
@@ -263,6 +268,10 @@ export function openWhatIfProfile(options: WhatIfOptions): void {
         running = undefined;
     };
     panel.webview.onDidReceiveMessage(async (message: { type: string; switches?: string[]; frames?: number; site?: string }) => {
+        if (message.type === 'ready' && options.initial) {
+            void panel.webview.postMessage({ type: 'init', ...options.initial });
+            return;
+        }
         if (message.type !== 'run') {
             return;
         }
@@ -458,7 +467,14 @@ runButton.addEventListener('click', function () {
 
 window.addEventListener('message', function (event) {
     const message = event.data;
-    if (message.type === 'result') {
+    if (message.type === 'init') {
+        // The Profiler form's choices: tick its switches, fill the frames and the site, and measure.
+        for (const entry of SWITCHES)
+            document.getElementById('switch-' + entry[0]).checked = (message.switches || []).indexOf(entry[1]) >= 0;
+        document.getElementById('frames').value = String(message.frames || 60);
+        document.getElementById('site').value = message.site || '';
+        runButton.click();
+    } else if (message.type === 'result') {
         runButton.disabled = false;
         statusLine.textContent = 'done';
         renderResult(message.data || {});
@@ -1437,13 +1453,17 @@ function drawTimeline() {
                     (draw.pipeline.textureShader ? ', texture shader' : '') +
                     (draw.pipeline.depthCulling ? '' : ', depth culling off (' + draw.pipeline.depthCullingOff.join(', ') + ')') : '';
                 const findings = draw.findings && draw.findings.length ? '; findings ' + draw.findings.join(', ') : '';
+                // A draw from a line of the title opens that line on a click, as a span or file call does.
+                const opens = /\(([^()]+?):(\d+)\)$/.test(draw.site);
                 hits.push({ x0: position - 2, x1: position + 2, y0: row.top + row.height - 10, y1: row.top + row.height,
+                    site: opens ? draw.site : undefined,
                     text: 'draw: ' + (draw.milliseconds * 1000).toFixed(1) + ' µs, ' + draw.elements + ' elements, ' + draw.site +
                         (draw.gpuMilliseconds !== undefined ? '; GPU ' + draw.gpuMilliseconds.toFixed(3) + ' ms' +
                             (draw.typicalGpuMilliseconds !== undefined ? ' in the measured frame (' + draw.typicalGpuMilliseconds.toFixed(3) + ' ms on a typical frame)' : '') +
                             ', ' + draw.pixels + ' pixels' : '') +
                         (draw.includesUnmeasured ? '; GPU time includes unmeasured draws before it' : '') + pipeline + findings +
-                        (sent ? '; sent ' + sent : '') + (draw.stagedBytes ? '; ' + draw.stagedBytes + ' bytes copied' : '') });
+                        (sent ? '; sent ' + sent : '') + (draw.stagedBytes ? '; ' + draw.stagedBytes + ' bytes copied' : '') +
+                        (opens ? '. Click to open that line' : '') });
             }
             for (const mark of model.marks) {
                 if (mark.thread !== row.track.thread || !visible(mark.time, mark.time))

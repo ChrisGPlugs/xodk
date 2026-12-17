@@ -21,6 +21,8 @@ import { DISPLAY_LINE, DisplayQuestion, readDisplayAnswer } from './display_answ
 import { Helpers, planSession, SessionSettings, TitlePaths } from './session';
 import { openLiveProfile, openWhatIfProfile, PROFILE_VIEW_TYPE, ProfileEditorProvider } from './profile_view';
 import { lastJson, run } from './tool';
+import { openProfilerForm, ProfilerFormHost } from './profiler_form';
+import { commandLine, profilerCommand, ProfilerSettings } from './profiler_options';
 import { ControllerAction, ControllerTarget, controllerFollows, showController } from './virtual_pad';
 import { bridgeLine, debuggerWentQuiet, SerialFacts, takeSerialLine, withSerialPort } from './transport';
 import { Answer, parseAnswer } from './answers';
@@ -356,179 +358,173 @@ async function takeScreenshot(target: Console): Promise<void> {
 
 // --- Profiling
 
-// The running title's main.exe, whose symbols lead the capture to the title's recorder: the workspace title's newest
-// build (release, or the debug build in build/debug), else one the person picks.
-async function profileSymbols(): Promise<string | undefined> {
+// The running title's newest main.exe in the workspace (release, or the debug build in build/debug), whose symbols lead
+// the profiler to the title's recorder.
+function newestBuild(): string | undefined {
     const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const built = folder ? [path.join(folder, 'build', 'bin', 'main.exe'), path.join(folder, 'build', 'debug', 'bin', 'main.exe')]
         .filter((file) => fs.existsSync(file)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs) : [];
-    if (built.length > 0) {
-        return built[0];
-    }
-    const picked = await vscode.window.showOpenDialog({ title: 'XODK: the running title\'s main.exe (its build/bin folder)',
-        filters: { 'Title symbols': ['exe'] }, canSelectMany: false });
-    return picked?.[0]?.fsPath;
+    return built[0];
 }
 
-function profilePath(target: Console): string {
+// Where captures go: the workspace's build/profiles (all build output under build/), else the user's home folder.
+function profileFolder(): string {
     const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    const folder = workspace ? path.join(workspace, 'build', 'profiles') : os.homedir();
-    fs.mkdirSync(folder, { recursive: true });
+    return workspace ? path.join(workspace, 'build', 'profiles') : os.homedir();
+}
+
+function profilePath(target: Console | undefined): string {
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15);
-    return path.join(folder, `${(target.name || 'console').replace(/[^A-Za-z0-9_.-]+/g, '_')}_${stamp}.xprof`);
+    return path.join(profileFolder(), `${(target?.name || 'console').replace(/[^A-Za-z0-9_.-]+/g, '_')}_${stamp}.xprof`);
 }
 
-// Records the title running on target for a few seconds (`xodk profile capture`) and opens the capture in the profile view.
-async function captureProfile(target: Console): Promise<void> {
+// Why a console cannot be profiled now, or undefined.
+function profileProblem(target: Console): string | undefined {
     if (!target.debuggerAddress) {
-        void vscode.window.showErrorMessage(`XODK: profiling needs ${target.name}'s debugger on the network`);
-        return;
+        return serialProblem(target) ?? 'no debugger on the network: the profiler reads the title through it';
     }
     if (sessionOn(target)) {
-        void vscode.window.showErrorMessage('XODK: end the debug session first: the profile is read through the same debugger');
-        return;
+        return 'a debug session runs on it: end it first, the profiler reads through the same debugger';
     }
-    // The debugger's feature list decides which presets this console can run.
-    let supports: Record<string, boolean> = {};
-    try {
-        const probe = await tool(['profile', 'features', target.debuggerAddress], true, target);
-        if (probe.code === 0) {
-            const parsed = JSON.parse(probe.output.trim().split('\n').pop() ?? '{}') as { supports?: Record<string, boolean> };
-            supports = parsed.supports ?? {};
-        }
-    } catch {
-        supports = {};
+    return undefined;
+}
+
+function toolEnvironment(target: Console): Record<string, string> {
+    const environment: Record<string, string> = { ...debuggerNaming(target) };
+    const xemu = settings().get<string>('xemuPath', '');
+    if (xemu) {
+        environment.XODK_XEMU = xemu;
     }
-    const presets = [
-        { label: 'Quick look', description: '5 s: frames, spans, waits, memory and file I/O', preset: 'quick', needs: '' },
-        { label: 'CPU', description: '5 s: CPU samples, call tree, flame graph, source lines', preset: 'cpu', needs: 'sample',
-          reason: 'needs a current OXOS debugger with CPU samples' },
-        { label: 'Draw calls', description: '2 s: per-draw CPU cost, state groups, call sites, CPU samples', preset: 'draws', needs: 'sample',
-          reason: 'needs a current OXOS debugger with CPU samples' },
-        { label: 'GPU frame', description: '3 s: one frame captured draw by draw, GPU time, overdraw', preset: 'gpu', needs: '' },
-        { label: 'Memory', description: '8 s: memory map, allocation call sites, resources', preset: 'memory', needs: '' },
-        { label: 'Catch a hitch', description: 'waits for a frame over 25 ms, records it with samples', preset: 'hitch', needs: '' },
-        { label: 'Cache and branch counters', description: '5 s: hardware counters and CPU samples', preset: 'counters', needs: 'pmc',
-          reason: 'no usable hardware counters on this console' },
-        { label: 'Custom\u2026', description: 'choose the length and individual record options', preset: '', needs: '' },
-    ];
-    const items = presets.map((entry) => {
-        const unavailable = entry.needs !== '' && supports[entry.needs] === false;
-        return {
-            label: unavailable ? `$(circle-slash) ${entry.label}` : entry.label,
-            description: unavailable ? `Unavailable: ${entry.reason}` : entry.description,
-            preset: entry.preset, unavailable,
-        };
-    });
-    const picked = await vscode.window.showQuickPick(items, {
-        title: 'XODK profile: choose a preset',
-        placeHolder: 'Presets pick the right options and length; Custom chooses them yourself',
-    });
-    if (!picked) {
-        return;
+    return environment;
+}
+
+// The tool's own reason in its output, or a pointer to the XODK output.
+function profileFailure(output: string): string {
+    return output.split('\n').reverse().find((line) => line.startsWith('xodk: error: '))?.slice('xodk: error: '.length)
+        ?? 'see the XODK output';
+}
+
+// The arguments the form's settings make, with its empty fields filled: the newest build, a new file in build/profiles.
+function profilerArguments(chosen: ProfilerSettings, target: Console | undefined): { args: string[]; problems: string[]; out: string;
+                                                                                     symbols: string; kernel: string } {
+    const symbols = chosen.symbols.trim() || newestBuild() || '';
+    const out = chosen.out.trim() || (chosen.mode === 'auto' ? profileFolder() : profilePath(target));
+    const kernel = chosen.kernelSymbols.trim() || settings().get<string>('kernelSymbols', '');
+    const command = profilerCommand(chosen, target?.debuggerAddress ?? 'HOST', symbols || 'build/bin/main.exe', out, kernel);
+    const problems = [...command.problems];
+    if (!target) {
+        problems.unshift('Console: choose one (start xemu or add a console in the XODK Consoles view)');
     }
-    if (picked.unavailable) {
-        void vscode.window.showErrorMessage(`XODK: ${picked.label.replace('$(circle-slash) ', '')} is unavailable here: ${picked.description.replace('Unavailable: ', '')}`);
-        return;
-    }
-    let detailOptions: string[] = [];
-    let seconds: string | undefined;
-    if (picked.preset) {
-        detailOptions = ['--for', picked.preset];
-    } else {
-        const length = await vscode.window.showQuickPick(['5 seconds', '10 seconds', '3 seconds', '30 seconds'], { title: 'XODK: record for' });
-        if (!length) {
-            return;
-        }
-        seconds = length.split(' ')[0];
-        const details = [
-            { label: 'CPU samples', description: 'sampled call stacks: call tree, flame graph, source lines', options: ['--samples'],
-              unavailable: supports.sample === false },
-            { label: 'Draw calls', description: 'per-draw CPU cost, state groups sent, call site', options: ['--draws'], unavailable: false },
-            { label: 'GPU frame capture', description: 'per-draw GPU time and pixels written for one frame, overdraw', options: ['--frame'], unavailable: false },
-            { label: 'Frame replay', description: 'the render target after each draw of one frame', options: ['--pictures'], unavailable: false },
-            { label: 'Allocations', description: 'outstanding heap allocations by call site', options: ['--allocations'], unavailable: false },
-        ].map((entry) => ({ label: entry.unavailable ? `$(circle-slash) ${entry.label}` : entry.label,
-            description: entry.unavailable ? 'Unavailable: needs a current OXOS debugger with CPU samples' : entry.description,
-            options: entry.options, unavailable: entry.unavailable }));
-        const chosen = await vscode.window.showQuickPick(details, {
-            title: 'XODK profile: frames, spans, GPU waits, memory and file I/O are always recorded. Add:', canPickMany: true,
-        });
-        if (!chosen) {
-            return;
-        }
-        detailOptions = chosen.filter((entry) => !entry.unavailable).flatMap((entry) => entry.options);
-    }
-    const symbols = await profileSymbols();
     if (!symbols) {
-        return;
+        problems.unshift('Title\'s main.exe: no build/bin/main.exe in this folder, so choose the running title\'s');
+    } else if (!fs.existsSync(symbols)) {
+        problems.unshift(`Title's main.exe: there is no ${symbols}`);
     }
-    const out = profilePath(target);
-    const kernelSymbols = settings().get<string>('kernelSymbols', '');
-    let failure: string | undefined;
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `XODK: profiling ${target.name}` }, () =>
-        exclusive(target, async () => {
-            const result = await tool(['profile', 'capture', target.debuggerAddress!, ...detailOptions,
-                ...(seconds ? ['--seconds', seconds] : []), '--symbols', symbols, '--out', out,
-                ...(kernelSymbols ? ['--kernel-symbols', kernelSymbols] : [])], false, target);
-            if (result.code !== 0) {
-                failure = result.output.split('\n').reverse().find((line) => line.startsWith('xodk: error: '))?.slice('xodk: error: '.length)
-                    ?? 'see the XODK output';
+    return { ...command, problems, out, symbols, kernel };
+}
+
+// What the Profiler form asks of the extension.
+const profilerHost: ProfilerFormHost = {
+    consoles: () => consoles.map((entry) => ({ id: entry.id, name: entry.name, kind: entry.source, address: entry.debuggerAddress,
+        problem: profileProblem(entry) })),
+    selectedConsole: () => selectedConsole()?.id,
+    defaults: (consoleId) => ({ symbols: newestBuild() ?? '', out: profilePath(consoles.find((entry) => entry.id === consoleId)),
+        outDir: profileFolder(), kernelSymbols: settings().get<string>('kernelSymbols', '') }),
+    features: async (consoleId) => {
+        const target = consoles.find((entry) => entry.id === consoleId);
+        if (!target?.debuggerAddress) {
+            return undefined;
+        }
+        try {
+            const probe = await tool(['profile', 'features', target.debuggerAddress], true, target);
+            if (probe.code !== 0) {
+                return undefined;
             }
-        }));
-    if (failure || !fs.existsSync(out)) {
-        void vscode.window.showErrorMessage(`XODK: Profile failed (${failure ?? 'no capture written'})`);
-        return;
-    }
-    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(out), PROFILE_VIEW_TYPE);
-}
-
-// Follows the title running on target without stopping it (`xodk profile live --json-lines`) in a live webview:
-// rolling frame graph with the budget line; Pause captures what the ring holds into a .xprof and opens it in the view.
-async function liveProfile(target: Console): Promise<void> {
-    if (!target.debuggerAddress) {
-        void vscode.window.showErrorMessage(`XODK: profiling needs ${target.name}'s debugger on the network`);
-        return;
-    }
-    if (sessionOn(target)) {
-        void vscode.window.showErrorMessage('XODK: end the debug session first: the profile is read through the same debugger');
-        return;
-    }
-    const symbols = await profileSymbols();
-    if (!symbols) {
-        return;
-    }
-    const environment: Record<string, string> = { ...debuggerNaming(target) };
-    const xemu = settings().get<string>('xemuPath', '');
-    if (xemu) {
-        environment.XODK_XEMU = xemu;
-    }
-    openLiveProfile({ debuggerAddress: target.debuggerAddress, symbols, out: profilePath(target), tool: helpers().tool,
-        cwd: context.globalStorageUri.fsPath, env: environment, title: target.name });
-}
-
-// Opened from the What-if command: a panel that runs `xodk profile whatif --json` on target and shows the table.
-async function whatIfProfile(target: Console): Promise<void> {
-    if (!target.debuggerAddress) {
-        void vscode.window.showErrorMessage(`XODK: the what-if switches need ${target.name}'s debugger on the network`);
-        return;
-    }
-    if (sessionOn(target)) {
-        void vscode.window.showErrorMessage('XODK: end the debug session first: the what-if switches run through the same debugger');
-        return;
-    }
-    const symbols = await profileSymbols();
-    if (!symbols) {
-        return;
-    }
-    const environment: Record<string, string> = { ...debuggerNaming(target) };
-    const xemu = settings().get<string>('xemuPath', '');
-    if (xemu) {
-        environment.XODK_XEMU = xemu;
-    }
-    openWhatIfProfile({ debuggerAddress: target.debuggerAddress, symbols, tool: helpers().tool,
-        cwd: context.globalStorageUri.fsPath, env: environment, title: target.name });
-}
+            return (JSON.parse(probe.output.trim().split('\n').pop() ?? '{}') as { supports?: Record<string, boolean> }).supports;
+        } catch {
+            return undefined;
+        }
+    },
+    preview: (chosen) => {
+        const target = consoles.find((entry) => entry.id === chosen.console);
+        const made = profilerArguments(chosen, target);
+        return { command: commandLine(made.args), problems: made.problems };
+    },
+    start: async (chosen, report) => {
+        const target = consoles.find((entry) => entry.id === chosen.console);
+        const made = profilerArguments(chosen, target);
+        if (!target) {
+            return 'choose a console';
+        }
+        const problem = profileProblem(target) ?? made.problems[0];
+        if (problem) {
+            return problem;
+        }
+        const cwd = context.globalStorageUri.fsPath;
+        if (chosen.mode === 'live') {
+            fs.mkdirSync(path.dirname(made.out), { recursive: true });
+            const extra = made.args.slice(made.args.indexOf('--json-lines') + 1);
+            const budget = extra.indexOf('--budget') >= 0 ? extra.slice(extra.indexOf('--budget'), extra.indexOf('--budget') + 2) : [];
+            openLiveProfile({ debuggerAddress: target.debuggerAddress!, symbols: made.symbols, out: made.out, tool: helpers().tool, cwd,
+                env: toolEnvironment(target), title: target.name, extra,
+                captureExtra: [...(made.kernel ? ['--kernel-symbols', made.kernel] : []), ...budget] });
+            return undefined;
+        }
+        if (chosen.mode === 'whatif') {
+            openWhatIfProfile({ debuggerAddress: target.debuggerAddress!, symbols: made.symbols, tool: helpers().tool, cwd,
+                env: toolEnvironment(target), title: target.name, initial: { switches: chosen.whatifSwitches,
+                    frames: Number(chosen.whatifFrames) || 60, site: chosen.whatifSite.trim() } });
+            return undefined;
+        }
+        const folder = chosen.mode === 'auto' ? made.out : path.dirname(made.out);
+        fs.mkdirSync(folder, { recursive: true });
+        const started = Date.now();
+        let failure: string | undefined;
+        report(chosen.mode === 'auto' ? 'Recording: a quick capture, then the follow-up it calls for...' : 'Recording...');
+        await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `XODK: profiling ${target.name}` }, () =>
+            exclusive(target, async () => {
+                const result = await tool(made.args, false, target);
+                if (result.code !== 0) {
+                    failure = profileFailure(result.output);
+                }
+            }));
+        if (failure) {
+            void vscode.window.showErrorMessage(`XODK: the profiler failed (${failure})`);
+            return failure;
+        }
+        // The captures written: the one file, or each of an auto run's captures, oldest first.
+        const written = chosen.mode === 'auto'
+            ? fs.readdirSync(folder).filter((name) => name.endsWith('.xprof')).map((name) => path.join(folder, name))
+                .filter((file) => fs.statSync(file).mtimeMs >= started - 1000).sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs)
+            : fs.existsSync(made.out) ? [made.out] : [];
+        if (written.length === 0) {
+            return 'no capture written';
+        }
+        for (const file of written) {
+            await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(file), PROFILE_VIEW_TYPE);
+        }
+        report(`Opened ${written.map((file) => path.basename(file)).join(' and ')}.`);
+        return undefined;
+    },
+    pick: async (field, current) => {
+        const start = current ? vscode.Uri.file(current) : undefined;
+        if (field === 'out') {
+            const chosen = await vscode.window.showSaveDialog({ title: 'XODK: where the capture goes', defaultUri: start ?? vscode.Uri.file(profilePath(undefined)),
+                filters: { 'Profile captures': ['xprof'] } });
+            return chosen?.fsPath;
+        }
+        if (field === 'outDir') {
+            const chosen = await vscode.window.showOpenDialog({ title: 'XODK: the folder the captures go in', canSelectFolders: true,
+                canSelectFiles: false, defaultUri: start });
+            return chosen?.[0]?.fsPath;
+        }
+        const symbols = field === 'symbols';
+        const chosen = await vscode.window.showOpenDialog({ title: symbols ? 'XODK: the running title\'s main.exe (its build/bin folder)'
+            : 'XODK: the console\'s oxoskrnl.elf', filters: symbols ? { 'Title symbols': ['exe'] } : { 'Kernel symbols': ['elf'] },
+            canSelectMany: false, defaultUri: start });
+        return chosen?.[0]?.fsPath;
+    },
+};
 
 // --- Network or serial
 
@@ -1512,18 +1508,7 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
         const target = chosen(given, ConsoleItem)?.entry ?? selectedConsole();
         return target ? takeScreenshot(target) : vscode.window.showErrorMessage('XODK: pick a console first');
     });
-    register('xodk.profile', (given?: ConsoleItem) => {
-        const target = chosen(given, ConsoleItem)?.entry ?? selectedConsole();
-        return target ? captureProfile(target) : vscode.window.showErrorMessage('XODK: pick a console first');
-    });
-    register('xodk.profileLive', (given?: ConsoleItem) => {
-        const target = chosen(given, ConsoleItem)?.entry ?? selectedConsole();
-        return target ? liveProfile(target) : vscode.window.showErrorMessage('XODK: pick a console first');
-    });
-    register('xodk.profileWhatIf', (given?: ConsoleItem) => {
-        const target = chosen(given, ConsoleItem)?.entry ?? selectedConsole();
-        return target ? whatIfProfile(target) : vscode.window.showErrorMessage('XODK: pick a console first');
-    });
+    register('xodk.profiler', (given?: ConsoleItem) => openProfilerForm(context, profilerHost, chosen(given, ConsoleItem)?.entry.id));
     context.subscriptions.push(vscode.window.registerCustomEditorProvider(PROFILE_VIEW_TYPE, new ProfileEditorProvider(helpers().tool),
         { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: true }));
     register('xodk.stopTitle', () => endSession(true));

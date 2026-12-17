@@ -4893,7 +4893,7 @@ def profile_capture(arguments):
     omitted = []
     if not arguments.from_ring and features.values:
         if not features.supports("switch", 1):
-            omitted.append("exact thread run lanes (no switch hook in the kernel or debugger)")
+            omitted.append("exact per-thread CPU rows (no switch hook in the kernel or debugger)")
         if not features.supports("threads", 1):
             omitted.append("the debugger thread table")
         if not features.supports("memory", 1):
@@ -11344,7 +11344,7 @@ def main():
 
     capture_tuning = capture_parser.add_argument_group("tuning (rarely needed)")
     capture_tuning.add_argument("--sample-idle", action="store_true", default=None,
-                                help="sample every tick including idle (sampler mode all), for per-thread run lanes at 1 ms resolution")
+                                help="sample every tick including idle (sampler mode all), for the per-thread CPU rows at 1 ms resolution")
     capture_tuning.add_argument("--sample-depth", type=int, default=0, metavar="KB",
                                 help="how far up the stack the sampler's scan reads, 16 to 64 KB (oxos_gdb's depth=; its default is 16)")
     capture_tuning.add_argument("--sample-words", type=int, default=0, metavar="WORDS",
@@ -11392,7 +11392,7 @@ def main():
     live_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")
     live_parser.add_argument("--json-lines", action="store_true", help="one JSON object per line: frame summaries and once a second span totals")
     live_parser.add_argument("--seconds", type=float, default=0.0, help="stop after this many seconds (default: run until Ctrl-C)")
-    live_parser.add_argument("--budget", "--budget-ms", dest="budget_ms", type=profile_parse_budget, metavar="MS|FPS", help="frame budget as milliseconds (33.3) or a frame rate (30fps) (default: the display's frame period)")
+    live_parser.add_argument("--budget", "--budget-ms", dest="budget_ms", type=profile_parse_budget, metavar="MS|FPS", help="frame budget as milliseconds (33.3) or a frame rate (30fps) (default: the title's own, profile::SetFrameBudget, else the display's frame period)")
     live_parser.set_defaults(run=profile_live)
     whatif_parser = profile_commands.add_parser("whatif", help="measure what parts of the draws cost on the GPU: switch one part off or down at a time and compare frame times")
     whatif_parser.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk), then switches W1 to W8 or names (default: all)")

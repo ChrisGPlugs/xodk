@@ -3,6 +3,8 @@
 `bin/xodk profile capture HOST` starts recording in the running title, waits, reads the recording through the
 debugger and writes a `.xprof` file. `HOST` is the debugger as `HOST[:PORT]`, or `XODK_CONSOLE` from the capture
 environment. Every option below is in the tool's help; `--for` selects a preset and explicit options win over it.
+In VS Code, the **XODK: Profiler** form has a field for each option below (its file field stands in for `--label`)
+and shows the command its choices make.
 
 ## Common
 
@@ -59,7 +61,7 @@ environment. Every option below is in the tool's help; `--for` selects a preset 
 
 | Option | What it does | Needs |
 |---|---|---|
-| `--sample-idle` | Sampler mode all: sample every tick including idle, for run lanes and GPU lane tables. | CPU samples. |
+| `--sample-idle` | Sampler mode all: sample every tick including idle, for the CPU rows and GPU lane tables. | CPU samples. |
 | `--sample-depth KB` | Starting scan depth up to 64 KB; the host raises it when over 5% of first-second samples are cut. | Current OXOS debugger with scan depth. |
 | `--sample-words WORDS` | Stack words a sample (up to 128; 16 with a scan, 64 without). | CPU samples. |
 | `--sample-scan N` | Keep up to N words found further up the stack, for whole stacks; 0: none. | CPU samples. |

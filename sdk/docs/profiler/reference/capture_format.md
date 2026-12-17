@@ -176,7 +176,7 @@ record a stack copy, and CPU samples and allocations do when they were captured.
 | `samples` | `[time, thread, stackIndex]`: the time-stamp counter, the kernel thread object address, and the index into `stacks` and `frameStacks` |
 | `counters` | `--counters` with `--samples`: `events` (the two event names) and `deltas` (`[counter0, counter1]` per sample, in step with `samples`) |
 | `levels` | one per sample: 0 title passive, 1 title dispatch or above, 2 kernel passive or APC, 3 kernel dispatch, 4 kernel above dispatch, 5 OXOS extension (from the sampler's Where and IRQL); absent in older captures |
-| `mode` | the sampler's mode: `title` (title code only, the default) or `all` (`--sample-idle`, every tick including idle; the view builds sampled run lanes from these when the capture has no `switches`); absent in older captures |
+| `mode` | the sampler's mode: `title` (title code only, the default) or `all` (`--sample-idle`, every tick including idle; the view builds sampled CPU rows from these when the capture has no `switches`); absent in older captures |
 | `eips` | the instruction pointer of each sample, in step with `samples` (for `xodk profile disassemble`'s per-instruction counts); present later within version 1, absent in older captures |
 
 Special frames are plain `names` entries: `(kernel, passive or APC)`, `(kernel, dispatch)`, `(kernel, above dispatch)`

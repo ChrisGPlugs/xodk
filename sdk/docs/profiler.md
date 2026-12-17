@@ -4,8 +4,7 @@
 
 A game builds each frame in a fixed time, its frame budget, which the game chooses: 16.7 ms at 60 fps, 20 ms at
 PAL's 50 fps, 33.3 ms at 30 fps. A frame that takes longer is late, and the game stutters. A profiler records what
-the console did in those milliseconds: which code ran, what was drawn and read, what the GPU did and how memory moved,
-on a timeline, so you see where the time went.
+the console did in those milliseconds on a timeline, so you see where the time went.
 
 For every recording, which it calls a capture, the XODK profiler gives you:
 
@@ -42,6 +41,9 @@ real problem, with pictures.
    bin/xodk profile capture HOST --for cpu --symbols build/bin/main.exe --out build/profiles/before.xprof
    ```
 
+   In VS Code, **XODK: Profiler** opens a form: pick the run, console, budget and what to record, check the
+   command it shows, and press Start.
+
 3. **Read the verdict.** The first lines of the report say whether the frame is late and name the first finding
    (call site shortened here):
 
@@ -75,8 +77,7 @@ A capture records only what its preset asks for:
 `bin/xodk profile auto HOST --symbols build/bin/main.exe` takes a quick capture and then the follow-up capture its
 verdict calls for.
 
-Measure speed on a console. xemu runs on your PC, so its timings are the PC's: a capture from xemu reports counts,
-bytes and pixels, and no finding is drawn from its times.
+Measure speed on a console. xemu's timings are your PC's, so its captures give counts, bytes and pixels, not times.
 
 ## Tools and features
 
@@ -106,15 +107,15 @@ A green row with a few yellow bars is a stutter. Press N to jump to the slowest 
 
 The budget is your title's target. Set it in the title with `xodk::profile::SetFrameBudget(33.3f);`, which goes into
 every capture, or give it to any command: `--budget 30fps`, `--budget 20`. Without either, it is the display's frame
-period (16.7 ms at 60 Hz, 20 ms at 50 Hz). The report says where its budget came from, and **Frame budget** in VS Code
-changes it and redraws the frames and findings.
+period (16.7 ms at 60 Hz, 20 ms at 50 Hz). The report says where its budget came from. In VS Code, set it in the
+Profiler form before a run, or with **Frame budget** in the view after.
 
 Capture with `--for quick`. Every sample starts on this row.
 
 ### Spans
 
 A span is a named stretch of your code. `XODK_PROFILE_SCOPE("waves");` at the top of a block records when the block
-starts and ends. The widest span is the slow part. A span costs about 0.7 µs, so spans can stay in the title.
+starts and ends. The widest span is the slow part. Spans are cheap enough to keep.
 
 Capture with `--for quick`. Sample: [cpu_hot_function](../samples/perf_profiler/cpu_hot_function/README.md).
 
@@ -152,8 +153,8 @@ Capture with `--for quick`, or `--for cpu` to get the line. Sample:
 ### Draw calls
 
 Every draw call costs CPU time before the GPU sees it. Each draw is recorded with its call site, vertices and
-state, and drawn as a tick under its span. A solid comb
-of ticks is too many small draws. The fix is fewer, larger draws from a buffer.
+state, and drawn as a tick under its span. A solid comb of ticks is too many small draws. The fix is fewer,
+larger draws from a buffer.
 
 ![Hundreds of draws inside one span](../samples/perf_profiler/draw_calls/view_before.png)
 
@@ -197,7 +198,7 @@ it. It reports a saving only when it is larger than the frame's normal spread.
 bin/xodk profile whatif HOST --symbols build/bin/main.exe
 ```
 
-Needs a console and a scene that holds still. In VS Code it is **Profile What-if**. Sample:
+Needs a console and a scene that holds still. In VS Code, choose What-if in the Profiler form. Sample:
 [nv2a_pipeline](../samples/perf_profiler/nv2a_pipeline/README.md).
 
 ### Memory
@@ -246,7 +247,7 @@ spans  waves:   27.45 ms ->  5.22 ms  (-81%)  improved
 
 ### Live view and export
 
-`bin/xodk profile live HOST --symbols build/bin/main.exe`, or **Profile Live** in VS Code, follows a running title.
+`bin/xodk profile live HOST --symbols build/bin/main.exe`, or Live in the Profiler form, follows a running title.
 
 `bin/xodk profile export before.xprof --format chrome --out trace.json` writes a capture for another tool. The
 formats are `chrome`, `speedscope` and `folded`.

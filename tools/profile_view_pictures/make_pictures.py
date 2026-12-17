@@ -164,43 +164,63 @@ F = "flameCanvas_d.png"
 N = "nv2aCanvas_d.png"
 
 FIGURES = {
+    # The samples below repeat the same frame over and over, so the same window of time (ZOOMS) is the same place in
+    # both captures: each after picture puts the before window over the after one, at the same zoom.
     "cpu_hot_function": [
         ("view_before.png", [
-            (R("cpu_hot_function", "before", "zoom") + "/" + T, (0, 0, 1040, 172), "Before: timeline, zoomed to three frames"),
-            (R("cpu_hot_function", "before") + "/" + F, (0, 0, 1016, 128), "Before: flame graph of the CPU samples (width is time)")],
-         [(0, 432, 32, 1), (0, 436, 110, 2), (1, 232, 71, 3), (1, 112, 87, 4)]),
+            (R("cpu_hot_function", "before", "zoom", "^waves") + "/" + T, (0, 0, 1040, 172),
+             "Before: 110 ms (three frames), the mouse on a waves span"),
+            (R("cpu_hot_function", "before", None, "^flame:(anonymous namespace)::UpdateWaves") + "/" + F, (0, 0, 1016, 128),
+             "Before: flame graph of the whole capture's CPU samples (width is time), the mouse on UpdateWaves")],
+         [(0, 432, 32, 1), (0, 720, 126, 2), (1, 232, 71, 3), (1, 112, 87, 4)]),
         ("view_after.png", [
-            (R("cpu_hot_function", "after", "zoom") + "/" + T, (0, 0, 1040, 140), "After: the same zoom"),
-            (R("cpu_hot_function", "after") + "/" + F, (0, 0, 1016, 100), "After: flame graph")],
-         [(0, 312, 18, 1), (1, 720, 71, 2)]),
+            (R("cpu_hot_function", "before", "zoom") + "/" + T, (0, 0, 1040, 140), "Before: 110 ms from 1000 ms"),
+            (R("cpu_hot_function", "after", "zoom", "^waves") + "/" + T, (0, 0, 1040, 140),
+             "After: the same 110 ms at the same zoom, the mouse on a waves span"),
+            (R("cpu_hot_function", "after", None, "^flame:(anonymous namespace)::UpdateWaves") + "/" + F, (0, 0, 1016, 128),
+             "After: flame graph of the whole capture, the mouse on UpdateWaves")],
+         [(0, 432, 32, 1), (0, 720, 126, 2), (1, 312, 32, 3), (1, 745, 100, 4), (2, 820, 71, 5)]),
     ],
     "draw_calls": [
         ("view_before.png", [
-            (R("draw_calls", "before", "zoom") + "/" + T, (0, 0, 1040, 185), "Before: timeline, zoomed to three frames"),
+            (R("draw_calls", "before", "zoom", "^crates") + "/" + T, (0, 0, 1040, 156),
+             "Before: 110 ms (three frames), the mouse on a crates span"),
+            (R("draw_calls", "before", (1019.5, 1025.5), "^draw:") + "/" + T, (0, 0, 1040, 156),
+             "Before: the first 6 ms of a crates span, the mouse on one draw's tick"),
             (R("draw_calls", "before") + "/" + N, (0, 0, 1016, 150), "Before: NV2A pipeline panel, the costliest call site")],
-         [(0, 366, 18, 1), (0, 476, 110, 2), (0, 226, 146, 3), (1, 500, 14, 4)]),
+         [(0, 366, 18, 1), (0, 760, 126, 2), (0, 226, 146, 3), (1, 226, 146, 4), (2, 500, 14, 5)]),
         ("view_after.png", [
-            (R("draw_calls", "after", "zoom") + "/" + T, (0, 0, 1040, 150), "After: the same zoom"),
+            (R("draw_calls", "before", "zoom") + "/" + T, (0, 0, 1040, 155), "Before: 110 ms from 1000 ms"),
+            (R("draw_calls", "after", "zoom", "^crates") + "/" + T, (0, 0, 1040, 155),
+             "After: the same 110 ms at the same zoom, the mouse on a crates span"),
             (R("draw_calls", "after") + "/" + N, (0, 0, 1016, 150), "After: NV2A pipeline panel")],
-         [(0, 372, 18, 1), (0, 226, 146, 2), (1, 500, 14, 3)]),
+         [(0, 366, 18, 1), (0, 226, 146, 2), (1, 372, 18, 3), (1, 665, 100, 4), (1, 226, 146, 5), (2, 500, 14, 6)]),
     ],
     "gpu_overdraw": [
         ("view_before.png", [
-            (R("gpu_overdraw", "before", "zoom") + "/" + T, (0, 0, 1040, 150), "Before: timeline, zoomed to three frames"),
+            (R("gpu_overdraw", "before", "zoom") + "/" + T, (0, 0, 1040, 168), "Before: 110 ms (three frames)"),
+            (R("gpu_overdraw", "before", "zoom", "GPU for frame") + "/" + T, (0, 0, 1040, 111),
+             "Before: the same 110 ms, the mouse on a frame's GPU bar"),
             (R("gpu_overdraw", "before") + "/" + N, (0, 0, 1016, 150), "Before: NV2A pipeline panel, the costliest call site")],
-         [(0, 470, 18, 1), (0, 760, 52, 2), (0, 610, 82, 3), (1, 720, 14, 4), (1, 440, 112, 5)]),
+         [(0, 470, 18, 1), (0, 760, 52, 2), (0, 610, 82, 3), (0, 610, 160, 4), (1, 330, 52, 5), (2, 720, 14, 6),
+          (2, 440, 112, 7)]),
         ("view_after.png", [
-            (R("gpu_overdraw", "after", "zoom") + "/" + T, (0, 0, 1040, 110), "After: the same zoom"),
+            (R("gpu_overdraw", "before", "zoom") + "/" + T, (0, 0, 1040, 110), "Before: 110 ms from 1000 ms"),
+            (R("gpu_overdraw", "after", "zoom", "GPU for frame") + "/" + T, (0, 0, 1040, 111),
+             "After: the same 110 ms at the same zoom, the mouse on a frame's GPU bar"),
             (R("gpu_overdraw", "after") + "/" + N, (0, 0, 1016, 150), "After: NV2A pipeline panel")],
-         [(0, 372, 18, 1), (0, 226, 52, 2), (1, 720, 14, 3)]),
+         [(0, 470, 18, 1), (0, 760, 52, 2), (1, 372, 18, 3), (1, 226, 52, 4), (2, 720, 14, 5)]),
     ],
     "audio_thread": [
         ("view_before.png", [
-            (R("audio_thread", "before", "zoom") + "/" + T, (0, 0, 1040, 250), "Before: timeline, zoomed to 200 ms")],
-         [(0, 300, 18, 1), (0, 430, 137, 2), (0, 200, 188, 3), (0, 472, 214, 4)]),
+            (R("audio_thread", "before", "zoom", "^audio: SDL mix") + "/" + T, (0, 0, 1040, 250),
+             "Before: 200 ms, the mouse on an audio: SDL mix span")],
+         [(0, 300, 18, 1), (0, 700, 152, 2), (0, 560, 217, 3), (0, 475, 238, 4)]),
         ("view_after.png", [
-            (R("audio_thread", "after", "zoom") + "/" + T, (0, 0, 1040, 262), "After: the same zoom")],
-         [(0, 470, 137, 1), (0, 200, 202, 2), (0, 472, 228, 3)]),
+            (R("audio_thread", "before", "zoom") + "/" + T, (0, 0, 1040, 250), "Before: 200 ms from 1000 ms"),
+            (R("audio_thread", "after", "zoom", "^audio: SDL mix") + "/" + T, (0, 0, 1040, 262),
+             "After: the same 200 ms at the same zoom, the mouse on an audio: SDL mix span")],
+         [(0, 700, 152, 1), (0, 560, 217, 2), (1, 470, 152, 3), (1, 560, 217, 4), (1, 500, 232, 5), (1, 475, 254, 6)]),
     ],
     # The same place in both captures is the second load of a level part (at 2122.46 ms before, 2880.66 ms after):
     # each window starts the same time before it and is the same length.
@@ -233,35 +253,47 @@ FIGURES = {
     ],
     "memory": [
         ("view_before.png", [
-            (R("memory", "before") + "/" + T, (0, 0, 1040, 500), "Before: the whole capture")],
-         [(0, 226, 30, 1), (0, 560, 172, 2), (0, 560, 340, 3), (0, 620, 470, 4)]),
+            (R("memory", "before") + "/" + T, (0, 0, 1040, 545), "Before: the whole capture")],
+         [(0, 226, 30, 1), (0, 560, 190, 2), (0, 560, 372, 3), (0, 560, 418, 4), (0, 800, 494, 5)]),
         ("view_after.png", [
-            (R("memory", "after") + "/" + T, (0, 0, 1040, 464), "After: the whole capture")],
-         [(0, 560, 172, 1), (0, 560, 340, 2)]),
+            (R("memory", "before") + "/" + T, (0, 165, 1040, 440), "Before: the memory rows of the whole capture"),
+            (R("memory", "after") + "/" + T, (0, 165, 1040, 440), "After: the same rows of the whole capture")],
+         [(0, 560, 190, 1), (0, 560, 418, 2), (1, 560, 205, 3), (1, 560, 372, 4), (1, 560, 418, 5)]),
     ],
     "cache_misses": [
         ("view_before.png", [
-            (R("cache_misses", "before", "zoom") + "/" + T, (0, 0, 1040, 200), "Before: timeline, zoomed to three frames"),
-            (R("cache_misses", "before") + "/" + F, (0, 0, 1016, 128), "Before: flame graph of the CPU samples")],
-         [(0, 372, 18, 1), (0, 480, 150, 2), (0, 226, 118, 3), (1, 330, 71, 4)]),
+            (R("cache_misses", "before", "zoom", "^layout") + "/" + T, (0, 0, 1040, 180),
+             "Before: 110 ms (three frames), the mouse on a layout span"),
+            (R("cache_misses", "before", None, "^flame:(anonymous namespace)::ComputeLayout") + "/" + F, (0, 0, 1016, 128),
+             "Before: flame graph of the whole capture's CPU samples, the mouse on ComputeLayout")],
+         [(0, 372, 18, 1), (0, 760, 164, 2), (0, 226, 118, 3), (1, 330, 71, 4)]),
         ("view_after.png", [
-            (R("cache_misses", "after", "zoom") + "/" + T, (0, 0, 1040, 190), "After: the same zoom"),
-            (R("cache_misses", "after") + "/" + F, (0, 0, 1016, 100), "After: flame graph")],
-         [(0, 312, 18, 1), (1, 330, 71, 2)]),
+            (R("cache_misses", "before", "zoom") + "/" + T, (0, 0, 1040, 180), "Before: 110 ms from 1000 ms"),
+            (R("cache_misses", "after", "zoom", "^layout") + "/" + T, (0, 0, 1040, 180),
+             "After: the same 110 ms at the same zoom, the mouse on a layout span"),
+            (R("cache_misses", "after", None, "^flame:(anonymous namespace)::ComputeLayout") + "/" + F, (0, 0, 1016, 100),
+             "After: flame graph of the whole capture, the mouse on ComputeLayout")],
+         [(0, 372, 18, 1), (0, 760, 164, 2), (1, 312, 18, 3), (1, 470, 164, 4), (2, 330, 71, 5)]),
     ],
     "nv2a_pipeline": [
         ("view_before.png", [
-            (R("nv2a_pipeline", "before", "zoom") + "/" + T, (0, 0, 1040, 118), "Before: timeline, zoomed to three frames"),
+            (R("nv2a_pipeline", "before", "zoom") + "/" + T, (0, 0, 1040, 184), "Before: 110 ms (three frames)"),
+            (R("nv2a_pipeline", "before", "zoom", "GPU for frame") + "/" + T, (0, 0, 1040, 111),
+             "Before: the same 110 ms, the mouse on a frame's GPU bar"),
             (R("nv2a_pipeline", "before") + "/" + N, (0, 0, 1016, 300), "Before: NV2A pipeline panel, one card per call site")],
-         [(0, 590, 18, 1), (0, 520, 68, 2), (0, 930, 98, 3), (1, 760, 29, 4), (1, 590, 47, 5), (1, 440, 67, 6), (1, 700, 90, 7), (1, 470, 164, 8)]),
+         [(0, 540, 30, 1), (0, 480, 82, 2), (0, 480, 99, 3), (0, 700, 146, 4), (1, 420, 52, 5), (2, 760, 29, 6),
+          (2, 590, 47, 7), (2, 440, 67, 8), (2, 700, 90, 9), (2, 470, 164, 10)]),
         ("view_after.png", [
-            (R("nv2a_pipeline", "after", "zoom") + "/" + T, (0, 0, 1040, 110), "After: the same zoom"),
+            (R("nv2a_pipeline", "before", "zoom") + "/" + T, (0, 0, 1040, 111), "Before: 110 ms from 1000 ms"),
+            (R("nv2a_pipeline", "after", "zoom", "GPU for frame") + "/" + T, (0, 0, 1040, 111),
+             "After: the same 110 ms at the same zoom, the mouse on a frame's GPU bar"),
             (R("nv2a_pipeline", "after") + "/" + N, (0, 0, 1016, 300), "After: NV2A pipeline panel")],
-         [(0, 372, 18, 1), (1, 590, 47, 2), (1, 440, 67, 3), (1, 700, 90, 4)]),
+         [(0, 540, 30, 1), (0, 700, 52, 2), (1, 372, 30, 3), (1, 226, 52, 4), (2, 590, 47, 5), (2, 440, 67, 6),
+          (2, 620, 90, 7)]),
     ],
 }
 
-GUIDE = ([(R("cpu_hot_function", "before") + "/" + T, (0, 0, 1040, 470),
+GUIDE = ([(R("cpu_hot_function", "before") + "/" + T, (0, 0, 1040, 448),
            "The profile view: a capture of the CPU hot function sample, six seconds on the timeline")],
          [(0, 215, 30, 1), (0, 215, 52, 2), (0, 215, 126, 3), (0, 215, 156, 4), (0, 215, 196, 5), (0, 215, 250, 6),
           (0, 215, 418, 7)])

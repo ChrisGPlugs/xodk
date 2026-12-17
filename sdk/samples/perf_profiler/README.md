@@ -12,7 +12,7 @@ same six steps with pictures: see the problem, capture it, read the verdict, fin
 | [gpu_overdraw](gpu_overdraw/README.md) | 30 fps or less, CPU idle | GPU frame capture and overdraw | 38 blended full-screen layers |
 | [nv2a_pipeline](nv2a_pipeline/README.md) | about 30 fps, GPU busy | the NV2A pipeline panel | a long vertex program, dead combiner stages, anisotropy |
 | [file_stalls](file_stalls/README.md) | 60 fps with a hitch every two seconds | the timeline and file I/O records | unbuffered 2 KB reads in the game loop |
-| [audio_thread](audio_thread/README.md) | 60 fps, sound crackles | thread run lanes and the Audio row | `sin` and `fmod` for every sample in the audio callback |
+| [audio_thread](audio_thread/README.md) | 60 fps, sound crackles | the CPU rows and the Audio row | `sin` and `fmod` for every sample in the audio callback |
 | [memory](memory/README.md) | 60 fps, memory shrinking | memory tracking | a buffer kept each second, uncompressed textures |
 
 First time with a profiler? Start with `cpu_hot_function`, then `file_stalls`.

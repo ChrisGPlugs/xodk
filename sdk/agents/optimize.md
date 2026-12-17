@@ -54,7 +54,9 @@ and find structural problems, then verify on a console.
 3. **Baseline.** Take three captures with the same preset:
    `bin/xodk profile capture HOST --for quick --out build/profiles/base1.xprof` (and `base2`, `base3`). Run
    `profile report --json --summary` on each. If the frame averages differ by more than 5%, fix repeatability first:
-   frozen scene, no screenshots during the capture, no debugger stops. Keep a screenshot of the scene.
+   frozen scene, no screenshots during the capture, no debugger stops. Keep a screenshot of the scene. A person who
+   profiles from VS Code uses the **XODK: Profiler** form, which shows the `bin/xodk profile` command it runs: ask
+   for that command to repeat their capture exactly.
 4. **Diagnose.** Take a preset capture, or let the tool pick its follow-up:
    `bin/xodk profile auto HOST --symbols build/bin/main.exe --json --summary`. Read in this order: capture quality
    (lost events, cut stacks, omitted features, xemu), the verdict and bottleneck, then the findings. Take the first

@@ -34,7 +34,16 @@ Run it after a change to the view's drawing or to a shipped capture. Then look a
 fixed place on its crop, so when a row moves, move the number in the `FIGURES` table of `make_pictures.py` and check
 that the matching line of the sample's README still describes it.
 
+## Hover boxes
+
+A crop can show the view's hover box, the text a person sees with the mouse over something. In `FIGURES`, the last
+argument of `R()` is the start of that text: `R("audio_thread", "before", "zoom", "audio: SDL mix")` moves the mouse
+over the first `audio: SDL mix` span that starts inside the window, so the box shows that span's whole time. Start it
+with `flame:` to hover a bar of the flame graph instead, and with `^` to draw the box above the mouse, where it hides
+less of the row. `render.js` takes the same text, without the `^`, as `--hover`, and writes what the box said to
+`view.json`. When no row has hover text that starts that way it stops with an error, so a renamed span fails loudly.
+
 ## What it cannot do
 
-The summary panel, the tables and the call tree are HTML, not canvases, so they are not in the pictures; the docs
-show the tool's text output for those. A picture of the whole VS Code window needs VS Code.
+The summary panel, the tables, the call tree and the extension's Profiler form are HTML, not canvases, so they
+are not in the pictures; the docs show the tool's text output, or describe the form, instead. A picture of the whole VS Code window needs VS Code.

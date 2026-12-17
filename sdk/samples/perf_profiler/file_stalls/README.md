@@ -26,7 +26,7 @@ Verdict: OVER BUDGET, budget exceeded. 16.6 ms average against 16.7 ms, 3 of 342
   1. 0.08 ms  256 file calls in the 30.5 ms frame 251 take 27.8 ms   ReadPartFromDisc (main.cpp:69)
 ```
 
-The average is on budget; three frames are not. Step 4 leads from the timeline to that line.
+The average is on budget; three frames are not.
 
 ## 4. Find the cause
 
@@ -97,15 +97,17 @@ the level" mark (2122 ms before, 2881 ms after: each capture starts at its own m
 | --- | --- | --- |
 | longest frame | 30.54 ms | 16.74 ms |
 | `level data` span | 29.0 ms | 0.75 to 0.79 ms |
-| file calls in the capture | 768 | 0 |
 
 ```sh
 bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "frame:longest<20ms"
 ```
 
 ```text
-frames longest:    30.54 ms -> 16.74 ms  (-45%)   improved
-files calls:       768.00   ->  0.00     (-100%)  improved
+frames:
+  longest: 30.54 ms -> 16.74 ms  -13.80 (-45%)  improved
+files:
+  calls: 768.00 -> 0.00  -768.00 (-100%)  improved
+  total time: 83.33 ms -> 0.00 ms  -83.33 (-100%)  improved
 ```
 
 The check is on the longest frame, because the average never moved. `make verify` runs it on the shipped captures.

@@ -30,15 +30,19 @@ GPU-bound: more CPU work would not make this frame slower, and less would not ma
 
 ## 4. Find the cause
 
-![Timeline and NV2A panel before the fix](view_before.png)
+![Timeline at three frames, the GPU hover, and the NV2A panel](view_before.png)
 
 1. Frames take 33.4 or 50.1 ms: two or three screen refreshes each.
-2. The GPU row is busy for the whole frame.
-3. On the CPU side the frame is one long `swap` span. The CPU has finished and is waiting for the GPU. That is what
-   GPU-bound looks like.
-4. The NV2A pipeline panel shows where the GPU time goes: `DrawHazeLayer` writes 11,673,600 pixels a frame, 38 times
-   the 640x480 target, in 35.1 ms.
-5. Blending is on and depth write is off, so every layer is drawn in full over the one before. Nothing is culled.
+2. The GPU row is full from one frame to the next.
+3. On the CPU side the frame is one long `swap` span: the main thread finished its work and waits for the GPU.
+4. The CPU rows agree: the main thread has the CPU for a moment at each frame's start, then **CPU idle** has it.
+   That is what GPU-bound looks like.
+5. Hover over a frame's GPU bar: 35.5 ms from its first command to its last, 34.7 ms of it drawing `haze`. Only
+   0.58 ms is the GPU waiting for the CPU.
+6. The NV2A pipeline panel puts the costliest call site first, and its title is the line: `DrawHazeLayer
+   (main.cpp:134)`, 35.1 ms of GPU, 11,673,600 pixels written a frame, 38 times the 640x480 target. Click the card
+   and VS Code opens the line.
+7. Blending is on and depth write is off, so every layer is drawn in full over the one before. Nothing is culled.
 
 `main.cpp:134` draws one full-screen quad, and it is called for each of 38 haze layers.
 
@@ -51,19 +55,33 @@ the combined opacity of the 38.
 
 ## 6. Prove the fix
 
-![Timeline and NV2A panel after the fix](view_after.png)
+Capture again as `after.xprof`, or open `captures/after.xprof`. Every frame of this sample is the same scene, so the
+same 110 ms at the same zoom is the same place in both captures.
 
-1. Every frame is green at 16.7 ms.
-2. The GPU is busy for a sliver of each frame.
-3. The haze is no longer the costliest call site. The boxes are, at 0.84 ms.
+![The same 110 ms before and after, and the NV2A panel after](view_after.png)
+
+1. Before: 33.4 and 50.1 ms frames.
+2. Before: the GPU busy end to end.
+3. After: every frame 16.7 ms.
+4. After: the GPU bar is a short block. Hovered, it reads 2.21 ms: `haze` 0.77 ms, `towers` 0.60 ms.
+5. The panel: `DrawHazeLayer` writes 307,200 pixels a frame, once over the target, in 1 draw and 0.80 ms.
+
+| | before | after |
+| --- | --- | --- |
+| frame, average | 35.61 ms | 16.68 ms |
+| GPU, one frame | 35.5 ms | 2.21 ms |
+| `haze` on the GPU | 34.7 ms | 0.77 ms |
+| pixels written by `DrawHazeLayer` | 11,673,600 | 307,200 |
 
 ```sh
 bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "overdraw<3"
 ```
 
 ```text
-frames average:   35.61 ms -> 16.68 ms  (-53%)  improved
-GPU passes haze:  35.03 ms ->  0.77 ms  (-98%)  improved
+frames:
+  average: 35.61 ms -> 16.68 ms  -18.93 (-53%)  improved
+GPU passes:
+  haze: 35.03 ms -> 0.77 ms  -34.26 (-98%)  improved
 ```
 
 `make verify` runs the same compare on the shipped captures and fails if overdraw is 3x or more.
