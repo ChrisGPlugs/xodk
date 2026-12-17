@@ -32,4 +32,4 @@ $(XODK_VSCODE_EXTENSION): $(VSCODE_EXTENSION_COMPILED) $(VSCODE_EXTENSION)/make_
 .PHONY: vscode_extension vscode_extension_test
 vscode_extension: $(XODK_VSCODE_EXTENSION)
 vscode_extension_test: $(VSCODE_EXTENSION_COMPILED)
-	$(QUIET)XODK_EXTENSION_OUT=$(VSCODE_EXTENSION_BUILD)/out node --test $(VSCODE_EXTENSION)/test/
+	$(QUIET)XODK_EXTENSION_OUT=$(VSCODE_EXTENSION_BUILD)/out node --test $(VSCODE_EXTENSION)/test/*.test.js
