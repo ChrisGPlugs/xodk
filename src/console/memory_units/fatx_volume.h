@@ -56,7 +56,8 @@ public:
     [[nodiscard]] storage::ListResult ListDirectory(const char *path, std::vector<storage::DirectoryEntry> *entries);
 
     // The file at path, whole; at most maxBytes (TOO_LARGE above). contents is replaced; on failure it is left empty.
-    [[nodiscard]] ReadFileResult ReadFile(const char *path, size_t maxBytes, std::vector<uint8_t> *contents);
+    // fileSize, when given, gets the file's size whenever the file is found, TOO_LARGE included.
+    [[nodiscard]] ReadFileResult ReadFile(const char *path, size_t maxBytes, std::vector<uint8_t> *contents, size_t *fileSize = nullptr);
 
     // What made the last call fail when the volume itself was at fault (no superblock, a folder entry that is not one),
     // with the volume's layout; empty when nothing did.
@@ -81,7 +82,8 @@ private:
     // The cluster size (512-byte sectors) under which the top folder's first subfolder is a folder.
     uint32_t PickClusterSize(uint32_t rootSector, uint32_t superblockSectors);
     // The cluster table entry of cluster, or 0 when it cannot be read.
-    uint32_t NextCluster(uint32_t cluster);
+    // The cluster after cluster in its chain (an end value past the last); false when the table could not be read.
+    [[nodiscard]] bool NextCluster(uint32_t cluster, uint32_t *next);
     // Whether the 64-byte folder slot at entry holds a FATX entry whose first cluster is in the volume (or none, for an
     // empty file).
     bool IsLiveEntry(const uint8_t *entry) const;

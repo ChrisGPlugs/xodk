@@ -28,7 +28,7 @@ constexpr uint32_t SUPERBLOCK_BYTES = 4096;
 constexpr uint32_t TABLE_ALIGNMENT = 4096;
 // A memory unit's sector as FATX counts it, in 512-byte sectors (4 KiB).
 constexpr uint32_t UNIT_SECTOR_SECTORS = 8;
-// The longest folder chain followed, in clusters: a damaged table must not loop for ever.
+// The longest folder chain followed, in clusters: a longer one is taken as a damaged table and fails the listing.
 constexpr uint32_t MAX_FOLDER_CLUSTERS = 4096;
 // How much of the top folder is read to tell whether a layout puts it in the right place: 16 KiB, a memory unit's cluster.
 constexpr uint32_t TOP_CHECK_SECTORS = 32;
@@ -98,6 +98,20 @@ bool StartsFolder(const uint8_t *sector)
         live++;
     }
     return live > 0;
+}
+
+// Whether a folder's first bytes hold no live entry: only deleted entries, if any, before its end marker or the end of
+// what was read. An empty volume's top folder, or one whose files were all deleted.
+bool LooksEmpty(const std::vector<uint8_t> &folder)
+{
+    for (size_t offset = 0; offset + sizeof(FATXDirectoryEntry) <= folder.size(); offset += sizeof(FATXDirectoryEntry)) {
+        uint8_t nameLength = folder[offset];
+        if (nameLength == END_OF_FOLDER || nameLength == END_OF_FOLDER_ERASED)
+            return true;
+        if (nameLength != DELETED_ENTRY)
+            return false;
+    }
+    return true;
 }
 
 // Days from 1970-01-01 to the given date of the proleptic Gregorian calendar.
@@ -205,7 +219,7 @@ bool FATXVolume::Open(SectorReader sectorReader, void *readerContext, uint32_t d
             consoleTopSector = dataSector + (rootCluster - 1) * sectorsPerCluster;
             consoleTopByte = top[0];
         }
-        if (consoleLayout && (top[0] == END_OF_FOLDER || top[0] == END_OF_FOLDER_ERASED))
+        if (consoleLayout && LooksEmpty(top))
             emptyTop = GetLayout();
         consoleLayout = false;
     }
@@ -365,7 +379,7 @@ bool FATXVolume::IsDataCluster(uint32_t cluster) const
     return lastSector <= UINT32_MAX;
 }
 
-uint32_t FATXVolume::NextCluster(uint32_t cluster)
+bool FATXVolume::NextCluster(uint32_t cluster, uint32_t *next)
 {
     uint32_t entryBytes = wideTable ? 4 : 2;
     uint64_t offset = static_cast<uint64_t>(cluster) * entryBytes;
@@ -374,20 +388,22 @@ uint32_t FATXVolume::NextCluster(uint32_t cluster)
         tableCache.resize(SECTOR_BYTES);
         if (!reader(context, sector, 1, tableCache.data())) {
             cachedSector = UINT32_MAX;
-            return 0;
+            Describe("the cluster table sector %lu (cluster %lu's entry) could not be read", static_cast<unsigned long>(sector),
+                     static_cast<unsigned long>(cluster));
+            return false;
         }
         cachedSector = sector;
     }
     size_t within = offset % SECTOR_BYTES;
     if (wideTable) {
-        uint32_t next;
-        memcpy(&next, tableCache.data() + within, sizeof(next));
-        return next;
+        memcpy(next, tableCache.data() + within, sizeof(*next));
+        return true;
     }
-    uint16_t next;
-    memcpy(&next, tableCache.data() + within, sizeof(next));
+    uint16_t narrow;
+    memcpy(&narrow, tableCache.data() + within, sizeof(narrow));
     // The 16-bit end and reserved values stand for the 32-bit ones.
-    return next >= 0xFFF0 ? 0xFFFF0000u | next : next;
+    *next = narrow >= 0xFFF0 ? 0xFFFF0000u | narrow : narrow;
+    return true;
 }
 
 bool FATXVolume::ReadClusters(uint32_t cluster, uint32_t count, void *buffer)
@@ -402,10 +418,27 @@ bool FATXVolume::ReadDirectory(uint32_t firstCluster, std::vector<Entry> *entrie
 {
     entries->clear();
     std::vector<uint8_t> cluster(static_cast<size_t>(sectorsPerCluster) * SECTOR_BYTES);
+    // The clusters read so far: a chain that comes back to one loops, and fails the listing.
+    std::vector<bool> visited(clusterCount, false);
     uint32_t current = firstCluster;
-    for (uint32_t followed = 0; IsDataCluster(current) && followed < MAX_FOLDER_CLUSTERS; followed++) {
-        if (!ReadClusters(current, 1, cluster.data()))
+    for (uint32_t followed = 0; IsDataCluster(current); followed++) {
+        if (visited[current]) {
+            Describe("the folder at cluster %lu loops: its chain returns to cluster %lu", static_cast<unsigned long>(firstCluster),
+                     static_cast<unsigned long>(current));
+            entries->clear();
             return false;
+        }
+        if (followed == MAX_FOLDER_CLUSTERS) {
+            Describe("the folder at cluster %lu is longer than %lu clusters", static_cast<unsigned long>(firstCluster),
+                     static_cast<unsigned long>(MAX_FOLDER_CLUSTERS));
+            entries->clear();
+            return false;
+        }
+        visited[current] = true;
+        if (!ReadClusters(current, 1, cluster.data())) {
+            entries->clear();
+            return false;
+        }
         for (size_t offset = 0; offset + sizeof(FATXDirectoryEntry) <= cluster.size(); offset += sizeof(FATXDirectoryEntry)) {
             FATXDirectoryEntry stored;
             memcpy(&stored, cluster.data() + offset, sizeof(stored));
@@ -429,7 +462,10 @@ bool FATXVolume::ReadDirectory(uint32_t firstCluster, std::vector<Entry> *entrie
             entry.firstCluster = stored.firstCluster;
             entries->push_back(std::move(entry));
         }
-        current = NextCluster(current);
+        if (!NextCluster(current, &current)) {
+            entries->clear();
+            return false;
+        }
     }
     return true;
 }
@@ -486,7 +522,7 @@ storage::ListResult FATXVolume::ListDirectory(const char *path, std::vector<stor
 
 // --- Files
 
-ReadFileResult FATXVolume::ReadFile(const char *path, size_t maxBytes, std::vector<uint8_t> *contents)
+ReadFileResult FATXVolume::ReadFile(const char *path, size_t maxBytes, std::vector<uint8_t> *contents, size_t *fileSize)
 {
     contents->clear();
     skippedEntries = 0;
@@ -496,6 +532,8 @@ ReadFileResult FATXVolume::ReadFile(const char *path, size_t maxBytes, std::vect
         return failure == storage::ListResult::NOT_FOUND ? ReadFileResult::NOT_FOUND : ReadFileResult::FAILED;
     if (file.entry.isDirectory)
         return ReadFileResult::IS_A_FOLDER;
+    if (fileSize != nullptr)
+        *fileSize = file.entry.size;
     if (file.entry.size > maxBytes)
         return ReadFileResult::TOO_LARGE;
     size_t clusterBytes = static_cast<size_t>(sectorsPerCluster) * SECTOR_BYTES;
@@ -508,10 +546,13 @@ ReadFileResult FATXVolume::ReadFile(const char *path, size_t maxBytes, std::vect
             return ReadFileResult::FAILED;
         // Clusters that follow each other on the volume are read in one go.
         uint32_t run = 1;
-        uint32_t next = NextCluster(current);
+        uint32_t next;
+        if (!NextCluster(current, &next))
+            return ReadFileResult::FAILED;
         while (done + run < clusters && next == current + run) {
             run++;
-            next = NextCluster(current + run - 1);
+            if (!NextCluster(current + run - 1, &next))
+                return ReadFileResult::FAILED;
         }
         if (!ReadClusters(current, run, data.data() + done * clusterBytes))
             return ReadFileResult::FAILED;

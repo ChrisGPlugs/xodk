@@ -38,7 +38,8 @@ void Check(const std::string &name, bool passed, const std::string &detail = "")
 struct Device {
     uint32_t sectorCount;
     std::map<uint32_t, std::vector<uint8_t>> sectors;
-    uint32_t reads = 0;  // sector reads asked for
+    uint32_t reads = 0;                      // sector reads asked for
+    uint32_t failingSector = UINT32_MAX;     // a read that covers this sector fails
 
     void Write(uint64_t offset, const void *data, size_t size)
     {
@@ -56,6 +57,8 @@ bool ReadDevice(void *context, uint32_t firstSector, uint32_t sectorCount, void 
 {
     auto *device = static_cast<Device *>(context);
     if (firstSector >= device->sectorCount || sectorCount > device->sectorCount - firstSector)
+        return false;
+    if (device->failingSector >= firstSector && device->failingSector - firstSector < sectorCount)
         return false;
     auto *out = static_cast<uint8_t *>(buffer);
     for (uint32_t index = 0; index < sectorCount; index++) {
@@ -139,6 +142,15 @@ public:
         device->Write(ClusterOffset(folderCluster) + used * 64, bytes.data(), bytes.size());
         used += static_cast<uint32_t>(bytes.size() / 64);
     }
+
+    // Sets the cluster table's entry for cluster: the next cluster of its chain, or an end value.
+    void Link(uint32_t cluster, uint32_t next)
+    {
+        SetEntry(cluster, next);
+    }
+
+    // The cluster table's first sector: the superblock takes the first 4 KiB.
+    static constexpr uint32_t TABLE_SECTOR = 4096 / SECTOR_BYTES;
 
     uint32_t nextCluster = 2;  // the next cluster Add allocates
 
@@ -394,6 +406,84 @@ void CheckConsoleUnit()
     Check("its top folder lists", volume.ListDirectory("\\", &entries) == storage::ListResult::SUCCESS && Names(entries) == "bios.bin", Names(entries));
 }
 
+// An 8 MB unit as the console formats it whose only file was deleted: the top folder's first slot is a deleted entry and
+// the rest is 0xFF. The volume opens at the console's layout and lists as empty, not as unformatted.
+void CheckDeletedOnlyEntry()
+{
+    Device device{8 * 1024 * 1024 / SECTOR_BYTES, {}};
+    VolumeBuilder builder(&device, 16384);
+    builder.Add(1, "save.bin", false, Pattern(1000, 7), {}, 0xE5);
+    FATXVolume volume;
+    std::vector<storage::DirectoryEntry> entries;
+    Check("a unit whose only entry is deleted opens", volume.Open(ReadDevice, &device, device.sectorCount), volume.Problem());
+    Check("at the console's layout", volume.Note().empty() && volume.GetLayout().dataSector == 16, volume.Note());
+    Check("and lists as empty", volume.ListDirectory("\\", &entries) == storage::ListResult::SUCCESS && entries.empty(), Names(entries));
+}
+
+// A folder whose cluster chain loops back on itself, its cluster full of entries: the listing fails once the chain
+// returns to a cluster it has read, instead of repeating the cluster's entries.
+void CheckLoopingFolder()
+{
+    Device device{8 * 1024 * 1024 / SECTOR_BYTES, {}};
+    VolumeBuilder builder(&device, 16384);
+    for (int index = 0; index < 256; index++)
+        builder.Add(1, "f" + std::to_string(index), false, {});
+    builder.Link(1, 1);
+    FATXVolume volume;
+    std::vector<storage::DirectoryEntry> entries;
+    Check("a unit with a looping top folder opens", volume.Open(ReadDevice, &device, device.sectorCount), volume.Problem());
+    uint32_t reads = device.reads;
+    storage::ListResult listed = volume.ListDirectory("\\", &entries);
+    Check("its listing fails", listed == storage::ListResult::FAILED && entries.empty(), std::to_string(entries.size()) + " entries");
+    Check("after reading the cluster once", device.reads - reads <= 2 * 32 + 1, std::to_string(device.reads - reads) + " sector reads");
+    Check("and says why", volume.Problem().find("loops") != std::string::npos, volume.Problem());
+}
+
+// A folder of two clusters (257 entries) whose cluster table sector cannot be read: the listing fails, instead of
+// returning the first cluster's 256 entries as the whole folder.
+void CheckUnreadableTable()
+{
+    Device device{8 * 1024 * 1024 / SECTOR_BYTES, {}};
+    VolumeBuilder builder(&device, 16384);
+    builder.nextCluster = 3;  // cluster 2 holds the top folder's second part
+    builder.Link(1, 2);
+    builder.Link(2, 0xFFFFFFFF);
+    for (int index = 0; index < 257; index++)
+        builder.Add(1, "f" + std::to_string(index), false, {});
+    FATXVolume volume;
+    std::vector<storage::DirectoryEntry> entries;
+    std::vector<uint8_t> contents;
+    Check("a unit with a two-cluster top folder opens", volume.Open(ReadDevice, &device, device.sectorCount), volume.Problem());
+    Check("all 257 entries list", volume.ListDirectory("\\", &entries) == storage::ListResult::SUCCESS && entries.size() == 257,
+          std::to_string(entries.size()) + " entries");
+    device.failingSector = VolumeBuilder::TABLE_SECTOR;
+    FATXVolume failing;
+    Check("it opens again", failing.Open(ReadDevice, &device, device.sectorCount), failing.Problem());
+    storage::ListResult listed = failing.ListDirectory("\\", &entries);
+    Check("with the table unreadable, the listing fails", listed == storage::ListResult::FAILED && entries.empty(),
+          std::to_string(entries.size()) + " entries");
+    Check("and says why", failing.Problem().find("cluster table") != std::string::npos, failing.Problem());
+    Check("a file in the folder's second part is not found by mistake",
+          failing.ReadFile("\\f300", 1024, &contents) == ReadFileResult::FAILED, "");
+}
+
+// A file above the limit gives its size, so a caller can size a buffer.
+void CheckTooLargeGivesSize()
+{
+    Device device{8 * 1024 * 1024 / SECTOR_BYTES, {}};
+    VolumeBuilder builder(&device, 16384);
+    builder.Add(1, "big.bin", false, Pattern(40000, 2));
+    FATXVolume volume;
+    std::vector<uint8_t> contents;
+    size_t fileSize = 0;
+    Check("a volume with a 40000-byte file opens", volume.Open(ReadDevice, &device, device.sectorCount));
+    Check("a read with a smaller limit gives TOO_LARGE and the size",
+          volume.ReadFile("\\big.bin", 1000, &contents, &fileSize) == ReadFileResult::TOO_LARGE && fileSize == 40000 && contents.empty(),
+          std::to_string(fileSize));
+    Check("a read that fits gives the size too", volume.ReadFile("\\big.bin", 40000, &contents, &fileSize) == ReadFileResult::SUCCESS
+          && fileSize == 40000 && contents.size() == 40000, std::to_string(fileSize));
+}
+
 void CheckNotFATX()
 {
     Device device{16384, {}};
@@ -418,6 +508,10 @@ int main()
     CheckOtherFormatter();
     CheckFiveTwelveByteSectors();
     CheckConsoleUnit();
+    CheckDeletedOnlyEntry();
+    CheckLoopingFolder();
+    CheckUnreadableTable();
+    CheckTooLargeGivesSize();
     CheckNotFATX();
     std::printf("memory_units_host: done, %d failed\n", failures);
     return failures;
