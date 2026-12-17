@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: 2026 XODK contributors
 """The xodk tool's pieces that need no console (tools/xodk/xodk.py): settings from local.mk and XODK_TARGET=xemu, the INI
 edits `console setup` makes, the log's --grep filter and late answers, and the status line's parsing."""
+import argparse
 import importlib.util
 import io
 import json
@@ -236,7 +237,7 @@ compared = [[row["section"], row["name"], round(row["a"], 6)] for row in xodk.pr
 check(compared == [["frames", "average", 10], ["frames", "longest", 10], ["frames", "GPU average", 4], ["GPU passes", "pass", 3],
                    ["spans (self, ms/frame)", "inner", 3], ["spans (self, ms/frame)", "outer", 3], ["GPU waits (ms/frame)", "swap", 2],
                    ["draws", "per frame", 1], ["draws", "CPU per draw", 2000], ["CPU self time", "Work", 100],
-                   ["CPU self samples (per frame)", "Work", 2], ["files", "total time", 0.5],
+                   ["CPU self samples (per frame)", "Work", 2], ["files", "calls", 1], ["files", "total time", 0.5],
                    ["files", "bytes read", 4], ["resources", "texture", 21.333008]]
       and all(row["a"] == row["b"] for row in xodk.profile_compare_rows(report, report)), f"profile compare: the rows of two captures ({compared})")
 pictures = report["pictures"]
@@ -624,6 +625,32 @@ check(budget_frames["budgetMs"] == 12.0 and abs(budget_frames["averageMillisecon
       f"profile report: budget, percentiles, over-budget frames and the histogram ({budget_frames})")
 check(xodk.profile_report_data(budget_capture)["frames"]["budgetMs"] == 16.7,
       f"profile report: the budget from the START event's refresh rate ({xodk.profile_report_data(budget_capture)['frames']['budgetMs']})")
+# The budget is the title's own target, never a fixed 60 fps: --budget takes milliseconds or a frame rate; the title's
+# SetFrameBudget (FRAME_BUDGET events, the latest wins, 0 going back to the display's) comes before the display's rate;
+# the report says where its budget came from, and the over-budget count follows the budget.
+check(xodk.profile_parse_budget("33.3") == 33.3 and xodk.profile_parse_budget("33.3ms") == 33.3
+      and xodk.profile_parse_budget("30fps") == 33.33 and xodk.profile_parse_budget("50Hz") == 20.0,
+      "profile budget: --budget takes 33.3, 33.3ms, 30fps and 50hz")
+for bad in ("fast", "0", "-5", "30 frames"):
+    try:
+        xodk.profile_parse_budget(bad)
+        check(False, f"profile budget: --budget {bad!r} is refused")
+    except argparse.ArgumentTypeError:
+        pass
+titled_capture = json.loads(json.dumps(budget_capture))
+titled_capture["events"].insert(1, [90, 0, 7, xodk.PROFILE_FRAME_BUDGET_EVENT, 0, 33300, 0])
+check(xodk.profile_budget(titled_capture["events"]) == (33.3, "set by the title")
+      and xodk.profile_budget(budget_capture["events"]) == (16.7, "the display's 60 Hz")
+      and xodk.profile_budget(titled_capture["events"] + [[91, 1, 7, xodk.PROFILE_FRAME_BUDGET_EVENT, 0, 0, 0]]) == (16.7, "the display's 60 Hz")
+      and xodk.profile_budget([], "576i") == (20.0, "the 576i video mode's 50 Hz")
+      and xodk.profile_budget([]) == (16.7, "assumed: the capture holds no refresh rate"),
+      f"profile budget: the title's, else the display's rate, else the video mode, else assumed ({xodk.profile_budget(titled_capture['events'])})")
+titled_frames = xodk.profile_report_data(titled_capture)["frames"]
+given_frames = xodk.profile_report_data(titled_capture, budget_ms=40)["frames"]
+check(titled_frames["budgetMs"] == 33.3 and titled_frames["budgetSource"] == "set by the title" and titled_frames["overBudget"] == 0
+      and given_frames["budgetMs"] == 40 and given_frames["budgetSource"] == "--budget"
+      and xodk.profile_report_data(budget_capture)["frames"]["overBudget"] == 1,
+      f"profile report: the title's budget judges its frames, and --budget wins over it ({titled_frames['budgetMs']}, {given_frames['budgetSource']})")
 # A LOG event's value is its text's position in the ring and its length, and the text is read back from the ring even
 # when the line wraps around its end; a line the ring overwrote reads back empty.
 ring_wrap = b"0123456789abcdef"

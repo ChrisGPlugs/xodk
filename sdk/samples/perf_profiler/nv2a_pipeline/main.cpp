@@ -300,7 +300,7 @@ void DrawTerrain(const Terrain &terrain, GLuint program)
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
     (void)font;
-    perf_meter::DrawFrameMeter(report, 16.7f, "NV2A PIPELINE");
+    perf_meter::DrawFrameMeter(report, xodk::profile::GetFrameBudget(), "NV2A PIPELINE");
 }
 
 std::optional<Button> FormButton(int button)

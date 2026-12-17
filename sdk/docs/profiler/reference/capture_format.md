@@ -31,7 +31,7 @@ Code extension's profile view read it. [The profiler guide](../../profiler.md) d
 | `lostEvents` | number | when any | events left out because they failed the sequence/check test twice (a live read) |
 | `gaps` | array | when any | `[fromSequence, toSequence]` (inclusive) of events a streaming capture could not fetch before the ring overwrote them |
 | `pmc` | object | `--counters` without `--samples` | `events` (the two event names), `totals` (`[counter0, counter1]` deltas over the capture), `seconds` |
-| `budgetMs` | number | captures since the budget became a value | the frame budget in milliseconds: `--budget-ms`, else the display's frame period from the `start` event's refresh rate |
+| `budgetMs`, `budgetSource` | number, string | captures since the budget became a value | the frame budget in milliseconds and where it came from: `--budget`, else the title's own (`frame_budget` events, `profile::SetFrameBudget`), else the display's frame period from the `start` event's refresh rate |
 | `cpuSamples` | object | `--samples` | CPU samples and their walked stacks |
 | `pictures` | object | `--pictures` | the frame-replay pictures |
 | `codeFrames`, `callStacks` | arrays | when stacks were walked | resolved functions with source lines, and stacks of them |
@@ -101,6 +101,7 @@ or a slot being written when the capture read it. The main thread is the thread 
 | `block_begin` | 26 | the blocked object's address (0: none) | the stack's index in `callStacks` plus 1 (1-based); 0 for none | the `BlockKind`: 0 sleep, 1 critical section, 2 event, 3 semaphore, 4 mutex, 5 thread join, 6 other |
 | `block_end` | 27 | the blocked object's address (0: none) | 0 | the `BlockKind` |
 | `file_offset` | 28 | path | the file position after the call, in bytes from the file's start (-1 unknown) | operation, as `file_begin` |
+| `frame_budget` | 29 | 0 | the title's frame budget in microseconds (`profile::SetFrameBudget`; 0: the display's frame period); written at the start when the title set one, and at each change; the latest wins | 0 |
 | `pipeline_combiners` | 64 | the combiner set-up's number (not a names index) | packed analysis: dead stages (bits 0-7), copy-only stages (8-15), texture units the combiners read (16-19), units enabled (20-23), constants read per stage (24-39), final combiner inputs in use (40-47), flags (48-50: fog, secondary colour, per-stage constants), texture shader inputs read (51-54); written as `[low 32 bits, high 32 bits]` | general stages |
 | `pipeline_program` | 65 | the program serial's low 32 bits (not a names index) | kind (bits 0-1: 0 ARB, 1 NV, 2 clip-plane variant), attributes read (2-17), outputs written (18-33), constants read (34-41) | slot count |
 | `draw_pipeline` | 66 | the combiner set-up's number (not a names index) | program serial low 16 bits (0-15), bytes per vertex (16-23), depth facts (24-31: culling on bit 0, stencil fail op bit 1, 16-bit depth bit 2, title turned it off bit 3), blend (32), alpha test (33), depth write (34), stencil (35), colour write mask (36-39) | the draw's primitive kind (0-3), indexed (4), vertex source (5-6: 0 buffer, 1 client arrays, 2 immediate, 3 display list), vertex program on (7), enabled lights (8-11), texture shader on (12), `GL_ALWAYS` with depth writes on (13) |

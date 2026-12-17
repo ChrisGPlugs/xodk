@@ -37,27 +37,37 @@ export class ProfileEditorProvider implements vscode.CustomReadonlyEditorProvide
     resolveCustomEditor(document: ProfileDocument, panel: vscode.WebviewPanel): void {
         panel.webview.options = { enableScripts: true };
         panel.webview.html = page(panel.webview);
-        panel.webview.onDidReceiveMessage(async (message: { type: string; site?: string }) => {
+        // One rules table in the tool: the report's JSON summary carries the verdict and findings, against the
+        // budget chosen in the view when there is one (else the capture's own).
+        const runReport = (budgetMs: number | undefined) => {
+            if (!this.toolPath || !document.model)
+                return;
+            const args = ['-I', this.toolPath, 'profile', 'report', document.uri.fsPath, '--json', '--summary'];
+            if (budgetMs !== undefined)
+                args.push('--budget-ms', String(budgetMs));
+            const child = spawn('python3', args);
+            let stdout = '';
+            child.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
+            child.on('close', (code) => {
+                if (code !== 0)
+                    return;
+                try {
+                    void panel.webview.postMessage({ type: 'reportSummary', data: JSON.parse(stdout) });
+                } catch {
+                    // The model's tables are still shown without the summary.
+                }
+            });
+            child.on('error', () => {});
+        };
+        panel.webview.onDidReceiveMessage(async (message: { type: string; site?: string; budgetMs?: number }) => {
             if (message.type === 'source' && message.site) {
                 await openSource(message.site, document.model?.titleFolder ?? '');
             } else if (message.type === 'ready') {
                 void panel.webview.postMessage({ type: 'model', model: document.model, problem: document.problem });
-                if (this.toolPath && document.model) {
-                    // One rules table in the tool: the report's JSON summary carries the verdict and findings.
-                    const child = spawn('python3', ['-I', this.toolPath, 'profile', 'report', document.uri.fsPath, '--json', '--summary']);
-                    let stdout = '';
-                    child.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
-                    child.on('close', (code) => {
-                        if (code !== 0)
-                            return;
-                        try {
-                            void panel.webview.postMessage({ type: 'reportSummary', data: JSON.parse(stdout) });
-                        } catch {
-                            // The model's tables are still shown without the summary.
-                        }
-                    });
-                    child.on('error', () => {});
-                }
+                runReport(undefined);
+            } else if (message.type === 'budget' && typeof message.budgetMs === 'number' && message.budgetMs > 0) {
+                // The budget chosen in the view: the verdict and findings again, from the report run with it.
+                runReport(message.budgetMs);
             } else if (message.type === 'compare' && document.model) {
                 // Another capture, its measures beside this one's (compareModels, as `xodk profile compare`).
                 const picked = await vscode.window.showOpenDialog({ canSelectMany: false, filters: { 'XODK profile': ['xprof'] },
@@ -589,6 +599,10 @@ window.addEventListener('message', function (event) {
         document.getElementById('liveHeading').textContent = (live.title || 'Profile') + (live.console ? ' on ' + live.console : '') + ' (live)';
         statusLine.textContent = 'recording live';
         drawLive();
+    } else if (message.type === 'budget') {
+        // The title set its own budget (SetFrameBudget): the budget line and the frame colours follow it.
+        live.budgetMs = message.budgetMs || live.budgetMs;
+        drawLive();
     } else if (message.type === 'frame') {
         live.frames.push(message);
         if (live.frames.length > 240)
@@ -746,8 +760,8 @@ td, th { padding: 2px 10px 2px 0; text-align: right; font-variant-numeric: tabul
 td:first-child, th:first-child { text-align: left; }
 th { font-weight: 600; opacity: 0.8; }
 tr.go { cursor: pointer; }
-td.source { cursor: pointer; color: var(--vscode-textLink-foreground, #3794ff); }
-td.source:hover { text-decoration: underline; }
+td.source, span.source { cursor: pointer; color: var(--vscode-textLink-foreground, #3794ff); }
+td.source:hover, span.source:hover { text-decoration: underline; }
 td.stack { opacity: 0.75; font-size: 90%; }
 tr.go:hover { background: var(--vscode-list-hoverBackground); }
 .problem { padding: 12px; color: var(--vscode-errorForeground); }
@@ -756,6 +770,7 @@ tr.go:hover { background: var(--vscode-list-hoverBackground); }
 <body>
 <header><h1 id="heading">Profile</h1><div class="chips" id="chips"></div>
 <div class="controls"><input id="search" type="search" placeholder="Search spans, functions, files (/)"><button id="compare">Compare with…</button>
+<label title="The frame budget is the title's own target: 16.7 ms at 60 fps, 20 ms at 50 fps (PAL), 33.3 ms at 30 fps. Frames above it are over budget.">Frame budget <select id="budget"><option value="capture">from the capture</option><option value="16.7">60 fps: 16.7 ms</option><option value="20">50 fps: 20 ms</option><option value="33.3">30 fps: 33.3 ms</option><option value="40">25 fps: 40 ms</option><option value="custom">other…</option></select><input id="budgetMs" type="number" min="1" max="1000" step="0.1" style="width:5em;display:none"> ms</label>
 <label title="Tables summarize the visible range of the timeline instead of the whole capture"><input type="checkbox" id="rangeTables"> Tables follow zoom</label>
 <label id="flameDiffLabel" style="display:none" title="Colour the flame graph by the change in self samples a frame (after minus before)"><input type="checkbox" id="flameDiff"> Flame diff</label>
 <label title="Hide SDK, C library and C++ runtime functions from the function tables; turn off to see every function"><input type="checkbox" id="titleOnly" checked> Title code only</label>
@@ -903,10 +918,17 @@ function layout() {
         rows.push({ top: top, height: height, kind: 'track', label: track.label + ': spans', track: track, drawLane: drawLane });
         top += height + TRACK_GAP;
     }
-    const runLanes = model.runs.length > 0 ? model.runs : model.sampledRuns;
+    // One lane per thread: a bar where the thread was on the CPU, a gap where it waited. The kernel's idle thread runs
+    // when no thread has work, so its lane is shown as the CPU's idle time, last and in grey.
+    const runLanes = (model.runs.length > 0 ? model.runs : model.sampledRuns).slice().sort(function (a, b) {
+        return runLaneOrder(a) - runLaneOrder(b);
+    });
+    if (runLanes.length > 0) {
+        rows.push({ top: top, height: LOG_ROW, kind: 'runlegend', label: 'CPU, thread by thread' });
+        top += LOG_ROW;
+    }
     for (const lane of runLanes) {
-        const label = (lane.sampled ? lane.name + ' (1 ms)' : lane.name) + ': running';
-        rows.push({ top: top, height: RUN_ROW, kind: 'runs', label: label, lane: lane });
+        rows.push({ top: top, height: RUN_ROW, kind: 'runs', label: runLaneLabel(lane), lane: lane });
         top += RUN_ROW + 3;
     }
     if (runLanes.length > 0)
@@ -937,6 +959,25 @@ function layout() {
         top += LOG_ROW + TRACK_GAP;
     }
     return top + 8;
+}
+
+function isIdleLane(lane) {
+    return lane.name === 'idle';
+}
+
+function isMainLane(lane) {
+    const main = model.cpu && model.cpu.mainThread !== undefined ? model.cpu.mainThread : (model.tracks[0] ? model.tracks[0].thread : undefined);
+    return lane.thread === main;
+}
+
+function runLaneOrder(lane) {
+    return isMainLane(lane) ? 0 : isIdleLane(lane) ? 2 : 1;
+}
+
+// "main thread on the CPU", "SDLAudioP15 on the CPU", "CPU idle: no thread had work".
+function runLaneLabel(lane) {
+    const name = isIdleLane(lane) ? 'CPU idle: no thread had work' : (isMainLane(lane) && lane.name === 'main' ? 'main thread' : lane.name) + ' on the CPU';
+    return lane.sampled ? name + ' (1 ms)' : name;
 }
 
 function requestRange() {
@@ -1249,8 +1290,13 @@ function drawTimeline() {
                     offset += pass.milliseconds;
                 }
                 const passes = frame.passes.map(function (pass) { return pass.name + ' ' + milliseconds(pass.milliseconds); }).join(', ');
+                // The frame's GPU time runs from its first command to its last; the coloured passes are the drawing, and
+                // the grey rest is the GPU waiting for the CPU to send more.
+                const drawing = frame.passes.reduce(function (sum, pass) { return sum + pass.milliseconds; }, 0);
                 hits.push({ x0: x0, x1: x0 + frame.gpu * scale, y0: row.top, y1: row.top + row.height,
-                    text: 'GPU for frame ' + frame.frame + ': ' + milliseconds(frame.gpu) + (passes ? ' (' + passes + ')' : '') });
+                    text: 'GPU for frame ' + frame.frame + ': ' + milliseconds(frame.gpu) + ' from its first command to its last' +
+                        (passes ? ': drawing ' + passes + (frame.gpu - drawing > 0.05 ? ', and the grey rest (' +
+                            milliseconds(frame.gpu - drawing) + ') waiting for the CPU to send more' : '') : '') });
             }
         } else if (row.kind === 'gpulane') {
             const lane = model.gpuLane;
@@ -1362,13 +1408,15 @@ function drawTimeline() {
                     const label = span.name + ' ' + milliseconds(span.end - span.start);
                     context.fillText(label.length * 6 < x1 - x0 - 6 ? label : span.name, x0 + 4, y0 + SPAN_ROW / 2);
                 }
-                hits.push({ x0: x0, x1: x1, y0: y0, y1: y0 + SPAN_ROW, text: (span.wait ? 'waiting: ' : span.file ? 'file: ' : span.block ? 'blocked: ' : '')
+                hits.push({ x0: x0, x1: x1, y0: y0, y1: y0 + SPAN_ROW, site: span.site, text: (span.wait ? 'waiting: ' : span.file ? 'file call: ' : span.block ? 'blocked: ' : '')
                     + span.name + ': ' + milliseconds(span.end - span.start) + ' at ' + milliseconds(span.start)
                     + (span.value !== undefined ? ', value ' + span.value : '')
-                    + (span.stack && span.stack.length ? ' — ' + span.stack.join(' <- ') : '')
-                    + (span.running !== undefined ? ', running ' + milliseconds(span.running) + ', not running ' + milliseconds(span.preempted || 0)
-                        + (span.preemptions && span.preemptions.length ? ' (preempted by '
-                            + span.preemptions.map(function (item) { return item.name + ' ' + milliseconds(item.milliseconds); }).join(', ') + ')' : '') : '') });
+                    + (span.site ? ', called from ' + span.site + (span.stack && span.stack.length > 1 ? ' <- ' + span.stack.slice(1, 3).join(' <- ') : '')
+                        + '. Click to open that line.' : span.stack && span.stack.length ? ' — ' + span.stack.join(' <- ') : '')
+                    + (span.running !== undefined ? '; its thread was on the CPU ' + milliseconds(span.running)
+                        + (span.idle ? ', waited with the CPU idle ' + milliseconds(span.idle) : '')
+                        + (span.preemptions && span.preemptions.length ? ', and lost the CPU to '
+                            + span.preemptions.map(function (item) { return item.name + ' ' + milliseconds(item.milliseconds); }).join(', ') : '') : '') });
             }
             // Each draw as a tick in the lane under the spans, as tall as its cost (50 microseconds or more: the whole lane).
             for (const draw of model.draws) {
@@ -1410,8 +1458,14 @@ function drawTimeline() {
                 hits.push({ x0: position - 4, x1: position + 4, y0: row.top, y1: row.top + 8,
                     text: mark.name + ' (' + mark.value + ') at ' + milliseconds(mark.time) });
             }
+        } else if (row.kind === 'runlegend') {
+            context.fillStyle = foreground;
+            context.globalAlpha = 0.6;
+            context.fillText('a bar: that thread had the CPU (one thread has it at a time).  CPU idle: no thread had work, so they were all waiting.', GUTTER + 4, row.top + LOG_ROW / 2);
+            context.globalAlpha = 1;
         } else if (row.kind === 'runs') {
-            context.fillStyle = runColor;
+            const idleLane = isIdleLane(row.lane);
+            context.fillStyle = idleLane ? measuredColor : runColor;
             context.globalAlpha = 0.8;
             for (const interval of row.lane.intervals) {
                 if (!visible(interval.start, interval.end))
@@ -1420,7 +1474,8 @@ function drawTimeline() {
                 const x1 = Math.max(x(interval.end), x0 + 1);
                 context.fillRect(x0, row.top + 2, x1 - x0, row.height - 4);
                 hits.push({ x0: x0, x1: x1, y0: row.top, y1: row.top + row.height,
-                    text: row.lane.name + ' running ' + milliseconds(interval.start) + ' to ' + milliseconds(interval.end)
+                    text: (idleLane ? 'CPU idle (no thread had work, so the kernel\'s idle thread ran) ' : runLaneLabel(row.lane) + ' ')
+                        + milliseconds(interval.start) + ' to ' + milliseconds(interval.end) + ', ' + milliseconds(interval.end - interval.start)
                         + (row.lane.sampled ? ' (sampled at 1 ms)' : '') });
             }
             context.globalAlpha = 1;
@@ -1815,8 +1870,12 @@ function drawFlame() {
             context.fillText(node.name, x0 + 3, y + FLAME_ROW / 2);
             context.restore();
         }
-        flameHits.push({ x0: x0, x1: x1, y0: y, y1: y + FLAME_ROW, text: node.name + ': ' + node.count + ' samples, ' +
-            (node.count / shown * 100).toFixed(1) + '%' +
+        // The line the bar's samples were at most: the hover names it, and a click opens it.
+        const top = depth > 0 && node.lines ? [...node.lines.entries()].sort(function (a, b) { return b[1] - a[1]; })[0] : undefined;
+        flameHits.push({ x0: x0, x1: x1, y0: y, y1: y + FLAME_ROW, site: top ? node.name + ' (' + top[0] + ')' : undefined,
+            text: node.name + ': ' + node.count + ' samples, ' + (node.count / shown * 100).toFixed(1) + '%' +
+            (top ? ', mostly at ' + top[0] + (top[1] < node.count ? ' (' + (top[1] / node.count * 100).toFixed(0) + '% of them)' : '') +
+                '. Click to open that line' : '') +
             (flameDiffOn && flameDiffMap && depth > 0 ? ', ' + ((flameDiffMap[node.name] ?? 0) >= 0 ? '+' : '') +
                 (flameDiffMap[node.name] ?? 0).toFixed(2) + ' self samples/frame (after - before)' : '') });
         let x = x0;
@@ -2179,7 +2238,8 @@ function showTip(event) {
     const box = canvas.getBoundingClientRect();
     const px = event.clientX - box.left;
     const py = event.clientY - box.top;
-    const hit = [...hits].reverse().find(function (item) { return px >= item.x0 && px <= item.x1 && py >= item.y0 && py <= item.y1; });
+    const hit = hitAt(event);
+    canvas.style.cursor = hit && hit.site ? 'pointer' : 'grab';
     if (!hit) {
         tip.style.display = 'none';
         return;
@@ -2202,11 +2262,21 @@ canvas.addEventListener('wheel', function (event) {
     view = { start: at - share * length, end: at - share * length + length };
     draw();
 }, { passive: false });
+function hitAt(event) {
+    const box = canvas.getBoundingClientRect();
+    const px = event.clientX - box.left;
+    const py = event.clientY - box.top;
+    return [...hits].reverse().find(function (item) { return px >= item.x0 && px <= item.x1 && py >= item.y0 && py <= item.y1; });
+}
+
 canvas.addEventListener('mousedown', function (event) {
-    drag = { x: event.clientX, start: view.start, end: view.end };
+    drag = { x: event.clientX, start: view.start, end: view.end, hit: hitAt(event) };
     canvas.style.cursor = 'grabbing';
 });
-window.addEventListener('mouseup', function () {
+// A click that does not drag, on a file call or a blocking wait with a call site, opens that line in the editor.
+window.addEventListener('mouseup', function (event) {
+    if (drag && Math.abs(event.clientX - drag.x) < 3 && drag.hit && drag.hit.site)
+        vscodeApi.postMessage({ type: 'source', site: drag.hit.site });
     drag = null;
     canvas.style.cursor = 'grab';
 });
@@ -2237,10 +2307,19 @@ flameCanvas.addEventListener('mousemove', function (event) {
     }
     flameTip.textContent = hit.text;
     flameTip.style.display = 'block';
+    flameCanvas.style.cursor = hit.site ? 'pointer' : 'default';
     flameTip.style.left = Math.min(px + 24, flameCanvas.clientWidth - flameTip.offsetWidth) + 'px';
     flameTip.style.top = (flameCanvas.offsetTop + py + 14) + 'px';
 });
 flameCanvas.addEventListener('mouseleave', function () { flameTip.style.display = 'none'; });
+flameCanvas.addEventListener('click', function (event) {
+    const box = flameCanvas.getBoundingClientRect();
+    const px = event.clientX - box.left;
+    const py = event.clientY - box.top;
+    const hit = flameHits.find(function (item) { return px >= item.x0 && px <= item.x1 && py >= item.y0 && py <= item.y1; });
+    if (hit && hit.site)
+        vscodeApi.postMessage({ type: 'source', site: hit.site });
+});
 canvas.addEventListener('dblclick', function () {
     fit();
     draw();
@@ -2781,6 +2860,8 @@ function showHeader() {
         ['frames', String(summary.frameCount)],
         ['frame', 'average ' + milliseconds(summary.averageFrame) + ', longest ' + milliseconds(summary.longestFrame)],
     ];
+    const over = model.frames.filter(function (frame) { return !frame.measured && frame.end - frame.start > model.budgetMs * 1.03; }).length;
+    chips.push(['budget', milliseconds(model.budgetMs) + ' (' + model.budgetSource + '), ' + over + ' of ' + summary.frameCount + ' frames over']);
     if (summary.gpuFrames > 0)
         chips.push(['GPU', 'average ' + milliseconds(summary.averageGpu) + ', longest ' + milliseconds(summary.longestGpu)]);
     if (model.overwritten > 0)
@@ -2951,7 +3032,19 @@ function showReportSummary(data) {
             summary.textContent = finding.summary + ' ';
             const where = document.createElement('span');
             where.className = 'where';
-            where.textContent = (finding.where || []).join(', ');
+            // Each call site the finding names is a link that opens its line.
+            (finding.where || []).forEach(function (site, index) {
+                if (index > 0)
+                    where.appendChild(document.createTextNode(', '));
+                const part = document.createElement('span');
+                part.textContent = site;
+                if (/\([^()]+:\d+\)$/.test(site)) {
+                    part.className = 'source';
+                    part.title = 'open this line';
+                    part.addEventListener('click', function () { vscodeApi.postMessage({ type: 'source', site: site }); });
+                }
+                where.appendChild(part);
+            });
             line.appendChild(cost);
             line.appendChild(severity);
             line.appendChild(summary);
@@ -3015,6 +3108,8 @@ window.addEventListener('message', function (event) {
         return;
     }
     model = message.model;
+    captureBudget = { ms: model.budgetMs, source: model.budgetSource };
+    document.getElementById('budget').options[0].textContent = 'from the capture: ' + milliseconds(model.budgetMs);
     rangeSummary = null;
     spanStats = null;
     fit();
@@ -3027,5 +3122,33 @@ window.addEventListener('message', function (event) {
     draw();
 });
 document.getElementById('titleOnly').addEventListener('change', function (event) { titleOnly = event.target.checked; showTables(); });
+// The frame budget control: a preset or a number of milliseconds. The frame colours, the histogram's budget line, the
+// NV2A cards and the budget chip follow at once; the verdict and findings come back from the report run with it.
+let captureBudget = null;
+function setBudget(ms, source) {
+    if (!model || !(ms > 0))
+        return;
+    model.budgetMs = ms;
+    model.budgetSource = source;
+    showHeader();
+    showHistogram();
+    showNv2a();
+    draw();
+    vscodeApi.postMessage({ type: 'budget', budgetMs: ms });
+}
+document.getElementById('budget').addEventListener('change', function (event) {
+    const choice = event.target.value;
+    const box = document.getElementById('budgetMs');
+    box.style.display = choice === 'custom' ? 'inline' : 'none';
+    if (choice === 'capture' && captureBudget)
+        setBudget(captureBudget.ms, captureBudget.source);
+    else if (choice === 'custom')
+        box.focus();
+    else
+        setBudget(Number(choice), 'chosen in the view');
+});
+document.getElementById('budgetMs').addEventListener('change', function (event) {
+    setBudget(Number(event.target.value), 'chosen in the view');
+});
 vscodeApi.postMessage({ type: 'ready' });
 `;

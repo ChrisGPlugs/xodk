@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// The perf_profiler samples' shared on-screen meter: the frame time against the display budget as a bar, a large
-// OVER BUDGET or ON BUDGET line, a moving indicator and the longest frame in the report period. Samples with a
-// cost that does not show as frame time (a worker thread, memory) pass their own bar and symptom.
+// The perf_profiler samples' shared on-screen meter: the frame time against the frame budget in force
+// (xodk::profile::GetFrameBudget) as a bar, a large OVER BUDGET or ON BUDGET line, a moving indicator and the longest
+// frame in the report period. Samples with a cost that does not show as frame time (a worker thread, memory) pass
+// their own bar and symptom.
 
 #pragma once
 

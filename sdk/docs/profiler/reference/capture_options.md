@@ -15,7 +15,7 @@ environment. Every option below is in the tool's help; `--for` selects a preset 
 | `--kernel-symbols OXOSKRNL_ELF` | Name kernel functions from the console's `oxoskrnl.elf`; default from `XODK_KERNEL_SYMBOLS`. | Kernel symbols and CPU samples. |
 | `--label NAME` | Write `build/profiles/NAME.xprof` when `--out` is empty. | None. |
 | `--out FILE` | Capture file; default `build/profiles/NAME.xprof` with `--label`, else `build/profiles/profile-DATE-TIME.xprof`. | A writable path. |
-| `--budget-ms MS` | Frame budget for judging frames; default the display's frame period. | None. |
+| `--budget MS\|FPS` | The frame budget the frames are judged against: the title's own target, as milliseconds (`33.3`, `33.3ms`) or a frame rate (`30fps`, `50hz`). Default: the title's `profile::SetFrameBudget`, else the display's frame period. `--budget-ms` is the same option. Also on `auto`, `report`, `live`, `compare` and `check`. | None. |
 | `--help` | Print help. | None. |
 
 ## What to record

@@ -80,6 +80,23 @@ test('the frame budget: the capture\'s, else the START event\'s refresh rate', (
     assert.equal(buildModel({ ...capture, budgetMs: 12.5 }).budgetMs, 12.5);
     const refreshed = { ...capture, events: capture.events.map((event) => event[0] === 1 ? [...event.slice(0, 6), 50000] : event) };
     assert.equal(buildModel(refreshed).budgetMs, 20);
+    assert.equal(buildModel(refreshed).budgetSource, 'the display\'s 50 Hz');
+    assert.equal(buildModel(capture).budgetSource, 'assumed: the capture holds no refresh rate');
+});
+
+test('the frame budget: the title\'s own target (FRAME_BUDGET) wins over the display, the given one over both', () => {
+    const refreshed = { ...capture, events: capture.events.map((event) => event[0] === 1 ? [...event.slice(0, 6), 60000] : event) };
+    // SetFrameBudget(33.3f) at the start, then 40 ms (25 fps): the latest wins.
+    const titled = { ...refreshed, events: [...refreshed.events, [60, 1 * million, 7, 29, 0, 33300, 0], [61, 2 * million, 7, 29, 0, 40000, 0]] };
+    assert.equal(buildModel(titled).budgetMs, 40);
+    assert.equal(buildModel(titled).budgetSource, 'set by the title');
+    // SetFrameBudget(0) goes back to the display's frame period.
+    const reset = { ...titled, events: [...titled.events, [62, 3 * million, 7, 29, 0, 0, 0]] };
+    assert.equal(buildModel(reset).budgetMs, 16.7);
+    assert.equal(buildModel(reset).budgetSource, 'the display\'s 60 Hz');
+    const given = buildModel({ ...titled, budgetMs: 33.3, budgetSource: '--budget' });
+    assert.equal(given.budgetMs, 33.3);
+    assert.equal(given.budgetSource, '--budget');
 });
 
 test('hardware counters: per-function deltas, and the frame and span counter events', () => {
@@ -148,6 +165,19 @@ test('thread switch records give exact run lanes and split each span', () => {
     assert.deepEqual(inner.pauses, [{ start: 4, end: 5, name: 'worker' }]);
     const wait = switched.tracks[0].spans.find((span) => span.wait);
     assert.equal(wait.running, undefined);
+    // While the idle thread ran, the main thread was waiting and nothing took the CPU from it: that time is the span's
+    // idle time, not a preemption.
+    const idled = buildModel({
+        ...capture,
+        threads: [[0x100, 'thread 00000100', 2, 0, 10, 5], [7, 'main', 2, 8, 50, 20], [9, 'worker', 5, 8, 20, 3]],
+        switches: [[0, 0x100, 7, 2, 0], [2 * million, 7, 0x100, 5, 0], [3 * million, 0x100, 7, 1, 0], [4 * million, 7, 9, 1, 0],
+            [5.5 * million, 9, 7, 1, 0], [10 * million, 7, 9, 1, 0]],
+    });
+    assert.deepEqual(idled.runs.map((lane) => lane.name), ['main', 'idle', 'worker']);
+    const idledOuter = idled.tracks[0].spans.find((span) => span.name === 'outer' && span.start === 1);
+    assert.equal(idledOuter.running, 2.5);
+    assert.equal(idledOuter.idle, 1);
+    assert.deepEqual(idledOuter.preemptions, [{ name: 'worker', milliseconds: 1.5 }]);
     const workerSpan = switched.tracks[1].spans[0];
     assert.equal(workerSpan.running, 1);
     assert.equal(workerSpan.preempted, 0);
@@ -415,7 +445,7 @@ test('two captures compared: the rows `xodk profile compare` gives', () => {
     assert.deepEqual(rows.map((row) => [row.section, row.name, Math.round(row.a * 1e6) / 1e6]), [['frames', 'average', 10], ['frames', 'longest', 10],
         ['frames', 'GPU average', 4], ['GPU passes', 'pass', 3], ['spans (self, ms/frame)', 'inner', 3], ['spans (self, ms/frame)', 'outer', 3],
         ['GPU waits (ms/frame)', 'swap', 2], ['draws', 'per frame', 1], ['draws', 'CPU per draw', 2000], ['CPU self time', 'Work', 100],
-        ['CPU self samples (per frame)', 'Work', 2], ['files', 'total time', 0.5], ['files', 'bytes read', 4], ['resources', 'texture', 21.333008]]);
+        ['CPU self samples (per frame)', 'Work', 2], ['files', 'calls', 1], ['files', 'total time', 0.5], ['files', 'bytes read', 4], ['resources', 'texture', 21.333008]]);
     assert.ok(rows.every((row) => row.a === row.b));
 });
 
@@ -445,6 +475,10 @@ test('where costs come from: draw sites, file call stacks, outstanding allocatio
     assert.equal(model.summary.capturedFrame.costliest[0].draw.site, 'DrawCrates (main.cpp:40)');
     assert.equal(model.summary.files.bySite[0].site, 'LoadPart (main.cpp:80)');
     assert.deepEqual(model.summary.files.bySite[0].stack, ['LoadPart (main.cpp:80)', 'main (main.cpp:200)']);
+    // The file call's bar on the timeline carries the same call site, which a click opens.
+    const fileSpan = model.tracks[0].spans.find((span) => span.file);
+    assert.equal(fileSpan.site, 'LoadPart (main.cpp:80)');
+    assert.deepEqual(fileSpan.stack, ['LoadPart (main.cpp:80)', 'main (main.cpp:200)']);
     const held = model.summary.allocations;
     assert.deepEqual([held.outstanding, held.outstandingBytes, held.bySite[0].site, held.bySite[0].count, held.bySite[0].firstFrame, held.bySite[0].lastFrame],
         [2, 500, 'KeepBuffer (main.cpp:120)', 2, 0, 1]);

@@ -23,7 +23,7 @@ carries the same text.
 
 | Finding | What it means | What to change | Read | Sample |
 |---|---|---|---|---|
-| `over_budget` | One or more frames ran longer than the display budget. | Bring the frame under the display budget; fix the highest-cost finding. | [Frame timeline](../profiler.md#frame-timeline) | [draw_calls](../../samples/perf_profiler/draw_calls/README.md) |
+| `over_budget` | One or more frames ran longer than the frame budget. | Bring the frame under the frame budget; fix the highest-cost finding. | [Frame timeline](../profiler.md#frame-timeline) | [draw_calls](../../samples/perf_profiler/draw_calls/README.md) |
 | `hitches` | The longest frame is a spike well above the budget while most frames stay within it. | Find the slow frame's span, wait or file call; see docs/profiler.md. | [Frame timeline](../profiler.md#frame-timeline) | [file_stalls](../../samples/perf_profiler/file_stalls/README.md) |
 | `headroom` | The average frame is well under budget and no frame missed it. | The frame is under budget; spend the headroom on the title or keep it as margin. | [Frame timeline](../profiler.md#frame-timeline) | [file_stalls](../../samples/perf_profiler/file_stalls/README.md) |
 

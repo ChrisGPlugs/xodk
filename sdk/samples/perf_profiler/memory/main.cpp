@@ -143,7 +143,7 @@ void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
     const char *symptom = kept.empty() ? nullptr : "Leak: buffers kept every second";
     char text[80];
     std::snprintf(text, sizeof(text), "memory used %.1f of 64 MB", static_cast<double>(used * 64.0f));
-    perf_meter::DrawFrameMeter(report, 16.7f, "MEMORY", symptom, used, text, leaking);
+    perf_meter::DrawFrameMeter(report, xodk::profile::GetFrameBudget(), "MEMORY", symptom, used, text, leaking);
 }
 
 // Maps an SDL gamepad button to the ui::PressForm button.

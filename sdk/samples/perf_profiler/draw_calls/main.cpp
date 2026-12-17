@@ -282,7 +282,7 @@ void SetUpCamera(float time)
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
     (void)font;
-    perf_meter::DrawFrameMeter(report, 16.7f, "DRAW CALLS");
+    perf_meter::DrawFrameMeter(report, xodk::profile::GetFrameBudget(), "DRAW CALLS");
 }
 
 // Maps an SDL gamepad button to the ui::PressForm button.

@@ -19,7 +19,8 @@ First time with a profiler? Start with `cpu_hot_function`, then `file_stalls`.
 
 ## What every sample has
 
-- **A meter,** top left on the screen: frame time against the 16.7 ms budget, and ON BUDGET or OVER BUDGET.
+- **A meter,** top left on the screen: frame time against the frame budget (`profile::GetFrameBudget`, the
+  display's 16.7 ms for these 60 fps samples), and ON BUDGET or OVER BUDGET.
 - **Fix switches,** bottom right. Choose with the D-pad and press A. `fix.pad` is a script that presses them for
   you: `bin/xodk pad --console HOST plug`, then `bin/xodk pad --console HOST play fix.pad`.
 - **Shipped captures.** `captures/before.xprof` and `captures/after.xprof` were recorded on a 1.6 console. With no

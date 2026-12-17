@@ -59,6 +59,7 @@
 | `frames.count`, `counted` | count | Ended frames, and the frames the statistics below count. |
 | `frames.measured[]` | object | Frames measured draw by draw (`frame`, `milliseconds`, `at`). The profiler paces them, so they are not in `counted`, the distribution, `overBudget` or `slowest`. |
 | `frames.averageMilliseconds`, `longestMilliseconds`, `budgetMs`, `p50Milliseconds`, `p90Milliseconds`, `p95Milliseconds`, `p99Milliseconds` | ms | Distribution and budget. |
+| `frames.budgetSource` | text | Where `budgetMs` came from: `--budget`, `set by the title`, the display's rate (`the display's 60 Hz`), the video mode, or `assumed: the capture holds no refresh rate`. |
 | `frames.overBudget`, `longestOverBudgetRun` | count | Frames over budget and longest run. |
 | `frames.slowest[]` | object | `frame`, `milliseconds`, `at` (ms into capture). |
 | `frames.blanks` | list | Frames by vertical blanks spanned. |

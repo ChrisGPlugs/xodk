@@ -48,8 +48,10 @@ export interface Capture {
     switchDropped?: number;
     // The debug output lines: [index into events, text].
     log?: [number, string][];
-    // The frame budget in milliseconds (xodk profile capture --budget-ms, else the display's frame period).
+    // The frame budget in milliseconds and where it came from (xodk profile capture --budget, else the title's
+    // SetFrameBudget, else the display's frame period).
     budgetMs?: number;
+    budgetSource?: string;
     // The memory snapshots of the recorder (state block version 9): time, snapshot, frame, image, heap, GPU heap,
     // profiler and free/total memory, and the heap's and GPU heap's free-block histograms.
     memorySnapshots?: {
@@ -182,11 +184,27 @@ export interface Cpu {
 }
 
 // The event types of <xodk/profile/profile.hpp> (EventType).
+// The frame budget is the title's own target, never a fixed 60 fps: the budget given when capturing (--budget),
+// else the title's SetFrameBudget (FRAME_BUDGET events, the latest wins), else the display's frame period, else
+// 16.7 ms when the capture says nothing (an old capture).
+export function frameBudget(given: number | undefined, givenSource: string | undefined, titleMicroseconds: number,
+    refreshMilliHz: number): { milliseconds: number; source: string } {
+    if (given !== undefined && given > 0)
+        return { milliseconds: given, source: givenSource || 'recorded with the capture' };
+    if (titleMicroseconds > 0)
+        return { milliseconds: Math.round(titleMicroseconds / 10) / 100, source: 'set by the title' };
+    if (refreshMilliHz > 0) {
+        const hz = refreshMilliHz / 1000;
+        return { milliseconds: Math.round(1000000 / refreshMilliHz * 10) / 10, source: 'the display\'s ' + hz + ' Hz' };
+    }
+    return { milliseconds: 16.7, source: 'assumed: the capture holds no refresh rate' };
+}
+
 export const EVENT = {
     START: 1, BEGIN: 2, END: 3, MARK: 4, COUNT: 5, FRAME: 6, WAIT_BEGIN: 7, WAIT_END: 8, GPU_FRAME: 9, GPU_PASS: 10,
     DRAW: 11, DRAW_PARTS: 12, DRAW_STATE: 13, DRAW_GPU: 14, SNAPSHOT: 15, RESOURCE: 16, RESOURCE_SHAPE: 17,
     FILE_BEGIN: 18, FILE_END: 19, DRAW_PICTURE: 20, DRAW_SETUP: 21, LOG: 22, VBLANK: 23, FRAME_COUNTERS: 24,
-    SCOPE_COUNTERS: 25, BLOCK_BEGIN: 26, BLOCK_END: 27, FILE_OFFSET: 28,
+    SCOPE_COUNTERS: 25, BLOCK_BEGIN: 26, BLOCK_END: 27, FILE_OFFSET: 28, FRAME_BUDGET: 29,
     PIPELINE_COMBINERS: 64, PIPELINE_PROGRAM: 65, DRAW_PIPELINE: 66, DRAW_SAMPLING: 67,
     TARGET: 68, DRAW_GEOMETRY: 69, DRAW_POSITION: 70, FRAME_POSITION: 71,
 } as const;
@@ -521,7 +539,8 @@ export interface Span {
     wait: boolean;
     file?: boolean;  // a file call: name is "read PATH" and so on
     block?: boolean; // a blocking wait (BLOCK_BEGIN/BLOCK_END); name is the block kind
-    stack?: string[];  // the wait's call stack, innermost first
+    stack?: string[];  // the wait's or file call's call stack, innermost first
+    site?: string;     // the title's line that made the file call or blocking wait ("function (file:line)"), when recorded
     object?: number;   // the blocked object's address
     value?: number;  // the value the title attached to the span (Scope::SetValue), when not 0
     // With the thread switch records: the time the span's thread ran and did not run, and the stretches another thread
@@ -530,6 +549,9 @@ export interface Span {
     preempted?: number;
     pauses?: { start: number; end: number; name: string }[];
     preemptions?: { name: string; milliseconds: number }[];
+    // The part of the time off the CPU when no thread had work (the idle thread ran): the thread was waiting, for a
+    // file, the display, a lock or a timer, and nothing took the CPU from it.
+    idle?: number;
 }
 
 export interface RunInterval {
@@ -637,6 +659,7 @@ export interface ProfileModel {
     seconds: number;
     overwritten: number;
     budgetMs: number;  // the frame budget in milliseconds: frames above it are over budget
+    budgetSource: string;  // where the budget came from: '--budget', 'set by the title', the display's rate or assumed
     frames: Frame[];
     tracks: Track[];
     runs: ThreadRunLane[];  // exact per-thread run lanes from the switch records (empty without them)
@@ -1378,6 +1401,7 @@ export function buildModel(capture: Capture): ProfileModel {
     const frameThreads = new Map<number, number>();
     let lastFrameTime: number | undefined;
     let refreshMilliHz = 0;
+    let titleBudgetMicroseconds = 0;
     let currentFrameNumber = 1;
     let lastFrameValue = 0;
     let unmeasuredCounts: CapturedFrame['unmeasured'];
@@ -1393,6 +1417,9 @@ export function buildModel(capture: Capture): ProfileModel {
         switch (type) {
         case EVENT.START:
             refreshMilliHz = extra;
+            break;
+        case EVENT.FRAME_BUDGET:
+            titleBudgetMicroseconds = value;
             break;
         case EVENT.FRAME: {
             frameThreads.set(thread, (frameThreads.get(thread) ?? 0) + 1);
@@ -1518,7 +1545,7 @@ export function buildModel(capture: Capture): ProfileModel {
             const depth = (stacks.get(thread)?.length ?? 0) + (waitStacks.get(thread)?.length ?? 0) + stack.length;
             const frames = opened.stack > 0 ? framesOf(capture.callStacks?.[opened.stack - 1]) : [];
             spansByThread.get(thread)!.push({ name: BLOCK_KINDS[opened.kind] ?? 'other', start: at(opened.start), end: at(time), depth,
-                wait: false, block: true, stack: stackLabels(frames), object: opened.object });
+                wait: false, block: true, stack: stackLabels(frames), site: frames.length > 0 ? siteOf(frames) : undefined, object: opened.object });
             break;
         }
         case EVENT.FILE_BEGIN: {
@@ -1543,7 +1570,7 @@ export function buildModel(capture: Capture): ProfileModel {
             // Drawn below the thread's open spans and waits.
             const depth = (stacks.get(thread)?.length ?? 0) + (waitStacks.get(thread)?.length ?? 0);
             spansByThread.get(thread)?.push({ name: opened.operation + ' ' + opened.path, start: at(opened.start), end: at(time), depth, wait: false,
-                file: true });
+                file: true, stack: call.stack, site: call.from });
             break;
         }
         case EVENT.SNAPSHOT: {
@@ -1753,6 +1780,10 @@ export function buildModel(capture: Capture): ProfileModel {
                 for (const [other, intervals] of runMap) {
                     if (other === track.thread)
                         continue;
+                    if (other === idleEntry) {
+                        span.idle = overlapsOf(intervals, span.start, span.end).reduce((sum, piece) => sum + piece.end - piece.start, 0);
+                        continue;
+                    }
                     for (const piece of overlapsOf(intervals, span.start, span.end)) {
                         pauses.push({ start: piece.start, end: piece.end, name: nameOfThread(other) });
                         byThread.set(other, (byThread.get(other) ?? 0) + piece.end - piece.start);
@@ -1886,7 +1917,8 @@ export function buildModel(capture: Capture): ProfileModel {
     }
     const nv2a = summarizeNv2a(draws, combinerSetups, programs, unmeasuredCounts, Math.max(frames.length, 1), targets, counters);
     const seconds = captureEndMs / 1000;
-    const budgetMs = capture.budgetMs ?? (refreshMilliHz > 0 ? Math.round(1000000 / refreshMilliHz * 10) / 10 : 16.7);
+    const budget = frameBudget(capture.budgetMs, capture.budgetSource, titleBudgetMicroseconds, refreshMilliHz);
+    const budgetMs = budget.milliseconds;
     const log: LogEntry[] = [];
     for (const entry of capture.log ?? []) {
         if (Array.isArray(entry) && entry.length >= 2) {
@@ -1908,6 +1940,7 @@ export function buildModel(capture: Capture): ProfileModel {
         seconds,
         overwritten: capture.overwritten ?? 0,
         budgetMs,
+        budgetSource: budget.source,
         frames,
         tracks,
         runs,
@@ -2689,6 +2722,7 @@ export function compareModels(first: ProfileModel, second: ProfileModel): Compar
         add('allocations', 'per frame', first.summary.allocations.perFrame, second.summary.allocations.perFrame, '');
     }
     if (first.summary.files.calls > 0 || second.summary.files.calls > 0) {
+        add('files', 'calls', first.summary.files.calls, second.summary.files.calls, '');
         add('files', 'total time', first.summary.files.milliseconds, second.summary.files.milliseconds, 'ms');
         add('files', 'bytes read', first.summary.files.readBytes / 1024, second.summary.files.readBytes / 1024, 'KB');
     }

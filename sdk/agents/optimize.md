@@ -44,8 +44,11 @@ and find structural problems, then verify on a console.
 
 ## The loop
 
-1. **Agree the target.** Write `build/profiles/target.md` and `profile_limits.json` as above. If there is no console
-   this session, say that findings are structural or count-only and stop before claiming speed.
+1. **Agree the target.** The frame rate is the person's choice (60, 50 for PAL, 30, or 1080i at 30), so ask, then
+   set it in the title with `xodk::profile::SetFrameBudget(ms)` so every capture carries it, or pass `--budget 30fps`
+   to each command. Check the report's `frames.budgetSource`. Write `build/profiles/target.md` and
+   `profile_limits.json` as above. If there is no console this session, say that findings are structural or
+   count-only and stop before claiming speed.
 2. **Make it measurable** (`measurable_title.md`): ready line, fixed scene, runtime switch, pad script, screenshot,
    budget. Keep the title running for the session; a rebuild needs a fresh capture.
 3. **Baseline.** Take three captures with the same preset:

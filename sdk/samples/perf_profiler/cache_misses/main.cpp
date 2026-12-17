@@ -196,7 +196,7 @@ void DrawPanels(void)
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
     (void)font;
-    perf_meter::DrawFrameMeter(report, 16.7f, "CACHE MISSES");
+    perf_meter::DrawFrameMeter(report, xodk::profile::GetFrameBudget(), "CACHE MISSES");
 }
 
 void DrawHeadings(gl::TextFont *font)

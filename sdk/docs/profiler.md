@@ -2,12 +2,12 @@
 
 ## What a profiler is
 
-A game on the Xbox has 16.7 ms to build each frame. When a frame takes longer it is late, and the game stutters. A
-profiler records what the console did in those milliseconds: which code ran, what was drawn, what the GPU did, what
-was read from disc and how memory moved. It shows that on a timeline, so you see where the time went and do not have
-to guess.
+A game builds each frame in a fixed time, its frame budget, which the game chooses: 16.7 ms at 60 fps, 20 ms at
+PAL's 50 fps, 33.3 ms at 30 fps. A frame that takes longer is late, and the game stutters. A profiler records what
+the console did in those milliseconds: which code ran, what was drawn and read, what the GPU did and how memory moved,
+on a timeline, so you see where the time went.
 
-The XODK profiler gives you three things for every recording, which it calls a capture:
+For every recording, which it calls a capture, the XODK profiler gives you:
 
 - **A verdict:** is the frame on budget, and if not, is the CPU or the GPU the limit.
 - **Findings:** what costs the time, ranked by milliseconds a frame, each with a source line and a fix.
@@ -20,13 +20,14 @@ Time runs left to right. Each row is one kind of record:
 1. **frames:** one bar for each frame. Green is on budget, yellow is late, red is more than two budgets.
 2. **GPU:** when the GPU was busy, and how much work was queued for it.
 3. **spans:** the named parts of your frame, such as `waves` or `ui`, on each thread's own track.
-4. **run lanes:** when each thread had the CPU.
+4. **CPU:** one row for each thread, with a bar where that thread had the CPU. **CPU idle** has a bar where no
+   thread had work, so every thread was waiting.
 5. **interrupts and Log:** time taken from the title by interrupts, and the title's log lines.
 6. **memory:** free memory, heap use and allocations a frame.
 7. **counters:** per-frame numbers such as bytes sent to the GPU, and any counter your title publishes.
 
 Zoom with the wheel or W and S, pan with A and D, press 0 for the whole capture and N for the slowest frame.
-Hover anything for its numbers. Click a function or call site to open its source line.
+Hover anything for its numbers. Click a span, file call, flame bar, card or call site to open its source line.
 
 ## How you use it
 
@@ -50,8 +51,8 @@ real problem, with pictures.
      1. 23.23 ms  MEDIUM  UpdateWaves (main.cpp:99) carries 67% of the thread's samples
    ```
 
-4. **Find the cause.** Open the `.xprof` file in VS Code. The same verdict and findings are at the top, and the
-   timeline under them shows the frames the finding talks about. Go to the source line it names.
+4. **Find the cause.** Open the `.xprof` file in VS Code: the same verdict and findings, over the timeline. Follow
+   the finding to its frames, and click through to its line.
 5. **Fix it,** one change at a time.
 6. **Prove the fix.** Capture again as `after.xprof` and compare the two:
 
@@ -59,7 +60,7 @@ real problem, with pictures.
    bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:waves<15ms"
    ```
 
-A capture records only what its preset asks for, so choose the preset by the question:
+A capture records only what its preset asks for:
 
 | Preset | Records | Use it when |
 |---|---|---|
@@ -95,7 +96,7 @@ bytes and pixels, and no finding is drawn from its times.
 ### Verdict and findings
 
 Every report, and every capture opened in VS Code, starts with the verdict, a trust line that says whether the
-capture is complete, and the findings ranked by cost. Read these first. Each finding names a call site and a fix.
+capture is complete, and the findings ranked by cost. Each names a call site and a fix; click the site to open it.
 [The findings table](profiler/findings.md) explains each one.
 
 ### Frame timeline
@@ -103,13 +104,17 @@ capture is complete, and the findings ranked by cost. Read these first. Each fin
 The frames row shows how long each frame took against the budget. A solid red row is a title that is always late.
 A green row with a few yellow bars is a stutter. Press N to jump to the slowest frame and read what is under it.
 
+The budget is your title's target. Set it in the title with `xodk::profile::SetFrameBudget(33.3f);`, which goes into
+every capture, or give it to any command: `--budget 30fps`, `--budget 20`. Without either, it is the display's frame
+period (16.7 ms at 60 Hz, 20 ms at 50 Hz). The report says where its budget came from, and **Frame budget** in VS Code
+changes it and redraws the frames and findings.
+
 Capture with `--for quick`. Every sample starts on this row.
 
 ### Spans
 
 A span is a named stretch of your code. `XODK_PROFILE_SCOPE("waves");` at the top of a block records when the block
-starts and ends. Spans split the frame into parts you recognise, so the widest bar answers the first question:
-which part is slow. A span costs about 0.7 µs, so spans can stay in the title.
+starts and ends. The widest span is the slow part. A span costs about 0.7 µs, so spans can stay in the title.
 
 Capture with `--for quick`. Sample: [cpu_hot_function](../samples/perf_profiler/cpu_hot_function/README.md).
 
@@ -136,9 +141,8 @@ console. Sample: [cache_misses](../samples/perf_profiler/cache_misses/README.md)
 
 ### Threads and waits
 
-Each thread has its own span track and a run lane that shows when it had the CPU. A solid lane is a thread that never
-rests. A broken lane is a thread that keeps waiting, and the waits table says for what: a lock, a sleep, the disc.
-Use it for anything that is not the main thread's own work.
+Each thread has its own span track and a CPU row that shows when it had the CPU. A solid row is a thread that never
+rests. A broken row is a thread that keeps waiting, and the waits table says for what: a lock, a sleep, the disc.
 
 ![An audio thread that never rests](../samples/perf_profiler/audio_thread/view_before.png)
 
@@ -147,8 +151,8 @@ Capture with `--for quick`, or `--for cpu` to get the line. Sample:
 
 ### Draw calls
 
-Every draw call costs CPU time before the GPU sees it. The profiler records each draw with its call site, its
-vertices and the state sent with it, and draws one tick for each draw under the span that issued it. A solid comb
+Every draw call costs CPU time before the GPU sees it. Each draw is recorded with its call site, vertices and
+state, and drawn as a tick under its span. A solid comb
 of ticks is too many small draws. The fix is fewer, larger draws from a buffer.
 
 ![Hundreds of draws inside one span](../samples/perf_profiler/draw_calls/view_before.png)
@@ -161,8 +165,8 @@ The GPU row shows when the GPU is busy. If it is busy for the whole frame while 
 GPU-bound. `--for gpu` then measures one frame draw by draw: GPU time and pixels written for each draw, and overdraw,
 the number of times the average pixel is written. Overdraw above 3 is worth fixing.
 
-The profiler paces that one frame, so the verdict does not count it and the frames row draws it hatched grey. Where
-it ran a draw slower than usual, the report gives the draw's time on a typical frame, with the measured time beside it.
+The profiler paces that frame, so the verdict leaves it out and the frames row draws it hatched grey. A draw it
+slowed is given its typical time, with the measured one beside it.
 
 ![A GPU-bound frame that writes each pixel 38 times](../samples/perf_profiler/gpu_overdraw/view_before.png)
 
@@ -178,16 +182,16 @@ long vertex program over many vertices, anisotropic filtering, a texture that is
 
 ![The NV2A pipeline panel, one card for each call site](../samples/perf_profiler/nv2a_pipeline/view_before.png)
 
-An NV2A finding lists every call site that carries it, costliest first. Combiner, texture and filter findings are
-paid per pixel, so they do not count a draw that covers little of the screen and has a heavy vertex load.
+An NV2A finding lists every call site that carries it, costliest first. Per-pixel findings skip draws that cover
+little of the screen.
 
 Capture with `--for gpu`. Sample: [nv2a_pipeline](../samples/perf_profiler/nv2a_pipeline/README.md).
 
 ### What-if
 
-What-if answers "would it help?" before you write the fix. While the title runs, it switches one part of the draws
-down at a time (tiny textures, one combiner stage, anisotropy off, blending off and four more) and measures the
-frame with and without it. It reports a saving only when the saving is larger than the frame's normal spread.
+What-if answers "would it help?" before you write the fix. While the title runs, it turns one part of the draws
+down at a time (tiny textures, one combiner stage, anisotropy off and more) and measures the frame with and without
+it. It reports a saving only when it is larger than the frame's normal spread.
 
 ```sh
 bin/xodk profile whatif HOST --symbols build/bin/main.exe
@@ -220,8 +224,7 @@ Capture with `--for quick` or `--for hitch`. Sample: [file_stalls](../samples/pe
 
 The Audio row plots the active voices, how many milliseconds of sound are buffered and the load on the audio DSP.
 A red mark is the stream running dry, which you hear as a click. The report also charges software mixing to its own
-span, so you see what the audio callback costs. The picture under [Threads and waits](#threads-and-waits) shows
-the row.
+span, so you see what the audio callback costs.
 
 Capture with `--for quick`. Sample: [audio_thread](../samples/perf_profiler/audio_thread/README.md).
 
@@ -238,13 +241,12 @@ frames average: 34.41 ms -> 16.67 ms  (-52%)  improved
 spans  waves:   27.45 ms ->  5.22 ms  (-81%)  improved
 ```
 
-`bin/xodk profile check after.xprof --max-frame-ms 16.7` fails a build when a capture breaks a limit. Limits can
-also live in a `profile_limits.json` file beside the title.
+`bin/xodk profile check after.xprof` fails a build when a frame is over budget, or breaks a limit such as
+`--max-frame-ms`. Limits can also live in a `profile_limits.json` file beside the title.
 
 ### Live view and export
 
-`bin/xodk profile live HOST --symbols build/bin/main.exe`, or **Profile Live** in VS Code, follows a running title
-frame by frame without stopping it.
+`bin/xodk profile live HOST --symbols build/bin/main.exe`, or **Profile Live** in VS Code, follows a running title.
 
 `bin/xodk profile export before.xprof --format chrome --out trace.json` writes a capture for another tool. The
 formats are `chrome`, `speedscope` and `folded`.
@@ -258,5 +260,5 @@ formats are `chrome`, `speedscope` and `folded`.
 - [Overhead and limits](profiler/reference/overhead_and_limits.md): what recording costs.
 - [Capture format](profiler/reference/capture_format.md) and [internals](profiler/reference/internals.md).
 
-The pictures on this page and in the samples are drawn by the profile view's own code from the captures shipped
-with each sample. The caption strips and the numbered circles are put on afterwards.
+The pictures here and in the samples are drawn by the profile view's own code from each sample's shipped
+captures; captions and numbered circles are drawn on afterwards.

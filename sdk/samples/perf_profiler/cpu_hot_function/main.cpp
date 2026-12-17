@@ -141,7 +141,7 @@ void SetUpCamera(float time)
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
     (void)font;
-    perf_meter::DrawFrameMeter(report, 16.7f, "CPU HOT FUNCTION");
+    perf_meter::DrawFrameMeter(report, xodk::profile::GetFrameBudget(), "CPU HOT FUNCTION");
 }
 
 // Maps an SDL gamepad button to the ui::PressForm button.

@@ -14,6 +14,7 @@ and move a number that no longer sits on what its README line describes (the tab
 
 Needs node, tsc, Pillow, and jsdom and @napi-rs/canvas in this folder: see README.md."""
 import concurrent.futures
+import json
 import pathlib
 import subprocess
 import sys
@@ -28,9 +29,10 @@ WIDTH = 1040
 BACK = (31, 31, 31)
 STRIP = (48, 48, 48)
 MARK = (255, 170, 0)
-# The stretch of the timeline each sample's zoomed crop shows, in milliseconds (a sample not listed has none).
+# The stretch of the timeline each sample's zoomed crop shows, in milliseconds (a sample not listed has none). A crop
+# that needs another stretch names it itself with R().
 ZOOMS = {"cpu_hot_function": (1000, 1110), "draw_calls": (1000, 1110), "gpu_overdraw": (1000, 1110),
-         "audio_thread": (1000, 1200), "file_stalls": (2090, 2200), "cache_misses": (1000, 1110),
+         "audio_thread": (1000, 1200), "cache_misses": (1000, 1110),
          "nv2a_pipeline": (1000, 1110)}
 
 
@@ -47,14 +49,40 @@ BOLD = font(["Inter-Bold.otf", "DejaVuSans-Bold.ttf"], 12)
 CAPTION = font(["Inter-SemiBoldItalic.otf", "DejaVuSans-Oblique.ttf"], 12)
 
 
-def render(sample, state, zoom):
+JOBS = set()
+
+
+def R(sample, state, zoom=None, hover=None):
+    """The render folder of a capture drawn at a zoom (milliseconds, or "zoom" for the sample's ZOOMS entry), with the
+    mouse over the first thing whose hover text starts with hover ("flame:" first for the flame graph, and "^" first
+    to draw the hover box above the mouse, where it hides less); the render runs once however many crops use it."""
+    if zoom == "zoom":
+        zoom = ZOOMS[sample]
+    JOBS.add((sample, state, tuple(zoom) if zoom else None, hover))
+    return folder_name(sample, state, zoom, hover)
+
+
+def folder_name(sample, state, zoom, hover):
+    name = f"{sample}_{state}"
+    if zoom:
+        name += "_zoom" if tuple(zoom) == ZOOMS.get(sample) else f"_{zoom[0]:g}_{zoom[1]:g}"
+    return name + ("_hover" if hover else "")
+
+
+def render(sample, state, zoom, hover):
     """One run of render.js; its canvases are transparent, so each is put on the view's dark background."""
-    folder = WORK / (f"{sample}_{state}" + ("_zoom" if zoom else ""))
+    folder = WORK / folder_name(sample, state, zoom, hover)
     command = ["node", str(HERE / "render.js"), str(SAMPLES / sample / "captures" / f"{state}.xprof"), str(folder),
                "--width", str(WIDTH)]
     if zoom:
         command += ["--zoom", str(zoom[0]), str(zoom[1])]
+    if hover:
+        command += ["--hover", hover.lstrip("^")]
     subprocess.run(command, check=True, capture_output=True)
+    if hover and hover.startswith("^"):
+        view = json.loads((folder / "view.json").read_text())
+        view["hover"]["above"] = True
+        (folder / "view.json").write_text(json.dumps(view, indent=1))
     for path in folder.glob("*.png"):
         if path.stem.endswith("_d"):
             continue
@@ -64,7 +92,33 @@ def render(sample, state, zoom):
         back.convert("RGB").save(folder / f"{path.stem}_d.png")
 
 
+TIP_FONT = font(["Inter-Regular.otf", "DejaVuSans.ttf"], 12)
+
+
+def hover_box(draw, left, top, hover):
+    """The view's hover box where the mouse was (12 px right of it and 14 px below, as the view puts it), wrapped to the
+    picture's width; the text is the view's own."""
+    words, lines, line = hover["text"].split(" "), [], ""
+    for word in words:
+        if line and draw.textlength(line + " " + word, font=TIP_FONT) > WIDTH - 260:
+            lines.append(line)
+            line = word
+        else:
+            line = (line + " " + word).strip()
+    lines.append(line)
+    width = max(draw.textlength(text, font=TIP_FONT) for text in lines) + 16
+    x = min(left + hover["x"] + 12, WIDTH - width - 4)
+    y = top + hover["y"] + 14 if not hover.get("above") else top + hover["y"] - 14 - (8 + 16 * len(lines))
+    draw.rectangle((x, y, x + width, y + 8 + 16 * len(lines)), fill=(37, 37, 38), outline=(110, 110, 110))
+    for index, text in enumerate(lines):
+        draw.text((x + 8, y + 4 + 16 * index), text, font=TIP_FONT, fill=(220, 220, 220))
+    draw.polygon([(left + hover["x"], top + hover["y"]), (left + hover["x"], top + hover["y"] + 14),
+                  (left + hover["x"] + 4, top + hover["y"] + 10), (left + hover["x"] + 9, top + hover["y"] + 10)],
+                 fill=(255, 255, 255), outline=(0, 0, 0))
+
+
 def figure(out, parts, callouts):
+    import json
     crops = []
     for path, box, caption in parts:
         image = Image.open(WORK / path).convert("RGB")
@@ -77,14 +131,21 @@ def figure(out, parts, callouts):
     draw = ImageDraw.Draw(sheet)
     tops = []
     y = 0
-    for image, box, caption in crops:
+    hovers = []
+    for (path, _, _), (image, box, caption) in zip(parts, crops):
         draw.rectangle((0, y, WIDTH, y + 23), fill=STRIP)
         draw.text((10, y + 5), caption, font=CAPTION, fill=(210, 210, 210))
         y += 24
         left = (WIDTH - image.size[0]) // 2 if image.size[0] < WIDTH else 0
         sheet.paste(image, (left, y))
         tops.append((left - box[0], y - box[1]))
+        view = WORK / pathlib.Path(path).parent / "view.json"
+        hover = json.loads(view.read_text()).get("hover") if view.exists() else None
+        if hover and pathlib.Path(path).name.startswith(hover.get("canvas", "canvas") + "_"):
+            hovers.append((left - box[0], y - box[1], hover))
         y += image.size[1] + 6
+    for left, top, hover in hovers:
+        hover_box(draw, left, top, hover)
     for part, x, y, number in callouts:
         cx, cy = tops[part][0] + x, tops[part][1] + y
         draw.ellipse((cx - 11, cy - 11, cx + 11, cy + 11), fill=BACK)
@@ -105,83 +166,102 @@ N = "nv2aCanvas_d.png"
 FIGURES = {
     "cpu_hot_function": [
         ("view_before.png", [
-            ("cpu_hot_function_before_zoom/" + T, (0, 0, 1040, 172), "Before: timeline, zoomed to three frames"),
-            ("cpu_hot_function_before/" + F, (0, 0, 1016, 128), "Before: flame graph of the CPU samples (width is time)")],
+            (R("cpu_hot_function", "before", "zoom") + "/" + T, (0, 0, 1040, 172), "Before: timeline, zoomed to three frames"),
+            (R("cpu_hot_function", "before") + "/" + F, (0, 0, 1016, 128), "Before: flame graph of the CPU samples (width is time)")],
          [(0, 432, 32, 1), (0, 436, 110, 2), (1, 232, 71, 3), (1, 112, 87, 4)]),
         ("view_after.png", [
-            ("cpu_hot_function_after_zoom/" + T, (0, 0, 1040, 140), "After: the same zoom"),
-            ("cpu_hot_function_after/" + F, (0, 0, 1016, 100), "After: flame graph")],
+            (R("cpu_hot_function", "after", "zoom") + "/" + T, (0, 0, 1040, 140), "After: the same zoom"),
+            (R("cpu_hot_function", "after") + "/" + F, (0, 0, 1016, 100), "After: flame graph")],
          [(0, 312, 18, 1), (1, 720, 71, 2)]),
     ],
     "draw_calls": [
         ("view_before.png", [
-            ("draw_calls_before_zoom/" + T, (0, 0, 1040, 185), "Before: timeline, zoomed to three frames"),
-            ("draw_calls_before/" + N, (0, 0, 1016, 150), "Before: NV2A pipeline panel, the costliest call site")],
+            (R("draw_calls", "before", "zoom") + "/" + T, (0, 0, 1040, 185), "Before: timeline, zoomed to three frames"),
+            (R("draw_calls", "before") + "/" + N, (0, 0, 1016, 150), "Before: NV2A pipeline panel, the costliest call site")],
          [(0, 366, 18, 1), (0, 476, 110, 2), (0, 226, 146, 3), (1, 500, 14, 4)]),
         ("view_after.png", [
-            ("draw_calls_after_zoom/" + T, (0, 0, 1040, 150), "After: the same zoom"),
-            ("draw_calls_after/" + N, (0, 0, 1016, 150), "After: NV2A pipeline panel")],
+            (R("draw_calls", "after", "zoom") + "/" + T, (0, 0, 1040, 150), "After: the same zoom"),
+            (R("draw_calls", "after") + "/" + N, (0, 0, 1016, 150), "After: NV2A pipeline panel")],
          [(0, 372, 18, 1), (0, 226, 146, 2), (1, 500, 14, 3)]),
     ],
     "gpu_overdraw": [
         ("view_before.png", [
-            ("gpu_overdraw_before_zoom/" + T, (0, 0, 1040, 150), "Before: timeline, zoomed to three frames"),
-            ("gpu_overdraw_before/" + N, (0, 0, 1016, 150), "Before: NV2A pipeline panel, the costliest call site")],
+            (R("gpu_overdraw", "before", "zoom") + "/" + T, (0, 0, 1040, 150), "Before: timeline, zoomed to three frames"),
+            (R("gpu_overdraw", "before") + "/" + N, (0, 0, 1016, 150), "Before: NV2A pipeline panel, the costliest call site")],
          [(0, 470, 18, 1), (0, 760, 52, 2), (0, 610, 82, 3), (1, 720, 14, 4), (1, 440, 112, 5)]),
         ("view_after.png", [
-            ("gpu_overdraw_after_zoom/" + T, (0, 0, 1040, 110), "After: the same zoom"),
-            ("gpu_overdraw_after/" + N, (0, 0, 1016, 150), "After: NV2A pipeline panel")],
+            (R("gpu_overdraw", "after", "zoom") + "/" + T, (0, 0, 1040, 110), "After: the same zoom"),
+            (R("gpu_overdraw", "after") + "/" + N, (0, 0, 1016, 150), "After: NV2A pipeline panel")],
          [(0, 372, 18, 1), (0, 226, 52, 2), (1, 720, 14, 3)]),
     ],
     "audio_thread": [
         ("view_before.png", [
-            ("audio_thread_before_zoom/" + T, (0, 0, 1040, 250), "Before: timeline, zoomed to 200 ms")],
+            (R("audio_thread", "before", "zoom") + "/" + T, (0, 0, 1040, 250), "Before: timeline, zoomed to 200 ms")],
          [(0, 300, 18, 1), (0, 430, 137, 2), (0, 200, 188, 3), (0, 472, 214, 4)]),
         ("view_after.png", [
-            ("audio_thread_after_zoom/" + T, (0, 0, 1040, 262), "After: the same zoom")],
+            (R("audio_thread", "after", "zoom") + "/" + T, (0, 0, 1040, 262), "After: the same zoom")],
          [(0, 470, 137, 1), (0, 200, 202, 2), (0, 472, 228, 3)]),
     ],
+    # The same place in both captures is the second load of a level part (at 2122.46 ms before, 2880.66 ms after):
+    # each window starts the same time before it and is the same length.
     "file_stalls": [
         ("view_before.png", [
-            ("file_stalls_before/" + T, (0, 0, 1040, 110), "Before: the whole capture"),
-            ("file_stalls_before_zoom/" + T, (0, 0, 1040, 165), "Before: zoomed to the second long frame")],
-         [(0, 534, 14, 1), (1, 586, 18, 2), (1, 600, 68, 3), (1, 703, 100, 4), (1, 620, 152, 5)]),
+            (R("file_stalls", "before") + "/" + T, (0, 0, 1040, 108), "Before: the whole capture, 342 frames"),
+            (R("file_stalls", "before", (2090.46, 2200.46)) + "/" + T, (0, 0, 1040, 178),
+             "Before: 110 ms around the second long frame")],
+         [(0, 556, 30, 1), (1, 410, 30, 2), (1, 444, 81, 3), (1, 420, 165, 4), (1, 560, 30, 5), (1, 588, 81, 6),
+          (1, 650, 99, 7), (1, 600, 136, 8), (1, 650, 165, 9)]),
+        ("view_before_reads.png", [
+            (R("file_stalls", "before", (2121.46, 2156.46), "level data") + "/" + T, (0, 0, 1040, 178),
+             "Before: 35 ms from the start of the load, the mouse on the level data span"),
+            (R("file_stalls", "before", (2121.96, 2127.96), "^file call: read") + "/" + T, (0, 0, 1040, 178),
+             "Before: the first 6 ms of the load, the mouse on a blue file call")],
+         [(0, 285, 112, 1), (1, 470, 150, 2), (1, 860, 150, 3), (1, 250, 66, 4)]),
         ("view_after.png", [
-            ("file_stalls_after/" + T, (0, 0, 1040, 110), "After: the whole capture"),
-            ("file_stalls_after_zoom/" + T, (0, 0, 1040, 100), "After: the same zoom")],
-         [(0, 534, 14, 1), (1, 226, 82, 2)]),
+            (R("file_stalls", "after") + "/" + T, (0, 0, 1040, 98), "After: the whole capture, 342 frames"),
+            (R("file_stalls", "before", (2090.46, 2200.46)) + "/" + T, (0, 0, 1040, 178),
+             "Before: 110 ms around a level data load"),
+            (R("file_stalls", "after", (2848.66, 2958.66)) + "/" + T, (0, 0, 1040, 164),
+             "After: 110 ms around the same load, at the same zoom")],
+         [(0, 656, 77, 1), (1, 560, 30, 2), (2, 545, 30, 3), (2, 455, 81, 4)]),
+        ("view_after_load.png", [
+            (R("file_stalls", "before", (2121.46, 2156.46), "level data") + "/" + T, (0, 0, 1040, 178),
+             "Before: 35 ms from the start of the load, the mouse on the level data span"),
+            (R("file_stalls", "after", (2879.66, 2914.66), "level data") + "/" + T, (0, 0, 1040, 164),
+             "After: the same 35 ms, the mouse on the level data span")],
+         [(0, 285, 112, 1), (1, 690, 107, 2), (1, 320, 30, 3)]),
     ],
     "memory": [
         ("view_before.png", [
-            ("memory_before/" + T, (0, 0, 1040, 500), "Before: the whole capture")],
+            (R("memory", "before") + "/" + T, (0, 0, 1040, 500), "Before: the whole capture")],
          [(0, 226, 30, 1), (0, 560, 172, 2), (0, 560, 340, 3), (0, 620, 470, 4)]),
         ("view_after.png", [
-            ("memory_after/" + T, (0, 0, 1040, 464), "After: the whole capture")],
+            (R("memory", "after") + "/" + T, (0, 0, 1040, 464), "After: the whole capture")],
          [(0, 560, 172, 1), (0, 560, 340, 2)]),
     ],
     "cache_misses": [
         ("view_before.png", [
-            ("cache_misses_before_zoom/" + T, (0, 0, 1040, 200), "Before: timeline, zoomed to three frames"),
-            ("cache_misses_before/" + F, (0, 0, 1016, 128), "Before: flame graph of the CPU samples")],
+            (R("cache_misses", "before", "zoom") + "/" + T, (0, 0, 1040, 200), "Before: timeline, zoomed to three frames"),
+            (R("cache_misses", "before") + "/" + F, (0, 0, 1016, 128), "Before: flame graph of the CPU samples")],
          [(0, 372, 18, 1), (0, 480, 150, 2), (0, 226, 118, 3), (1, 330, 71, 4)]),
         ("view_after.png", [
-            ("cache_misses_after_zoom/" + T, (0, 0, 1040, 190), "After: the same zoom"),
-            ("cache_misses_after/" + F, (0, 0, 1016, 100), "After: flame graph")],
+            (R("cache_misses", "after", "zoom") + "/" + T, (0, 0, 1040, 190), "After: the same zoom"),
+            (R("cache_misses", "after") + "/" + F, (0, 0, 1016, 100), "After: flame graph")],
          [(0, 312, 18, 1), (1, 330, 71, 2)]),
     ],
     "nv2a_pipeline": [
         ("view_before.png", [
-            ("nv2a_pipeline_before_zoom/" + T, (0, 0, 1040, 118), "Before: timeline, zoomed to three frames"),
-            ("nv2a_pipeline_before/" + N, (0, 0, 1016, 300), "Before: NV2A pipeline panel, one card per call site")],
+            (R("nv2a_pipeline", "before", "zoom") + "/" + T, (0, 0, 1040, 118), "Before: timeline, zoomed to three frames"),
+            (R("nv2a_pipeline", "before") + "/" + N, (0, 0, 1016, 300), "Before: NV2A pipeline panel, one card per call site")],
          [(0, 590, 18, 1), (0, 520, 68, 2), (0, 930, 98, 3), (1, 760, 29, 4), (1, 590, 47, 5), (1, 440, 67, 6), (1, 700, 90, 7), (1, 470, 164, 8)]),
         ("view_after.png", [
-            ("nv2a_pipeline_after_zoom/" + T, (0, 0, 1040, 110), "After: the same zoom"),
-            ("nv2a_pipeline_after/" + N, (0, 0, 1016, 300), "After: NV2A pipeline panel")],
+            (R("nv2a_pipeline", "after", "zoom") + "/" + T, (0, 0, 1040, 110), "After: the same zoom"),
+            (R("nv2a_pipeline", "after") + "/" + N, (0, 0, 1016, 300), "After: NV2A pipeline panel")],
          [(0, 372, 18, 1), (1, 590, 47, 2), (1, 440, 67, 3), (1, 700, 90, 4)]),
     ],
 }
 
-GUIDE = ([("cpu_hot_function_before/" + T, (0, 0, 1040, 470),
+GUIDE = ([(R("cpu_hot_function", "before") + "/" + T, (0, 0, 1040, 470),
            "The profile view: a capture of the CPU hot function sample, six seconds on the timeline")],
          [(0, 215, 30, 1), (0, 215, 52, 2), (0, 215, 126, 3), (0, 215, 156, 4), (0, 215, 196, 5), (0, 215, 250, 6),
           (0, 215, 418, 7)])
@@ -193,10 +273,9 @@ if __name__ == "__main__":
     if unknown:
         sys.exit(f"no such sample: {', '.join(unknown)}")
     subprocess.run(["tsc", "-p", str(HERE)], check=True)
-    jobs = {(sample, state, zoom) for sample in samples for state in ("before", "after")
-            for zoom in {None, ZOOMS.get(sample)}}
+    jobs = {job for job in JOBS if job[0] in samples}
     if "guide" in wanted:
-        jobs.add(("cpu_hot_function", "before", None))
+        jobs.add(("cpu_hot_function", "before", None, None))
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for job in [pool.submit(render, *job) for job in sorted(jobs, key=str)]:
             job.result()

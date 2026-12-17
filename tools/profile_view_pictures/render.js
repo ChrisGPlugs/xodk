@@ -5,7 +5,10 @@
 // compiled view (out/, see README.md), runs its page in jsdom with a canvas, answers the page's messages the way the
 // extension does, and writes each canvas the page shows as a PNG, plus view.json with the text of the summary panel
 // and tables. Nothing is drawn here: every pixel comes from the view's own code.
-//   node render.js CAPTURE.xprof OUTDIR [--compare OTHER.xprof] [--width 1040] [--zoom START_MS END_MS]
+//   node render.js CAPTURE.xprof OUTDIR [--compare OTHER.xprof] [--width 1040] [--zoom START_MS END_MS] [--hover TEXT]
+// --hover moves the mouse over the first thing on the timeline whose hover text starts with TEXT, the way a person
+// would, and writes the text the view's hover box then shows, with where it is, to view.json as "hover". A TEXT that
+// starts "flame:" looks in the flame graph instead.
 const fs = require('fs');
 const path = require('path');
 const Module = require('module');
@@ -22,6 +25,7 @@ const option = (name, count = 1) => {
 const width = Number((option('--width') || [1040])[0]);
 const compareWith = option('--compare');
 const zoom = option('--zoom', 2);
+const hover = option('--hover');
 const tool = process.env.XODK_TOOL || path.join(__dirname, '..', 'xodk', 'xodk.py');
 const outJs = process.env.XODK_EXTENSION_OUT || path.join(__dirname, 'out');
 
@@ -128,6 +132,22 @@ async function main() {
         window.eval(`view = { start: ${Number(zoom[0])}, end: ${Number(zoom[1])} }; draw();`);
         await settle(300);
     }
+    let hovered = null;
+    if (hover) {
+        const flame = hover[0].startsWith('flame:');
+        const wanted = flame ? hover[0].slice('flame:'.length) : hover[0];
+        const found = window.eval(flame ? 'flameHits' : 'hits').find((hit) => hit.text.startsWith(wanted));
+        if (!found)
+            throw new Error(`nothing in the ${flame ? 'flame graph' : 'timeline'} has hover text starting "${wanted}"`);
+        const canvas = window.document.getElementById(flame ? 'flameCanvas' : 'canvas');
+        const x = (found.x0 + found.x1) / 2;
+        const y = (found.y0 + found.y1) / 2;
+        canvas.dispatchEvent(new window.MouseEvent('mousemove', { clientX: x, clientY: y, bubbles: true }));
+        const tip = window.document.getElementById(flame ? 'flameTip' : 'tip');
+        if (tip.style.display !== 'block')
+            throw new Error('the view showed no hover box');
+        hovered = { canvas: canvas.id, x, y, text: tip.textContent };
+    }
     fs.mkdirSync(outDir, { recursive: true });
     const written = [];
     for (const canvas of window.document.querySelectorAll('canvas')) {
@@ -160,6 +180,7 @@ async function main() {
     text.flameHeading = window.document.getElementById('flameHeading').textContent;
     text.stepInfo = window.document.getElementById('stepInfo').textContent;
     text.memoryText = window.document.getElementById('memoryText').textContent;
+    text.hover = hovered;
     fs.writeFileSync(path.join(outDir, 'view.json'), JSON.stringify(text, null, 1));
     console.log(written.join('; '));
     process.exit(0);

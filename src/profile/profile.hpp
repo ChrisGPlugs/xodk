@@ -95,6 +95,9 @@ enum class EventType : uint8_t {
     // A file call's position after it (RecordFileOffset): name: its path (BeginFile's); value: the new position in bytes
     // from the file's start (-1 unknown); extra: the FileOperation.
     FILE_OFFSET = 28,
+    // The title's frame budget (SetFrameBudget): value: microseconds (0: the display's frame period). Written at Start
+    // when the title set one, and at each change while recording.
+    FRAME_BUDGET = 29,
     // NV2A pipeline records (written while draws are recorded; profiling_format.md documents their values):
     // PIPELINE_COMBINERS: name: the combiner set-up's number; extra: general stages; value: dead stages (bits 0-7),
     //   copy-only stages (8-15), texture units the combiners read (16-19), texture units enabled (20-23), constants
@@ -132,7 +135,7 @@ enum class EventType : uint8_t {
     // FRAME_POSITION: at each swap while recording; value: the push buffer ring's put position in bytes at the swap;
     // extra: the frame number's low 16 bits.
     FRAME_POSITION = 71,
-    // Event types 72 to 79 are reserved for future NV2A records; 29 to 63 are unassigned.
+    // Event types 72 to 79 are reserved for future NV2A records; 30 to 63 are unassigned.
 };
 
 // What a thread is blocked on (BLOCK_BEGIN and BLOCK_END's extra).
@@ -485,6 +488,15 @@ void SetFrameTrigger(uint32_t milliseconds, uint32_t framesAfter);
 void Freeze();
 
 [[nodiscard]] bool IsRecording();
+
+// The title's frame budget: how long one frame may take at the rate the title is made to run at, such as 33.3 ms for
+// 30 fps on a 60 Hz display, 20 ms for 50 Hz PAL or 40 ms for 25 fps on PAL. 0, the default, is the display's frame
+// period. The recording carries it, so `xodk profile` judges frames against it unless its --budget says otherwise, and
+// the live view's over-budget flag uses it.
+void SetFrameBudget(float milliseconds);
+
+// The budget in force: the title's (SetFrameBudget), else the display's frame period, else 16.7 ms with no video mode.
+[[nodiscard]] float GetFrameBudget();
 
 // Interns a run-time string (a span name built while the title runs) in a table of 1,024 names of 64 bytes, made on
 // first use and never freed, and returns a pointer to it that stays valid for the title's lifetime: the same text

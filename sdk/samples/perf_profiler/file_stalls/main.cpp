@@ -123,7 +123,7 @@ void DrawBall(float time)
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
     (void)font;
-    perf_meter::DrawFrameMeter(report, 16.7f, "FILE STALLS");
+    perf_meter::DrawFrameMeter(report, xodk::profile::GetFrameBudget(), "FILE STALLS");
 }
 
 // Maps an SDL gamepad button to the ui::PressForm button.

@@ -2818,7 +2818,7 @@ PROFILE_EVENT_TYPES = {1: "start", 2: "begin", 3: "end", 4: "mark", 5: "count", 
                        9: "gpu_frame", 10: "gpu_pass", 11: "draw", 12: "draw_parts", 13: "draw_state", 14: "draw_gpu",
                        15: "snapshot", 16: "resource", 17: "resource_shape", 18: "file_begin", 19: "file_end", 20: "draw_picture",
                        21: "draw_setup", 22: "log", 23: "vblank", 24: "frame_counters", 25: "scope_counters",
-                       26: "block_begin", 27: "block_end", 28: "file_offset", 64: "pipeline_combiners", 65: "pipeline_program",
+                       26: "block_begin", 27: "block_end", 28: "file_offset", 29: "frame_budget", 64: "pipeline_combiners", 65: "pipeline_program",
                        66: "draw_pipeline", 67: "draw_sampling", 68: "target", 69: "draw_geometry", 70: "draw_position",
                        71: "frame_position"}
 PROFILE_VBLANK_EVENT = 23
@@ -2853,7 +2853,7 @@ def _finding_rule(category, severity, learn, sample, fix, thresholds=None, confi
 PROFILE_FINDING_RULES = {
     # Frame and bottleneck (the verdict repeats the frame result; these findings add the cause and next step).
     "over_budget": _finding_rule("frame", "low", "docs/profiler.md#frame-timeline", "samples/perf_profiler/draw_calls",
-                                 ["Bring the frame under the display budget; fix the highest-cost finding."],
+                                 ["Bring the frame under the frame budget; fix the highest-cost finding."],
                                  {"minOverBudgetFrames": 1}),
     "hitches": _finding_rule("frame", "medium", "docs/profiler.md#frame-timeline", "samples/perf_profiler/file_stalls",
                              ["Find the slow frame's span, wait or file call; see docs/profiler.md."],
@@ -3032,7 +3032,7 @@ PROFILE_FINDING_RULES = {
                                               ["Use a tiled Z24S8 depth buffer."], {}),
 }
 PROFILE_FINDING_MEANINGS = {
-    'over_budget': 'One or more frames ran longer than the display budget.',
+    'over_budget': 'One or more frames ran longer than the frame budget.',
     'hitches': 'The longest frame is a spike well above the budget while most frames stay within it.',
     'headroom': 'The average frame is well under budget and no frame missed it.',
     'cpu_bound': 'Frames miss budget while the CPU is busy and the CPU waits little for the GPU.',
@@ -4920,8 +4920,10 @@ def profile_capture(arguments):
             position, length = fields[5]
             log_entries.append([index, profile_log_entry(log_data, log_size, log_written, position, length)])
     capture["events"] = capture_events
-    capture["budgetMs"] = (float(arguments.budget_ms) if arguments.budget_ms is not None
-                           else profile_default_budget_ms(capture_events, facts.get("video", "")))
+    if arguments.budget_ms is not None:
+        capture["budgetMs"], capture["budgetSource"] = float(arguments.budget_ms), "--budget"
+    else:
+        capture["budgetMs"], capture["budgetSource"] = profile_budget(capture_events, facts.get("video", ""))
     if lost_events:
         capture["lostEvents"] = lost_events
     if gaps:
@@ -5129,15 +5131,20 @@ def profile_live(arguments):
             state = read_profile_state(mem.read, address)
             if state["recording"]:
                 break
-    budget_ms = float(arguments.budget_ms) if arguments.budget_ms is not None else profile_default_budget_ms([], facts.get("video", ""))
+    # The budget: --budget, else the title's own (its FRAME_BUDGET events, read as the spans are; the console's
+    # over-budget flag already uses it), else the display's frame period.
+    if arguments.budget_ms is not None:
+        budget_ms, budget_source = float(arguments.budget_ms), "--budget"
+    else:
+        budget_ms, budget_source = profile_budget([], facts.get("video", ""))
     cycles_per_second = state["cyclesPerSecond"] or 1
     title = facts.get("title_name") or facts.get("title", "")
     hello = {"type": "start", "title": title, "console": facts.get("name", host), "budgetMs": budget_ms,
-             "cyclesPerSecond": cycles_per_second}
+             "budgetSource": budget_source, "cyclesPerSecond": cycles_per_second}
     if arguments.json_lines:
         print(json.dumps(hello), flush=True)
     else:
-        say(f"live: {title or 'the title'} on {hello['console']}, budget {budget_ms:g} ms (Ctrl-C to stop)")
+        say(f"live: {title or 'the title'} on {hello['console']}, budget {budget_ms:g} ms ({budget_source}) (Ctrl-C to stop)")
     stop = threading.Event()
     previous_handlers = {}
 
@@ -5156,14 +5163,24 @@ def profile_live(arguments):
     next_spans = time.monotonic() + 1.0
 
     def emit_spans():
-        nonlocal event_cursor, second
+        nonlocal event_cursor, second, budget_ms, budget_source
         cur = read_profile_state(mem.read, address)
         end = max(0, cur["written"] - STREAM_GUARD_EVENTS) if cur["recording"] else cur["written"]
         if end > event_cursor:
             batch, _, _ = profile_mem_events(mem, cur, first=event_cursor, last=end, names=names)
             for event in batch:
                 thread = event["thread"]
-                if event["type"] == 2:
+                if event["type"] == PROFILE_FRAME_BUDGET_EVENT and arguments.budget_ms is None:
+                    value = event["value"] if isinstance(event["value"], (int, float)) else 0
+                    if value > 0:
+                        budget_ms, budget_source = round(value / 1000.0, 2), "set by the title"
+                    else:
+                        budget_ms, budget_source = profile_budget([], facts.get("video", ""))
+                    if arguments.json_lines:
+                        print(json.dumps({"type": "budget", "budgetMs": budget_ms, "budgetSource": budget_source}), flush=True)
+                    else:
+                        say(f"budget {budget_ms:g} ms ({budget_source})")
+                elif event["type"] == 2:
                     open_spans.setdefault(thread, []).append((event["name"], event["time"]))
                 elif event["type"] == 3:
                     stack = open_spans.get(thread)
@@ -5204,7 +5221,8 @@ def profile_live(arguments):
                     else:
                         print(f"frame {line['frame']}: {line['milliseconds']:.2f} ms, wait {line['waitMilliseconds']:.2f} ms, "
                               f"GPU {line['gpuMilliseconds']:.2f} ms, {line['draws']} draws, {line['freeMemory'] / 1024:.0f} KB free"
-                              + (" OVER BUDGET" if line["flags"] & 1 else ""), flush=True)
+                              + (" OVER BUDGET" if (line["milliseconds"] > budget_ms * 1.03 if arguments.budget_ms is not None
+                                                    else line["flags"] & 1) else ""), flush=True)
                     frame_cursor = index + 1
             if time.monotonic() >= next_spans:
                 emit_spans()
@@ -5703,15 +5721,45 @@ def profile_thread_names(capture):
     return names
 
 
-def profile_default_budget_ms(events, video=""):
-    """The frame budget in milliseconds: the display's period from the START event's refresh rate (millihertz in its
-    extra), else the console's video mode (576i is 50 Hz, every other mode 60), else 16.7 ms."""
+PROFILE_FRAME_BUDGET_EVENT = 29
+
+
+def profile_budget(events, video=""):
+    """The frame budget in milliseconds and where it came from: the title's own (the latest FRAME_BUDGET event,
+    profile::SetFrameBudget, in microseconds; 0 there means the display's), else the display's period from the START
+    event's refresh rate (millihertz in its extra), else the console's video mode (576i is 50 Hz, every other mode 60),
+    else 16.7 ms, assumed."""
+    title_budget = None
+    refresh = 0
     for event in events:
-        if event[3] == 1:
-            if event[6]:
-                return round(1000.0 / (event[6] / 1000.0), 1)
-            break
-    return 20.0 if video.startswith("576i") else 16.7
+        if event[3] == 1 and not refresh:
+            refresh = event[6] or 0
+        elif event[3] == PROFILE_FRAME_BUDGET_EVENT and isinstance(event[5], (int, float)):
+            title_budget = event[5] if event[5] > 0 else None
+    if title_budget:
+        return round(title_budget / 1000.0, 2), "set by the title"
+    if refresh:
+        return round(1000.0 / (refresh / 1000.0), 1), f"the display's {refresh / 1000.0:g} Hz"
+    if video:
+        hertz = 50 if video.startswith("576i") else 60
+        return (20.0 if hertz == 50 else 16.7), f"the {video.split()[0]} video mode's {hertz} Hz"
+    return 16.7, "assumed: the capture holds no refresh rate"
+
+
+def profile_default_budget_ms(events, video=""):
+    """The frame budget in milliseconds (profile_budget without where it came from)."""
+    return profile_budget(events, video)[0]
+
+
+def profile_parse_budget(text):
+    """--budget: the frame budget as milliseconds (33.3 or 33.3ms) or as a frame rate (30fps, 50hz): 1000 / rate."""
+    match = re.match(r"^\s*(\d+(?:\.\d+)?)\s*(ms|fps|hz)?\s*$", str(text), re.I)
+    if not match or float(match.group(1)) <= 0:
+        raise argparse.ArgumentTypeError(f"{text!r}: give milliseconds (33.3 or 33.3ms) or a frame rate (30fps, 50hz)")
+    value = float(match.group(1))
+    if (match.group(2) or "ms").lower() in ("fps", "hz"):
+        return round(1000.0 / value, 2)
+    return value
 
 
 PROFILE_REPORT_VERSION = 1
@@ -6610,7 +6658,13 @@ def profile_report_data(capture, budget_ms=None, finding_settings=None):
     counted_frames = [frame for frame in frames if not frame.get("measured")]
     frame_times = [frame["milliseconds"] for frame in counted_frames]
     seconds = (capture["events"][-1][1] - first_time) / cycles / 1000.0 if capture["events"] else 0.0
-    budget_ms = float(budget_ms if budget_ms is not None else capture.get("budgetMs", profile_default_budget_ms(capture["events"], capture.get("video", ""))))
+    if budget_ms is not None:
+        budget_ms, budget_source = float(budget_ms), "--budget"
+    elif capture.get("budgetMs") is not None:
+        budget_ms = float(capture["budgetMs"])
+        budget_source = capture.get("budgetSource") or "recorded with the capture"
+    else:
+        budget_ms, budget_source = profile_budget(capture["events"], capture.get("video", ""))
     sorted_times = sorted(frame_times)
 
     def percentile(percent):
@@ -6662,7 +6716,7 @@ def profile_report_data(capture, budget_ms=None, finding_settings=None):
         "title": capture.get("title", ""), "console": capture.get("console", ""), "seconds": seconds, "threads": len(threads),
         "frames": {"count": len(frames), "counted": len(counted_frames),
                    "averageMilliseconds": sum(frame_times) / len(frame_times) if frame_times else 0.0,
-                   "longestMilliseconds": max(frame_times, default=0.0), "budgetMs": budget_ms,
+                   "longestMilliseconds": max(frame_times, default=0.0), "budgetMs": budget_ms, "budgetSource": budget_source,
                    "p50Milliseconds": percentile(50), "p90Milliseconds": percentile(90), "p95Milliseconds": percentile(95),
                    "p99Milliseconds": percentile(99), "overBudget": sum(over_budget), "longestOverBudgetRun": longest_run,
                    "histogram": histogram, "blanks": blanks,
@@ -8374,6 +8428,7 @@ def profile_compare_rows(first, second):
             second["allocations"].get("outstandingBytes", 0) / 1024, "KB")
         add("allocations", "per frame", first["allocations"].get("perFrame", 0), second["allocations"].get("perFrame", 0), "")
     if first["files"]["calls"] or second["files"]["calls"]:
+        add("files", "calls", first["files"]["calls"], second["files"]["calls"], "")
         add("files", "total time", first["files"].get("milliseconds", 0), second["files"].get("milliseconds", 0), "ms")
         add("files", "bytes read", first["files"].get("readBytes", 0) / 1024, second["files"].get("readBytes", 0) / 1024, "KB")
     both([(kind, entry["bytes"] / 1024) for kind, entry in first["resources"].get("byKind", {}).items()],
@@ -9088,7 +9143,7 @@ def profile_report_summary(report):
         "captureQuality": report.get("captureQuality"),
         "findings": findings[:5], "totalFindings": len(findings),
         "frames": {key: frames.get(key) for key in ("count", "counted", "averageMilliseconds", "longestMilliseconds", "budgetMs",
-                                                     "overBudget", "p99Milliseconds", "measured")},
+                                                     "budgetSource", "overBudget", "p99Milliseconds", "measured")},
         "topSpans": [{"name": name, "calls": entry.get("calls"), "milliseconds": entry.get("milliseconds"),
                       "msPerFrame": entry.get("msPerFrame"), "selfMilliseconds": entry.get("selfMilliseconds"),
                       "selfMsPerFrame": entry.get("selfMsPerFrame"), "longestMilliseconds": entry.get("longestMilliseconds")}
@@ -9149,7 +9204,7 @@ def profile_report(arguments):
         if arguments.json:
             return
         return
-    print(f"frames: average {frames['averageMilliseconds']:.2f} ms, longest {frames['longestMilliseconds']:.2f} ms, budget {frames['budgetMs']:g} ms, "
+    print(f"frames: average {frames['averageMilliseconds']:.2f} ms, longest {frames['longestMilliseconds']:.2f} ms, budget {frames['budgetMs']:g} ms ({frames.get('budgetSource', '')}), "
           f"over budget {frames['overBudget']} (longest run {frames['longestOverBudgetRun']})")
     print(f"  p50 {frames['p50Milliseconds']:.2f} ms, p90 {frames['p90Milliseconds']:.2f} ms, p95 {frames['p95Milliseconds']:.2f} ms, "
           f"p99 {frames['p99Milliseconds']:.2f} ms")
@@ -11251,8 +11306,8 @@ def main():
                                 help="the console's oxoskrnl.elf, to name kernel functions in the CPU samples (default: XODK_KERNEL_SYMBOLS from the environment or local.mk)")
     capture_common.add_argument("--label", metavar="NAME", help="write build/profiles/NAME.xprof (with no --out)")
     capture_common.add_argument("--out", metavar="FILE", help="the capture's file (default: build/profiles/LABEL.xprof with --label, else build/profiles/profile-DATE-TIME.xprof)")
-    capture_common.add_argument("--budget-ms", type=float, metavar="MS",
-                                help="the frame budget in milliseconds to judge frames against (default: the display's frame period from the title's refresh rate)")
+    capture_common.add_argument("--budget", "--budget-ms", dest="budget_ms", type=profile_parse_budget, metavar="MS|FPS",
+                                help="the frame budget to judge frames against: milliseconds (33.3) or a frame rate (30fps, 50fps); default: the title's own (profile::SetFrameBudget), else the display's frame period")
 
     capture_record = capture_parser.add_argument_group("what to record")
     capture_record.add_argument("--draws", action="store_true", default=None,
@@ -11314,7 +11369,7 @@ def main():
                              help="the first capture's preset (default quick; follow-ups run only from quick)")
     auto_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")
     auto_parser.add_argument("--seconds", type=float, help="override the first capture's seconds")
-    auto_parser.add_argument("--budget-ms", type=float, metavar="MS", help="the frame budget in milliseconds")
+    auto_parser.add_argument("--budget", "--budget-ms", dest="budget_ms", type=profile_parse_budget, metavar="MS|FPS", help="the frame budget as milliseconds (33.3) or a frame rate (30fps)")
     auto_parser.add_argument("--out-dir", metavar="DIR", help="where the captures go (default build/profiles)")
     auto_parser.add_argument("--out", metavar="FILE", help="the first capture's file")
     auto_parser.add_argument("--json", action="store_true", help="the final report as JSON")
@@ -11322,7 +11377,7 @@ def main():
     auto_parser.set_defaults(run=profile_auto)
     report_parser = profile_commands.add_parser("report", help="what a .xprof capture says: frames, spans, waits, the GPU, counters")
     report_parser.add_argument("capture", help="a .xprof file from `xodk profile capture`")
-    report_parser.add_argument("--budget-ms", type=float, metavar="MS", help="the frame budget in milliseconds (default: the capture's, else the display's frame period)")
+    report_parser.add_argument("--budget", "--budget-ms", dest="budget_ms", type=profile_parse_budget, metavar="MS|FPS", help="the frame budget as milliseconds (33.3) or a frame rate (30fps) (default: the capture's, else the display's frame period)")
     report_parser.add_argument("--json", action="store_true", help="the report as JSON")
     report_parser.add_argument("--summary", action="store_true", help="a short report: verdict, capture quality, findings, top spans, functions and lines")
     report_parser.set_defaults(run=profile_report)
@@ -11337,7 +11392,7 @@ def main():
     live_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")
     live_parser.add_argument("--json-lines", action="store_true", help="one JSON object per line: frame summaries and once a second span totals")
     live_parser.add_argument("--seconds", type=float, default=0.0, help="stop after this many seconds (default: run until Ctrl-C)")
-    live_parser.add_argument("--budget-ms", type=float, metavar="MS", help="frame budget in milliseconds (default: the display's frame period)")
+    live_parser.add_argument("--budget", "--budget-ms", dest="budget_ms", type=profile_parse_budget, metavar="MS|FPS", help="frame budget as milliseconds (33.3) or a frame rate (30fps) (default: the display's frame period)")
     live_parser.set_defaults(run=profile_live)
     whatif_parser = profile_commands.add_parser("whatif", help="measure what parts of the draws cost on the GPU: switch one part off or down at a time and compare frame times")
     whatif_parser.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk), then switches W1 to W8 or names (default: all)")
@@ -11353,7 +11408,7 @@ def main():
     compare_parser.add_argument("--expect", action="append", metavar="RULE", help="assert a metric after the change, e.g. span:waves<2ms or frame:average<17ms")
     compare_parser.add_argument("--fail-on-regression", action="store_true", help="exit 1 when a metric regressed beyond the noise band")
     compare_parser.add_argument("--noise", type=float, default=5.0, metavar="PERCENT", help="noise band in percent (default 5)")
-    compare_parser.add_argument("--budget-ms", type=float, metavar="MS", help="frame budget for both reports")
+    compare_parser.add_argument("--budget", "--budget-ms", dest="budget_ms", type=profile_parse_budget, metavar="MS|FPS", help="frame budget for both reports")
     compare_parser.add_argument("--quiet", action="store_true", help="with --json, print only JSON on standard output")
     compare_parser.set_defaults(run=profile_compare)
     disassemble_parser = profile_commands.add_parser("disassemble",
@@ -11370,7 +11425,7 @@ def main():
     export_parser.set_defaults(run=profile_export)
     check_parser = profile_commands.add_parser("check", help="pass or fail a capture against limits; prints the failed limits as JSON")
     check_parser.add_argument("capture", help="a .xprof file from `xodk profile capture`")
-    check_parser.add_argument("--budget-ms", type=float, metavar="MS", help="the frame budget in milliseconds (default: the capture's)")
+    check_parser.add_argument("--budget", "--budget-ms", dest="budget_ms", type=profile_parse_budget, metavar="MS|FPS", help="the frame budget as milliseconds (33.3) or a frame rate (30fps) (default: the capture's)")
     check_parser.add_argument("--limits", metavar="FILE", help="limits file (default: profile_limits.json in the title's folder, else here)")
     check_parser.add_argument("--baseline", metavar="BEFORE", help="before capture: fail when a metric regresses beyond --max-regression")
     check_parser.add_argument("--max-regression", metavar="PERCENT", help="regression allowed against --baseline (default 5%%)")

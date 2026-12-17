@@ -58,10 +58,10 @@ fires on xemu timings. Work through the loop in `optimize.md`.
 
 ### over_budget
 
-- **Means:** One or more frames ran longer than the display budget.
+- **Means:** One or more frames ran longer than the frame budget.
 - **Severity, confidence:** low, measured.
 - **Confirm:** Read `where` and `evidence` (metric, value, threshold) in the report; check `verdict.trust` first.
-- **Fixes, cheapest first:** Bring the frame under the display budget; fix the highest-cost finding.
+- **Fixes, cheapest first:** Bring the frame under the frame budget; fix the highest-cost finding.
 - **Metric that must move:** frames.averageMilliseconds and frames.overBudget.
 - **Thresholds:** `minOverBudgetFrames` 1.
 - **Learn and try:** [guide](../docs/profiler.md#frame-timeline), [sample](../samples/perf_profiler/draw_calls/README.md).

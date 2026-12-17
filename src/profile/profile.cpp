@@ -227,6 +227,8 @@ char *logRing = nullptr;
 // The rolling-buffer trigger (SetFrameTrigger): armed threshold in milliseconds, frames recorded after the slow frame,
 // and the countdown (negative while waiting for it). The last EndFrame time measures frame cycles.
 std::atomic<uint32_t> triggerMilliseconds{0};
+// The title's frame budget in microseconds (SetFrameBudget; 0: the display's frame period).
+std::atomic<uint32_t> frameBudgetMicroseconds{0};
 std::atomic<uint32_t> triggerAfterFrames{0};
 std::atomic<int32_t> triggerCountdown{-1};
 uint64_t lastFrameEnd = 0;
@@ -935,6 +937,9 @@ StartResult Start(const Settings &settings)
     int refreshMilliHz = graphics::video::GetMode().refreshHz * 1000;
     detail::Write(EventType::START, nullptr, static_cast<int64_t>(state.cyclesPerSecond),
                   static_cast<uint16_t>(refreshMilliHz > 0 ? refreshMilliHz : 0));
+    // The title's own budget, when it set one, overrides the display's period on the PC.
+    if (uint32_t budget = frameBudgetMicroseconds.load(std::memory_order_relaxed); budget != 0)
+        detail::Write(EventType::FRAME_BUDGET, nullptr, static_cast<int64_t>(budget));
     return StartResult::SUCCESS;
 }
 
@@ -949,6 +954,22 @@ const char *DescribeStartResult(StartResult result)
         return "no memory for the ring";
     }
     return "unknown";
+}
+
+void SetFrameBudget(float milliseconds)
+{
+    uint32_t microseconds = milliseconds > 0.0f ? static_cast<uint32_t>(std::min(milliseconds, 60000.0f) * 1000.0f + 0.5f) : 0;
+    frameBudgetMicroseconds.store(microseconds, std::memory_order_relaxed);
+    if (detail::recording.load(std::memory_order_relaxed))
+        detail::Write(EventType::FRAME_BUDGET, nullptr, static_cast<int64_t>(microseconds));
+}
+
+float GetFrameBudget()
+{
+    if (uint32_t microseconds = frameBudgetMicroseconds.load(std::memory_order_relaxed); microseconds != 0)
+        return static_cast<float>(microseconds) / 1000.0f;
+    int refreshHz = graphics::video::GetMode().refreshHz;
+    return refreshHz > 0 ? 1000.0f / static_cast<float>(refreshHz) : 16.7f;
 }
 
 void SetFrameTrigger(uint32_t milliseconds, uint32_t framesAfter)
@@ -1143,10 +1164,14 @@ void EndFrame()
                                  std::memory_order_relaxed);
     // The frame summary record (for the PC's live view).
     if (frameSummaries != nullptr && state.frameSummarySlots > 0) {
+        // Over budget: 3% over the title's frame budget (SetFrameBudget), else over the display's frame period.
         int refreshHz = graphics::video::GetMode().refreshHz;
+        uint32_t budgetMicroseconds = frameBudgetMicroseconds.load(std::memory_order_relaxed);
         uint32_t flags = 0;
-        if (refreshHz > 0 && frameCycles != 0) {
-            uint64_t budget = static_cast<uint64_t>(state.cyclesPerSecond) * 103 / (100u * static_cast<uint64_t>(refreshHz));
+        if ((budgetMicroseconds != 0 || refreshHz > 0) && frameCycles != 0) {
+            uint64_t budget = budgetMicroseconds != 0
+                ? static_cast<uint64_t>(state.cyclesPerSecond) * budgetMicroseconds * 103 / 100000000u
+                : static_cast<uint64_t>(state.cyclesPerSecond) * 103 / (100u * static_cast<uint64_t>(refreshHz));
             if (frameCycles > budget)
                 flags |= 1;
         }

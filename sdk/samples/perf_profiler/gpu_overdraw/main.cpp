@@ -180,7 +180,7 @@ void DrawHaze(GLuint noise, float time)
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
     (void)font;
-    perf_meter::DrawFrameMeter(report, 16.7f, "GPU OVERDRAW");
+    perf_meter::DrawFrameMeter(report, xodk::profile::GetFrameBudget(), "GPU OVERDRAW");
 }
 
 // Maps an SDL gamepad button to the ui::PressForm button.

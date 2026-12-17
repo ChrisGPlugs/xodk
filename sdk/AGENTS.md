@@ -109,9 +109,9 @@ in `build/profiles/target.md` so the next session keeps it.
 
 Before calling a title done, check:
 
-1. **The GPU's frame is spent.** A 3D title at 5 ms of a 16.7 ms frame is not done: list which of `docs/effects.md`'s
-   looks it uses and why the others do not fit, and add effects until the GPU's frame is about 11 to 13 ms on a
-   console (or the person says the look is complete).
+1. **The GPU's frame is spent.** A 3D title at 5 ms of a 16.7 ms (60 fps) frame is not done: list which of
+   `docs/effects.md`'s looks it uses and why the others do not fit, and add effects until the GPU's frame is about
+   11 to 13 ms on a console, or about 75% of the title's own budget (or the person says the look is complete).
 2. **Every trade was the person's:** the colour depth, the resolution, the frame rate and each effect's quality are
    what they chose, written in `build/profiles/target.md`.
 3. **The free rules hold:** Z24S8 where fill matters, BGRA render targets as small as the effect allows, static
@@ -224,7 +224,9 @@ what it should gain (the finding's cost, or the what-if saving), and whether the
 change no pixel; ask before any that does.
 
 **Verify.** Capture again with the same preset and scene, then
-`bin/xodk profile compare before.xprof after.xprof --expect "frame:average<16.7ms" --fail-on-regression`. Use
+`bin/xodk profile compare before.xprof after.xprof --expect "frame:average<16.7ms" --fail-on-regression`, with the
+title's own budget in place of 16.7 ms. The budget is the title's target, not always 60 fps: set it in the title with
+`xodk::profile::SetFrameBudget(33.3f)`, or pass `--budget 30fps` (or `50hz`, `20`) to any profile command. Use
 `profile check FILE --max-frame-ms MS --p99-ms MS --max-over-budget N --span NAME=MS --counter NAME=VALUE` in a
 script. Differences under 5% are noise; code layout moves copy-bound timings; compare only same-option captures.
 
