@@ -303,7 +303,7 @@ bool FATXVolume::FindLayout(uint32_t deviceSectors)
     clusterCount = static_cast<uint32_t>(std::min(byTable, byDevice));
     char text[240];
     std::snprintf(text, sizeof(text),
-                  "FATX layout found by search, read only: data at sector %lu (computed %lu), %s table, %lu sectors a cluster (superblock says %lu)",
+                  "FATX layout found by search: data at sector %lu (computed %lu), %s table, %lu sectors a cluster (superblock says %lu)",
                   static_cast<unsigned long>(dataSector), static_cast<unsigned long>(computedData), wideTable ? "32-bit" : "16-bit",
                   static_cast<unsigned long>(sectorsPerCluster), static_cast<unsigned long>(superblockSectors));
     note = text;

@@ -9,6 +9,7 @@
 
 #include "test_status.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -56,9 +57,12 @@ std::string Names(const std::vector<storage::DirectoryEntry> &entries)
     return names;
 }
 
-void CheckUnit(const memory_units::MemoryUnit &unit)
+void CheckUnit(memory_units::MemoryUnit unit)
 {
     char detail[96];
+    // The list sends the unit nothing; its size is asked here.
+    memory_units::AccessResult capacity = memory_units::ReadCapacity(unit.id, &unit.sectorCount);
+    Check(capacity == memory_units::AccessResult::SUCCESS, "the unit's size is read", memory_units::DescribeAccessResult(capacity));
     std::snprintf(detail, sizeof(detail), "port %d slot %c, %lu sectors, %04x:%04x", unit.port, unit.slot ? unit.slot : '-',
                   static_cast<unsigned long>(unit.sectorCount), unit.vendorId, unit.productId);
     Check(unit.sectorCount == UNIT_SECTORS && unit.port >= 1, "the unit and its size", detail);
@@ -82,8 +86,10 @@ void CheckUnit(const memory_units::MemoryUnit &unit)
     std::snprintf(detail, sizeof(detail), "%s, %zu bytes in %lu ms", memory_units::DescribeReadFileResult(read), contents.size(),
                   static_cast<unsigned long>(took));
     Check(read == memory_units::ReadFileResult::SUCCESS && wrong == 0, "a 1 MB file in scattered clusters reads back", detail);
-    read = memory_units::ReadFile(unit.id, "\\OMOS\\BIOS\\test 1m.bin", BIOS_BYTES - 1, &contents);
-    Check(read == memory_units::ReadFileResult::TOO_LARGE, "a file above the limit", memory_units::DescribeReadFileResult(read));
+    size_t fileSize = 0;
+    read = memory_units::ReadFile(unit.id, "\\OMOS\\BIOS\\test 1m.bin", BIOS_BYTES - 1, &contents, &fileSize);
+    Check(read == memory_units::ReadFileResult::TOO_LARGE && fileSize == BIOS_BYTES, "a file above the limit gives its size",
+          std::string(memory_units::DescribeReadFileResult(read)) + ", " + std::to_string(fileSize) + " bytes");
     read = memory_units::ReadFile(unit.id, "\\OMOS\\missing.bin", BIOS_BYTES, &contents);
     Check(read == memory_units::ReadFileResult::NOT_FOUND, "a missing file", memory_units::DescribeReadFileResult(read));
 
@@ -97,7 +103,7 @@ void CheckUnit(const memory_units::MemoryUnit &unit)
         written[index] = static_cast<uint8_t>(index ^ 0x5A);
     memory_units::AccessResult result = memory_units::ReadSectors(unit.id, first, COUNT, original.data());
     Check(result == memory_units::AccessResult::SUCCESS, "reading the last sectors", memory_units::DescribeAccessResult(result));
-    Check(!memory_units::IsReadOnly(unit.id), "a unit in the console's layout is writable");
+    Check(!memory_units::IsLayoutFoundBySearch(unit.id), "a unit in the console's layout is not found by search");
     result = memory_units::WriteSectors(unit.id, first, COUNT, written.data());
     Check(result == memory_units::AccessResult::SUCCESS, "writing them", memory_units::DescribeAccessResult(result));
     result = memory_units::ReadSectors(unit.id, first, COUNT, back.data());
@@ -119,12 +125,17 @@ int main(int, char **)
     std::printf("memory_units: ready\n");
     std::vector<memory_units::MemoryUnit> units;
     auto start = std::chrono::steady_clock::now();
+    auto slowestList = std::chrono::steady_clock::duration::zero();
     while (units.empty() && std::chrono::steady_clock::now() - start < WAIT_FOR_UNIT) {
         input::usb::PollHubs();
+        auto listStart = std::chrono::steady_clock::now();
         units = memory_units::ListMemoryUnits();
+        slowestList = std::max(slowestList, std::chrono::steady_clock::now() - listStart);
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     Check(units.size() == 1, "one memory unit found", std::to_string(units.size()) + " unit(s)");
+    auto slowestMs = std::chrono::duration_cast<std::chrono::milliseconds>(slowestList).count();
+    Check(slowestMs < 5, "listing the units never waits", "slowest list " + std::to_string(slowestMs) + " ms");
     if (units.size() == 1) {
         status::Begin("reading and writing it");
         CheckUnit(units[0]);

@@ -39,7 +39,6 @@ struct Unit {
     uint32_t id;             // MemoryUnit::id
     uint32_t sectorCount;    // 0 until READ CAPACITY answered
     uint32_t nextTag;        // the next command block's tag
-    uint32_t capacityTries;  // READ CAPACITY attempts so far, while it fails
     FATXVolume::Layout layout; // the FATX layout found on it (sectorsPerCluster 0 until a volume opened)
 };
 
@@ -78,7 +77,7 @@ int Probe(IFACE_T *interface)
     }
     if (unit == nullptr)
         return USBH_ERR_MEMORY_OUT;
-    *unit = Unit{interface, bulkIn, bulkOut, ++lastId, 0, 1, 0};
+    *unit = Unit{interface, bulkIn, bulkOut, ++lastId, 0, 1};
     interface->context = unit;
     return USBH_OK;
 }
@@ -264,7 +263,7 @@ AccessResult RunCommand(Unit &unit, const uint8_t *command, uint8_t commandLengt
 }
 
 // READ CAPACITY(10): the unit's sector count, kept when it has 512-byte sectors.
-AccessResult ReadCapacity(Unit &unit)
+AccessResult SendReadCapacity(Unit &unit)
 {
     uint8_t command[10] = {SCSI_READ_CAPACITY};
     uint8_t answer[8] = {};
@@ -289,28 +288,33 @@ AccessResult TransferSectors(Unit &unit, bool read, uint32_t first, uint32_t cou
     return RunCommand(unit, command, sizeof(command), read, data, count * SECTOR_BYTES);
 }
 
-// A unit whose size is known: READ CAPACITY is asked again (a unit may need a moment after it is configured), a few
-// times at most. Null when the unit is gone or does not answer.
-Unit *ReadyUnit(uint32_t id)
+// A unit whose size is known: while it is not, READ CAPACITY is sent (a unit may need a moment after it is configured),
+// a few times in each call. Null when the unit is gone or did not answer; *result says which.
+Unit *ReadyUnit(uint32_t id, AccessResult *result = nullptr)
 {
-    constexpr uint32_t MAX_CAPACITY_TRIES = 5;
+    constexpr int MAX_CAPACITY_TRIES = 5;
+    AccessResult last = AccessResult::NOT_CONNECTED;
     Unit *unit = FindUnit(id);
-    if (unit == nullptr)
-        return nullptr;
-    while (unit->sectorCount == 0 && unit->capacityTries < MAX_CAPACITY_TRIES) {
-        unit->capacityTries++;
-        if (ReadCapacity(*unit) != AccessResult::SUCCESS)
-            Sleep(100);
+    if (unit != nullptr) {
+        last = AccessResult::SUCCESS;
+        for (int tries = 0; unit->sectorCount == 0 && tries < MAX_CAPACITY_TRIES; tries++) {
+            last = SendReadCapacity(*unit);
+            if (last != AccessResult::SUCCESS)
+                Sleep(100);
+        }
     }
-    return unit->sectorCount != 0 ? unit : nullptr;
+    if (result != nullptr)
+        *result = last;
+    return unit != nullptr && unit->sectorCount != 0 ? unit : nullptr;
 }
 
 // Reads or writes sectors in commands of at most MAX_COMMAND_SECTORS. A command that fails is sent again, a few times.
 AccessResult AccessSectors(uint32_t unitId, bool read, uint32_t firstSector, uint32_t sectorCount, uint8_t *buffer)
 {
-    Unit *unit = ReadyUnit(unitId);
+    AccessResult ready;
+    Unit *unit = ReadyUnit(unitId, &ready);
     if (unit == nullptr)
-        return AccessResult::NOT_CONNECTED;
+        return ready;
     if (firstSector > unit->sectorCount || sectorCount > unit->sectorCount - firstSector)
         return AccessResult::OUT_OF_RANGE;
     while (sectorCount > 0) {
@@ -379,8 +383,6 @@ const char *DescribeAccessResult(AccessResult result)
         return "the memory unit did not answer";
     case AccessResult::OUT_OF_MEMORY:
         return "out of USB memory";
-    case AccessResult::READ_ONLY:
-        return "the memory unit is read only: its layout was found by search";
     }
     return "unknown result";
 }
@@ -413,7 +415,7 @@ std::vector<MemoryUnit> ListMemoryUnits()
 {
     std::vector<MemoryUnit> list;
     for (Unit &unit : units) {
-        if (unit.interface == nullptr || ReadyUnit(unit.id) == nullptr)
+        if (unit.interface == nullptr)
             continue;
         UDEV_T *device = unit.interface->udev;
         MemoryUnit entry{};
@@ -435,6 +437,14 @@ std::vector<MemoryUnit> ListMemoryUnits()
     return list;
 }
 
+AccessResult ReadCapacity(uint32_t unitId, uint32_t *sectorCount)
+{
+    AccessResult result;
+    Unit *unit = ReadyUnit(unitId, &result);
+    *sectorCount = unit != nullptr ? unit->sectorCount : 0;
+    return result;
+}
+
 AccessResult ReadSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorCount, void *buffer)
 {
     return AccessSectors(unitId, true, firstSector, sectorCount, static_cast<uint8_t *>(buffer));
@@ -442,8 +452,6 @@ AccessResult ReadSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorC
 
 AccessResult WriteSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorCount, const void *buffer)
 {
-    if (IsReadOnly(unitId))
-        return AccessResult::READ_ONLY;
     // The data is only read: it is copied into DMA memory before it is sent.
     return AccessSectors(unitId, false, firstSector, sectorCount, static_cast<uint8_t *>(const_cast<void *>(buffer)));
 }
@@ -463,7 +471,7 @@ storage::ListResult ListDirectory(uint32_t unitId, const char *path, std::vector
     return result;
 }
 
-ReadFileResult ReadFile(uint32_t unitId, const char *path, size_t maxBytes, std::vector<uint8_t> *contents)
+ReadFileResult ReadFile(uint32_t unitId, const char *path, size_t maxBytes, std::vector<uint8_t> *contents, size_t *fileSize)
 {
     contents->clear();
     Unit *unit = ReadyUnit(unitId);
@@ -471,7 +479,7 @@ ReadFileResult ReadFile(uint32_t unitId, const char *path, size_t maxBytes, std:
         return ReadFileResult::NOT_FOUND;
     lastFailure.clear();
     FATXVolume volume;
-    ReadFileResult result = OpenVolume(*unit, unitId, &volume) ? volume.ReadFile(path, maxBytes, contents) : ReadFileResult::NOT_FATX;
+    ReadFileResult result = OpenVolume(*unit, unitId, &volume) ? volume.ReadFile(path, maxBytes, contents, fileSize) : ReadFileResult::NOT_FATX;
     NoteSkippedEntries(volume);
     if (result != ReadFileResult::SUCCESS && lastFailure.empty())
         lastFailure = volume.Problem();
@@ -488,7 +496,7 @@ const char *LastNote()
     return lastNote.c_str();
 }
 
-bool IsReadOnly(uint32_t unitId)
+bool IsLayoutFoundBySearch(uint32_t unitId)
 {
     Unit *unit = FindUnit(unitId);
     return unit != nullptr && unit->layout.foundBySearch;

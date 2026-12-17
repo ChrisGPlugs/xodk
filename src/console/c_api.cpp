@@ -43,7 +43,6 @@ static_assert(XODK_CONSOLE_LED_COLOR_OFF == static_cast<uint8_t>(front_panel::Le
 static_assert(XODK_MEMORY_UNIT_SECTOR_BYTES == memory_units::SECTOR_BYTES);
 static_assert(XODK_MEMORY_UNIT_MAX_UNITS == memory_units::MAX_UNITS);
 static_assert(XODK_MEMORY_UNIT_ACCESS_OUT_OF_MEMORY == static_cast<uint32_t>(memory_units::AccessResult::OUT_OF_MEMORY));
-static_assert(XODK_MEMORY_UNIT_ACCESS_READ_ONLY == static_cast<uint32_t>(memory_units::AccessResult::READ_ONLY));
 static_assert(XODK_MEMORY_UNIT_READ_FILE_FAILED == static_cast<uint32_t>(memory_units::ReadFileResult::FAILED));
 static_assert(XODK_CONSOLE_LED_COLOR_GREEN == static_cast<uint8_t>(front_panel::LedColor::GREEN));
 static_assert(XODK_CONSOLE_LED_COLOR_RED == static_cast<uint8_t>(front_panel::LedColor::RED));
@@ -172,6 +171,11 @@ extern "C" const char *xodk_memory_unit_describe_read_file_result(xodk_memory_un
     return memory_units::DescribeReadFileResult(static_cast<memory_units::ReadFileResult>(result));
 }
 
+extern "C" xodk_memory_unit_access_result xodk_memory_unit_read_capacity(uint32_t unit_id, uint32_t *sector_count)
+{
+    return static_cast<xodk_memory_unit_access_result>(memory_units::ReadCapacity(unit_id, sector_count));
+}
+
 extern "C" xodk_memory_unit_access_result xodk_memory_unit_read_sectors(uint32_t unit_id, uint32_t first_sector, uint32_t sector_count, void *buffer)
 {
     return static_cast<xodk_memory_unit_access_result>(memory_units::ReadSectors(unit_id, first_sector, sector_count, buffer));
@@ -201,8 +205,10 @@ extern "C" xodk_memory_unit_read_file_result xodk_memory_unit_read_file(uint32_t
                                                                         size_t *size)
 {
     std::vector<uint8_t> contents;
-    memory_units::ReadFileResult result = memory_units::ReadFile(unit_id, path, capacity, &contents);
-    *size = contents.size();
+    size_t fileSize = 0;
+    memory_units::ReadFileResult result = memory_units::ReadFile(unit_id, path, capacity, &contents, &fileSize);
+    // The file's size on TOO_LARGE too, so the caller can size its buffer; 0 when no file was found.
+    *size = result == memory_units::ReadFileResult::SUCCESS || result == memory_units::ReadFileResult::TOO_LARGE ? fileSize : 0;
     std::copy(contents.begin(), contents.end(), static_cast<uint8_t *>(buffer));
     return static_cast<xodk_memory_unit_read_file_result>(result);
 }
@@ -217,9 +223,9 @@ extern "C" const char *xodk_memory_unit_last_note(void)
     return memory_units::LastNote();
 }
 
-extern "C" bool xodk_memory_unit_is_read_only(uint32_t unit_id)
+extern "C" bool xodk_memory_unit_is_layout_found_by_search(uint32_t unit_id)
 {
-    return memory_units::IsReadOnly(unit_id);
+    return memory_units::IsLayoutFoundBySearch(unit_id);
 }
 
 // Console settings.

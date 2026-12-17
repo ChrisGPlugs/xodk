@@ -28,7 +28,7 @@ public:
         uint32_t clusterCount = 0;
         bool wideTable = false;
         std::string note;                // how the layout was found, when it was not the usual one
-        bool foundBySearch = false;      // found by looking for the top folder: another formatter's layout, read only
+        bool foundBySearch = false;      // found by looking for the top folder: another formatter's layout
     };
 
     // Reads the superblock at the device's first sector, for a device of deviceSectors sectors. False when there is no
@@ -39,7 +39,7 @@ public:
     [[nodiscard]] Layout GetLayout() const;
 
     // Set when Open found the layout by looking for the top folder (another formatter's layout); else empty. Such a
-    // volume is read only: its table and cluster size are inferred, so a write could land in the wrong place.
+    // volume's cluster table and cluster size are inferred.
     [[nodiscard]] const std::string &Note() const
     {
         return note;
