@@ -124,6 +124,26 @@ extern "C" bool xodk_gl_set_depth_culling_enabled(bool enabled)
     return gl::SetDepthCullingEnabled(enabled);
 }
 
+extern "C" bool xodk_gl_set_what_if(uint32_t mask, uint32_t site)
+{
+    return gl::SetWhatIf(mask, site);
+}
+
+extern "C" uint32_t xodk_gl_get_what_if(void)
+{
+    return gl::GetWhatIf();
+}
+
+extern "C" bool xodk_gl_set_vertex_cache_size(uint32_t entries)
+{
+    return gl::SetVertexCacheSize(entries);
+}
+
+extern "C" uint32_t xodk_gl_get_vertex_cache_size(void)
+{
+    return gl::GetVertexCacheSize();
+}
+
 extern "C" bool xodk_gl_upload_compressed_image(const xodk_compressed_image *image)
 {
     return gl::UploadCompressedImage(image::CompressedImageView{image->width, image->height, static_cast<image::CompressedFormat>(image->format),

@@ -195,6 +195,12 @@
                 "icon": "$(pulse)"
             },
             {
+                "command": "xodk.profileWhatIf",
+                "title": "Profile What-if",
+                "category": "XODK",
+                "icon": "$(sliders)"
+            },
+            {
                 "command": "xodk.virtualController",
                 "title": "Virtual Controller",
                 "category": "XODK",
@@ -354,6 +360,11 @@
                     "command": "xodk.profileLive",
                     "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "2_console@5"
+                },
+                {
+                    "command": "xodk.profileWhatIf",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
+                    "group": "2_console@6"
                 },
                 {
                     "command": "xodk.virtualController",

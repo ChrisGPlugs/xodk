@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// audio_thread: a chord synthesized on SDL's audio thread from 16 sine partials, each evaluated with sinf
-// and its phase wrapped with fmodf for every output sample: about 1.4 million libm calls per second.
-// Frame times stay on budget, but the audio callback costs about 4 ms of CPU per frame.
+// audio_thread: a chord synthesized on SDL's audio thread from 80 sine partials, each evaluated with sinf
+// and its phase wrapped with fmodf for every output sample. The callback needs more than a frame's worth of CPU,
+// starving the main thread on a console and breaking up the sound.
+// The on-screen meter shows the audio thread's frame-time equivalent over the display budget.
 // The profiler shows it as SDL's "audio: SDL mix" span on the audio thread, and CPU samples (--samples)
 // attribute the time to Synthesize.
 // Fix: "Wavetable", a single-cycle sine table read with a fixed-point phase accumulator.
@@ -15,12 +16,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <numbers>
 #include <optional>
 #include <xodk.hpp>
+#include "../common/meter.hpp"
 
 namespace {
 
@@ -39,7 +42,7 @@ std::atomic<bool> audioWavetable{false};
 // --- Synthesis
 
 // PARTIALS sine partials: the notes of an A minor chord and their overtones, each with a slow amplitude envelope.
-constexpr int PARTIALS = 16;
+constexpr int PARTIALS = 80;
 constexpr int SAMPLE_RATE = 48000;
 constexpr float VOLUME = 0.05f;
 // Wavetable: one sine cycle in TABLE_SIZE entries (a power of two). Phases are 32-bit fixed-point fractions of a cycle;
@@ -57,6 +60,7 @@ struct Chord {
 };
 
 Chord chord;
+std::atomic<float> audioFrameMilliseconds{0.0f};
 
 void MakeChord()
 {
@@ -104,15 +108,23 @@ void Synthesize(float *samples, int frames)
 // SDL audio stream callback, on SDL's audio thread: renders the requested amount of audio.
 void SDLCALL FeedAudio(void *, SDL_AudioStream *stream, int additionalBytes, int)
 {
+    static const bool lowered = SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    static_cast<void>(lowered);
     constexpr int PIECE_FRAMES = 512;
     std::array<float, PIECE_FRAMES * 2> samples;
-    int frames = additionalBytes / static_cast<int>(2 * sizeof(float));
+    int totalFrames = additionalBytes / static_cast<int>(2 * sizeof(float));
+    int frames = totalFrames;
+    auto started = std::chrono::steady_clock::now();
     while (frames > 0) {
         int count = std::min(frames, PIECE_FRAMES);
         Synthesize(samples.data(), count);
         SDL_PutAudioStreamData(stream, samples.data(), count * static_cast<int>(2 * sizeof(float)));
         frames -= count;
     }
+    float elapsedMilliseconds = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count();
+    float audioMilliseconds = totalFrames > 0 ? static_cast<float>(totalFrames) * 1000.0f / static_cast<float>(SAMPLE_RATE) : 0.0f;
+    audioFrameMilliseconds.store(audioMilliseconds > 0.0f ? elapsedMilliseconds * 16.7f / audioMilliseconds : 0.0f,
+                                 std::memory_order_relaxed);
 }
 
 // Per-partial amplitude bars, from the values the audio thread last published.
@@ -124,8 +136,8 @@ void DrawBars()
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
     constexpr float LEFT = 40.0f;
-    constexpr float BAR_WIDTH = 24.0f;
-    constexpr float GAP = 10.0f;
+    constexpr float BAR_WIDTH = 4.0f;
+    constexpr float GAP = 1.5f;
     constexpr float FOOT = 300.0f;
     glBegin(GL_QUADS);
     for (int partial = 0; partial < PARTIALS; partial++) {
@@ -145,10 +157,12 @@ void DrawBars()
 // Frame statistics overlay (top left), from the most recent frame statistics report.
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
-    gl::TextStyle style{.scale = 1.0f, .color = 0xFFFFFFFF, .shadowColor = 0xC0000000};
-    gl::PrintString(font, 16, 16, style, "AUDIO THREAD\n%.1f fps, frame %.1f ms\nmain thread CPU %.1f ms",
-                    static_cast<double>(report.framesPerSecond), static_cast<double>(report.averageFrameMilliseconds),
-                    static_cast<double>(report.averageCpuMilliseconds));
+    (void)font;
+    float audioMs = audioFrameMilliseconds.load(std::memory_order_relaxed);
+    const char *symptom = audioMs > 16.7f ? "Audio callback over budget: sound breaks up" : nullptr;
+    char text[80];
+    std::snprintf(text, sizeof(text), "audio thread %.1f ms / %.1f ms", static_cast<double>(audioMs), 16.7);
+    perf_meter::DrawFrameMeter(report, 16.7f, "AUDIO THREAD", symptom, audioMs / 16.7f, text, audioMs > 16.7f);
 }
 
 // Maps an SDL gamepad button to the ui::PressForm button.
@@ -240,8 +254,8 @@ int main()
             XODK_PROFILE_SCOPE("bars");
             DrawBars();
         }
-        DrawNumbers(font, gl::GetLastFrameReport(statistics));
         ui::BeginFrame();
+        DrawNumbers(font, gl::GetLastFrameReport(statistics));
         DrawFixes(fields, form);
         ui::EndFrame();
         static_cast<void>(gl::EndFrame(statistics));

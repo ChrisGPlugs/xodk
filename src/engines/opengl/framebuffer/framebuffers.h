@@ -103,6 +103,13 @@ struct MultisampleBuffers {
     uint32_t depthFormat = NV097_SET_SURFACE_FORMAT_ZETA_Z24S8;
     size_t bytes = 0;
     TextureObject resolveTexture;
+    // The resolve pass's GPU time for the profiler (GPU_PASS, "OpenGL: multisample resolve"): two GL_TIMESTAMP queries
+    // per slot, read a few frames later.
+    GLuint profileStamps[4][2] = {};
+    bool profilePending[4] = {};
+    uint16_t profileFrame[4] = {};
+    uint32_t profileEpoch[4] = {};
+    int profileNext = 0;
 };
 
 // --- The context's framebuffer state

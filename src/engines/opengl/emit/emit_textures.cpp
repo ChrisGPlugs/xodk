@@ -26,6 +26,7 @@
 #include "engines/opengl/emit/emit_textures.h"
 
 #include "engines/opengl/emit/emit_combiners.h"
+#include "engines/opengl/emit/emitter.h"
 #include "engines/opengl/emit/fixed_function.h"
 #include "engines/opengl/state/rounding.h"
 #include "engines/opengl/texture/textures.h"
@@ -308,7 +309,34 @@ void WriteStage(const Context &context, gpu::PushBuffer &push, uint32_t stage, c
         memo.inputs = inputs;
         memo.known = true;
     }
-    const TextureObject::StageArguments &arguments = memo.arguments;
+    TextureObject::StageArguments edited;
+    const TextureObject::StageArguments *selected = &memo.arguments;
+    uint32_t whatIf = WhatIfMaskOf(context);
+    if ((whatIf & (WHAT_IF_TINY_TEXTURES | WHAT_IF_ANISOTROPY_OFF | WHAT_IF_NEAREST_FILTERING)) != 0) {
+        edited = memo.arguments;
+        if ((whatIf & WHAT_IF_ANISOTROPY_OFF) != 0)
+            edited.control0 &= ~NV097_SET_TEXTURE_CONTROL0_ANISOTROPY;
+        if ((whatIf & WHAT_IF_NEAREST_FILTERING) != 0) {
+            edited.minification = gpu::TextureFilter::NEAREST;
+            edited.magnification = gpu::TextureFilter::NEAREST;
+            edited.levels = 1;
+            edited.control0 &= ~(NV097_SET_TEXTURE_CONTROL0_MIN_LOD_CLAMP | NV097_SET_TEXTURE_CONTROL0_MAX_LOD_CLAMP);
+        }
+        if ((whatIf & WHAT_IF_TINY_TEXTURES) != 0) {
+            bool compressed = IsCompressed(texture.storage.format);
+            uint32_t side = compressed ? 4 : 2;
+            uint32_t logSide = compressed ? 2 : 1;
+            edited.width = std::min(edited.width, side);
+            edited.height = std::min(edited.height, side);
+            edited.logWidth = logSide;
+            edited.logHeight = logSide;
+            edited.logDepth = edited.dimensions == 3 ? logSide : 0;
+            edited.levels = 1;
+            edited.control0 &= ~(NV097_SET_TEXTURE_CONTROL0_MIN_LOD_CLAMP | NV097_SET_TEXTURE_CONTROL0_MAX_LOD_CLAMP);
+        }
+        selected = &edited;
+    }
+    const TextureObject::StageArguments &arguments = *selected;
     float bias = context.state.texture.units[stage].environment.lodBias + texture.lodBias;
     const SignedChannels &signedChannels = arguments.signedChannels;
     push.SetTextureOffset(stage, arguments.offset)

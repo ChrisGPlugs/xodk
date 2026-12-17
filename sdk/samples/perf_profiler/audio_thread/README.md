@@ -1,88 +1,93 @@
-audio_thread
-============
+# Audio thread
 
-![screenshot](screenshot.png)
+With the fix off the audio callback needs more than a frame of CPU: the sound breaks up, the log fills with underruns, and the meter shows OVER BUDGET on its audio bar (the main thread still holds 60 fps).
 
-**Problem:** a chord synthesized on SDL's audio thread with 16 sine partials, each evaluated with `sinf` and its phase
-wrapped with `fmodf` for every output sample: about 1.4 million libm calls per second. Frame times stay at 16.7 ms, so
-the frame statistics show nothing, but the audio thread consumes about 4 ms of CPU per frame that the rest of the title
-cannot use.
+**Measured on a 1.6 console.** Every figure in this README is from that console.
 
-**Covers:** per-thread tracks, CPU sampling on worker threads, title source lines per thread, the Audio row
-(voices, stream buffering, DSP load, underruns), exact and sampled run lanes, and the thread table.
+![Audio thread: the problem state on screen](screenshot.png)
 
-## 1. Run
+*The problem state: the shared frame meter, the scene and the fix panel.*
 
-`make run` in this folder. The bars show each partial's amplitude; the fix (**Wavetable**) is in the panel at the
-bottom right.
+## What you see
 
-## 2. Capture
+With the fix off the audio callback needs more than a frame of CPU: the sound breaks up, the log fills with underruns, and the meter shows OVER BUDGET on its audio bar (the main thread still holds 60 fps).
 
-VS Code: **Profile**, 5 seconds, select **CPU samples**. Command line:
+The meter is the same in every `perf_profiler` sample: a bar for frame time against the 16.7 ms budget, a large OVER BUDGET
+or ON BUDGET status, the longest frame and a moving sweep. Additional bars appear when the cost is outside the frame
+time (audio or memory). The fix panel sits at the bottom right.
+
+## Capture
+
+Command line (the `cpu` preset):
 
 ```sh
-bin/xodk profile capture HOST --seconds 5 --symbols build/bin/main.exe --samples --out before.xprof
+bin/xodk profile capture HOST --for cpu --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
-## 3. Diagnose
+With `make profile FOR=cpu` the same capture is written to
+`build/profiles/before.xprof` and reported in one step. Open the file in VS Code or run
+`bin/xodk profile report build/profiles/before.xprof`; the report starts with the verdict and findings.
 
-![Call tree of the audio thread](profile.png)
+## Diagnose
 
-*1.4 console: on the audio thread, `Synthesize` costs 3.3 ms/frame inclusive, 1.95 ms in `sinf` and 0.73 ms in `fmodf`.*
+![Profiler report before the fix](profile_before.png)
 
-- **Timeline:** a second track below the main thread carries SDL's `audio: SDL mix` span about once per frame.
-- **Spans (per frame):** `audio: SDL mix`, 4.1 ms, more than any span on the main thread.
-- **Flame graph:** select thread 1 in the thread list. The stack runs from SDL's `PlaybackAudioThread` into the sample's
-  `FeedAudio` and `Synthesize`, with `sinf` and `fmodf` beneath them.
-- **Call tree (thread 1):** `Synthesize` 3.30 ms/frame inclusive; `sinf` 1.95 ms (58%), `fmodf` 0.73 ms (22%).
+*The current text report for the problem capture: verdict, trust, first finding and call site.*
 
-![Run lanes, the Audio row and the Log row](profile_audio_row.png)
+1. Run the sample and watch the meter: the frame line holds 60 fps, the audio bar reads OVER BUDGET and the log prints audio underruns; the sound breaks up.
+2. Capture with the `cpu` preset. Read `Trust`, then the first finding: `software_mixing_cost`, the `audio: SDL mix` span taking about 16.5 ms a frame at `Synthesize (main.cpp:98)`.
+3. In the view, read the Audio row and the spans table for `audio: SDL mix`; `worker_thread_load` shows the audio thread carries most CPU samples and `stream_underruns` counts the dry marks.
+4. Confirm in the **CPU: title source lines** table for the audio thread: `Synthesize (main.cpp:98)` and `main.cpp:99` carry the samples.
 
-*1.4 console with the API 1.4.1 kernel and `oxos_gdb` 1.2.3: exact run lanes for the main, SDL audio (`SDLAudioP15`),
-worker and idle threads from the thread switch records; the Audio row shows hardware voices in use (1 of 256), the SDL
-stream's buffered milliseconds (55 to 58 ms for its 43 to 64 ms ring) and the DSP load (1.9%, read from the GP DSP's
-idle counter); a red tick marks a stream running dry. The Log row places the title's debug lines.*
+The finding points to the audio: SDL mix span, the audio thread track and source lines. The view shows the same finding in its summary panel; clicking the call
+site opens the source line.
 
-Work on other threads does not appear in frame times until it starves the main thread. Check every track.
+## Root cause
 
-## 4. Root cause
+`Synthesize` at `main.cpp:98` evaluates `std::sin` and `std::fmod` for 80 partials on every audio sample inside SDL's audio callback.
 
-![Title source lines on both threads](profile_where.png)
+## Fix
 
-*1.4 console: on the audio thread, `main.cpp:94` costs 2.2 ms/frame and `main.cpp:95` 1.0 ms/frame.*
+**Wavetable** reads a single-cycle sine table with a fixed-point phase accumulator. The audio thread falls from about 16.5 ms to about 2.7 ms a frame, underruns stop and the meter shows ON BUDGET.
 
-**CPU: title source lines** attributes each thread's samples to the innermost line of title code on the stack:
-`Synthesize (main.cpp:94)` 2.20 ms/frame (65% of thread 1) and `Synthesize (main.cpp:95)` 0.98 ms/frame (29%). Line 94
-accumulates `std::sin` of each partial's phase; line 95 advances the phase with `std::fmod`. Both run 16 times per
-sample at 44.1 kHz.
+At the console, plug the remote pad and play the script, or press the switches by hand:
 
-## 5. Fix
+```sh
+bin/xodk pad --console HOST plug
+bin/xodk pad --console HOST play fix.pad
+```
 
-**Wavetable** reads each partial from a single-cycle sine table using a 32-bit fixed-point phase accumulator: no libm
-calls, no `fmod`. For a real title, prefer the APU's hardware voices for anything it can mix
-([`docs/audio.md`](../../../docs/audio.md)), and table- or recurrence-based oscillators for software synthesis.
+Or press A once, then D-pad down and A between switches. Each switch prints a line such as
+`audio_thread: <switch> on`; `bin/xodk log HOST` shows it.
 
-## 6. Verify
+![The fixed state on screen](screenshot_fixed.png)
 
-Capture again with the same options and compare. 1.4 console:
+*The fixed state after toggling the switch: the meter shows ON BUDGET and the symptom is gone.*
 
-| Metric | Before | After |
-|---|---|---|
-| `audio: SDL mix` span (ms/frame) | 4.14 | 0.58 |
-| `sinf` / `fmodf` self time (% of samples) | 40 / 14 | 0 / 0 |
+## Verify
 
-## 7. New in the updated view
+![Compare output after the fix](verify.png)
 
-- **Audio row:** hardware voices in use scaled to the 256 voices, the SDL stream's buffered milliseconds, and red ticks
-  when a stream runs dry (`audio stream dry` marks, one per underrun); with the DSP program running, its load from the
-  measured idle polls. The report's `audio` key gives the min, max and average of each, and the dry mark count.
-- **Run lanes:** the exact per-thread run lanes (from thread switch records) show the audio thread sharing the processor
-  with the main and idle threads; each span's tooltip splits its time into running and not running and names the thread
-  that took over. Without the switch hook, `--sample-idle` gives 1 ms sampled lanes labelled "(1 ms)".
-- **Span durations:** the distribution panel shows `audio: SDL mix` p50, p99 and max; clicking a bucket jumps to that
-  instance on the timeline.
-- **Thread table, switches and logs:** with the debugger's thread list the report adds `threadsTable` (state, priority,
-  switches, kernel ms) and with the switch hook `switches` (CPU time by thread, preemptions, ready time). Kernel and
-  extension debug lines appear in the Log row when `oxos_gdb` 1.2.3's log times are available.
+*The compare command with the expected metric and regression check: exit 0 only after the fix.*
 
-**Controls:** D-pad up/down selects a fix, A or left/right toggles it, BACK exits.
+![Profiler report after the fix](profile_after.png)
+
+*The report after the fix: the verdict and findings for the fixed capture.*
+
+Capture `after.xprof` with the same preset after the fix and compare:
+
+```sh
+bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:audio: SDL mix<4ms" --fail-on-regression
+bin/xodk profile check build/profiles/after.xprof
+```
+
+The compare prints a verdict line, exits 0 after the fix, and exits 1 before it (the expectation or a regression fails).
+`profile check` uses the default limit of no more than one frame over budget; with the budget headroom you agreed,
+put `maxFrameMs`, `p99Ms`, `maxOverBudget`, `span` and `counter` limits in `profile_limits.json` beside the title and
+it is picked up. `make verify` runs the compare on the reference captures shipped here.
+
+## Reference captures
+
+`captures/before.xprof` and `captures/after.xprof` are console captures of the problem and fix states. With no
+console, run `bin/xodk profile report captures/before.xprof --summary`, `bin/xodk profile compare captures/before.xprof
+captures/after.xprof --expect "span:audio: SDL mix<4ms" --fail-on-regression`, or `make verify`.

@@ -1761,6 +1761,29 @@ def debugger_udp_address(host, port):
     return address, xemu_debugger_discovery_port(f"{host}:{port}") or DISCOVERY_PORT
 
 
+# --- The NV2A's registers over UDP (OXOS-NV2A?, contract CN1)
+
+def profile_nv2a_query(address, port, question=b"OXOS-NV2A? tiles", timeout=0.5):
+    """Asks the debugger's OXOS-NV2A? query on UDP (address, port) for the GPU's tile and compression registers: the
+    answer line, or None when nothing answers (a debugger without nv2a=1)."""
+    for _ in range(3):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.sendto(question, (address, port))
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    probe.settimeout(max(0.01, deadline - time.monotonic()))
+                    try:
+                        answer, _ = probe.recvfrom(2048)
+                    except OSError:
+                        break
+                    if answer.startswith(b"OXOS-NV2A "):
+                        return answer.decode(errors="replace").strip()
+        except OSError:
+            pass
+    return None
+
+
 # --- Reading the title's memory without stopping it (OXOS-MEM? / OXOS-MEMW on UDP 2161, contract C2)
 
 MEM_HEADER = re.compile(rb"OXOS-MEM at=([0-9a-fA-F]+) len=(\d+) tsc=([0-9a-fA-F]{16})\n")
@@ -2722,6 +2745,46 @@ PROFILE_FRAME_CHOICE = struct.Struct("<6I")
 PROFILE_REQUESTED_CAPTURE_DRAWS_OFFSET = 184
 PROFILE_REQUESTED_CAPTURE_SKIP_OFFSET = 192
 PROFILE_REQUESTED_CAPTURE_TRIGGER_OFFSET = 200
+# Version 11 appends the what-if switch words: the mask and call site (written by the host or SetWhatIf) and the frame
+# the mask became active in.
+PROFILE_WHAT_IF = struct.Struct("<3I")
+PROFILE_WHAT_IF_OFFSET = 204
+PROFILE_WHAT_IF_SITE_OFFSET = 208
+PROFILE_WHAT_IF_ACTIVE_OFFSET = 212
+# Version 12 appends the push buffer ring's physical base address and size in bytes.
+PROFILE_PUSH_BUFFER = struct.Struct("<2I")
+PROFILE_PUSH_BUFFER_BASE_OFFSET = 216
+PROFILE_PUSH_BUFFER_SIZE_OFFSET = 220
+# The what-if switches (gl.hpp's WHAT_IF_*): id, name, mask bit, what it does, what a drop (or rise) in GPU time means.
+WHAT_IF_SWITCHES = (
+    ("W1", "one-pixel-scissor", 1 << 0, "scissor every draw to one pixel",
+     "what is left is vertex work and state; the drop is fill"),
+    ("W2", "tiny-textures", 1 << 1, "sample a 2 x 2 texel area in place of every texture",
+     "the drop is texture memory traffic"),
+    ("W3", "one-combiner-stage", 1 << 2, "send one combiner stage (texture 0 x primary colour)",
+     "the drop is combiner work"),
+    ("W4", "anisotropy-off", 1 << 3, "anisotropy 1 on every texture stage",
+     "the drop is anisotropic filtering"),
+    ("W5", "nearest-filtering", 1 << 4, "nearest filtering without mipmaps",
+     "the change compares filter cost; a rise shows mipmaps were helping"),
+    ("W6", "depth-culling-off", 1 << 5, "turn depth culling off",
+     "the rise is what Z-cull saves"),
+    ("W7", "skip-draws", 1 << 6, "drop the draws of the selected call site",
+     "the drop is that call site's whole GPU and CPU cost"),
+    ("W8", "blending-off", 1 << 7, "send blending disabled",
+     "the drop is the cost of reading the colour buffer back"),
+)
+WHAT_IF_ALIASES = {
+    "w1": 0, "1": 0, "scissor": 0, "one-pixel-scissor": 0,
+    "w2": 1, "2": 1, "tiny-textures": 1, "tiny-texture": 1, "textures": 1,
+    "w3": 2, "3": 2, "combiner": 2, "one-combiner-stage": 2, "combiner-stage": 2,
+    "w4": 3, "4": 3, "anisotropy": 3, "anisotropy-off": 3,
+    "w5": 4, "5": 4, "nearest": 4, "nearest-filtering": 4, "filtering": 4,
+    "w6": 5, "6": 5, "depth-culling": 5, "depth-culling-off": 5, "culling": 5,
+    "w7": 6, "7": 6, "skip-draws": 6, "skip": 6,
+    "w8": 7, "8": 7, "blend-off": 7, "blending-off": 7, "blend": 7,
+}
+WHAT_IF_PRIME_SITE = 1  # a call site no draw has (the text starts higher): primes the engine's own GPU frame timing
 # A stack copy (StackCopy): the return address, the stack pointer then, the frame pointer, the words copied, then the words.
 PROFILE_STACK_COPY = struct.Struct("<IIIHH")
 PROFILE_STACK_WORDS = 122
@@ -2755,13 +2818,288 @@ PROFILE_EVENT_TYPES = {1: "start", 2: "begin", 3: "end", 4: "mark", 5: "count", 
                        9: "gpu_frame", 10: "gpu_pass", 11: "draw", 12: "draw_parts", 13: "draw_state", 14: "draw_gpu",
                        15: "snapshot", 16: "resource", 17: "resource_shape", 18: "file_begin", 19: "file_end", 20: "draw_picture",
                        21: "draw_setup", 22: "log", 23: "vblank", 24: "frame_counters", 25: "scope_counters",
-                       26: "block_begin", 27: "block_end", 28: "file_offset"}
+                       26: "block_begin", 27: "block_end", 28: "file_offset", 64: "pipeline_combiners", 65: "pipeline_program",
+                       66: "draw_pipeline", 67: "draw_sampling", 68: "target", 69: "draw_geometry", 70: "draw_position",
+                       71: "frame_position"}
 PROFILE_VBLANK_EVENT = 23
 PROFILE_FRAME_COUNTERS = 24
 PROFILE_SCOPE_COUNTERS = 25
 PROFILE_FILE_OFFSET = 28
 PROFILE_BLOCK_BEGIN = 26
 PROFILE_BLOCK_END = 27
+# Counters written at the end of a captured frame for the draws it left unmeasured, by cause.
+PROFILE_UNMEASURED_COUNTERS = {"captured frame unmeasured: query": "query", "captured frame unmeasured: slots": "slots",
+                               "captured frame unmeasured: collecting": "collecting"}
+PROFILE_UNMEASURED_CAUSES = ("query", "slots", "collecting")
+PROFILE_DRAW_PRIMITIVES = ("points", "lines", "line loop", "line strip", "triangles", "triangle strip", "triangle fan", "quads",
+                           "quad strip", "polygon")
+PROFILE_VERTEX_SOURCES = ("buffer", "client arrays", "immediate", "display list")
+PROFILE_PROGRAM_KINDS = ("ARB", "NV", "clip-plane variant")
+PROFILE_PROGRAM_OUTPUTS = {0: "position", 3: "diffuse", 4: "specular", 5: "fog", 6: "point size", 7: "back diffuse",
+                           8: "back specular", 9: "texcoord 0", 10: "texcoord 1", 11: "texcoord 2", 12: "texcoord 3"}
+PROFILE_MINIFY_CLASSES = ("nearest", "linear", "mip nearest", "mip linear")
+PROFILE_SHADER_MODE_CLASSES = ("none", "plain", "dependent read", "dot product", "cull or clip plane", "depth replace")
+PROFILE_SAMPLING_SIZE_CLASSES = (32, 64, 128, 256, 512, 1024, 2048, 4096)
+# The profiler's findings: one rules table for the tool, the report, the view and docs/profiler/findings.md. Every
+# threshold lives here (the NV2A rules are also read by profile_nv2a_summary through PROFILE_FINDING_DEFAULTS).
+def _finding_rule(category, severity, learn, sample, fix, thresholds=None, confidence="measured", capture_more=None):
+    rule = {"category": category, "severity": severity, "learn": learn, "sample": sample, "fix": list(fix),
+            "thresholds": dict(thresholds or {}), "confidence": confidence}
+    if capture_more:
+        rule["captureMore"] = capture_more
+    return rule
+
+
+PROFILE_FINDING_RULES = {
+    # Frame and bottleneck (the verdict repeats the frame result; these findings add the cause and next step).
+    "over_budget": _finding_rule("frame", "low", "docs/profiler/features/frame_time.md", "samples/perf_profiler/draw_calls",
+                                 ["Bring the frame under the display budget; fix the highest-cost finding."],
+                                 {"minOverBudgetFrames": 1}),
+    "hitches": _finding_rule("frame", "medium", "docs/profiler/features/frame_time.md", "samples/perf_profiler/file_stalls",
+                             ["Find the slow frame's span, wait or file call; see docs/profiler/workflow.md."],
+                             {"minLongestOverBudgetRatio": 1.5, "minLongestOverBudgetMs": 2.0, "maxOverBudgetShare": 0.2},
+                             capture_more="bin/xodk profile capture --for hitch"),
+    "headroom": _finding_rule("frame", "info", "docs/profiler/features/frame_time.md", "samples/perf_profiler/file_stalls",
+                              ["The frame is under budget; spend the headroom on the title or keep it as margin."],
+                              {"maxAverageBudgetRatio": 0.75}),
+    "cpu_bound": _finding_rule("bottleneck", "medium", "docs/profiler/workflow.md", "samples/perf_profiler/cpu_hot_function",
+                               ["Use the CPU, spans and draw tables to find the line that fills the frame."],
+                               {"maxSwapWaitShare": 0.25, "minGpuShare": 0.75}, confidence="inferred",
+                               capture_more="bin/xodk profile capture --for draws"),
+    "gpu_bound": _finding_rule("bottleneck", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/gpu_overdraw",
+                               ["Capture a GPU frame (--for gpu) and inspect its passes and most expensive draws."],
+                               {"minSwapWaitShare": 0.25, "minGpuShare": 0.75}, confidence="inferred",
+                               capture_more="bin/xodk profile capture --for gpu"),
+    "push_buffer_waits": _finding_rule("bottleneck", "medium", "docs/profiler/features/draw_calls.md", "samples/perf_profiler/draw_calls",
+                                       ["Reserve larger push buffer blocks or raise gpu::SetPushBufferSize."],
+                                       {"minWaitsPerFrame": 0.5, "minMsPerFrame": 0.5}),
+    "staging_waits": _finding_rule("bottleneck", "medium", "docs/profiler/features/draw_calls.md", "samples/perf_profiler/draw_calls",
+                                   ["Put static arrays in vertex buffer objects, or enlarge the staging ring."],
+                                   {"minWaitsPerFrame": 0.5, "minMsPerFrame": 0.5}),
+    # CPU and threads.
+    "span_dominates": _finding_rule("cpu", "high", "docs/profiler/features/spans.md", "samples/perf_profiler/cpu_hot_function",
+                                    ["Move the work out of the dominant span or narrow it with nested spans."],
+                                    {"minSelfMsPerFrame": 1.0, "minShare": 0.3}),
+    "hot_function": _finding_rule("cpu", "medium", "docs/profiler/features/cpu_sampling.md", "samples/perf_profiler/cpu_hot_function",
+                                  ["Open the function in the source lines table and cut the hottest line."],
+                                  {"minShare": 0.3, "minSamples": 50}, capture_more="bin/xodk profile capture --for cpu"),
+    "hot_line": _finding_rule("cpu", "medium", "docs/profiler/features/cpu_sampling.md", "samples/perf_profiler/cpu_hot_function",
+                              ["Change the hottest title source line; check the disassembly for the instruction."],
+                              {"minShare": 0.3}, capture_more="bin/xodk profile capture --for cpu"),
+    "kernel_time": _finding_rule("cpu", "medium", "docs/profiler/features/cpu_sampling.md", "samples/perf_profiler/audio_thread",
+                                 ["Reduce kernel calls in the frame: buffered I/O, fewer locks and sleeps."],
+                                 {"minShare": 0.1}, capture_more="bin/xodk profile capture --for cpu"),
+    "worker_thread_load": _finding_rule("cpu", "medium", "docs/profiler/features/threads_and_waits.md", "samples/perf_profiler/audio_thread",
+                                        ["Move or reduce the work on the worker thread; check that it does not starve the main thread."],
+                                        {"minThreadShare": 0.35}, confidence="inferred",
+                                        capture_more="bin/xodk profile capture --for cpu"),
+    "lock_contention": _finding_rule("threads", "high", "docs/profiler/features/threads_and_waits.md", "",
+                                     ["Shrink the critical section or hand work to the other thread through a queue."],
+                                     {"minMsPerFrame": 0.5}),
+    "preempted_span": _finding_rule("threads", "low", "docs/profiler/features/threads_and_waits.md", "",
+                                    ["Raise the span thread's priority or shorten the preempting higher-priority work."],
+                                    {"minPreemptMsPerFrame": 0.5}, confidence="inferred"),
+    "sleep_in_frame": _finding_rule("threads", "low", "docs/profiler/features/threads_and_waits.md", "samples/perf_profiler/file_stalls",
+                                    ["Move sleeps off the frame path; wait on the object that completes the work."],
+                                    {"minMsPerFrame": 0.5}),
+    # Draw submission.
+    "immediate_mode_draws": _finding_rule("draws", "high", "docs/profiler/features/draw_calls.md", "samples/perf_profiler/draw_calls",
+                                          ["Put static geometry in vertex buffer objects.", "Sort draws by texture and set state once."],
+                                          {"minDrawsPerFrame": 20, "minShare": 0.5, "minMsPerFrame": 0.5},
+                                          capture_more="bin/xodk profile capture --for draws"),
+    "state_resent_per_draw": _finding_rule("draws", "medium", "docs/profiler/features/draw_calls.md", "samples/perf_profiler/draw_calls",
+                                           ["Group draws by material: set each kind of state once, then draw its batches."],
+                                           {"minGroupShare": 0.8, "minDrawsPerFrame": 10, "minMsPerFrame": 0.5},
+                                           capture_more="bin/xodk profile capture --for draws"),
+    "combiner_setups_built": _finding_rule("draws", "medium", "docs/profiler/features/draw_calls.md", "samples/perf_profiler/nv2a_pipeline",
+                                           ["Use one texture base format and keep the set-ups' keys equal."],
+                                           {"minBuiltPerFrame": 4, "minShareOfDraws": 0.5}, capture_more="bin/xodk profile capture --for draws"),
+    "client_arrays_staged": _finding_rule("draws", "medium", "docs/profiler/features/draw_calls.md", "samples/perf_profiler/draw_calls",
+                                          ["Put static geometry in vertex buffer objects instead of client arrays."],
+                                          {"minKilobytesPerFrame": 64, "minMsPerFrame": 0.5},
+                                          capture_more="bin/xodk profile capture --for draws"),
+    # GPU.
+    "overdraw": _finding_rule("gpu", "high", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/gpu_overdraw",
+                              ["Draw opaque geometry front to back, merge full-screen passes and draw the sky last."],
+                              {"minOverdraw": 3.0}, capture_more="bin/xodk profile capture --for gpu"),
+    "costly_draw_few_pixels": _finding_rule("gpu", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/gpu_overdraw",
+                                            ["Cut the draw's vertex program, texture reads or state; use what-if W1/W2/W4 to isolate it."],
+                                            {"minGpuMs": 1.0, "maxPixelsShare": 0.25}, capture_more="bin/xodk profile capture --for gpu"),
+    "full_screen_passes": _finding_rule("gpu", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/gpu_overdraw",
+                                        ["Merge full-screen passes into one, or render effects into a smaller target."],
+                                        {"minFullScreenDraws": 4, "minGpuMs": 0.5, "pixelShare": 0.9},
+                                        capture_more="bin/xodk profile capture --for gpu"),
+    # Memory.
+    "leak": _finding_rule("memory", "high", "docs/profiler/features/memory.md", "samples/perf_profiler/memory",
+                          ["Free the blocks allocated by the leaking site, or reuse a pool."],
+                          {"minOutstandingBytes": 65536, "minFreeDropBytes": 1048576, "minHeapGrowthBytes": 1048576},
+                          capture_more="bin/xodk profile capture --for memory"),
+    "allocation_churn": _finding_rule("memory", "medium", "docs/profiler/features/memory.md", "samples/perf_profiler/memory",
+                                      ["Allocate once or from a pool instead of every frame."],
+                                      {"minAllocationsPerFrame": 100, "minBytesPerFrame": 65536},
+                                      capture_more="bin/xodk profile capture --for memory"),
+    "fragmentation": _finding_rule("memory", "medium", "docs/profiler/features/memory.md", "samples/perf_profiler/memory",
+                                   ["Allocate the persistent large blocks up front, or reuse them."],
+                                   {"minFreeBytes": 65536, "maxLargestShare": 0.25, "minFreeBlocks": 20}),
+    "uncompressed_textures": _finding_rule("memory", "medium", "docs/profiler/features/memory.md", "samples/perf_profiler/memory",
+                                           ["Compress textures to DXT1/DXT5 with a mip chain (XODK_TEXTURES)."],
+                                           {"minTextureBytes": 262144}),
+    "textures_without_mipmaps": _finding_rule("memory", "medium", "docs/profiler/features/memory.md", "samples/perf_profiler/memory",
+                                              ["Mipmap static textures; use a power-of-two swizzled texture."],
+                                              {"minSide": 256}),
+    # I/O.
+    "file_io_in_frame": _finding_rule("io", "high", "docs/profiler/features/file_io.md", "samples/perf_profiler/file_stalls",
+                                      ["Load the file before the frame, behind the splash, into memory."],
+                                      {"minCallMs": 2.0, "minPerFrameMs": 0.5}, capture_more="bin/xodk profile capture --for hitch"),
+    "small_reads": _finding_rule("io", "medium", "docs/profiler/features/file_io.md", "samples/perf_profiler/file_stalls",
+                                 ["Read in large blocks with the C library's buffered I/O or a bigger buffer."],
+                                 {"maxBytesPerRead": 4096, "minReads": 5, "minMs": 1.0}),
+    "long_seeks": _finding_rule("io", "medium", "docs/profiler/features/file_io.md", "samples/perf_profiler/file_stalls",
+                                ["Read a file sequentially or keep its small tail in memory."],
+                                {"minSeekBytes": 65536}),
+    # Audio.
+    "software_mixing_cost": _finding_rule("audio", "high", "docs/profiler/features/audio.md", "samples/perf_profiler/audio_thread",
+                                          ["Use APU voices or a lookup table instead of per-sample libm calls."],
+                                          {"minMsPerFrame": 4.0}),
+    "stream_underruns": _finding_rule("audio", "medium", "docs/profiler/features/audio.md", "samples/perf_profiler/audio_thread",
+                                      ["Feed the stream earlier or increase the buffered milliseconds."],
+                                      {"minDryMarks": 1, "minBufferedMs": 5.0}),
+    # Hardware counters.
+    "cache_misses": _finding_rule("counters", "high", "docs/profiler/features/hardware_counters.md", "samples/perf_profiler/cache_misses",
+                                  ["Pack hot data densely; avoid large strides and pointer chasing."],
+                                  {"minLinesPerMs": 15000.0}, confidence="inferred"),
+    "branch_mispredictions": _finding_rule("counters", "medium", "docs/profiler/features/hardware_counters.md", "",
+                                           ["Make branches predictable or use branchless arithmetic."],
+                                           {"minRatePer1000": 10.0}, confidence="inferred"),
+    "float_assists": _finding_rule("counters", "medium", "docs/profiler/features/hardware_counters.md", "",
+                                   ["Flush denormals to zero or add a small bias so values stay normal."],
+                                   {"minRatePer1000": 1.0}, confidence="inferred"),
+    "partial_register_stalls": _finding_rule("counters", "medium", "docs/profiler/features/hardware_counters.md", "",
+                                             ["Write full registers; avoid partial-register writes before reads."],
+                                             {"minRatePerMs": 1.0}, confidence="inferred"),
+    # Capture quality (printed before performance findings).
+    "ring_overflowed": _finding_rule("capture", "high", "docs/profiler/features/hitches.md", "samples/perf_profiler/file_stalls",
+                                     ["Capture with --for hitch/--stream or raise --ring-bytes."],
+                                     {"minLost": 1}, capture_more="bin/xodk profile capture --for hitch"),
+    "stacks_truncated": _finding_rule("capture", "medium", "docs/profiler/features/cpu_sampling.md", "samples/perf_profiler/cache_misses",
+                                      ["Raise --sample-depth or --sample-scan."],
+                                      {"minCutShare": 0.05}, capture_more="bin/xodk profile capture --for cpu --sample-depth 64"),
+    "timings_from_xemu": _finding_rule("capture", "info", "docs/profiler/workflow.md", "", ["Take timing captures on a console."], {}),
+    "symbols_mismatch": _finding_rule("capture", "high", "docs/profiler/reference/messages.md", "",
+                                      ["Use the main.exe from the running build."], {}),
+    "feature_missing": _finding_rule("capture", "info", "docs/profiler/reference/messages.md", "",
+                                     ["Use a current OXOS debugger; xodk doctor shows what this console supports."], {}),
+    # NV2A pipeline findings (from the --draws records; converted to the unified list below).
+    "nv2a_dead_combiner_stage": _finding_rule("nv2a", "high", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                              ["Remove stages whose outputs nothing reads."], {}),
+    "nv2a_texture_bound_unread": _finding_rule("nv2a", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                               ["Disable unused texture units."], {}),
+    "nv2a_long_combiner_setup": _finding_rule("nv2a", "high", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                              ["Merge passes into fewer general stages."],
+                                              {"longStageCount": 4, "longStageMinPixels": 10000}),
+    "nv2a_anisotropy_on": _finding_rule("nv2a", "high", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                        ["Leave anisotropic filtering off unless the surface needs it."], {}),
+    "nv2a_texture_no_mipmaps": _finding_rule("nv2a", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                             ["Mipmap minified textures."], {"largeTextureSizeClass": 3}),
+    "nv2a_linear_texture": _finding_rule("nv2a", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                         ["Use power-of-two swizzled textures."], {"linearTextureSizeClass": 2}),
+    "nv2a_texture_shader_unused": _finding_rule("nv2a", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                                ["Disable texture shader stages whose result nothing reads."], {}),
+    "nv2a_clip_planes_take_stages": _finding_rule("nv2a", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                                  ["Use vertex-program clipping or fewer clip planes."], {}),
+    "nv2a_heavy_vertex_load": _finding_rule("nv2a", "high", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                            ["Shorten vertex programs; reduce vertices or lights."],
+                                            {"heavyProgramLoad": 2000000, "heavyLightingLoad": 20000}),
+    "nv2a_depth_culling_off": _finding_rule("nv2a", "high", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                            ["Use a tiled Z24S8 depth buffer and keep depth culling on."], {}),
+    "nv2a_unmeasured_draws": _finding_rule("nv2a", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                           ["Shorten the captured frame or raise --frame-draws."], {}, confidence="measured"),
+    "nv2a_depth_only_clear": _finding_rule("nv2a", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                           ["Clear depth and stencil together."], {}),
+    "nv2a_always_depth_write": _finding_rule("nv2a", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                             ["Avoid GL_ALWAYS with depth writes on large surfaces."],
+                                             {"alwaysDepthMinPixels": 10000}),
+    "nv2a_unindexed_triangles": _finding_rule("nv2a", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                              ["Index the mesh with glDrawElements or glDrawRangeElements."],
+                                              {"largeMeshVertices": 1000}),
+    "nv2a_fat_vertices": _finding_rule("nv2a", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                       ["Compact vertex formats; fewer attributes."],
+                                       {"largeMeshVertices": 1000, "fatVertexBytes": 32}),
+    "nv2a_vertex_cache_order": _finding_rule("nv2a", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                             ["Reorder indices for the post-transform vertex cache."],
+                                             {"largeMeshVertices": 1000, "vertexCacheMissRatio": 1.5}),
+    "nv2a_target_not_cullable": _finding_rule("nv2a", "medium", "docs/profiler/features/gpu_frame.md", "samples/perf_profiler/nv2a_pipeline",
+                                              ["Use a tiled Z24S8 depth buffer."], {}),
+}
+PROFILE_FINDING_MEANINGS = {
+    'over_budget': 'One or more frames ran longer than the display budget.',
+    'hitches': 'The longest frame is a spike well above the budget while most frames stay within it.',
+    'headroom': 'The average frame is well under budget and no frame missed it.',
+    'cpu_bound': 'Frames miss budget while the CPU is busy and the CPU waits little for the GPU.',
+    'gpu_bound': 'The GPU frame time or the swap wait is close to the frame time while frames miss budget.',
+    'push_buffer_waits': 'The CPU waits for room in the GPU push buffer during the frame.',
+    'staging_waits': 'The CPU waits for room in the array staging ring during the frame.',
+    'span_dominates': 'One named span takes a large share of the frame with its own work (self time).',
+    'hot_function': 'One function carries a large share of CPU samples.',
+    'hot_line': 'One title source line carries a large share of the thread samples.',
+    'kernel_time': 'The kernel runs for a significant share of sampled time.',
+    'worker_thread_load': 'A non-main thread carries a large share of CPU samples.',
+    'lock_contention': 'Threads block on critical sections or mutexes for measurable time a frame.',
+    'preempted_span': 'Higher-priority threads preempt spans for measurable time a frame.',
+    'sleep_in_frame': 'Frame-path code sleeps for measurable time a frame.',
+    'immediate_mode_draws': 'Many draws each frame use immediate mode or other non-buffer vertex submission.',
+    'state_resent_per_draw': 'Most draws resend one group of GL state (for example texture stages or blend).',
+    'combiner_setups_built': 'Many NV2A combiner set-ups are built each frame compared with the draw count.',
+    'client_arrays_staged': 'Client vertex arrays are copied into the staging ring each frame.',
+    'overdraw': 'The captured frame writes many more pixels than the screen has.',
+    'costly_draw_few_pixels': 'A draw with a small pixel footprint takes a large GPU time.',
+    'full_screen_passes': 'Several draws fill the whole screen in the captured frame.',
+    'leak': 'Memory remains allocated at the end, or free memory falls and heap use rises over the capture.',
+    'allocation_churn': 'Heap allocations and frees happen at a high rate every frame.',
+    'fragmentation': 'A large free total is spread over small blocks so allocation request sizing suffers.',
+    'uncompressed_textures': 'Large textures use an uncompressed colour format.',
+    'textures_without_mipmaps': 'Large textures have a single mip level.',
+    'file_io_in_frame': 'A file call of several milliseconds runs inside a frame, often the slowest frame.',
+    'small_reads': 'A file is read many times in small blocks.',
+    'long_seeks': 'File access jumps large distances within a file.',
+    'software_mixing_cost': 'Software audio mixing takes a measurable share of a frame on its span.',
+    'stream_underruns': 'An audio stream ran dry or stayed near empty.',
+    'cache_misses': 'L1 or L2 cache line fills run at a high rate.',
+    'branch_mispredictions': 'Retired branches mispredict at a high rate per thousand instructions.',
+    'float_assists': 'Floating-point microcode assists run at a high rate (denormals, unsupported values).',
+    'partial_register_stalls': 'The processor stalls on partial-register writes/reads at a high rate.',
+    'ring_overflowed': 'The event ring overwrote events before the capture fetched them.',
+    'stacks_truncated': 'A significant share of CPU stacks stopped before reaching the outermost function.',
+    'timings_from_xemu': 'The capture comes from xemu, so timings describe the host PC and only counts, bytes, pixels and static facts are valid.',
+    'symbols_mismatch': 'CPU stacks were recorded but could not be named because symbols do not match the running build.',
+    'feature_missing': 'Some optional data could not be recorded because the console debugger or kernel lacks the feature.',
+    'nv2a_dead_combiner_stage': 'A combiner stage output is read by nothing (dead or copy-only stage).',
+    'nv2a_texture_bound_unread': 'A texture unit is bound or enabled but no stage reads it.',
+    'nv2a_long_combiner_setup': 'A long combiner set-up runs on a large surface.',
+    'nv2a_anisotropy_on': 'Anisotropic filtering is enabled on a sampled texture.',
+    'nv2a_texture_no_mipmaps': 'A minified large texture has no mipmaps.',
+    'nv2a_linear_texture': 'A large texture uses a linear (non-swizzled) layout.',
+    'nv2a_texture_shader_unused': 'A texture shader stage contributes nothing to the output.',
+    'nv2a_clip_planes_take_stages': 'Clip planes consume combiner or vertex stages.',
+    'nv2a_heavy_vertex_load': 'Vertex program work per frame is high.',
+    'nv2a_depth_culling_off': 'The render target cannot use NV2A depth culling (reason listed).',
+    'nv2a_unmeasured_draws': 'Some draws in the captured frame have no GPU time measurement.',
+    'nv2a_depth_only_clear': 'A depth-only clear after stencil was written costs extra work.',
+    'nv2a_always_depth_write': 'GL_ALWAYS with depth writes draws a large surface.',
+    'nv2a_unindexed_triangles': 'A large mesh is drawn without indexed elements.',
+    'nv2a_fat_vertices': 'A large mesh uses wide vertices.',
+    'nv2a_vertex_cache_order': 'A large indexed mesh misses the post-transform vertex cache often.',
+    'nv2a_target_not_cullable': 'A render target depth buffer cannot be culled.',
+}
+for _finding_id, _means in PROFILE_FINDING_MEANINGS.items():
+    if _finding_id in PROFILE_FINDING_RULES:
+        PROFILE_FINDING_RULES[_finding_id]["means"] = _means
+
+# The NV2A thresholds, derived from their rules (finding_settings overrides these for one report).
+PROFILE_FINDING_DEFAULTS = {}
+for _rule in PROFILE_FINDING_RULES.values():
+    if _rule["category"] == "nv2a":
+        PROFILE_FINDING_DEFAULTS.update(_rule["thresholds"])
 # The events whose name field holds an object address (not a names index or a string): BLOCK_BEGIN and BLOCK_END.
 PROFILE_OBJECT_EVENTS = (PROFILE_BLOCK_BEGIN, PROFILE_BLOCK_END)
 # What a thread is blocked on (BLOCK_BEGIN and BLOCK_END extra, BlockKind in profile.hpp).
@@ -2837,6 +3175,21 @@ def profile_counters(arguments):
 PROFILE_LOG_EVENT = 22
 # The events whose name field holds a draw's sequence number, not a name's address.
 PROFILE_DRAW_LINKS = (14, 20)
+# The events whose name field holds a number of its own (a combiner set-up's, a program's) or nothing, not a name's
+# address or index: PIPELINE_COMBINERS, PIPELINE_PROGRAM, DRAW_PIPELINE, DRAW_SAMPLING.
+PROFILE_PIPELINE_COMBINERS = 64
+PROFILE_PIPELINE_PROGRAM = 65
+PROFILE_DRAW_PIPELINE = 66
+PROFILE_DRAW_SAMPLING = 67
+PROFILE_TARGET = 68
+PROFILE_DRAW_GEOMETRY = 69
+PROFILE_DRAW_POSITION = 70
+PROFILE_FRAME_POSITION = 71
+PROFILE_RAW_NAME_EVENTS = (PROFILE_PIPELINE_COMBINERS, PROFILE_PIPELINE_PROGRAM, PROFILE_DRAW_PIPELINE, PROFILE_DRAW_SAMPLING,
+                           PROFILE_TARGET, PROFILE_DRAW_GEOMETRY, PROFILE_DRAW_POSITION, PROFILE_FRAME_POSITION)
+PROFILE_TARGET_COLOR_FORMATS = ("none", "RGB565", "RGB555", "RGBA8888", "RGB888", "RGBA4444", "other")
+PROFILE_TARGET_DEPTH_FORMATS = ("none", "Z16", "Z24S8")
+PROFILE_TARGET_DEPTH_SOURCES = ("none", "window", "multisampled", "renderbuffer", "depth texture")
 # The events whose name field holds the address of code: a draw's call site, the call that made a resource.
 PROFILE_DRAW = 11
 PROFILE_RESOURCE_SHAPE = 17
@@ -3266,7 +3619,7 @@ class CodeFrames:
         return indexes
 
 
-SAMPLE_HEADER = re.compile(rb"OXOS-SAMPLES from=(\d+) next=(\d+) dropped=(\d+) size=(\d+)(?: scan=(\d+))?(?: pmc=(\d+))?\n")
+SAMPLE_HEADER = re.compile(rb"OXOS-SAMPLES from=(\d+) next=(\d+) dropped=(\d+) size=(\d+)(?: scan=(\d+))?(?: pmc=(\d+))?(?: gpu=(\d+))?\n")
 SAMPLE = struct.Struct("<QIIIIBBBB")  # time stamp, eip, esp, ebp, thread, where, IRQL, stack words read, flags
 # With a scan (scan=N), after the stack words: the entries kept and those left out (u16 each), then each entry's offset
 # from esp in words (u16) and the word (u32): the words found up the stack that are return addresses or stack addresses.
@@ -3299,7 +3652,7 @@ class CpuSampler:
     with WORDS stack words a sample, read on a thread of its own while a capture runs, stopped and read to its end."""
 
     def __init__(self, address, port, hz, words, scan=0, code_range=None, depth=0, keep_seconds=0.0, pmc=False, mode="title",
-                 auto_depth=False):
+                 auto_depth=False, gpu=False):
         self.address, self.port, self.hz, self.words = address, port, hz, words
         # title: samples only threads in the title's code (OXOS skips idle); all: every tick, idle included (--sample-idle).
         self.mode = mode
@@ -3314,6 +3667,9 @@ class CpuSampler:
         # 28-byte header.
         self.pmc = pmc
         self.pmc_header = False
+        # GPU get/put fields on every sample (contract CN2, OXOS-FEATURES gpusample=1): 8 bytes after the counters.
+        self.gpu = gpu
+        self.gpu_header = False
         # While waiting for a trigger a long time, only the last keep_seconds of samples are kept (0: all of them).
         self.keep_seconds = keep_seconds
         self.tsc_khz = 733333
@@ -3357,6 +3713,7 @@ class CpuSampler:
             if self.position is not None and first < self.position:
                 continue  # a late answer to an earlier question
             self.pmc_header = match.group(6) == b"1" or self.pmc_header
+            self.gpu_header = match.group(7) == b"1" or self.gpu_header
             self.dropped = dropped
             body = answer[match.end():]
             offset = 0
@@ -3409,6 +3766,7 @@ class CpuSampler:
         self.auto_checked = True
         self.samples, self.dropped, self.position = [], 0, None
         self.pmc_header = False
+        self.gpu_header = False
         self.stopping.clear()
         line = self.start()
         self.start_line = line
@@ -3429,15 +3787,21 @@ class CpuSampler:
     def start(self):
         line = None
         pmc = " pmc" if self.pmc else ""
+        gpu = " gpu" if self.gpu else ""
         if self.scan and self.code_range:
             depth = f" depth={self.depth}" if self.depth else ""
-            line = self.command(f"start {self.hz} {self.words} {self.mode} scan={self.scan} code={self.code_range[0]:x}-{self.code_range[1]:x}{depth}{pmc}")
+            line = self.command(f"start {self.hz} {self.words} {self.mode} scan={self.scan} code={self.code_range[0]:x}-{self.code_range[1]:x}{depth}{pmc}{gpu}")
             if line is not None and "error" in line and not self.pmc:
                 # A debugger from before the scan (oxos_gdb 1.2.3's first builds): the stack words alone, more of them.
                 self.scan, self.words = 0, 64
                 line = None
+        if line is not None and "error" in line and self.gpu:
+            # A debugger without the gpu option: sample without the GPU fields.
+            self.gpu = False
+            gpu = ""
+            line = None
         if line is None:
-            line = self.command(f"start {self.hz} {self.words} {self.mode}{pmc}")
+            line = self.command(f"start {self.hz} {self.words} {self.mode}{pmc}{gpu}")
         if line is None or not line.split()[1:2] or line.split()[1] not in ("on", "starting"):
             return line
         rate = re.search(r"tsc_khz=(\d+)", line)
@@ -3507,7 +3871,23 @@ def write_raw_samples(path, sampler, code):
                                               "code": [f"{code.text_start:08x}", f"{text_end:08x}"], "samples": records}) + "\n")
 
 
-def profile_cpu_stacks(samples, code, words, frame_table, scanned=False, stops=None, kernel_symbols=None, pmc=False):
+def profile_sample_gpu_fields(samples, pmc=False):
+    """Each sample's GPU fields from contract CN2: [GpuGet, GpuPut, busy] when its flags carry GPU_FIELDS (0x10), else
+    None; the fields follow the 28-byte header and, with pmc, the 8 counter bytes."""
+    values = []
+    for record in samples:
+        fields = SAMPLE.unpack_from(record)
+        flags = fields[8]
+        if not (flags & 0x10):
+            values.append(None)
+            continue
+        offset = SAMPLE.size + (8 if pmc or (flags & 0x04) else 0)
+        gpu_get, gpu_put = struct.unpack_from("<II", record, offset)
+        values.append([gpu_get, gpu_put, 1 if (flags & 0x20) else 0])
+    return values
+
+
+def profile_cpu_stacks(samples, code, words, frame_table, scanned=False, stops=None, kernel_symbols=None, pmc=False, gpu=False):
     """The samples' stacks walked with the title's unwind rows and looked up in its line tables: (stacks as lists of
     frame_table indexes innermost first, inlined functions included, samples as [time stamp, thread, stack index],
     levels as the context index of each sample in PROFILE_SAMPLE_LEVELS, and with pmc the counter deltas [c0, c1] of
@@ -3518,13 +3898,15 @@ def profile_cpu_stacks(samples, code, words, frame_table, scanned=False, stops=N
     levels = []
     deltas = []
     for record in samples:
-        stamp, eip, esp, ebp, thread, where, irql, read, _ = SAMPLE.unpack_from(record)
+        stamp, eip, esp, ebp, thread, where, irql, read, flags = SAMPLE.unpack_from(record)
         level = profile_sample_level(where, irql)
         levels.append(level)
         kernel_leaf = kernel_symbols.lookup(eip) if kernel_symbols is not None and level in (2, 3, 4) else None
-        if pmc:
+        counters_present = pmc or bool(flags & 0x04)
+        gpu_present = gpu or bool(flags & 0x10)
+        if counters_present:
             deltas.append(list(struct.unpack_from("<II", record, SAMPLE.size)))
-        stack_offset = SAMPLE.size + (8 if pmc else 0)
+        stack_offset = SAMPLE.size + (8 if counters_present else 0) + (8 if gpu_present else 0)
         stack_words = dict(enumerate(struct.unpack_from(f"<{words}I", record, stack_offset)[:read])) if words else {}
         if scanned:
             entries_at = stack_offset + 4 * words
@@ -3582,7 +3964,8 @@ def read_profile_state(read, address):
              + (PROFILE_THREADS.size if state["version"] >= 4 else 0) + (PROFILE_LOG.size if state["version"] >= 5 else 0)
              + (PROFILE_TRIGGER.size if state["version"] >= 6 else 0) + (PROFILE_FRAME_RING.size if state["version"] >= 7 else 0)
              + (PROFILE_DRAW_INTERVAL.size if state["version"] >= 8 else 0) + (PROFILE_PHASE6.size if state["version"] >= 9 else 0)
-             + (PROFILE_FRAME_CHOICE.size if state["version"] >= 10 else 0))
+             + (PROFILE_FRAME_CHOICE.size if state["version"] >= 10 else 0) + (PROFILE_WHAT_IF.size if state["version"] >= 11 else 0)
+             + (PROFILE_PUSH_BUFFER.size if state["version"] >= 12 else 0))
     data = read(address + PROFILE_STATE.size, extra) if extra else b""
     if len(data) < extra:
         raise ConnectionError(f"could not read the profiler state at 0x{address:08x} ({len(data)} of {extra} extra bytes)")
@@ -3634,6 +4017,16 @@ def read_profile_state(read, address):
         offset += PROFILE_FRAME_CHOICE.size
     state.update(zip(("frameCaptureDraws", "requestedFrameCaptureDraws", "frameCaptureSkip", "requestedFrameCaptureSkip",
                       "captureFrameTrigger", "requestedCaptureFrameTrigger"), frame_choice))
+    what_if = (0, 0, 0)
+    if state["version"] >= 11:
+        what_if = PROFILE_WHAT_IF.unpack_from(data, offset)
+        offset += PROFILE_WHAT_IF.size
+    state.update(zip(("whatIf", "whatIfSite", "whatIfActive"), what_if))
+    push_buffer = (0, 0)
+    if state["version"] >= 12:
+        push_buffer = PROFILE_PUSH_BUFFER.unpack_from(data, offset)
+        offset += PROFILE_PUSH_BUFFER.size
+    state.update(zip(("pushBufferBase", "pushBufferSize"), push_buffer))
     return state
 
 
@@ -3784,7 +4177,7 @@ def profile_mem_events(mem, state, first=None, last=None, names=None):
     for event in events:
         name = event["name"]
         if (name and name not in names and event["type"] not in PROFILE_DRAW_LINKS and event["type"] not in PROFILE_CODE_NAMES
-                and event["type"] not in PROFILE_OBJECT_EVENTS):
+                and event["type"] not in PROFILE_OBJECT_EVENTS and event["type"] not in PROFILE_RAW_NAME_EVENTS):
             text = mem.read(name, PROFILE_NAME_BYTES)
             names[name] = text.split(b"\0", 1)[0].decode(errors="replace") if text else ""
     return events, names, lost
@@ -3850,7 +4243,7 @@ def profile_read_capture(host, port, features, mem, address, started, arguments)
             fields = PROFILE_EVENT.unpack_from(ring, index * PROFILE_EVENT.size)
             name = fields[3]
             if (name and name not in names and fields[4] not in PROFILE_DRAW_LINKS and fields[4] not in PROFILE_CODE_NAMES
-                    and fields[4] not in PROFILE_OBJECT_EVENTS):
+                    and fields[4] not in PROFILE_OBJECT_EVENTS and fields[4] not in PROFILE_RAW_NAME_EVENTS):
                 names[name] = None
         for name in names:
             text = debugger.read_memory(name, PROFILE_NAME_BYTES, PROFILE_NAME_BYTES)
@@ -4026,9 +4419,129 @@ def service_sampler_depth(sampler):
         say(f"warning: could not restart the sampler at depth={depth} KB ({line or 'no answer'})")
 
 
+# Capture presets (`--for`): the options and length each common question needs. Explicit options win over the preset.
+PROFILE_PRESETS = {
+    "quick": {"seconds": 5.0},
+    "cpu": {"seconds": 5.0, "samples": 1000},
+    "draws": {"seconds": 2.0, "draws": True, "samples": 1000},
+    "gpu": {"seconds": 3.0, "frame": "1"},
+    "memory": {"seconds": 8.0, "allocations": True},
+    "hitch": {"seconds": 3.0, "frame": "after-trigger", "trigger_frame_ms": 25, "samples": 1000},
+    "counters": {"seconds": 5.0, "counters": "cache", "samples": 1000},
+}
+
+
+def profile_apply_preset(arguments):
+    """Fills a capture command's unset options from --for (quick when absent); explicit options win."""
+    preset_name = getattr(arguments, "capture_for", None) or "quick"
+    preset = PROFILE_PRESETS.get(preset_name)
+    if preset is None:
+        fail(f"--for {preset_name!r}: give one of {', '.join(PROFILE_PRESETS)}")
+    for key, value in preset.items():
+        if getattr(arguments, key, None) is None:
+            setattr(arguments, key, value)
+    defaults = {"seconds": 5.0, "draws": False, "samples": 0, "sample_idle": False, "pictures": False,
+                "allocations": False, "frame": None, "counters": None, "trigger_frame_ms": None}
+    for key, value in defaults.items():
+        if getattr(arguments, key, None) is None:
+            setattr(arguments, key, value)
+    arguments.capture_for = preset_name
+    return arguments
+
+
+def profile_auto_followup(report):
+    """The one follow-up preset `profile auto` takes after its quick capture, or None."""
+    verdict = report.get("verdict") or {}
+    findings = report.get("findings") or []
+    ids = {finding.get("id") for finding in findings}
+    if "hitches" in ids and verdict.get("status") != "over_budget":
+        return "hitch"
+    if any(finding.get("category") == "memory" for finding in findings) and verdict.get("status") != "over_budget":
+        return "memory"
+    if ids & {"software_mixing_cost", "worker_thread_load"}:
+        return "cpu"
+    if verdict.get("status") == "over_budget":
+        if ids & {"hitches"} and report.get("frames", {}).get("overBudget", 0) <= report.get("frames", {}).get("count", 1) * 0.2:
+            return "hitch"
+        if verdict.get("bottleneck") == "gpu":
+            return "gpu"
+        if report.get("draws", {}).get("count", 0) == 0 or not (report.get("cpu") or {}).get("samples"):
+            return "draws"
+        return None
+    if any(finding.get("category") == "memory" for finding in findings):
+        return "memory"
+    return None
+
+
+def profile_auto(arguments):
+    """Quick capture, classify its report, take the one follow-up capture the verdict calls for, and print one report."""
+    out_dir = pathlib.Path(arguments.out_dir or "build/profiles")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    first = pathlib.Path(arguments.out) if arguments.out else out_dir / f"auto-{arguments.capture_for}.xprof"
+    follow_target = out_dir / f"auto-{arguments.capture_for}.after.xprof"
+
+    def capture(preset, out_path, counters=False):
+        base = [sys.executable, os.path.abspath(__file__), "profile", "capture"]
+        if arguments.debugger:
+            base.append(arguments.debugger)
+        base += ["--for", preset, "--out", str(out_path)]
+        if arguments.symbols:
+            base += ["--symbols", arguments.symbols]
+        if arguments.seconds is not None:
+            base += ["--seconds", str(arguments.seconds)]
+        if arguments.budget_ms is not None:
+            base += ["--budget-ms", str(arguments.budget_ms)]
+        command = list(base)
+        if counters:
+            command += ["--counters", "cache"]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=180)
+        if result.returncode != 0 and counters:
+            # Hardware counters are optional: retry the follow-up without them on a console or debugger without them.
+            result = subprocess.run(base, capture_output=True, text=True, timeout=180)
+        if result.returncode != 0:
+            fail((result.stderr or result.stdout or "capture failed").strip())
+        if not (arguments.json or arguments.summary):
+            sys.stdout.write(result.stdout)
+        elif result.stdout:
+            sys.stderr.write(result.stdout)
+        return read_profile_capture(out_path)
+
+    captured = capture(arguments.capture_for, first)
+    report = profile_report_data(captured, arguments.budget_ms)
+    followup = profile_auto_followup(report) if arguments.capture_for == "quick" else None
+    final_path = first
+    if followup:
+        captured_after = capture(followup, follow_target, counters=(followup == "draws"))
+        final_path = follow_target
+        if not (arguments.json or arguments.summary):
+            print(f"auto: quick capture {first} -> {followup} follow-up {follow_target}")
+        else:
+            sys.stderr.write(f"auto: quick capture {first} -> {followup} follow-up {follow_target}\n")
+    profile_report(argparse.Namespace(capture=str(final_path), budget_ms=arguments.budget_ms,
+                                      json=arguments.json, summary=arguments.summary))
+
+
+def profile_features(arguments):
+    """Prints the debugger's feature list as JSON, for the VS Code profile picker and scripts."""
+    console = arguments.debugger or console_setting("XODK_CONSOLE") or fail("name the debugger, HOST[:PORT]")
+    host, port = host_and_port(console, DEBUGGER_PORT)
+    features = debugger_features(host, port)
+    print(json.dumps({
+        "version": features.version, "values": features.values,
+        "supports": {
+            "sample": features.supports("sample", 1), "pmc": features.supports("pmc", 1),
+            "mem": features.supports("mem", 1), "memWrite": features.supports("mem", 2),
+            "threads": features.supports("threads", 1), "switch": features.supports("switch", 1),
+            "memory": features.supports("memory", 1), "logtimes": features.supports("logtimes", 1),
+            "nv2a": features.supports("nv2a", 1), "gpusample": features.supports("gpusample", 1),
+        },
+    }))
+
+
 def profile_capture(arguments):
     """Asks the running title to record (unless it does already), waits, then reads its ring through the debugger and
     writes a .xprof file: the events, their names and the clock, for `xodk profile report` and VS Code's view."""
+    profile_apply_preset(arguments)
     console = arguments.debugger or console_setting("XODK_CONSOLE") or fail("name the debugger, HOST[:PORT]")
     host, port = host_and_port(console, DEBUGGER_PORT)
     symbols = pathlib.Path(arguments.symbols or "build/bin/main.exe")
@@ -4041,6 +4554,11 @@ def profile_capture(arguments):
         udp = debugger_udp_address(host, port)
         if udp is not None:
             mem = DebuggerMemory(*udp)
+    # Draw records grow the event ring fast: size the ring for them unless the caller chose a size or reads a frozen
+    # ring. A capture that still loses events says so and reports ring_overflowed.
+    auto_ring = (not getattr(arguments, "from_ring", False) and getattr(arguments, "ring_bytes", None) is None
+                 and (getattr(arguments, "draws", False) or getattr(arguments, "frame", None) is not None
+                      or getattr(arguments, "pictures", False)))
 
     # Hardware counters: OXOS-PMC programs them before the title starts (so the recorder's rdpmc reads them) and
     # OXOS-SAMPLE carries their deltas when sampling; without sampling two OXOS-PMC info reads give the totals.
@@ -4086,6 +4604,9 @@ def profile_capture(arguments):
                | (PROFILE_OPTION_CAPTURE_FRAME if frame_selected else 0) | (PROFILE_OPTION_PICTURES if arguments.pictures else 0)
                | (PROFILE_OPTION_ALLOCATIONS if arguments.allocations else 0)
                | (PROFILE_OPTION_COUNTERS if counter_names else 0))
+    if auto_ring:
+        arguments.ring_bytes = 16 * 1024 * 1024
+        say("draw records: ring sized to 16 MB for this capture")
     if arguments.from_ring:
         if arguments.stream or arguments.trigger_frame_ms or arguments.samples:
             fail("--from-ring cannot be used with --stream, --trigger-frame-ms or --samples")
@@ -4105,6 +4626,8 @@ def profile_capture(arguments):
             values = [(PROFILE_REQUESTED_OPTIONS_OFFSET, options)]
             if arguments.ring_bytes:
                 values.append((PROFILE_REQUESTED_BYTES_OFFSET, arguments.ring_bytes))
+            if state["version"] >= 8:
+                values.append((PROFILE_REQUESTED_DRAW_INTERVAL_OFFSET, 1))
             values.extend(frame_values)
             profile_request(host, port, features, mem, address, 1, values)
     else:
@@ -4119,6 +4642,8 @@ def profile_capture(arguments):
             if needs_frame_fields and state_["version"] < 10:
                 fail("the title was built with an XODK whose profiler has no frame selection or capture draw limit: rebuild it")
             write_memory(debugger, address + PROFILE_REQUESTED_OPTIONS_OFFSET, struct.pack("<I", options))
+            if state_["version"] >= 8:
+                write_memory(debugger, address + PROFILE_REQUESTED_DRAW_INTERVAL_OFFSET, struct.pack("<I", 1))
             for offset, value in frame_values:
                 write_memory(debugger, address + offset, struct.pack("<I", value))
             write_memory(debugger, address + PROFILE_REQUEST_OFFSET, struct.pack("<I", 1))
@@ -4143,7 +4668,8 @@ def profile_capture(arguments):
         sampler = CpuSampler(sample_address, xemu_debugger_discovery_port(console) or DISCOVERY_PORT, arguments.samples, words, arguments.sample_scan,
                              (code.text_start, code.text_start + len(code.text)), arguments.sample_depth, keep_seconds=keep_seconds,
                              pmc=counter_names is not None, mode="all" if arguments.sample_idle else "title",
-                             auto_depth=arguments.sample_scan > 0 and arguments.sample_depth == 0)
+                             auto_depth=arguments.sample_scan > 0 and arguments.sample_depth == 0,
+                             gpu=features.supports("gpusample", 1) and not arguments.from_ring)
         line = sampler.start()
         sampler.start_line = line
         if line is None or "error" in line:
@@ -4338,6 +4864,8 @@ def profile_capture(arguments):
     def event_name(event):
         if event["type"] in PROFILE_OBJECT_EVENTS:
             return event["name"]
+        if event["type"] in PROFILE_RAW_NAME_EVENTS:
+            return event["name"]
         if event["type"] in PROFILE_CODE_NAMES:
             return draw_sites.get(event["name"], 0)
         return 0 if event["type"] in PROFILE_DRAW_LINKS else name_index.get(event["name"], 0)
@@ -4350,6 +4878,39 @@ def profile_capture(arguments):
                "title": facts.get("title_name") or facts.get("title", ""), "console": facts.get("name", host),
                "kernel": facts.get("kernel", ""), "capturedAt": time.strftime("%Y-%m-%d %H:%M:%S"), "titleFolder": str(code.title_folder),
                "overwritten": max(0, state["written"] - state["capacity"]), "names": name_list}
+    if state["version"] >= 12 and state.get("pushBufferSize"):
+        capture["pushBuffer"] = {"base": state["pushBufferBase"], "size": state["pushBufferSize"]}
+    capture["captureOptions"] = {
+        "preset": arguments.capture_for, "seconds": arguments.seconds, "draws": bool(options & PROFILE_OPTION_DRAWS), "samples": arguments.samples or 0,
+        "frame": frame_selected, "pictures": bool(options & PROFILE_OPTION_PICTURES),
+        "allocations": bool(options & PROFILE_OPTION_ALLOCATIONS), "counters": list(counter_names) if counter_names else [],
+        "stream": bool(arguments.stream), "triggerFrameMs": int(arguments.trigger_frame_ms) if arguments.trigger_frame_ms else 0,
+        "fromRing": bool(arguments.from_ring), "sampleIdle": bool(arguments.sample_idle),
+        "sampleScan": arguments.sample_scan or 0,
+    }
+    if features.values:
+        capture["debuggerFeatures"] = dict(features.values)
+    omitted = []
+    if not arguments.from_ring and features.values:
+        if not features.supports("switch", 1):
+            omitted.append("exact thread run lanes (no switch hook in the kernel or debugger)")
+        if not features.supports("threads", 1):
+            omitted.append("the debugger thread table")
+        if not features.supports("memory", 1):
+            omitted.append("the kernel and extensions memory breakdown")
+        if not features.supports("logtimes", 1):
+            omitted.append("console log lines with timestamps")
+        if arguments.samples and not features.supports("gpusample", 1):
+            omitted.append("GPU get/put fields (GPU lane and whole-run GPU time)")
+        if not features.supports("nv2a", 1):
+            omitted.append("the hardware target check (OXOS-NV2A? tiles)")
+    if omitted:
+        capture["omittedFeatures"] = omitted
+        for line in omitted:
+            say(f"left out: {line}")
+    facts_name = str(facts.get("name") or "")
+    capture["isXemu"] = bool(os.environ.get("XODK_TARGET") == "xemu" or "xemu" in facts_name.lower() or "xemu" in host.lower()
+                             or os.environ.get("XODK_EMULATOR"))
     capture_events, log_entries = [], []
     log_data, log_size, log_written = state.get("logData") or b"", state.get("logSize") or 0, state.get("logWritten") or 0
     for index, event in enumerate(events):
@@ -4456,6 +5017,14 @@ def profile_capture(arguments):
                 kept = [[time_, text] for time_, text in console_log if text not in title_lines]
                 if kept:
                     capture["consoleLog"] = kept
+    if features.supports("nv2a", 1) and not arguments.from_ring:
+        nv2a_address = thread_address or debugger_udp_address(host, port)
+        if nv2a_address is not None:
+            answer = profile_nv2a_query(*nv2a_address)
+            if answer:
+                parsed = profile_parse_nv2a_answer(answer)
+                if parsed:
+                    capture["nv2aHardware"] = parsed
     if sampler:
         stops = [] if arguments.walk_report else None
         stacks, samples, levels, deltas = profile_cpu_stacks(sampler.samples, code, sampler.words, frame_table, sampler.scan > 0, stops,
@@ -4481,18 +5050,49 @@ def profile_capture(arguments):
                 eips.append(0)
         if len(eips) == len(samples):
             capture["cpuSamples"]["eips"] = eips
+        cut = 0
+        for record in sampler.samples:
+            try:
+                if SAMPLE.unpack_from(record)[8] & 0x01:
+                    cut += 1
+            except struct.error:
+                pass
+        if cut:
+            capture["cpuSamples"]["stackCut"] = cut
+        gpu_values = profile_sample_gpu_fields(sampler.samples, pmc=counter_names is not None)
+        if any(value is not None for value in gpu_values):
+            capture["cpuSamples"]["gpu"] = gpu_values
         if counter_names is not None:
             capture["cpuSamples"]["counters"] = {"events": list(counter_names), "deltas": deltas}
         say(f"{len(samples)} CPU samples, {len(stacks)} different stacks" + (f", {sampler.dropped} dropped" if sampler.dropped else ""))
     if frame_table.frames:
         capture["codeFrames"] = [[name_of(function), name_of(location), kind] for function, location, kind in frame_table.frames]
         capture["callStacks"] = call_stacks
-    out = pathlib.Path(arguments.out or time.strftime("profile-%Y%m%d-%H%M%S.xprof"))
+    if getattr(arguments, "out", None):
+        out = pathlib.Path(arguments.out)
+    else:
+        out = pathlib.Path("build/profiles") / (
+            f"{arguments.label}.xprof" if getattr(arguments, "label", None) else time.strftime("profile-%Y%m%d-%H%M%S.xprof"))
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(capture, separators=(",", ":")) + "\n")
-    say(f"{len(events)} events ({state['frames']} frames) in {out}" + (f"; {capture['overwritten']} older events were overwritten"
-                                                                        if capture["overwritten"] else ""))
+    say(f"{len(events)} events ({state['frames']} frames) in {out}")
+    if capture.get("overwritten"):
+        say(f"warning: {capture['overwritten']} events were lost to ring overflow; the capture is incomplete "
+            f"(use --stream or --for draws on a current debugger)")
+    report = profile_report_data(capture, arguments.budget_ms)
+    verdict = report.get("verdict") or {}
+    performance = [finding for finding in report.get("findings") or [] if finding.get("category") != "capture"]
+    print(f"Verdict: {verdict.get('summary', '')}")
+    if performance:
+        top = performance[0]
+        where = (top.get("where") or [""])[0]
+        print(f"Top finding: {top['id']} - {top['summary']}" + (f" ({where})" if where else ""))
+    else:
+        print("Top finding: none")
+    print(f"Read it: bin/xodk profile report {out}")
+    print(f"Compare after a fix: bin/xodk profile compare {out} after.xprof")
     if has_check_limits(arguments):
-        failures = profile_check_failures(profile_report_data(capture, arguments.budget_ms), arguments)
+        failures = profile_check_failures(report, arguments)
         print(json.dumps(failures))
         if failures:
             sys.exit(1)
@@ -4632,6 +5232,402 @@ def profile_live(arguments):
         print(json.dumps({"type": "end"}), flush=True)
 
 
+# --- What-if switches (xodk profile whatif): change how draws are sent and measure the GPU time that moves
+
+def profile_what_if_switches(requested):
+    """The switches asked for (ids W1 to W8, names, or aliases; all when none given): dicts of id, name, mask, does, meaning."""
+    if not requested:
+        return [{"id": identifier, "name": name, "mask": mask, "does": does, "meaning": meaning}
+                for identifier, name, mask, does, meaning in WHAT_IF_SWITCHES]
+    chosen, seen = [], set()
+    for word in requested:
+        key = word.strip().lower().replace("_", "-")
+        if key in ("all", "*"):
+            indexes = range(len(WHAT_IF_SWITCHES))
+        elif key in WHAT_IF_ALIASES:
+            indexes = (WHAT_IF_ALIASES[key],)
+        else:
+            fail(f"unknown what-if switch {word!r}: use W1 to W8 or " + ", ".join(name for _, name, _, _, _ in WHAT_IF_SWITCHES))
+        for index in indexes:
+            if index in seen:
+                continue
+            seen.add(index)
+            identifier, name, mask, does, meaning = WHAT_IF_SWITCHES[index]
+            chosen.append({"id": identifier, "name": name, "mask": mask, "does": does, "meaning": meaning})
+    return chosen
+
+
+def profile_what_if_statistics(values):
+    """One metric's mean, minimum, maximum and spread (maximum - minimum) over the measured frames."""
+    if not values:
+        return {"frames": 0, "mean": 0.0, "minimum": 0.0, "maximum": 0.0, "spread": 0.0}
+    return {"frames": len(values), "mean": sum(values) / len(values), "minimum": min(values), "maximum": max(values),
+            "spread": max(values) - min(values)}
+
+
+def profile_what_if_measures(records, cycles_per_second):
+    """The GPU, CPU and frame times of the measured frames: GPU from the frame summaries (nanoseconds), CPU as the frame
+    time minus its waits (swap and GPU waits), frame from one EndFrame to the next."""
+    cycles = cycles_per_second or 1
+    gpu, cpu, frame = [], [], []
+    for record in records:
+        frame_ms = record["frameCycles"] * 1000.0 / cycles
+        wait_ms = record["waitCycles"] * 1000.0 / cycles
+        frame.append(frame_ms)
+        cpu.append(max(0.0, frame_ms - wait_ms))
+        gpu.append(record["gpuNanoseconds"] / 1e6)
+    return {"gpuMs": profile_what_if_statistics(gpu), "cpuMs": profile_what_if_statistics(cpu),
+            "frameMs": profile_what_if_statistics(frame)}
+
+
+def profile_what_if_compare(baseline, switched):
+    """The deltas (switch minus baseline), whether each is larger than the baseline's spread, and the GPU conclusion; a
+    change no larger than the baseline's spread draws no conclusion and says why."""
+    metrics = ("gpuMs", "cpuMs", "frameMs")
+    delta = {metric: switched[metric]["mean"] - baseline[metric]["mean"] for metric in metrics}
+    conclusive = {metric: abs(delta[metric]) > baseline[metric]["spread"] for metric in metrics}
+    gpu_measured = baseline["gpuMs"]["maximum"] > 0.0 or switched["gpuMs"]["maximum"] > 0.0
+    if not gpu_measured:
+        conclusion = None
+        reason = "GPU time unavailable (timer queries give 0)"
+    elif not conclusive["gpuMs"]:
+        conclusion = None
+        reason = (f"baseline spread {baseline['gpuMs']['spread']:.2f} ms is not smaller than the change "
+                  f"{abs(delta['gpuMs']):.2f} ms")
+    else:
+        conclusion = (f"saves {abs(delta['gpuMs']):.2f} ms GPU" if delta["gpuMs"] < 0
+                      else f"costs {abs(delta['gpuMs']):.2f} ms GPU")
+        reason = None
+    return {"delta": delta, "conclusive": conclusive, "conclusion": conclusion, "reason": reason}
+
+
+def profile_what_if_text(stat):
+    return f"{stat['mean']:.2f}±{stat['spread']:.2f}"
+
+
+def profile_what_if_table(result):
+    """The what-if table as text lines: each switch against its baseline with the GPU, CPU and frame times and spread."""
+    site = result.get("site") or {}
+    where = site.get("label") or "every draw"
+    if site.get("address"):
+        where += f" (0x{site['address']:08x})"
+    lines = [f"what-if: {result['frames']} frames a measurement, {where}"]
+    headers = ["switch", "GPU ms baseline -> switch", "Δ GPU", "CPU ms baseline -> switch", "frame ms baseline -> switch", "conclusion"]
+    rows = []
+    for sw in result["switches"]:
+        base, after = sw["baseline"], sw["switched"]
+        change = sw["delta"]["gpuMs"]
+        delta = f"{change:+.2f}" if abs(change) >= 0.005 else "0.00"
+        conclusion = sw["conclusion"] or f"no conclusion: {sw['reason']}"
+        rows.append([f"{sw['id']} {sw['name']}", f"{profile_what_if_text(base['gpuMs'])} -> {profile_what_if_text(after['gpuMs'])}",
+                     delta, f"{profile_what_if_text(base['cpuMs'])} -> {profile_what_if_text(after['cpuMs'])}",
+                     f"{profile_what_if_text(base['frameMs'])} -> {profile_what_if_text(after['frameMs'])}", conclusion])
+    widths = [max(len(headers[column]), *(len(row[column]) for row in rows)) for column in range(len(headers))]
+    lines.append("  ".join(header.ljust(widths[column]) for column, header in enumerate(headers)).rstrip())
+    for row in rows:
+        lines.append("  ".join(cell.ljust(widths[column]) for column, cell in enumerate(row)).rstrip())
+    return lines
+
+
+def profile_write_words(host, port, features, mem, address, values):
+    """Writes the recorder state block's 32-bit words (offset, value pairs) without a request: through OXOS-MEMW when
+    the debugger has mem=2 (nothing stops), else through gdb (the console stops for the write)."""
+    if mem is not None and features.supports("mem", 2):
+        for offset, value in values:
+            mem.write(address + offset, value & 0xFFFFFFFF)
+        return
+
+    def write(debugger):
+        for offset, value in values:
+            write_memory(debugger, address + offset, struct.pack("<I", value & 0xFFFFFFFF))
+
+    profile_session(host, port, write)
+
+
+def profile_write_what_if(host, port, features, mem, address, mask, site):
+    """Writes the what-if words: the call site first when a switch goes on, the mask first when it is cleared, so the
+    title never sees a new mask with a stale call site."""
+    if mask != 0:
+        values = [(PROFILE_WHAT_IF_SITE_OFFSET, site), (PROFILE_WHAT_IF_OFFSET, mask)]
+    else:
+        values = [(PROFILE_WHAT_IF_OFFSET, 0), (PROFILE_WHAT_IF_SITE_OFFSET, site)]
+    profile_write_words(host, port, features, mem, address, values)
+
+
+def profile_wait_what_if_applied(mem, address, mask, site, previous_active, timeout=5.0):
+    """Waits until whatIfActive shows the request was applied (a new frame number, and the words hold the request) and
+    10 more frames ended; returns (whatIfActive, state)."""
+    deadline = time.monotonic() + timeout
+    settled = None
+    state = None
+    while time.monotonic() < deadline:
+        try:
+            state = read_profile_state(mem.read, address)
+        except ConnectionError as error:
+            fail(f"{error}")
+        if state["recording"] and state["whatIf"] == mask and state["whatIfSite"] == site:
+            active = state["whatIfActive"]
+            if active != 0 and active != previous_active:
+                settled = active
+            if settled is not None and active == settled and state["frames"] >= settled + 10:
+                return settled, state
+        time.sleep(0.01)
+    fail(f"whatIfActive did not show whatIf 0x{mask:x} at site 0x{site:x} within {timeout:g} s")
+
+
+def profile_what_if_measure_frames(mem, address, count, timeout):
+    """The frame summary records of the next count frames ended after now (plus enough frames after them for their GPU
+    times to arrive): count records, the state read with them."""
+    cycles = 0
+    try:
+        state = read_profile_state(mem.read, address)
+    except ConnectionError as error:
+        fail(f"{error}")
+    start = state["frames"]
+    deadline = time.monotonic() + timeout
+    while state["frames"] < start + count + 5:
+        if time.monotonic() > deadline:
+            fail(f"the title ended only {state['frames'] - start} of the {count + 5} frames measured within {timeout:g} s")
+        time.sleep(0.01)
+        try:
+            state = read_profile_state(mem.read, address)
+        except ConnectionError as error:
+            fail(f"{error}")
+    cycles = state["cyclesPerSecond"]
+    if not cycles:
+        fail("the recorder has no processor clock yet: the title did not end a frame through XODK")
+    try:
+        records = profile_frame_summaries(mem, state, first=start)
+    except ConnectionError as error:
+        fail(f"{error}")
+    by_frame = {record["frame"]: record for record in records}
+    chosen = []
+    for number in range(start + 1, start + count + 1):
+        record = by_frame.get(number)
+        if record is None:
+            fail(f"the frame summary ring lost frame {number}: ask for fewer frames")
+        chosen.append(record)
+    return chosen, state
+
+
+# The GL entry points that make draws and carry a call site (DrawCallSite in the OpenGL engine).
+WHAT_IF_DRAW_ENTRY_POINTS = {
+    "glBegin", "glCallList", "glCallLists", "glDrawArrays", "glDrawArraysEXT", "glDrawElements", "glDrawRangeElements",
+    "glDrawRangeElementsEXT", "glMultiDrawArrays", "glMultiDrawArraysEXT", "glMultiDrawElements", "glMultiDrawElementsEXT",
+}
+
+
+def profile_site_files_match(name, requested):
+    name = name.replace("\\", "/")
+    requested = requested.replace("\\", "/")
+    while name.startswith("./"):
+        name = name[2:]
+    if name == requested:
+        return True
+    if "/" not in requested:
+        return name.rsplit("/", 1)[-1] == requested
+    return requested.endswith("/" + name) or name.endswith("/" + requested)
+
+
+def profile_site_address(symbols, site_text):
+    """Resolves --site FILE:LINE to the call site address a draw records (the return address after its call to a GL
+    draw entry point): FILE:LINE from main.exe's line table, then the call instructions on that line. Returns the
+    address and the label FILE:LINE."""
+    file_text, separator, line_text = site_text.rpartition(":")
+    if not separator or not file_text or not line_text.isdigit() or int(line_text) <= 0:
+        fail(f"--site wants FILE:LINE, not {site_text!r}")
+    line_wanted = int(line_text)
+    clang = find_llvm_21()
+    if clang is None:
+        fail("LLVM 21 is needed to resolve --site (xodk doctor says how)")
+    tools = clang.parent
+    symbols_path = pathlib.Path(symbols)
+    try:
+        lines_output = subprocess.run([str(tools / "llvm-dwarfdump"), "--debug-line", str(symbols_path)], capture_output=True, text=True,
+                                      timeout=180).stdout
+        nm_output = subprocess.run([str(tools / "llvm-nm"), "-n", "--defined-only", str(symbols_path)], capture_output=True, text=True,
+                                   timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired) as error:
+        fail(f"could not read {symbols}: {error}")
+    draw_addresses = set()
+    for output_line in nm_output.splitlines():
+        parts = output_line.split()
+        if len(parts) == 3 and parts[1] in "tT":
+            name = parts[2][1:] if parts[2].startswith("_") else parts[2]
+            name = re.sub(r"@\d+$", "", name)
+            if name in WHAT_IF_DRAW_ENTRY_POINTS:
+                draw_addresses.add(int(parts[0], 16))
+    # The line table's rows, per compile unit (file names are numbered per unit).
+    file_names, pending_file, rows, all_rows = {}, None, [], []
+
+    def flush():
+        if rows:
+            all_rows.extend(rows)
+        rows.clear()
+
+    for raw in lines_output.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("debug_line["):
+            flush()
+            file_names, pending_file = {}, None
+            continue
+        header = re.match(r"file_names\[\s*(\d+)\]:", stripped)
+        if header:
+            pending_file = int(header.group(1))
+            continue
+        if pending_file is not None:
+            named = re.match(r'name:\s*"(.*)"', stripped)
+            if named:
+                file_names[pending_file] = named.group(1)
+                pending_file = None
+            continue
+        row = re.match(r"^0x([0-9a-fA-F]+)\s+(\d+)\s+\d+\s+(\d+)(.*)$", stripped)
+        if row:
+            rows.append((int(row.group(1), 16), int(row.group(2)), file_names.get(int(row.group(3))), "end_sequence" in row.group(4)))
+    flush()
+    ranges = []
+    for index, (address, line_number, file_name, end_sequence) in enumerate(all_rows):
+        if end_sequence or line_number != line_wanted or file_name is None or not profile_site_files_match(file_name, file_text):
+            continue
+        if index + 1 >= len(all_rows):
+            continue
+        end = all_rows[index + 1][0]
+        if end > address:
+            ranges.append((address, end))
+    if not ranges:
+        fail(f"{site_text} has no code in {symbols_path}'s line table (build the title with debug line info and check the file and line)")
+    sites = set()
+    for start, end in sorted(set(ranges)):
+        try:
+            disassembly = subprocess.run([str(tools / "llvm-objdump"), "-d", f"--start-address=0x{start:x}", f"--stop-address=0x{end + 16:x}",
+                                          str(symbols_path)], capture_output=True, text=True, timeout=60).stdout
+        except (OSError, subprocess.TimeoutExpired) as error:
+            fail(f"llvm-objdump could not read {symbols}: {error}")
+        instructions = []
+        for output_line in disassembly.splitlines():
+            instruction = re.match(r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2}\s+)+)\s*([a-z][a-z0-9.]*)(?:\s+(.*))?$", output_line)
+            if instruction:
+                instructions.append((int(instruction.group(1), 16), len(instruction.group(2).split()), instruction.group(3), instruction.group(4) or ""))
+        for index, (address, size, mnemonic, operands) in enumerate(instructions):
+            if address < start or address >= end or not mnemonic.startswith("call"):
+                continue
+            target = re.search(r"0x([0-9a-f]+)", operands)
+            hit = target is not None and int(target.group(1), 16) in draw_addresses
+            if not hit:
+                named = re.search(r"<([^>]+)>", operands)
+                if named:
+                    name = named.group(1).lstrip("_")
+                    hit = re.sub(r"@\d+$", "", name) in WHAT_IF_DRAW_ENTRY_POINTS
+            if hit:
+                return_address = instructions[index + 1][0] if index + 1 < len(instructions) else address + size
+                sites.add(return_address)
+    if not sites:
+        fail(f"{site_text} has no call to a GL draw entry point (glDrawElements, glDrawArrays, glBegin, glCallList, ...)")
+    if len(sites) > 1:
+        fail(f"{site_text} has {len(sites)} draw calls ({', '.join(f'0x{site:08x}' for site in sorted(sites))}); put each draw on its own line")
+    return next(iter(sites)), f"{file_text}:{line_wanted}"
+
+
+def profile_what_if(arguments):
+    """Runs the what-if switches one at a time on the running title: baseline frames, the switch, wait for the engine
+    to apply it (whatIfActive) and 10 frames, switched frames, restore. Prints the table or JSON."""
+    requested = list(arguments.switches)
+    console = arguments.debugger
+    if console and not requested and (console.lower() in WHAT_IF_ALIASES or console.lower() in ("all", "*")):
+        requested.insert(0, console)
+        console = None
+    console = console or console_setting("XODK_CONSOLE") or fail("name the debugger, HOST[:PORT]")
+    host, port = host_and_port(console, DEBUGGER_PORT)
+    symbols = pathlib.Path(arguments.symbols or "build/bin/main.exe")
+    if not symbols.is_file():
+        fail(f"no {symbols}: give the running title's main.exe with --symbols (build/bin/main.exe in its folder)")
+    frames = arguments.frames
+    if frames < 1:
+        fail("--frames wants at least 1 frame")
+    switches = profile_what_if_switches(requested)
+    site, site_label = 0, "every draw"
+    if arguments.site:
+        site, site_label = profile_site_address(symbols, arguments.site)
+    address = profile_symbol_address(symbols)
+    features = debugger_features(host, port)
+    missing = features.missing("mem", 1, "the what-if switches", debugger_name(host, port))
+    if missing:
+        fail(missing)
+    udp = debugger_udp_address(host, port)
+    if udp is None:
+        fail(f"{host} does not resolve")
+    mem = DebuggerMemory(*udp)
+    started = False
+    what_if_touched = False
+    timeout = max(4.0, frames * 0.1 + 4.0)
+    try:
+        try:
+            state = read_profile_state(mem.read, address)
+        except ConnectionError as error:
+            fail(f"{debugger_name(host, port)}: {error}")
+        if state["version"] < 11:
+            fail(f"the title's profiler state block is version {state['version']}: the what-if switches need version 11 (rebuild the title with this XODK)")
+        if not state["recording"]:
+            profile_request(host, port, features, mem, address, 1, [(PROFILE_REQUESTED_OPTIONS_OFFSET, 0)])
+            started = True
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                time.sleep(0.02)
+                try:
+                    state = read_profile_state(mem.read, address)
+                except ConnectionError as error:
+                    fail(f"{debugger_name(host, port)}: {error}")
+                if state["recording"]:
+                    break
+            else:
+                fail("the title did not start recording: it ends no frames through XODK or xodk::profile::EndFrame")
+        # Prime the engine's own GPU frame timing: a site change with no switch active leaves every draw as it is.
+        previous_active = state["whatIfActive"]
+        prime_site = 1 if state["whatIfSite"] != 1 else 2
+        what_if_touched = True
+        profile_write_what_if(host, port, features, mem, address, 0, prime_site)
+        active, _ = profile_wait_what_if_applied(mem, address, 0, prime_site, previous_active)
+        profile_write_what_if(host, port, features, mem, address, 0, 0)
+        active, _ = profile_wait_what_if_applied(mem, address, 0, 0, active)
+        results = []
+        for sw in switches:
+            if not arguments.json:
+                print(f"xodk: what-if {sw['id']} {sw['name']}: baseline {frames} frames...", file=sys.stderr, flush=True)
+            baseline_records, baseline_state = profile_what_if_measure_frames(mem, address, frames, timeout)
+            baseline = profile_what_if_measures(baseline_records, baseline_state["cyclesPerSecond"])
+            profile_write_what_if(host, port, features, mem, address, sw["mask"], site)
+            active, _ = profile_wait_what_if_applied(mem, address, sw["mask"], site, active)
+            if not arguments.json:
+                print(f"xodk: what-if {sw['id']} {sw['name']}: switch on, {frames} frames...", file=sys.stderr, flush=True)
+            switched_records, switched_state = profile_what_if_measure_frames(mem, address, frames, timeout)
+            switched = profile_what_if_measures(switched_records, switched_state["cyclesPerSecond"])
+            profile_write_what_if(host, port, features, mem, address, 0, 0)
+            active, _ = profile_wait_what_if_applied(mem, address, 0, 0, active)
+            comparison = profile_what_if_compare(baseline, switched)
+            results.append({"id": sw["id"], "name": sw["name"], "mask": sw["mask"], "does": sw["does"], "meaning": sw["meaning"],
+                            "baseline": baseline, "switched": switched, **comparison})
+        result = {"frames": frames, "site": {"address": site, "label": site_label, "text": arguments.site or None}, "switches": results,
+                  "gpuAvailable": any(entry["baseline"]["gpuMs"]["maximum"] > 0.0 for entry in results)}
+        if arguments.json:
+            print(json.dumps(result))
+        else:
+            for line in profile_what_if_table(result):
+                print(line)
+    finally:
+        # Leave the title drawing normally, and stop a recording this command started.
+        if what_if_touched:
+            try:
+                profile_write_what_if(host, port, features, mem, address, 0, 0)
+            except (OSError, ConnectionError, SystemExit):
+                pass
+        if started:
+            try:
+                profile_request(host, port, features, mem, address, 2)
+            except (OSError, ConnectionError, SystemExit):
+                pass
+        mem.close()
+
+
 def profile_short_name(name):
     """A function's name without the parameters of the functions around it (a lambda's: DrawString(...)::$_1::operator())."""
     name = name.replace("(anonymous namespace)", "\0")
@@ -4658,6 +5654,10 @@ def profile_event_value(event):
     if event["type"] == PROFILE_DRAW_GPU:
         # The draw's sequence number, the GPU's nanoseconds for it, the pixels it wrote.
         return [event["name"], event["value"] & 0xFFFFFFFF, (event["value"] >> 32) & 0xFFFFFFFF]
+    if event["type"] in (PROFILE_PIPELINE_COMBINERS, PROFILE_DRAW_SAMPLING, PROFILE_TARGET, PROFILE_DRAW_GEOMETRY):
+        # A 64-bit packed record: low 32 bits, high 32 bits.
+        value = event["value"] & 0xFFFFFFFFFFFFFFFF
+        return [value & 0xFFFFFFFF, value >> 32]
     if PROFILE_EVENT_TYPES.get(event["type"]) == "draw_picture":
         # The draw's sequence number, its picture's index, 1 when the picture's rows run bottom to top.
         return [event["name"], event["value"] & 0xFFFFFFFF, (event["value"] >> 32) & 1]
@@ -4714,7 +5714,636 @@ def profile_default_budget_ms(events, video=""):
     return 20.0 if video.startswith("576i") else 16.7
 
 
-def profile_report_data(capture, budget_ms=None):
+PROFILE_REPORT_VERSION = 1
+
+
+def profile_finding(rule_id, summary, cost=0.0, evidence=(), where=(), severity=None, confidence=None, **extra):
+    """One finding from the rules table: the rule's severity, fixes, learn and sample links, plus this report's
+    summary, measured cost (ms a frame), evidence (metric, value, threshold), where and captureMore."""
+    rule = PROFILE_FINDING_RULES[rule_id]
+    item = {"id": rule_id, "category": rule["category"], "severity": severity or rule["severity"],
+            "costMsPerFrame": round(float(max(0.0, cost)), 3), "summary": summary, "evidence": list(evidence),
+            "where": [place for place in where if place], "fix": list(rule["fix"]), "learn": rule["learn"],
+            "confidence": confidence or rule["confidence"]}
+    if rule["sample"]:
+        item["sample"] = rule["sample"]
+    item.update(extra)
+    return item
+
+
+def profile_report_capture_options(capture, report):
+    """What the capture recorded with, for the report header: the capture's options, or inferred from the data."""
+    options = capture.get("captureOptions") or {}
+    names = []
+    if options.get("draws") or report["draws"].get("count"):
+        names.append("draws")
+    hz = options.get("samples") or (capture.get("cpuSamples") or {}).get("hz") or 0
+    if hz:
+        names.append(f"samples {hz:g} Hz")
+    elif (capture.get("cpuSamples") or {}).get("samples"):
+        names.append("samples")
+    if options.get("frame") or report.get("capturedFrame", {}).get("draws"):
+        names.append("frame")
+    if options.get("pictures") or report.get("pictures", {}).get("count"):
+        names.append("pictures")
+    if options.get("allocations") or (capture.get("allocations") or {}).get("outstanding"):
+        names.append("allocations")
+    if options.get("counters") or (report.get("cpu") or {}).get("counters"):
+        names.append("counters")
+    if options.get("triggerFrameMs"):
+        names.append(f"hitch trigger {options['triggerFrameMs']} ms")
+    if options.get("stream"):
+        names.append("stream")
+    return names
+
+
+def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=None, file_calls=None):
+    """The verdict, capture quality and findings for one capture: every rule reads the report and the rules table, returns
+    (verdict, quality, findings); capture-quality findings come first, then performance findings ranked by cost."""
+    raw_draws = raw_draws or []
+    count_series = count_series or {}
+    cycles = cycles or (capture.get("cyclesPerSecond", 1000.0) / 1000.0) or 1.0
+    frames = report["frames"]
+    count = max(frames.get("count", 0), 1)
+    budget = float(frames.get("budgetMs") or 0.0)
+    average = float(frames.get("averageMilliseconds") or 0.0)
+    longest = float(frames.get("longestMilliseconds") or 0.0)
+    over_budget = int(frames.get("overBudget") or 0)
+    console = str(report.get("console") or capture.get("console") or "")
+    xemu = bool(capture.get("isXemu")) or "xemu" in console.lower()
+    timings_ok = not xemu and frames.get("count", 0) > 0
+    max_frames = max(frames.get("count", 0), 1)
+
+    def rule(rule_id):
+        return PROFILE_FINDING_RULES[rule_id]["thresholds"]
+
+    quality_findings = []
+    problems = []
+    lost = int(report.get("overwritten") or 0)
+    gaps = report.get("gaps") or []
+    if lost > 0 or gaps:
+        problems.append(f"{lost} events lost to ring overflow" if lost else "events could not be fetched")
+        overwritten = lost + sum(int(last) - int(first) + 1 for first, last in gaps)
+        quality_findings.append(profile_finding(
+            "ring_overflowed", f"{overwritten} events were lost to ring overflow; the capture is incomplete",
+            evidence=[{"metric": "overwritten", "value": overwritten, "threshold": rule("ring_overflowed")["minLost"]}],
+            confidence="measured", captureMore="bin/xodk profile capture --for hitch --stream"))
+    cpu = report.get("cpu") or {}
+    samples_block = capture.get("cpuSamples") or {}
+    stack_cut = samples_block.get("stackCut")
+    stack_samples = len(samples_block.get("samples") or [])
+    cut_share = (stack_cut / stack_samples) if stack_cut is not None and stack_samples else 0.0
+    if cut_share > rule("stacks_truncated")["minCutShare"]:
+        problems.append(f"{cut_share * 100:.0f}% of stacks cut short")
+        quality_findings.append(profile_finding(
+            "stacks_truncated", f"{cut_share * 100:.0f}% of CPU stacks stopped before the outermost function",
+            evidence=[{"metric": "cpuSamples.stackCutShare", "value": round(cut_share, 3),
+                       "threshold": rule("stacks_truncated")["minCutShare"]}], confidence="measured"))
+    if xemu:
+        problems.append("timings from xemu are the host PC's")
+        quality_findings.append(profile_finding(
+            "timings_from_xemu", "xemu timings are the host PC's: only counts, bytes, pixels and static facts are valid",
+            confidence="xemu"))
+    options = capture.get("captureOptions") or {}
+    if options.get("samples") and cpu.get("samples", 0) > 0 and not capture.get("codeFrames"):
+        problems.append("symbols do not match the build")
+        quality_findings.append(profile_finding(
+            "symbols_mismatch", "CPU stacks could not be named: the symbols do not match the running build",
+            confidence="measured"))
+    omitted = capture.get("omittedFeatures") or []
+    if omitted:
+        problems.append("optional data left out")
+        quality_findings.append(profile_finding(
+            "feature_missing", "Optional data left out: " + "; ".join(omitted),
+            evidence=[{"metric": "omittedFeatures", "value": len(omitted), "threshold": 1}], confidence="measured"))
+    if not problems:
+        trust_level = "good"
+        trust_text = "good (no events lost, no stacks cut short)"
+    elif xemu and len(problems) <= 2 and not (lost or gaps or cut_share > rule("stacks_truncated")["minCutShare"]):
+        trust_level = "counts"
+        trust_text = "counts and static facts only: xemu timings are the host PC's"
+    else:
+        trust_level = "reduced"
+        trust_text = "reduced (" + ", ".join(problems) + ")"
+
+    findings = []
+
+    def add(rule_id, summary, cost=0.0, evidence=(), where=(), **extra):
+        findings.append(profile_finding(rule_id, summary, cost, evidence, where, **extra))
+
+    # --- Frame and bottleneck
+    waits = report.get("waits") or {}
+
+    def wait_per_frame(name):
+        entry = waits.get(name)
+        if not entry:
+            return 0.0, 0.0
+        return entry["calls"] / count, entry["milliseconds"] / count
+
+    if timings_ok:
+        if over_budget >= rule("over_budget")["minOverBudgetFrames"]:
+            add("over_budget", f"{over_budget} of {frames.get('count', 0)} frames are over the {budget:g} ms budget",
+                evidence=[{"metric": "frames.overBudget", "value": over_budget, "threshold": rule("over_budget")["minOverBudgetFrames"]},
+                          {"metric": "frames.averageMilliseconds", "value": round(average, 2), "threshold": budget}])
+        if (frames.get("count", 0) >= 4 and budget > 0 and longest > budget * rule("hitches")["minLongestOverBudgetRatio"]
+                and longest - budget >= rule("hitches")["minLongestOverBudgetMs"]
+                and over_budget <= (frames.get("count", 0)) * rule("hitches")["maxOverBudgetShare"]):
+            slowest = (frames.get("slowest") or [{}])[0]
+            hitch_extra = {} if (capture.get("captureOptions") or {}).get("preset") == "hitch" else {
+                "captureMore": "bin/xodk profile capture --for hitch"}
+            add("hitches", f"An isolated slow frame took {longest:.1f} ms against the {budget:g} ms budget",
+                cost=max(0.0, longest - budget) / count,
+                evidence=[{"metric": "frames.longestMilliseconds", "value": round(longest, 2),
+                           "threshold": round(budget * rule("hitches")["minLongestOverBudgetRatio"], 2)}],
+                where=[f"frame {slowest.get('frame', '?')} at {slowest.get('at', 0) / 1000:.2f} s"], **hitch_extra)
+        if over_budget == 0 and frames.get("count", 0) >= 4 and budget > 0 and average <= budget * rule("headroom")["maxAverageBudgetRatio"]:
+            add("headroom", f"Headroom: {average:.1f} ms a frame against a {budget:g} ms budget")
+        # Bottleneck findings. A span that owns the frame is CPU work, whatever the GPU query reports around it.
+        swap_wait = wait_per_frame("swap")[1]
+        gpu = report.get("gpu") or {}
+        gpu_available = bool(gpu.get("frames"))
+        gpu_average = gpu.get("averageMilliseconds", 0.0) if gpu_available else 0.0
+        span_rows = sorted((report.get("spans") or {}).items(), key=lambda item: -item[1].get("selfMilliseconds", 0.0))
+        cpu_dominates = False
+        if span_rows and average > 0:
+            self_frame = span_rows[0][1].get("selfMilliseconds", 0.0) / count
+            cpu_dominates = self_frame >= rule("span_dominates")["minSelfMsPerFrame"] and self_frame / average >= rule("span_dominates")["minShare"]
+        push_wait_ms = wait_per_frame("push buffer room")[1] + wait_per_frame("staging room")[1]
+        gpu_waits = push_wait_ms >= rule("push_buffer_waits")["minMsPerFrame"]
+        if over_budget > 0 and average > budget * 1.02:
+            if gpu_waits or (not cpu_dominates and ((gpu_available and gpu_average >= average * rule("gpu_bound")["minGpuShare"])
+                                                   or swap_wait >= average * rule("gpu_bound")["minSwapWaitShare"])):
+                extra = {"captureMore": "bin/xodk profile capture --for gpu"} if not (report.get("capturedFrame") or {}).get("draws") else {}
+                add("gpu_bound", f"GPU-bound: {gpu_average:.1f} ms of GPU time a frame against {average:.1f} ms a frame"
+                    + (f", with {push_wait_ms:.1f} ms of GPU waits" if gpu_waits else ""),
+                    evidence=[{"metric": "gpu.averageMilliseconds", "value": round(gpu_average, 2),
+                               "threshold": round(average * rule("gpu_bound")["minGpuShare"], 2)}], **extra)
+            else:
+                extra = {}
+                if report["draws"].get("count", 0) == 0 or cpu.get("samples", 0) == 0:
+                    extra["captureMore"] = "bin/xodk profile capture --for draws"
+                add("cpu_bound", f"CPU-bound: {average:.1f} ms a frame against a {budget:g} ms budget, with the CPU busy",
+                    evidence=[{"metric": "waits.swap.msPerFrame", "value": round(swap_wait, 2),
+                               "threshold": round(average * rule("cpu_bound")["maxSwapWaitShare"], 2)}], **extra)
+        for wait_name, rule_id in (("push buffer room", "push_buffer_waits"), ("staging room", "staging_waits")):
+            calls_per_frame, ms_per_frame = wait_per_frame(wait_name)
+            thresholds = rule(rule_id)
+            if ms_per_frame >= thresholds["minMsPerFrame"] or calls_per_frame >= thresholds["minWaitsPerFrame"]:
+                add(rule_id, f"The CPU waits for {wait_name}: {calls_per_frame:.1f} waits and {ms_per_frame:.2f} ms a frame",
+                    cost=ms_per_frame,
+                    evidence=[{"metric": f"waits.{wait_name}.msPerFrame", "value": round(ms_per_frame, 2),
+                               "threshold": thresholds["minMsPerFrame"]}],
+                    where=[wait_name])
+        # Spans.
+        if span_rows:
+            top_name, top = span_rows[0]
+            self_frame = top.get("selfMilliseconds", 0.0) / count
+            share = self_frame / average if average > 0 else 0.0
+            if self_frame >= rule("span_dominates")["minSelfMsPerFrame"] and share >= rule("span_dominates")["minShare"]:
+                extra = {"captureMore": "bin/xodk profile capture --for cpu"} if cpu.get("samples", 0) == 0 else {}
+                add("span_dominates", f"The '{top_name}' span takes {self_frame:.2f} ms a frame of its own ({share * 100:.0f}% of the frame)",
+                    cost=self_frame,
+                    evidence=[{"metric": "spans[].selfMilliseconds", "value": round(self_frame, 2),
+                               "threshold": rule("span_dominates")["minSelfMsPerFrame"]}], where=[top_name], **extra)
+        # CPU samples.
+        if cpu.get("samples", 0) >= rule("hot_function")["minSamples"]:
+            self_rows = [entry for entry in (cpu.get("self") or [])
+                         if not entry.get("function", "").startswith(("(kernel", "(deeper"))
+                         and "kernel" not in entry.get("function", "").lower()
+                         and entry.get("function") != "idle"]
+            if self_rows:
+                top = self_rows[0]
+                share = top.get("share", 0.0)
+                if share >= rule("hot_function")["minShare"]:
+                    add("hot_function", f"{top.get('function', '?')} is {share * 100:.0f}% of CPU samples ({top.get('samples', 0)} samples)",
+                        cost=share * average,
+                        evidence=[{"metric": "cpu.self[0].share", "value": round(share, 3), "threshold": rule("hot_function")["minShare"]}],
+                        where=[top.get("function", "?")])
+            line_rows = [entry for entry in (cpu.get("titleLines") or []) + (cpu.get("hottestLines") or [])
+                         if entry.get("line") and not entry.get("line", "").startswith(("(kernel", "(deeper"))
+                         and "kernel" not in entry.get("line", "").lower()]
+            if line_rows:
+                top = max(line_rows, key=lambda entry: entry.get("share", 0.0) + (0.001 if entry in (cpu.get("hottestLines") or []) else 0.0))
+                share = top.get("share", 0.0)
+                if share >= rule("hot_line")["minShare"]:
+                    add("hot_line", f"{top.get('line', '?')} carries {share * 100:.0f}% of the thread's samples",
+                        cost=share * average,
+                        evidence=[{"metric": "cpu.titleLines[].share", "value": round(share, 3), "threshold": rule("hot_line")["minShare"]}],
+                        where=[top.get("line", "?")])
+            levels = cpu.get("levels") or {}
+            kernel_share = sum(entry.get("share", 0.0) for name, entry in levels.items() if name.startswith("kernel"))
+            if kernel_share >= rule("kernel_time")["minShare"]:
+                add("kernel_time", f"The kernel runs {kernel_share * 100:.0f}% of sampled time",
+                    cost=kernel_share * average,
+                    evidence=[{"metric": "cpu.levels.kernelShare", "value": round(kernel_share, 3),
+                               "threshold": rule("kernel_time")["minShare"]}], where=["kernel"])
+            threads = cpu.get("threads") or {}
+            if threads:
+                total_thread = sum(threads.values()) or 1
+                main_name = next((name for name in threads if "main" in name.lower()), max(threads, key=threads.get))
+                others = [(name, number) for name, number in threads.items() if name != main_name]
+                if others:
+                    worker_name, worker_samples = max(others, key=lambda item: item[1])
+                    share = worker_samples / total_thread
+                    if share >= rule("worker_thread_load")["minThreadShare"]:
+                        add("worker_thread_load", f"Thread {worker_name} has {share * 100:.0f}% of CPU samples ({worker_samples} samples)",
+                            cost=share * average,
+                            evidence=[{"metric": "cpu.threads", "value": round(share, 3),
+                                       "threshold": rule("worker_thread_load")["minThreadShare"]}], where=[worker_name])
+
+    # --- Draw submission and GPU (counts and bytes are valid in xemu too; costs only from console timings).
+    draws_summary = report.get("draws") or {}
+    if raw_draws:
+        per_frame = len(raw_draws) / count
+        immediate = [draw for draw in raw_draws if (draw.get("pipeline") or {}).get("vertexSource") == "immediate"]
+        immediate_per_frame = len(immediate) / count
+        immediate_ms = sum(draw.get("cycles", 0) for draw in immediate) / cycles / count if timings_ok else 0.0
+        immediate_share = len(immediate) / len(raw_draws)
+        thresholds = rule("immediate_mode_draws")
+        if len(immediate) and ((immediate_per_frame >= thresholds["minDrawsPerFrame"] and immediate_share >= thresholds["minShare"])
+                               or (timings_ok and immediate_ms >= thresholds["minMsPerFrame"])):
+            sites = {}
+            for draw in immediate:
+                site = draw.get("site") or "(the SDK's own)"
+                sites[site] = sites.get(site, 0) + 1
+            top_sites = [site for site, _ in sorted(sites.items(), key=lambda item: -item[1])[:3]]
+            add("immediate_mode_draws", f"{immediate_per_frame:.0f} draws a frame are submitted vertex by vertex",
+                cost=immediate_ms,
+                evidence=[{"metric": "draws.byPrimitive", "value": round(immediate_per_frame, 1),
+                           "threshold": thresholds["minDrawsPerFrame"]}], where=top_sites)
+        groups = {name: share for name, share in (draws_summary.get("groupsSent") or {}).items()
+                  if name in ("blend", "texture stages", "transform", "combiners", "lights", "fog")}
+        if groups and per_frame >= rule("state_resent_per_draw")["minDrawsPerFrame"]:
+            group, share = max(groups.items(), key=lambda item: item[1])
+            parts = draws_summary.get("parts") or {}
+            state_us = sum(parts.get(name, 0.0) for name in ("other state", "vertex program", "texture stages", "combiners"))
+            state_ms = state_us * draws_summary.get("perFrame", 0.0) / 1000.0 if timings_ok else 0.0
+            thresholds = rule("state_resent_per_draw")
+            if share >= thresholds["minGroupShare"] and (not timings_ok or state_ms >= thresholds["minMsPerFrame"]):
+                where = [entry.get("site", "") for entry in (draws_summary.get("bySite") or [])[:3]]
+                add("state_resent_per_draw", f"{share * 100:.0f}% of draws resend {group} state",
+                    cost=state_ms,
+                    evidence=[{"metric": f"draws.groupsSent.{group}", "value": round(share, 3),
+                               "threshold": thresholds["minGroupShare"]}], where=where)
+        built = (report.get("counters") or {}).get("combiner set-ups built a frame")
+        if built:
+            built_per_frame = max(built.get("highest", 0), built.get("last", 0))
+            thresholds = rule("combiner_setups_built")
+            if built_per_frame >= max(thresholds["minBuiltPerFrame"], per_frame * thresholds["minShareOfDraws"]):
+                add("combiner_setups_built", f"{built_per_frame} combiner set-ups are built a frame for {per_frame:.0f} draws",
+                    evidence=[{"metric": "counters['combiner set-ups built a frame']", "value": built_per_frame,
+                               "threshold": thresholds["minBuiltPerFrame"]}], where=["combiner set-ups built a frame"])
+        staged_kb = draws_summary.get("stagedKilobytesPerFrame", 0.0)
+        staging_ms = ((draws_summary.get("parts") or {}).get("client-array staging", 0.0) * draws_summary.get("perFrame", 0.0) / 1000.0
+                      if timings_ok else 0.0)
+        thresholds = rule("client_arrays_staged")
+        if staged_kb >= thresholds["minKilobytesPerFrame"] or staging_ms >= thresholds["minMsPerFrame"]:
+            where = [entry.get("site", "") for entry in (draws_summary.get("bySite") or [])[:3]]
+            add("client_arrays_staged", f"{staged_kb:.0f} KB of client arrays are staged every frame",
+                cost=staging_ms,
+                evidence=[{"metric": "draws.stagedKilobytesPerFrame", "value": round(staged_kb, 1),
+                           "threshold": thresholds["minKilobytesPerFrame"]}], where=where)
+    captured = report.get("capturedFrame") or {}
+    if captured.get("draws", 0) and captured.get("screenPixels", 0):
+        screen_pixels = captured["screenPixels"]
+        measured = [draw for draw in raw_draws if "gpuNanoseconds" in draw]
+        gpu_ms = captured.get("gpuMilliseconds", 0.0) if timings_ok else 0.0
+        thresholds = rule("overdraw")
+        if captured.get("overdraw", 0.0) > thresholds["minOverdraw"]:
+            sites = [entry.get("site", "") for entry in (captured.get("bySite") or [])[:3]]
+            add("overdraw", f"Overdraw {captured['overdraw']:.1f}x: {captured['draws']} draws write {captured['pixels']} pixels for a "
+                f"{screen_pixels}-pixel target", cost=gpu_ms,
+                evidence=[{"metric": "capturedFrame.overdraw", "value": round(captured["overdraw"], 2), "threshold": thresholds["minOverdraw"]}],
+                where=sites)
+        full_screen = [draw for draw in measured if draw.get("pixels", 0) >= screen_pixels * rule("full_screen_passes")["pixelShare"]]
+        full_gpu_ms = sum(draw.get("gpuNanoseconds", 0) for draw in full_screen) / 1e6 if timings_ok else 0.0
+        thresholds = rule("full_screen_passes")
+        if len(full_screen) >= thresholds["minFullScreenDraws"] and (not timings_ok or full_gpu_ms >= thresholds["minGpuMs"]):
+            sites = sorted({draw.get("site", "") for draw in full_screen if draw.get("site")})[:3]
+            add("full_screen_passes", f"{len(full_screen)} full-screen draws fill the target",
+                cost=full_gpu_ms,
+                evidence=[{"metric": "capturedFrame.fullScreenDraws", "value": len(full_screen),
+                           "threshold": thresholds["minFullScreenDraws"]}], where=sites)
+        if measured:
+            top = max(measured, key=lambda draw: draw.get("gpuNanoseconds", 0))
+            top_gpu_ms = top.get("gpuNanoseconds", 0) / 1e6 if timings_ok else 0.0
+            top_pixels = top.get("pixels", 0)
+            thresholds = rule("costly_draw_few_pixels")
+            if top_gpu_ms >= thresholds["minGpuMs"] and top_pixels <= screen_pixels * thresholds["maxPixelsShare"]:
+                add("costly_draw_few_pixels", f"A draw of {top_pixels} pixels takes {top_gpu_ms:.2f} ms of GPU time",
+                    cost=top_gpu_ms,
+                    evidence=[{"metric": "capturedFrame.costliest[].gpuMilliseconds", "value": round(top_gpu_ms, 2),
+                               "threshold": thresholds["minGpuMs"]}], where=[top.get("site") or ""])
+
+    # --- Memory.
+    allocations = report.get("allocations") or {}
+    churn = allocations.get("churn") or {}
+    free_series = count_series.get("free memory") or []
+    heap_series = count_series.get("heap used") or []
+    free_drop = free_series[0] - free_series[-1] if len(free_series) >= 2 else 0
+    heap_growth = heap_series[-1] - heap_series[0] if len(heap_series) >= 2 else 0
+    thresholds = rule("leak")
+    if (allocations.get("outstandingBytes", 0) >= thresholds["minOutstandingBytes"]
+            or free_drop >= thresholds["minFreeDropBytes"] or heap_growth >= thresholds["minHeapGrowthBytes"]):
+        sites = [entry.get("site", "") for entry in (allocations.get("bySite") or [])[:3]]
+        summary = (f"{allocations.get('outstandingBytes', 0) / 1024:.0f} KB in {allocations.get('outstanding', 0)} blocks is still allocated at the end"
+                   if sites else f"Free memory falls by {free_drop / 1024:.0f} KB over the capture")
+        extra = {}
+        if not sites and free_drop >= thresholds["minFreeDropBytes"]:
+            extra["captureMore"] = "bin/xodk profile capture --for memory"
+        add("leak", summary, where=sites or ["heap"],
+            evidence=[{"metric": "allocations.outstandingBytes", "value": allocations.get("outstandingBytes", 0),
+                       "threshold": thresholds["minOutstandingBytes"]}], **extra)
+    if churn:
+        thresholds = rule("allocation_churn")
+        per = churn.get("perFrame") or {}
+        if per.get("allocations", 0) >= thresholds["minAllocationsPerFrame"] or per.get("bytesAllocated", 0) >= thresholds["minBytesPerFrame"]:
+            sites = [entry.get("site", "") for entry in (churn.get("bySite") or [])[:3]]
+            extra = {} if sites else {"captureMore": "bin/xodk profile capture --for memory"}
+            add("allocation_churn", f"{per.get('allocations', 0):.0f} allocations and {per.get('bytesAllocated', 0) / 1024:.0f} KB allocated a frame",
+                where=sites or ["heap"],
+                evidence=[{"metric": "allocations.churn.perFrame.allocations", "value": round(per.get("allocations", 0), 1),
+                           "threshold": thresholds["minAllocationsPerFrame"]}], **extra)
+    memory_map = report.get("memoryMap")
+    if memory_map:
+        thresholds = rule("fragmentation")
+        for table in ("heap", "gpu"):
+            frag = (memory_map.get("fragmentation") or {}).get(table) or {}
+            free_bytes = memory_map.get("heapFreeBytes" if table == "heap" else "gpuHeapReservedBytes") or 0
+            if table == "gpu":
+                free_bytes = memory_map.get("gpuHeapReservedBytes", 0) - memory_map.get("gpuHeapUsedBytes", 0)
+            largest = frag.get("largestBytes", 0)
+            free_blocks = frag.get("freeBlocks", 0)
+            if free_bytes >= thresholds["minFreeBytes"] and free_blocks >= thresholds["minFreeBlocks"] and largest < free_bytes * thresholds["maxLargestShare"]:
+                add("fragmentation", f"{table.upper()} heap is fragmented: {free_bytes / 1024:.0f} KB free in {free_blocks} blocks, largest {largest / 1024:.0f} KB",
+                    evidence=[{"metric": f"memoryMap.fragmentation.{table}.largestBytes", "value": largest,
+                               "threshold": int(free_bytes * thresholds["maxLargestShare"])}], where=[f"{table} heap"])
+                break
+    resources = (report.get("resources") or {}).get("largest") or []
+    thresholds = rule("uncompressed_textures")
+    big_rgba = [resource for resource in resources
+                if resource.get("kind") == "texture" and resource.get("format") in ("RGBA8", "RGB8", "RGBA", "RGB")
+                and resource.get("bytes", 0) >= thresholds["minTextureBytes"]]
+    if big_rgba:
+        sites = sorted({resource.get("madeAt", "") for resource in big_rgba if resource.get("madeAt")})
+        add("uncompressed_textures", f"{len(big_rgba)} uncompressed textures take {sum(r['bytes'] for r in big_rgba) / 1024:.0f} KB",
+            evidence=[{"metric": "resources.largest[].bytes", "value": big_rgba[0].get("bytes", 0),
+                       "threshold": thresholds["minTextureBytes"]}], where=sites or ["textures"])
+    thresholds = rule("textures_without_mipmaps")
+    no_mips = [resource for resource in resources
+               if resource.get("kind") == "texture" and resource.get("levels", 0) <= 1
+               and max(resource.get("width", 0), resource.get("height", 0)) >= thresholds["minSide"]]
+    if no_mips:
+        sites = sorted({resource.get("madeAt", "") for resource in no_mips if resource.get("madeAt")})
+        add("textures_without_mipmaps", f"{len(no_mips)} textures of {max(r.get('width', 0) for r in no_mips)} pixels or more have no mipmaps",
+            evidence=[{"metric": "resources.largest[].levels", "value": no_mips[0].get("levels", 0), "threshold": 2}], where=sites or ["textures"])
+
+    # --- File I/O.
+    files_summary = report.get("files") or {}
+    if files_summary.get("calls"):
+        slowest_call = (files_summary.get("slowest") or [None])[0]
+        slow_frames = frames.get("slowest") or []
+        thresholds = rule("file_io_in_frame")
+        slow_frame = max(slow_frames, key=lambda frame: frame["milliseconds"]) if slow_frames else None
+        if slow_frame and timings_ok:
+            start = max(0.0, slow_frame["at"] - slow_frame["milliseconds"])
+            call_pool = file_calls if file_calls is not None else (files_summary.get("slowest") or [])
+            in_frame = [call for call in call_pool if start <= call.get("at", -1.0) <= slow_frame["at"]]
+            busy_ms = sum(call.get("milliseconds", 0.0) for call in in_frame)
+            if busy_ms >= thresholds["minCallMs"]:
+                top_call = max(in_frame, key=lambda call: call.get("milliseconds", 0.0))
+                sites = sorted({call.get("from", "") for call in in_frame if call.get("from")}, key=lambda site: -sum(
+                    call.get("milliseconds", 0.0) for call in in_frame if call.get("from") == site))
+                add("file_io_in_frame", f"{len(in_frame)} file calls in the {slow_frame['milliseconds']:.1f} ms frame "
+                    f"{slow_frame['frame']} take {busy_ms:.1f} ms",
+                    cost=busy_ms / count,
+                    evidence=[{"metric": "files calls in slow frame", "value": round(busy_ms, 2),
+                               "threshold": thresholds["minCallMs"]}], where=sites[:3] or [top_call.get("from", "")])
+                in_slow = True
+            else:
+                in_slow = False
+        else:
+            in_slow = False
+        if (not in_slow and slowest_call and slowest_call.get("milliseconds", 0) >= thresholds["minCallMs"] and timings_ok):
+            per_frame_ms = files_summary.get("milliseconds", 0.0) / count
+            if per_frame_ms >= thresholds["minPerFrameMs"]:
+                add("file_io_in_frame", f"{slowest_call['operation']} of {slowest_call['path']} takes {slowest_call['milliseconds']:.1f} ms",
+                    cost=per_frame_ms,
+                    evidence=[{"metric": "files.slowest[0].milliseconds", "value": round(slowest_call["milliseconds"], 2),
+                               "threshold": thresholds["minCallMs"]}], where=[slowest_call.get("from", "")])
+        thresholds = rule("small_reads")
+        for path, entry in (files_summary.get("byPath") or {}).items():
+            reads = entry.get("reads", 0)
+            if reads >= thresholds["minReads"] and entry.get("readBytes", 0) / reads <= thresholds["maxBytesPerRead"] and entry.get("readMilliseconds", 0) >= thresholds["minMs"]:
+                add("small_reads", f"{reads} reads of {path} average {entry.get('readBytes', 0) / reads:.0f} bytes",
+                    evidence=[{"metric": "files.byPath[].readBytes/reads", "value": round(entry.get("readBytes", 0) / reads, 1),
+                               "threshold": thresholds["maxBytesPerRead"]}], where=[path])
+                break
+        thresholds = rule("long_seeks")
+        for path, entry in (files_summary.get("byPath") or {}).items():
+            if entry.get("largestSeekBytes", 0) >= thresholds["minSeekBytes"]:
+                add("long_seeks", f"{path} has seeks of up to {entry['largestSeekBytes'] / 1024:.0f} KB",
+                    evidence=[{"metric": "files.byPath[].largestSeekBytes", "value": entry["largestSeekBytes"],
+                               "threshold": thresholds["minSeekBytes"]}], where=[path])
+                break
+
+    # --- Threads.
+    blocks = report.get("blocks") or {}
+    if blocks.get("count"):
+        by_kind = blocks.get("byKind") or {}
+        lock_ms = sum(entry.get("milliseconds", 0.0) for name, entry in by_kind.items() if name in ("critical section", "mutex"))
+        if timings_ok and lock_ms / count >= rule("lock_contention")["minMsPerFrame"]:
+            site = next((entry.get("site", "") for entry in (blocks.get("bySite") or []) if any(k in entry.get("site", "") for k in ("lock", "Lock", "mutex", "critical"))),
+                        (blocks.get("bySite") or [{}])[0].get("site", ""))
+            add("lock_contention", f"Threads wait {lock_ms / count:.2f} ms a frame on locks",
+                cost=lock_ms / count,
+                evidence=[{"metric": "blocks.byKind.lock.milliseconds", "value": round(lock_ms, 2),
+                           "threshold": round(rule("lock_contention")["minMsPerFrame"] * count, 2)}], where=[site])
+        sleep_ms = (by_kind.get("sleep") or {}).get("milliseconds", 0.0)
+        if timings_ok and sleep_ms / count >= rule("sleep_in_frame")["minMsPerFrame"]:
+            site = (blocks.get("bySite") or [{}])[0].get("site", "")
+            add("sleep_in_frame", f"Sleeping takes {sleep_ms / count:.2f} ms a frame",
+                cost=sleep_ms / count,
+                evidence=[{"metric": "blocks.byKind.sleep.milliseconds", "value": round(sleep_ms, 2),
+                           "threshold": round(rule("sleep_in_frame")["minMsPerFrame"] * count, 2)}], where=[site])
+    switches = report.get("switches")
+    if switches and timings_ok:
+        preempt_ms = sum(entry.get("milliseconds", 0.0) for entry in (switches.get("preemptions") or []))
+        if preempt_ms / count >= rule("preempted_span")["minPreemptMsPerFrame"]:
+            top = (switches.get("preemptions") or [{}])[0]
+            add("preempted_span", f"Preemptions take {preempt_ms / count:.2f} ms a frame across {switches.get('count', 0)} switches",
+                cost=0.0, evidence=[{"metric": "switches.preemptions[].milliseconds", "value": round(preempt_ms, 2),
+                                     "threshold": round(rule("preempted_span")["minPreemptMsPerFrame"] * count, 2)}],
+                where=[f"{top.get('from', '?')} -> {top.get('to', '?')}"])
+
+    # --- Audio.
+    audio = report.get("audio")
+    if audio:
+        spans = report.get("spans") or {}
+        mix_span = next(((name, entry) for name, entry in spans.items() if "SDL mix" in name or "audio" in name.lower() and "mix" in name.lower()), None)
+        if mix_span and timings_ok:
+            name, entry = mix_span
+            self_ms = entry.get("selfMilliseconds", 0.0) / count
+            if self_ms >= rule("software_mixing_cost")["minMsPerFrame"]:
+                where = []
+                for line in (cpu.get("titleLines") or [])[:1] + (cpu.get("hottestLines") or [])[:1]:
+                    if line.get("line") and line["line"] not in where:
+                        where.append(line["line"])
+                if cpu.get("self") and cpu["self"][0].get("function", "") not in where:
+                    where.append(cpu["self"][0].get("function", ""))
+                where.append(name)
+                add("software_mixing_cost", f"{name} takes {self_ms:.2f} ms a frame on the audio thread",
+                    cost=self_ms,
+                    evidence=[{"metric": f"spans.{name}.selfMilliseconds", "value": round(self_ms, 2),
+                               "threshold": rule("software_mixing_cost")["minMsPerFrame"]}], where=where)
+        buffered = audio.get("streamBufferedMilliseconds") or {}
+        dry = audio.get("dryMarks", 0)
+        thresholds = rule("stream_underruns")
+        if dry >= thresholds["minDryMarks"] or (buffered.get("min") is not None and buffered["min"] < thresholds["minBufferedMs"]):
+            add("stream_underruns", f"The audio stream runs dry {dry} times (lowest buffer {buffered.get('min', '?')} ms)",
+                evidence=[{"metric": "audio.dryMarks", "value": dry, "threshold": thresholds["minDryMarks"]}], where=["audio stream"])
+
+    # --- Hardware counters.
+    counter_summary = (report.get("cpu") or {}).get("counters")
+    if counter_summary:
+        events_ = counter_summary.get("events") or []
+        totals = counter_summary.get("totals") or [0, 0]
+        seconds = counter_summary.get("seconds") or 0.0
+        milliseconds = seconds * 1000.0
+        top_function = ((counter_summary.get("functions") or [{}])[0]).get("function", "")
+
+        def count_rate(event, unit):
+            if event not in events_:
+                return 0.0
+            value = totals[events_.index(event)]
+            if unit == "ms":
+                return value / milliseconds if milliseconds else 0.0
+            if unit == "1000":
+                inst = totals[events_.index("INST_RETIRED")] if "INST_RETIRED" in events_ else 0
+                return value / inst * 1000.0 if inst else 0.0
+            return value / seconds if seconds else 0.0
+
+        thresholds = rule("cache_misses")
+        lines_rate = count_rate("DCU_LINES_IN", "ms") + count_rate("L2_LINES_IN", "ms")
+        if ("DCU_LINES_IN" in events_ or "L2_LINES_IN" in events_) and lines_rate >= thresholds["minLinesPerMs"]:
+            where = []
+            for line in (cpu.get("titleLines") or [])[:1] + (cpu.get("hottestLines") or [])[:1]:
+                if line.get("line") and line["line"] not in where:
+                    where.append(line["line"])
+            if top_function and top_function not in where:
+                where.append(top_function)
+            add("cache_misses", f"Cache line fills run at {lines_rate:.1f} per ms",
+                evidence=[{"metric": "cpu.counters.rates", "value": round(lines_rate, 2), "threshold": thresholds["minLinesPerMs"]}],
+                where=where)
+        if "BR_MISS_PRED_RETIRED" in events_:
+            rate = count_rate("BR_MISS_PRED_RETIRED", "1000")
+            if rate >= rule("branch_mispredictions")["minRatePer1000"]:
+                add("branch_mispredictions", f"Branch mispredictions run at {rate:.1f} per 1,000 instructions",
+                    evidence=[{"metric": "cpu.counters.rates", "value": round(rate, 2),
+                               "threshold": rule("branch_mispredictions")["minRatePer1000"]}], where=[top_function] if top_function else [])
+        if "FP_ASSIST" in events_:
+            rate = count_rate("FP_ASSIST", "1000")
+            if rate >= rule("float_assists")["minRatePer1000"]:
+                add("float_assists", f"Microcode assists run at {rate:.1f} per 1,000 instructions",
+                    evidence=[{"metric": "cpu.counters.rates", "value": round(rate, 2),
+                               "threshold": rule("float_assists")["minRatePer1000"]}], where=[top_function] if top_function else [])
+        if "PARTIAL_RAT_STALLS" in events_:
+            rate = count_rate("PARTIAL_RAT_STALLS", "ms")
+            if rate >= rule("partial_register_stalls")["minRatePerMs"]:
+                add("partial_register_stalls", f"Partial-register stalls run at {rate:.1f} per ms",
+                    evidence=[{"metric": "cpu.counters.rates", "value": round(rate, 2),
+                               "threshold": rule("partial_register_stalls")["minRatePerMs"]}], where=[top_function] if top_function else [])
+
+    # --- NV2A findings -> unified findings.
+    nv2a = report.get("nv2a") or {}
+    nv2a_map = {
+        "F1": "nv2a_dead_combiner_stage", "F2": "nv2a_texture_bound_unread", "F3": "nv2a_long_combiner_setup",
+        "F4": "nv2a_anisotropy_on", "F5": "nv2a_texture_no_mipmaps", "F6": "nv2a_linear_texture",
+        "F7": "nv2a_texture_shader_unused", "F8": "nv2a_clip_planes_take_stages", "F9": "nv2a_heavy_vertex_load",
+        "F10": "nv2a_depth_culling_off", "F11": "nv2a_unmeasured_draws", "F12": "nv2a_depth_only_clear",
+        "F13": "nv2a_always_depth_write", "F14": "nv2a_unindexed_triangles", "F15": "nv2a_fat_vertices",
+        "F16": "nv2a_vertex_cache_order", "F17": "nv2a_target_not_cullable",
+    }
+    for entry in nv2a.get("findings") or []:
+        rule_id = nv2a_map.get(entry.get("id"))
+        if not rule_id:
+            continue
+        details = entry.get("details") or {}
+        if rule_id == "nv2a_dead_combiner_stage" and not details.get("dead stages"):
+            # A fixed-function draw's single copy-only combiner stage is the GL's normal set-up, not a title problem.
+            continue
+        detail_text = ", ".join(f"{name} {value}" for name, value in details.items())
+        summary = entry.get("what", rule_id).replace("-", " ")
+        if detail_text:
+            summary += f" ({detail_text})"
+        cost = entry.get("gpuMilliseconds", 0.0) if timings_ok else 0.0
+        where = [site.get("site", "") for site in (entry.get("sites") or [])[:3] if site.get("site")]
+        if entry.get("where"):
+            where = [entry["where"]] + where
+        add(rule_id, summary, cost=cost,
+            evidence=[{"metric": "nv2a.findings[].gpuMilliseconds", "value": round(entry.get("gpuMilliseconds", 0.0), 3),
+                       "threshold": 0}],
+            where=where[:3], confidence="measured" if entry.get("gpuMilliseconds", 0.0) > 0 else "static",
+            source_finding=entry.get("id"))
+
+    # --- Order: capture-quality first; specific causes before a span that merely owns the frame; severity, then cost.
+    severity_rank = {"high": 0, "medium": 1, "low": 2, "info": 3}
+    order = {rule_id: index for index, rule_id in enumerate(PROFILE_FINDING_RULES)}
+    specific = {"hot_function", "hot_line", "kernel_time", "worker_thread_load", "immediate_mode_draws",
+                "state_resent_per_draw", "client_arrays_staged", "combiner_setups_built", "cache_misses",
+                "branch_mispredictions", "float_assists", "partial_register_stalls"}
+    if any(item["id"] in specific for item in findings):
+        findings = [item for item in findings if item["id"] != "span_dominates"]
+    quality_findings.sort(key=lambda item: (-item["costMsPerFrame"], severity_rank.get(item["severity"], 9), order.get(item["id"], 999)))
+    findings.sort(key=lambda item: (severity_rank.get(item["severity"], 9), -item["costMsPerFrame"], order.get(item["id"], 999)))
+    findings = quality_findings + findings
+
+    # --- Verdict.
+    performance = [item for item in findings if item["category"] != "capture"]
+    if not frames.get("count", 0):
+        status = "unknown"
+        bottleneck = "unknown"
+        summary = "No frames ended through the SDK: capture a title that swaps frames or calls profile::EndFrame."
+    elif xemu:
+        status = "counts_only"
+        bottleneck = "unknown"
+        summary = f"xemu capture ({frames.get('count', 0)} frames, {average:.1f} ms average): timings are the host PC's; counts and static facts only"
+    elif over_budget > 0:
+        status = "over_budget"
+        if any(item["id"] == "gpu_bound" for item in performance):
+            bottleneck = "gpu"
+            label = "GPU-bound"
+        elif any(item["id"] == "cpu_bound" for item in performance):
+            bottleneck = "cpu"
+            label = "CPU-bound"
+        else:
+            bottleneck = "unknown"
+            label = "budget exceeded"
+        summary = (f"OVER BUDGET, {label}. {average:.1f} ms average against {budget:g} ms, "
+                   f"{over_budget} of {frames.get('count', 0)} frames over.")
+    else:
+        status = "within_budget"
+        bottleneck = "none"
+        summary = (f"ON BUDGET. {average:.1f} ms average against {budget:g} ms, "
+                   f"{over_budget} of {frames.get('count', 0)} frames over.")
+    if performance:
+        first = performance[0]
+        next_step = (f"fix 1 ({first['id']}), capture again, then `xodk profile compare before.xprof after.xprof`")
+    elif status == "over_budget":
+        next_step = "capture with `bin/xodk profile capture --for draws` for the CPU and draw detail"
+    elif status == "within_budget":
+        next_step = "no action needed; the frame is within budget"
+    else:
+        next_step = "capture a drawing title, or check that it ends frames through the SDK"
+    verdict = {"status": status, "bottleneck": bottleneck, "summary": summary, "trust": trust_level,
+               "trustSummary": trust_text, "next": next_step, "capturedWith": profile_report_capture_options(capture, report)}
+    quality = {"trust": trust_level, "summary": trust_text, "problems": problems, "overwritten": lost,
+               "gaps": len(gaps), "stacksCutShare": round(cut_share, 3), "xemu": xemu,
+               "omittedFeatures": list(omitted)}
+    return verdict, quality, findings
+
+
+def profile_report_data(capture, budget_ms=None, finding_settings=None):
     """What a capture says: frames (and the slowest), each thread's spans by name (calls, total and self time), waits, the
     GPU's frames and passes, counters and marks. Times in milliseconds. budget_ms: the frame budget to judge frames
     against (default: the capture's budgetMs, else the display's period from the title's refresh rate)."""
@@ -4729,7 +6358,9 @@ def profile_report_data(capture, budget_ms=None):
     file_stacks, file_calls, last_file_call = {}, [], {}
     count_series = {}
     tracked_counters = {"allocations a frame", "frees a frame", "allocated bytes a frame", "freed bytes a frame",
-                        "audio voices in use", "audio voices total", "audio stream buffered ms", "audio dsp load"}
+                        "audio voices in use", "audio voices total", "audio stream buffered ms", "audio dsp load",
+                        "depth-only clears leaving stencil a frame", "GL_ALWAYS depth writes a frame",
+                        "free memory", "heap used", "GPU heap used"}
     span_intervals = {}
     spans, waits = {}, {}
     stacks, wait_stacks, threads = {}, {}, set()
@@ -4737,17 +6368,26 @@ def profile_report_data(capture, budget_ms=None):
     scope_spans, last_span_end = [], {}
     last_frame_time = None
     frame_intervals, vblank_times = [], []
+    unmeasured_counts, unmeasured_frame = {}, None
+    combiner_setups, programs, sampling_by_thread = {}, {}, {}
+    targets, target_by_thread = {}, {}
+    frame_positions = []
+    current_frame, last_frame_value = 1, 0
     first_time = capture["events"][0][1] if capture["events"] else 0
     for sequence, time_, thread, kind, name_index, value, extra in capture["events"]:
         kind = PROFILE_EVENT_TYPES.get(kind, "?")
         block_object = name_index
-        name = "" if kind in ("block_begin", "block_end") else names[name_index]
+        name = "" if kind in ("block_begin", "block_end") or name_index is not None and kind in (
+            "pipeline_combiners", "pipeline_program", "draw_pipeline", "draw_sampling", "target", "draw_geometry",
+            "draw_position", "frame_position") else names[name_index]
         threads.add(thread)
         if kind == "frame":
             if last_frame_time is not None:
                 frames.append({"frame": value, "milliseconds": (time_ - last_frame_time) / cycles, "at": (time_ - first_time) / cycles})
                 frame_intervals.append((last_frame_time, time_))
             last_frame_time = time_
+            last_frame_value = value
+            current_frame = value + 1
         elif kind == "vblank":
             vblank_times.append(time_)
         elif kind in ("begin", "wait_begin"):
@@ -4779,6 +6419,10 @@ def profile_report_data(capture, budget_ms=None):
             entry["milliseconds"] += value / 1e6
             entry["longest"] = max(entry["longest"], value / 1e6)
         elif kind == "count":
+            if name in PROFILE_UNMEASURED_COUNTERS:
+                unmeasured_counts[PROFILE_UNMEASURED_COUNTERS[name]] = value
+                unmeasured_frame = last_frame_value or max(0, current_frame - 1)
+                continue
             entry = counters.setdefault(name, {"lowest": value, "highest": value, "last": value})
             entry["lowest"] = min(entry["lowest"], value)
             entry["highest"] = max(entry["highest"], value)
@@ -4806,7 +6450,11 @@ def profile_report_data(capture, budget_ms=None):
             open_spans = stacks.get(thread) or []
             last_draw[thread] = {"cycles": value & 0xFFFFFFFF, "elements": value >> 32, "span": open_spans[-1][0] if open_spans else "",
                                  "site": name or "(the SDK's own)", "parts": [0] * 9, "groups": 0, "stagedBytes": 0,
-                                 "at": (time_ - first_time) / cycles}
+                                 "at": (time_ - first_time) / cycles, "frame": current_frame}
+            if thread in target_by_thread:
+                last_draw[thread]["target"] = target_by_thread[thread]
+            if thread in sampling_by_thread:
+                last_draw[thread]["sampling"] = sampling_by_thread[thread]
             draws.append(last_draw[thread])
             draws_by_sequence[sequence] = last_draw[thread]
         elif kind == "draw_parts" and thread in last_draw:
@@ -4862,6 +6510,67 @@ def profile_report_data(capture, budget_ms=None):
         elif kind == "draw_gpu" and isinstance(value, list) and value[0] in draws_by_sequence:
             draws_by_sequence[value[0]]["gpuNanoseconds"] = value[1]
             draws_by_sequence[value[0]]["pixels"] = value[2]
+        elif kind == "pipeline_combiners":
+            combiner_setups[name_index] = profile_decode_combiner_setup(name_index, extra, value)
+        elif kind == "pipeline_program":
+            programs[name_index] = profile_decode_program(name_index, extra, value)
+        elif kind == "draw_pipeline" and thread in last_draw:
+            last_draw[thread]["setupNumber"] = name_index
+            last_draw[thread]["pipeline"] = profile_decode_draw_pipeline(name_index, value, extra)
+        elif kind == "draw_sampling":
+            state = profile_decode_sampling(value, extra)
+            sampling_by_thread[thread] = state
+            if thread in last_draw:
+                last_draw[thread]["sampling"] = state
+        elif kind == "target":
+            targets[name_index] = profile_decode_target(name_index, value)
+            target_by_thread[thread] = name_index
+        elif kind == "draw_geometry" and thread in last_draw:
+            last_draw[thread]["geometry"] = profile_decode_draw_geometry(value, extra)
+        elif kind == "draw_position" and thread in last_draw:
+            last_draw[thread]["pushBufferPosition"] = value
+        elif kind == "frame_position":
+            frame_positions.append({"frame": extra, "time": time_, "position": value})
+    measured_draws = [draw for draw in draws if "gpuNanoseconds" in draw]
+    captured_frame_number = unmeasured_frame if unmeasured_frame is not None else (measured_draws[0].get("frame") if measured_draws else None)
+    captured_frame_draws = [draw for draw in draws if captured_frame_number is not None and draw.get("frame") == captured_frame_number]
+    if unmeasured_counts:
+        # A measured draw's GPU time runs from the report after the draw before to its own report: unmeasured draws
+        # between the two are charged to it. Unmeasured draws before the first measured draw are before its first
+        # report and are not charged to it.
+        seen_measured = pending_unmeasured = False
+        for draw in captured_frame_draws:
+            if "gpuNanoseconds" in draw:
+                if pending_unmeasured:
+                    draw["includesUnmeasured"] = True
+                pending_unmeasured = False
+                seen_measured = True
+            elif seen_measured:
+                pending_unmeasured = True
+    captured_unmeasured = ({cause: int(unmeasured_counts.get(cause, 0)) for cause in PROFILE_UNMEASURED_CAUSES}
+                           if unmeasured_counts else None)
+    for target in targets.values():
+        target.update({"draws": 0, "vertices": 0, "pixels": 0, "gpuMilliseconds": 0.0, "titleDisabledDraws": 0,
+                       "stencilFailDraws": 0})
+    for draw in draws:
+        target = targets.get(draw.get("target"))
+        if target is None:
+            continue
+        target["draws"] += 1
+        target["vertices"] += draw.get("elements", 0)
+        if "gpuNanoseconds" in draw:
+            target["pixels"] += draw.get("pixels", 0)
+            target["gpuMilliseconds"] += draw["gpuNanoseconds"] / 1e6
+        pipeline = draw.get("pipeline")
+        if pipeline:
+            if "title turned it off" in pipeline.get("depthCullingOff", []):
+                target["titleDisabledDraws"] += 1
+            if "stencil fail operation" in pipeline.get("depthCullingOff", []):
+                target["stencilFailDraws"] += 1
+    nv2a_summary = profile_nv2a_summary(draws, combiner_setups, programs, captured_unmeasured, max(len(frames), 1),
+                                        finding_settings, targets=targets, count_series=count_series,
+                                        hardware=capture.get("nv2aHardware"))
+    gpu_sampling = profile_gpu_sampling_summary(capture, draws, nv2a_summary, frame_positions, cycles)
     frame_times = [frame["milliseconds"] for frame in frames]
     seconds = (capture["events"][-1][1] - first_time) / cycles / 1000.0 if capture["events"] else 0.0
     budget_ms = float(budget_ms if budget_ms is not None else capture.get("budgetMs", profile_default_budget_ms(capture["events"], capture.get("video", ""))))
@@ -4904,6 +6613,14 @@ def profile_report_data(capture, budget_ms=None):
         if adjusted_spans:
             counter_summary["spanPreemptionsSubtracted"] = adjusted_spans
         cpu_summary["counters"] = counter_summary
+    frame_count = max(len(frames), 1)
+    for entry in spans.values():
+        entry["msPerFrame"] = entry["milliseconds"] / frame_count
+        entry["selfMsPerFrame"] = entry["selfMilliseconds"] / frame_count
+        entry["longestMilliseconds"] = entry["longest"]
+    for entry in waits.values():
+        entry["msPerFrame"] = entry["milliseconds"] / frame_count
+        entry["longestMilliseconds"] = entry["longest"]
     report = {
         "title": capture.get("title", ""), "console": capture.get("console", ""), "seconds": seconds, "threads": len(threads),
         "frames": {"count": len(frames), "averageMilliseconds": sum(frame_times) / len(frame_times) if frame_times else 0.0,
@@ -4917,6 +6634,7 @@ def profile_report_data(capture, budget_ms=None):
         "gpu": {"frames": len(gpu_frames), "averageMilliseconds": sum(frame["milliseconds"] for frame in gpu_frames) / len(gpu_frames)
                 if gpu_frames else 0.0, "longestMilliseconds": max((frame["milliseconds"] for frame in gpu_frames), default=0.0),
                 "passes": {name: {"averageMilliseconds": entry["milliseconds"] / entry["frames"], "longestMilliseconds": entry["longest"],
+                                  "totalMilliseconds": entry["milliseconds"], "msPerFrame": entry["milliseconds"] / frame_count,
                                   "frames": entry["frames"]} for name, entry in gpu_passes.items()}},
         "counters": counters, "marks": marks, "blocks": blocks_summary, "overwritten": capture.get("overwritten", 0),
         "gaps": capture.get("gaps", []),
@@ -4928,9 +6646,13 @@ def profile_report_data(capture, budget_ms=None):
         "audio": profile_audio_summary(count_series, marks),
         "memory": profile_memory_summary(counters),
         "resources": profile_resource_summary(snapshots),
-        "capturedFrame": profile_captured_frame([draw for draw in draws if "gpuNanoseconds" in draw], cycles,
-                                                counters.get("screen pixels", {}).get("last", 0)),
+        "capturedFrame": profile_captured_frame(measured_draws, cycles, counters.get("screen pixels", {}).get("last", 0),
+                                                captured_unmeasured, captured_frame_draws),
     }
+    if nv2a_summary is not None:
+        report["nv2a"] = nv2a_summary
+    if gpu_sampling is not None:
+        report["gpuSampling"] = gpu_sampling
     if thread_names:
         report["threadNames"] = {f"{thread:08x}": name for thread, name in sorted(thread_names.items())}
     thread_rows = []
@@ -4952,6 +6674,12 @@ def profile_report_data(capture, budget_ms=None):
         report["snapshotDiff"] = snapshot_diff
     if capture.get("oxosMemory"):
         report["oxosMemory"] = capture["oxosMemory"]
+    report["reportVersion"] = PROFILE_REPORT_VERSION
+    report["capturedWith"] = profile_report_capture_options(capture, report)
+    verdict, quality, findings = profile_diagnose(capture, report, draws, count_series, cycles, file_calls)
+    report["verdict"] = verdict
+    report["captureQuality"] = quality
+    report["findings"] = findings
     return report
 
 
@@ -5701,17 +7429,24 @@ def profile_resource_summary(snapshots):
             "largest": sorted(resources, key=lambda resource: -resource["bytes"])[:30]}
 
 
-def profile_captured_frame(draws, cycles, screen_pixels):
+def profile_captured_frame(draws, cycles, screen_pixels, unmeasured=None, frame_draws=None):
     """The frame captured draw by draw (--frame): each draw's GPU time (from the end of the draw before) and the pixels it
-    wrote, the costliest first, and the frame's overdraw (pixels written over the screen's)."""
-    if not draws:
+    wrote, the costliest first, and the frame's overdraw (pixels written over the screen's). unmeasured: counts of draws
+    left unmeasured by cause; a measured draw whose GPU time includes unmeasured draws before it is flagged."""
+    unmeasured_total = sum(unmeasured.values()) if unmeasured else 0
+    if not draws and unmeasured is None:
         return {"draws": 0}
     gpu = sum(draw["gpuNanoseconds"] for draw in draws) / 1e6
     pixels = sum(draw["pixels"] for draw in draws)
-    listed = [{"draw": index, "span": draw["span"] or "(no span)", "site": draw.get("site", ""), "gpuMilliseconds": draw["gpuNanoseconds"] / 1e6,
-               "pixels": draw["pixels"],
-               "cpuMicroseconds": draw["cycles"] / cycles * 1000.0, "elements": draw["elements"],
-               "sent": [name for bit, name in enumerate(PROFILE_DRAW_GROUPS) if draw["groups"] & (1 << bit)]} for index, draw in enumerate(draws)]
+    listed = []
+    for index, draw in enumerate(draws):
+        entry = {"draw": index, "span": draw["span"] or "(no span)", "site": draw.get("site", ""),
+                 "gpuMilliseconds": draw["gpuNanoseconds"] / 1e6, "pixels": draw["pixels"],
+                 "cpuMicroseconds": draw["cycles"] / cycles * 1000.0, "elements": draw["elements"],
+                 "sent": [name for bit, name in enumerate(PROFILE_DRAW_GROUPS) if draw["groups"] & (1 << bit)]}
+        if draw.get("includesUnmeasured"):
+            entry["includesUnmeasured"] = True
+        listed.append(entry)
     spans, sites = {}, {}
     for entry in listed:
         for table, key in ((spans, entry["span"]), (sites, entry["site"])):
@@ -5719,11 +7454,702 @@ def profile_captured_frame(draws, cycles, screen_pixels):
             group["draws"] += 1
             group["gpuMilliseconds"] += entry["gpuMilliseconds"]
             group["pixels"] += entry["pixels"]
-    return {"draws": len(draws), "gpuMilliseconds": gpu, "pixels": pixels, "screenPixels": screen_pixels,
-            "overdraw": pixels / screen_pixels if screen_pixels else 0.0,
-            "bySpan": dict(sorted(spans.items(), key=lambda item: -item[1]["gpuMilliseconds"])),
-            "bySite": [dict(site=site, **entry) for site, entry in sorted(sites.items(), key=lambda item: -item[1]["gpuMilliseconds"])],
-            "costliest": sorted(listed, key=lambda entry: (-entry["gpuMilliseconds"], -entry["pixels"]))[:20], "inOrder": listed}
+    result = {"draws": len(draws), "gpuMilliseconds": gpu, "pixels": pixels, "screenPixels": screen_pixels,
+              "overdraw": pixels / screen_pixels if screen_pixels else 0.0,
+              "bySpan": dict(sorted(spans.items(), key=lambda item: -item[1]["gpuMilliseconds"])),
+              "bySite": [dict(site=site, **entry) for site, entry in sorted(sites.items(), key=lambda item: -item[1]["gpuMilliseconds"])],
+              "costliest": sorted(listed, key=lambda entry: (-entry["gpuMilliseconds"], -entry["pixels"]))[:20], "inOrder": listed}
+    if unmeasured is not None:
+        result["unmeasured"] = {cause: int(unmeasured.get(cause, 0)) for cause in PROFILE_UNMEASURED_CAUSES}
+        result["totalDraws"] = len(draws) + unmeasured_total
+    return result
+
+
+def profile_unpack64(value):
+    """A 64-bit packed event value as the capture keeps it: one number, or its low and high 32-bit halves."""
+    if isinstance(value, list):
+        return (int(value[0]) & 0xFFFFFFFF) | ((int(value[1]) & 0xFFFFFFFF) << 32)
+    return int(value) & 0xFFFFFFFFFFFFFFFF
+
+
+def profile_bits(value, count=32):
+    return [index for index in range(count) if (value >> index) & 1]
+
+
+def profile_decode_combiner_setup(setup, stage_count, value):
+    """The PIPELINE_COMBINERS record as the report names its fields (profile.hpp EventType::PIPELINE_COMBINERS)."""
+    packed = profile_unpack64(value)
+    dead = packed & 0xFF
+    copy = (packed >> 8) & 0xFF
+    reads = (packed >> 16) & 0xF
+    enabled = (packed >> 20) & 0xF
+    constants = (packed >> 24) & 0xFFFF
+    final_inputs = (packed >> 40) & 0xFF
+    flags = (packed >> 48) & 0x7
+    shader_reads = (packed >> 51) & 0xF
+    return {"setup": setup, "stages": stage_count, "deadStages": profile_bits(dead, stage_count),
+            "copyOnlyStages": profile_bits(copy, stage_count), "readsTextureUnits": profile_bits(reads, 4),
+            "enabledTextureUnits": profile_bits(enabled, 4), "shaderReadTextureUnits": profile_bits(shader_reads, 4),
+            "constantsRead": [[stage, constant] for stage in range(stage_count) for constant in range(2)
+                              if (constants >> (stage * 2 + constant)) & 1],
+            "finalInputs": [letter for index, letter in enumerate("ABCDEFG") if (final_inputs >> index) & 1],
+            "readsFog": bool(flags & 1), "readsSecondary": bool(flags & 2), "perStageConstants": bool(flags & 4)}
+
+
+def profile_decode_program(serial, slots, value):
+    """The PIPELINE_PROGRAM record (profile.hpp EventType::PIPELINE_PROGRAM)."""
+    packed = int(value) if not isinstance(value, list) else profile_unpack64(value)
+    kind = packed & 0x3
+    attributes = (packed >> 2) & 0xFFFF
+    outputs = (packed >> 18) & 0xFFFF
+    return {"serial": serial, "slots": slots, "kind": PROFILE_PROGRAM_KINDS[kind] if kind < len(PROFILE_PROGRAM_KINDS) else "?",
+            "attributesRead": profile_bits(attributes, 16),
+            "outputsWritten": [PROFILE_PROGRAM_OUTPUTS.get(index, f"output {index}") if index in PROFILE_PROGRAM_OUTPUTS else index
+                               for index in profile_bits(outputs, 16)],
+            "constantsRead": (packed >> 34) & 0xFF}
+
+
+def profile_decode_draw_pipeline(setup, value, extra):
+    """The DRAW_PIPELINE record (profile.hpp EventType::DRAW_PIPELINE)."""
+    packed = int(value) if not isinstance(value, list) else profile_unpack64(value)
+    flags = (packed >> 32) & 0xFF
+    depth = (packed >> 24) & 0xFF
+    primitive = extra & 0xF
+    source = (extra >> 5) & 0x3
+    reasons = []
+    if not (depth & 1):
+        if depth & 2:
+            reasons.append("stencil fail operation")
+        if depth & 4:
+            reasons.append("16-bit depth")
+        if depth & 8:
+            reasons.append("title turned it off")
+    return {"setup": setup, "primitive": PROFILE_DRAW_PRIMITIVES[primitive] if primitive < len(PROFILE_DRAW_PRIMITIVES) else "?",
+            "indexed": bool(extra & 0x10), "vertexSource": PROFILE_VERTEX_SOURCES[source], "program": bool(extra & 0x80),
+            "programSerial": packed & 0xFFFF, "lights": (extra >> 8) & 0xF, "textureShader": bool(extra & 0x1000),
+            "vertexBytes": (packed >> 16) & 0xFF, "depthCulling": bool(depth & 1), "depthCullingOff": reasons,
+            "blend": bool(flags & 1), "alphaTest": bool(flags & 2), "depthWrite": bool(flags & 4), "stencil": bool(flags & 8),
+            "colorWriteMask": (flags >> 4) & 0xF, "depthAlwaysWrite": bool(extra & 0x2000)}
+
+
+def profile_decode_target(target, value):
+    """The TARGET record (profile.hpp EventType::TARGET): one render target's facts."""
+    packed = profile_unpack64(value)
+    samples_code = (packed >> 24) & 0x3
+    color_code = (packed >> 26) & 0xF
+    depth_code = (packed >> 30) & 0x7
+    depth_source = (packed >> 40) & 0x7
+    flags = (packed >> 33) & 0x7F
+    tiled = bool(flags & 0x20)
+    compressed = bool(flags & 0x40)
+    return {"target": target, "width": packed & 0xFFF, "height": (packed >> 12) & 0xFFF,
+            "samples": (1, 2, 4, 4)[samples_code],
+            "colorFormat": PROFILE_TARGET_COLOR_FORMATS[color_code] if color_code < len(PROFILE_TARGET_COLOR_FORMATS) else "?",
+            "depthFormat": PROFILE_TARGET_DEPTH_FORMATS[depth_code] if depth_code < len(PROFILE_TARGET_DEPTH_FORMATS) else "?",
+            "hasColor": bool(flags & 1), "hasDepth": bool(flags & 2), "hasStencil": bool(flags & 4),
+            "swizzled": bool(flags & 8), "colorStandIn": bool(flags & 0x10),
+            "depthTiled": tiled, "depthCompressed": compressed,
+            "depthSource": PROFILE_TARGET_DEPTH_SOURCES[depth_source] if depth_source < len(PROFILE_TARGET_DEPTH_SOURCES) else "?",
+            "depthTile": ((packed >> 43) & 0x7) if tiled else None,
+            "depthFirstTag": ((packed >> 46) & 0x1FFFF) if compressed else None,
+            "multisampleFilter": "convolution" if (packed >> 63) & 1 else "tent"}
+
+
+def profile_decode_draw_geometry(value, extra):
+    """The DRAW_GEOMETRY record: a captured indexed draw through the FIFO vertex cache model."""
+    misses, triangles = value if isinstance(value, list) else [value & 0xFFFFFFFF, (value >> 32) & 0xFFFFFFFF]
+    return {"misses": misses, "triangles": triangles,
+            "missRatio": misses / triangles if triangles else 0.0, "cacheSize": extra}
+
+
+def profile_decode_sampling(value, extra):
+    """The DRAW_SAMPLING record as four units' sampling facts (profile.hpp EventType::DRAW_SAMPLING)."""
+    packed = profile_unpack64(value)
+    units = []
+    for unit in range(4):
+        bits = (packed >> (unit * 16)) & 0xFFFF
+        anisotropy_power = (bits >> 5) & 0x3
+        size_class = (bits >> 13) & 0x7
+        shader_mode = (bits >> 9) & 0x7
+        units.append({"enabled": bool(bits & 1), "mipmaps": bool(bits & 2),
+                      "minify": PROFILE_MINIFY_CLASSES[(bits >> 2) & 0x3], "magnifyLinear": bool(bits & 0x10),
+                      "anisotropy": 1 << anisotropy_power, "swizzled": bool(bits & 0x80), "compressed": bool(bits & 0x100),
+                      "shaderMode": PROFILE_SHADER_MODE_CLASSES[shader_mode] if shader_mode < len(PROFILE_SHADER_MODE_CLASSES) else "?",
+                      "clipPlane": bool(bits & 0x1000), "sizeClass": size_class})
+    return {"units": units, "runsWithoutTexture": profile_bits(extra, 4)}
+
+
+class _ProfileFinding:
+    """One finding's draws, the call sites they came from, and its captured-frame pixels and GPU time."""
+    def __init__(self, code, what, advice):
+        self.code, self.what, self.advice = code, what, advice
+        self.indices, self.sites, self.details = set(), {}, {}
+        self.events = 0
+
+    def add(self, draw, index, detail=None, amount=1):
+        if index in self.indices:
+            return
+        self.indices.add(index)
+        site = draw.get("site") or "(the SDK's own)"
+        entry = self.sites.setdefault(site, {"site": site, "draws": 0, "pixels": 0, "gpuMilliseconds": 0.0})
+        entry["draws"] += 1
+        if "gpuNanoseconds" in draw:
+            entry["pixels"] += draw.get("pixels", 0)
+            entry["gpuMilliseconds"] += draw["gpuNanoseconds"] / 1e6
+        if detail is not None:
+            self.details[detail] = self.details.get(detail, 0) + amount
+
+    def finish(self):
+        if not self.indices and not self.events:
+            return None
+        sites = sorted(self.sites.values(), key=lambda entry: (-entry["draws"], -entry["pixels"], entry["site"]))
+        return {"id": self.code, "what": self.what, "where": sites[0]["site"] if sites else "",
+                "draws": len(self.indices) if self.indices else self.events,
+                "pixels": sum(entry["pixels"] for entry in sites), "gpuMilliseconds": sum(entry["gpuMilliseconds"] for entry in sites),
+                "sites": sites[:8], "advice": self.advice, "details": self.details}
+
+
+def profile_target_culling_reasons(target):
+    """Why a render target's depth buffer cannot be culled (PERFORMANCE.md section 4), from its TARGET record."""
+    reasons = []
+    if not target.get("hasDepth") or target.get("depthFormat") == "none":
+        reasons.append("no depth buffer")
+        return reasons
+    if target.get("depthFormat") == "Z16":
+        reasons.append("16-bit depth")
+    if target.get("depthSource") == "depth texture":
+        reasons.append("depth texture")
+    if target.get("swizzled"):
+        reasons.append("power-of-two (swizzled) depth target")
+    if not target.get("depthTiled"):
+        reasons.append("not tiled")
+    return reasons
+
+
+def profile_parse_nv2a_answer(text):
+    """OXOS-NV2A? tiles' answer: the raw line, the tile region registers and the depth compression registers."""
+    if isinstance(text, bytes):
+        text = text.decode(errors="replace")
+    line = text.strip().splitlines()[0] if text.strip() else ""
+    words = line.split()
+    if not words or words[0] != "OXOS-NV2A":
+        return None
+    tokens = {}
+    for word in words[1:]:
+        key, separator, value = word.partition("=")
+        if separator:
+            tokens[key] = value
+    tiles = {}
+    for tile in range(8):
+        value = tokens.get(f"tile{tile}")
+        if not value:
+            continue
+        parts = value.split(",")
+        if len(parts) >= 3:
+            try:
+                tiles[tile] = {"start": int(parts[0], 16), "limit": int(parts[1], 16), "pitch": int(parts[2], 16)}
+            except ValueError:
+                pass
+    zcomp = {}
+    for tile in range(8):
+        value = tokens.get(f"zcomp{tile}")
+        if value is not None:
+            try:
+                zcomp[tile] = int(value, 16)
+            except ValueError:
+                pass
+    return {"line": line, "tokens": tokens, "tiles": tiles, "zcomp": zcomp}
+
+
+def profile_nv2a_hardware_check(target_rows, hardware, only=None):
+    """Compares a render target's TARGET record with the hardware's OXOS-NV2A? tiles registers. only limits it to one
+    target number (the target drawing at the capture's end: a freed target's tile may be released or reused)."""
+    if not hardware:
+        return None
+    answer = hardware if isinstance(hardware, dict) and "tiles" in hardware and "zcomp" in hardware else profile_parse_nv2a_answer(hardware.get("line") if isinstance(hardware, dict) else hardware)
+    if answer is None:
+        return {"available": False}
+    checked, mismatches = 0, []
+    for target in target_rows:
+        if only is not None and target.get("target") != only:
+            continue
+        if not target.get("depthTiled") or target.get("depthTile") is None:
+            continue
+        tile_index = target["depthTile"]
+        tile = answer["tiles"].get(tile_index)
+        if tile is None:
+            continue
+        checked += 1
+        start = tile["start"]
+        if (start & 1) == 0 or (start & 2) == 0:
+            mismatches.append({"target": target["target"], "tile": tile_index,
+                               "what": "target says the depth buffer is tiled, the hardware tile is not a valid depth tile"})
+            continue
+        compression = answer["zcomp"].get(tile_index, 0)
+        hardware_compressed = bool(compression & 0x80000000)
+        hardware_first = ((compression & 0x03FFFFFC) << 2) if hardware_compressed else None
+        if hardware_compressed != target.get("depthCompressed") or (hardware_compressed and hardware_first != target.get("depthFirstTag")):
+            mismatches.append({"target": target["target"], "tile": tile_index, "what": "depth compression",
+                               "targetValue": {"compressed": target.get("depthCompressed"), "firstTag": target.get("depthFirstTag")},
+                               "hardwareValue": {"compressed": hardware_compressed, "firstTag": hardware_first}})
+    return {"available": True, "targetsChecked": checked, "mismatches": mismatches, "line": answer["line"]}
+
+
+def profile_nv2a_summary(draws, combiner_setups, programs, captured_unmeasured, frame_count, finding_settings=None, targets=None,
+                         count_series=None, hardware=None):
+    """The NV2A pipeline, target and geometry tables and findings from the PIPELINE_COMBINERS, PIPELINE_PROGRAM,
+    DRAW_PIPELINE, DRAW_SAMPLING, TARGET and DRAW_GEOMETRY records (XN2, XN4). None when the capture has none."""
+    clear_series = (count_series or {}).get("depth-only clears leaving stencil a frame", [])
+    total_clears = sum(value for value in clear_series if value > 0)
+    target_rows = []
+    target_info = {}
+    if targets:
+        for number, target in sorted(targets.items()):
+            row = dict(target)
+            reasons = profile_target_culling_reasons(row)
+            row["depthCulling"] = not reasons
+            row["depthCullingReasons"] = reasons
+            target_info[number] = row
+            target_rows.append(row)
+    if (not combiner_setups and not programs and not target_rows and not total_clears
+            and not any(draw.get("pipeline") or draw.get("sampling") or draw.get("geometry") for draw in draws)):
+        return None
+    settings = dict(PROFILE_FINDING_DEFAULTS)
+    if finding_settings:
+        settings.update(finding_settings)
+    setups = {number: dict(entry) for number, entry in combiner_setups.items()}
+    setup_stats = {}
+    program_stats = {}
+    by_low16 = {}
+    for serial, program in programs.items():
+        stats = dict(program)
+        stats.update({"draws": 0, "vertices": 0, "gpuMilliseconds": 0.0, "pixels": 0, "sites": {}})
+        program_stats[serial] = stats
+        by_low16.setdefault(serial & 0xFFFF, []).append(serial)
+    draw_pipeline = {"draws": 0, "byPrimitive": {}, "indexed": 0, "nonIndexed": 0, "byVertexSource": {}, "byVertexBytes": {},
+                     "depthCulling": {"on": 0, "off": 0, "stencilFail": 0, "depth16": 0, "titleOff": 0},
+                     "blendOn": 0, "alphaTestOn": 0, "depthWriteOn": 0, "stencilOn": 0, "depthAlwaysWriteOn": 0,
+                     "byShader": {"fixedFunction": 0, "program": 0}, "byStageCount": {}}
+    sampling = {"draws": 0, "byFilter": {}, "byAnisotropy": {}, "byMinify": {},
+                "units": {"enabled": 0, "anisotropic": 0, "noMipmaps": 0, "linear": 0, "compressed": 0,
+                          "textureShader": 0, "clipPlane": 0, "runsWithoutTexture": 0}}
+    findings = {}
+
+    def finding(code, what, advice):
+        if code not in findings:
+            findings[code] = _ProfileFinding(code, what, advice)
+        return findings[code]
+
+    for index, draw in enumerate(draws):
+        pipeline = draw.get("pipeline")
+        sampling_state = draw.get("sampling")
+        captured = "gpuNanoseconds" in draw
+        pixels = draw.get("pixels", 0) if captured else 0
+        gpu_ms = draw["gpuNanoseconds"] / 1e6 if captured else 0.0
+        setup = None
+        if pipeline:
+            draw_pipeline["draws"] += 1
+            primitive = pipeline["primitive"]
+            draw_pipeline["byPrimitive"][primitive] = draw_pipeline["byPrimitive"].get(primitive, 0) + 1
+            draw_pipeline["indexed" if pipeline["indexed"] else "nonIndexed"] += 1
+            source = pipeline["vertexSource"]
+            draw_pipeline["byVertexSource"][source] = draw_pipeline["byVertexSource"].get(source, 0) + 1
+            vertex_bytes = str(pipeline["vertexBytes"])
+            draw_pipeline["byVertexBytes"][vertex_bytes] = draw_pipeline["byVertexBytes"].get(vertex_bytes, 0) + 1
+            draw_pipeline["byShader"]["program" if pipeline["program"] else "fixedFunction"] += 1
+            for name, flag in (("blendOn", "blend"), ("alphaTestOn", "alphaTest"), ("depthWriteOn", "depthWrite"),
+                                ("stencilOn", "stencil")):
+                if pipeline[flag]:
+                    draw_pipeline[name] += 1
+            if pipeline.get("depthAlwaysWrite") and pipeline["depthWrite"]:
+                draw_pipeline["depthAlwaysWriteOn"] += 1
+            depth_culling = draw_pipeline["depthCulling"]
+            if pipeline["depthCulling"]:
+                depth_culling["on"] += 1
+            else:
+                depth_culling["off"] += 1
+                if "stencil fail operation" in pipeline["depthCullingOff"]:
+                    depth_culling["stencilFail"] += 1
+                if "16-bit depth" in pipeline["depthCullingOff"]:
+                    depth_culling["depth16"] += 1
+                if "title turned it off" in pipeline["depthCullingOff"]:
+                    depth_culling["titleOff"] += 1
+            setup_number = pipeline["setup"]
+            setup = setups.get(setup_number)
+            if setup is None:
+                setup = {"setup": setup_number, "unknown": True, "stages": None, "deadStages": [], "copyOnlyStages": [],
+                         "readsTextureUnits": [], "enabledTextureUnits": [], "shaderReadTextureUnits": [], "constantsRead": [],
+                         "finalInputs": []}
+                setups[setup_number] = setup
+            stats = setup_stats.setdefault(setup_number, {"draws": 0, "vertices": 0, "gpuMilliseconds": 0.0, "pixels": 0, "sites": {}})
+            stats["draws"] += 1
+            stats["vertices"] += draw.get("elements", 0)
+            stats["gpuMilliseconds"] += gpu_ms
+            stats["pixels"] += pixels
+            site = draw.get("site") or "(the SDK's own)"
+            stats["sites"][site] = stats["sites"].get(site, 0) + 1
+            if captured:
+                stages = setup["stages"] or 0
+                entry = draw_pipeline["byStageCount"].setdefault(stages, {"stages": stages, "draws": 0, "pixels": 0,
+                                                                           "gpuMilliseconds": 0.0})
+                entry["draws"] += 1
+                entry["pixels"] += pixels
+                entry["gpuMilliseconds"] += gpu_ms
+            if pipeline["program"]:
+                serial = pipeline["programSerial"]
+                candidates = by_low16.get(serial, [])
+                key = candidates[0] if candidates else ("unknown", serial)
+                stats = program_stats.get(key)
+                if stats is None:
+                    stats = {"serial": serial, "slots": None, "kind": "unknown", "attributesRead": [], "outputsWritten": [],
+                             "constantsRead": None, "unknown": True, "draws": 0, "vertices": 0, "gpuMilliseconds": 0.0,
+                             "pixels": 0, "sites": {}, "_indices": []}
+                    program_stats[key] = stats
+                if "_indices" not in stats:
+                    stats["_indices"] = []
+                if "_vertices" not in stats:
+                    stats["_vertices"] = []
+                stats["draws"] += 1
+                stats["vertices"] += draw.get("elements", 0)
+                stats["gpuMilliseconds"] += gpu_ms
+                stats["pixels"] += pixels
+                stats["sites"][site] = stats["sites"].get(site, 0) + 1
+                stats["_indices"].append(index)
+                stats["_vertices"].append(draw.get("elements", 0))
+                if stats["slots"] is not None and stats["slots"] * draw.get("elements", 0) >= settings["heavyProgramLoad"]:
+                    finding("F9", "heavy vertex load", "PERFORMANCE.md section 4: shorten vertex programs or reduce vertices; "
+                            "rank programs by slots times vertices.").add(draw, index)
+            else:
+                lights = pipeline["lights"]
+                if lights > 0:
+                    if lights * draw.get("elements", 0) >= settings["heavyLightingLoad"]:
+                        finding("F9", "heavy vertex load", "PERFORMANCE.md section 4: reduce enabled lights or vertices "
+                                "(fixed-function lighting is per vertex).").add(draw, index, f"{lights} lights")
+            # Combiner findings F1-F3.
+            if setup.get("deadStages") or setup.get("copyOnlyStages"):
+                if (not captured) or pixels > 0:
+                    what = "dead or copy-only combiner stage"
+                    f1 = finding("F1", what, "PERFORMANCE.md section 4: merge passes into the combiners; remove stages whose "
+                                 "outputs nothing reads.")
+                    f1.add(draw, index)
+                    if setup.get("deadStages"):
+                        f1.details["dead stages"] = f1.details.get("dead stages", 0) + len(setup["deadStages"])
+                    if setup.get("copyOnlyStages"):
+                        f1.details["copy-only stages"] = f1.details.get("copy-only stages", 0) + len(setup["copyOnlyStages"])
+            unread = sorted(set(setup["enabledTextureUnits"]) - set(setup["readsTextureUnits"]) - set(setup["shaderReadTextureUnits"]))
+            if unread:
+                finding("F2", "texture bound but never read", "PERFORMANCE.md section 4: disable unused texture units or read "
+                        "their stage; every enabled stage costs texture setup and reads.").add(draw, index, f"unit {unread[0]}" if len(unread) == 1 else "units")
+            stages = setup["stages"] or 0
+            if stages >= settings["longStageCount"] and captured and pixels >= settings["longStageMinPixels"]:
+                finding("F3", "long combiner set-up over many pixels", "PERFORMANCE.md section 4: fewer general stages cost less fill; "
+                        "merge passes into fewer combiners.").add(draw, index, f"{stages} stages")
+            # Depth culling off (F10).
+            if not pipeline["depthCulling"]:
+                reasons = ", ".join(pipeline["depthCullingOff"]) if pipeline["depthCullingOff"] else "off"
+                finding("F10", "depth culling off", "PERFORMANCE.md section 4: keep Z-cull on; prefer Z24S8, avoid stencil "
+                        "fail operations and do not disable culling.").add(draw, index, reasons)
+            elements = draw.get("elements", 0)
+            # GL_ALWAYS with depth writes (F13).
+            if pipeline.get("depthAlwaysWrite") and pipeline["depthWrite"] and captured and pixels >= settings["alwaysDepthMinPixels"]:
+                finding("F13", "GL_ALWAYS with depth writes", "PERFORMANCE.md section 4: avoid GL_ALWAYS with depth writes on "
+                        "big surfaces; the packets cannot be stored compressed.").add(draw, index)
+            # Geometry (F14-F16).
+            if primitive == "triangles" and not pipeline["indexed"] and elements >= settings["largeMeshVertices"]:
+                finding("F14", "unindexed triangle lists on large meshes", "PERFORMANCE.md section 7: index the mesh "
+                        "(glDrawElements or glDrawRangeElements with 16-bit indices) so shared vertices are transformed once.").add(draw, index)
+            if pipeline["vertexBytes"] > settings["fatVertexBytes"] and elements >= settings["largeMeshVertices"]:
+                finding("F15", "fat vertices on large meshes", "PERFORMANCE.md section 7: compact vertex formats (4-byte "
+                        "colours, 16-bit components, fewer attributes) to cut vertex fetch and staging bandwidth.").add(
+                            draw, index, "vertex bytes", pipeline["vertexBytes"])
+            geometry = draw.get("geometry")
+            if (geometry and geometry["triangles"] > 0 and elements >= settings["largeMeshVertices"]
+                    and geometry["missRatio"] > settings["vertexCacheMissRatio"]):
+                finding("F16", "poor index order for the vertex cache", "PERFORMANCE.md section 7: order indices so each "
+                        "triangle reuses recently used vertices (a vertex-cache-aware reorder); measure with the FIFO cache "
+                        "model.").add(draw, index)
+            target = target_info.get(draw.get("target"))
+            if target is not None and not target["depthCulling"]:
+                reason = target["depthCullingReasons"][0] if target["depthCullingReasons"] else "not cullable"
+                finding("F17", "render target whose depth buffer cannot be culled", "PERFORMANCE.md section 4: use a tiled "
+                        "Z24S8 depth buffer: the window's, a depth renderbuffer up to the fifth, not power-of-two, not 16-bit, "
+                        "not a depth texture.").add(draw, index, reason)
+        if sampling_state:
+            sampling["draws"] += 1
+            pairs, anisotropies, minifies = set(), set(), set()
+            shader_chain = []
+            for unit_index, unit in enumerate(sampling_state["units"]):
+                if unit["enabled"]:
+                    sampling["units"]["enabled"] += 1
+                    pairs.add((unit["minify"], unit["anisotropy"]))
+                    anisotropies.add(unit["anisotropy"])
+                    minifies.add(unit["minify"])
+                    if unit["anisotropy"] > 1:
+                        sampling["units"]["anisotropic"] += 1
+                    if not unit["mipmaps"]:
+                        sampling["units"]["noMipmaps"] += 1
+                    if not unit["swizzled"]:
+                        sampling["units"]["linear"] += 1
+                    if unit["compressed"]:
+                        sampling["units"]["compressed"] += 1
+                    if unit["shaderMode"] != "none":
+                        sampling["units"]["textureShader"] += 1
+                    if unit["clipPlane"]:
+                        sampling["units"]["clipPlane"] += 1
+                if unit_index in sampling_state["runsWithoutTexture"]:
+                    sampling["units"]["runsWithoutTexture"] += 1
+                if unit["shaderMode"] in ("dependent read", "dot product"):
+                    shader_chain.append(unit_index)
+            for minify, anisotropy in pairs:
+                key = f"{minify}, {anisotropy}x"
+                entry = sampling["byFilter"].setdefault(key, {"minify": minify, "anisotropy": anisotropy, "draws": 0, "pixels": 0,
+                                                               "gpuMilliseconds": 0.0})
+                entry["draws"] += 1
+                entry["pixels"] += pixels
+                entry["gpuMilliseconds"] += gpu_ms
+            for anisotropy in anisotropies:
+                key = f"{anisotropy}x"
+                entry = sampling["byAnisotropy"].setdefault(key, {"anisotropy": anisotropy, "draws": 0, "pixels": 0,
+                                                                   "gpuMilliseconds": 0.0})
+                entry["draws"] += 1
+                entry["pixels"] += pixels
+                entry["gpuMilliseconds"] += gpu_ms
+            for minify in minifies:
+                entry = sampling["byMinify"].setdefault(minify, {"minify": minify, "draws": 0, "pixels": 0, "gpuMilliseconds": 0.0})
+                entry["draws"] += 1
+                entry["pixels"] += pixels
+                entry["gpuMilliseconds"] += gpu_ms
+            enabled_units = [unit for unit in sampling_state["units"] if unit["enabled"]]
+            if any(unit["anisotropy"] > 1 for unit in enabled_units):
+                finding("F4", "anisotropic filtering on", "PERFORMANCE.md section 7: leave anisotropic filtering off unless the "
+                        "surface needs it.").add(draw, index)
+            large_no_mipmaps = [unit for unit in enabled_units if not unit["mipmaps"]
+                                and unit["sizeClass"] >= settings["largeTextureSizeClass"]]
+            if large_no_mipmaps:
+                finding("F5", "large texture without mipmaps", "PERFORMANCE.md section 7: mipmap anything minified; use "
+                        "power-of-two swizzled textures.").add(draw, index)
+            linear = [unit for unit in enabled_units if not unit["swizzled"] and not unit["compressed"]
+                      and unit["sizeClass"] >= settings["linearTextureSizeClass"]]
+            if linear:
+                finding("F6", "linear (non-power-of-two) texture", "PERFORMANCE.md section 7: power-of-two swizzled textures "
+                        "sample fastest.").add(draw, index)
+            if pipeline and pipeline["textureShader"] and setup is not None and setup.get("stages") is not None:
+                reads = set(setup["readsTextureUnits"]) | set(setup["shaderReadTextureUnits"])
+                unread = [unit_index for unit_index, unit in enumerate(sampling_state["units"])
+                          if unit["shaderMode"] != "none" and unit_index not in reads]
+                if unread:
+                    chain = 0
+                    run = 0
+                    for unit in sampling_state["units"]:
+                        if unit["shaderMode"] in ("dependent read", "dot product"):
+                            run += 1
+                            chain = max(chain, run)
+                        else:
+                            run = 0
+                    f7 = finding("F7", "texture shader stage with no effect", "PERFORMANCE.md section 4: disable texture "
+                                 "shader stages whose result nothing reads.")
+                    f7.add(draw, index)
+                    if chain > 1:
+                        f7.details["longest dependent-read chain"] = max(f7.details.get("longest dependent-read chain", 0), chain)
+            clip_stages = [unit_index for unit_index, unit in enumerate(sampling_state["units"]) if unit["clipPlane"]]
+            if clip_stages:
+                finding("F8", "clip planes taking texture stages", "PERFORMANCE.md section 4: clip planes occupy texture "
+                        "stages and their coordinate generation.").add(draw, index, f"{len(clip_stages)} stage(s)")
+    # Heavy vertex load found over a program's filled-in record after its draws were seen (thresholds are per draw above;
+    # also flag programs whose average per frame is high when their slots arrived after the first draws).
+    for stats in program_stats.values():
+        if stats.get("slots") is not None and stats["vertices"] / max(frame_count, 1) * stats["slots"] >= settings["heavyProgramLoad"]:
+            for index in stats.get("_indices", []):
+                if index < len(draws):
+                    finding("F9", "heavy vertex load", "PERFORMANCE.md section 4: shorten vertex programs or reduce vertices; "
+                            "rank programs by slots times vertices.").add(draws[index], index)
+    # F12 from the per-frame depth-only clear count events.
+    if total_clears > 0:
+        f12 = _ProfileFinding("F12", "depth-only clear after stencil was written",
+                              "PERFORMANCE.md section 4: clear depth and stencil together (or while no draw has written "
+                              "stencil); a depth-only clear leaves the buffer uncompressed.")
+        frames_with_clears = sum(1 for value in clear_series if value > 0)
+        f12.events = total_clears
+        f12.sites["glClear (depth only)"] = {"site": "glClear (depth only)", "draws": total_clears, "pixels": 0, "gpuMilliseconds": 0.0}
+        f12.details = {"clears": total_clears, "frames with clears": frames_with_clears}
+        findings["F12"] = f12
+    # F11 from the captured frame's unmeasured counts.
+    if captured_unmeasured and sum(captured_unmeasured.values()) > 0:
+        total = sum(captured_unmeasured.values())
+        findings["F11"] = _ProfileFinding("F11", "unmeasured draws in the captured frame",
+                                          "docs/profiler/features/gpu_frame.md: shorten the captured frame, raise --frame-draws, or end the "
+                                          "title's pixel query before the captured frame.")
+        findings["F11"].indices = set(range(-1, -1 - total, -1))
+        findings["F11"].sites["frame capture"] = {"site": "frame capture", "draws": total, "pixels": 0, "gpuMilliseconds": 0.0}
+        findings["F11"].details = {cause: count for cause, count in captured_unmeasured.items() if count}
+    setup_rows = []
+    for number, setup in sorted(setups.items()):
+        row = dict(setup)
+        stats = setup_stats.get(number, {"draws": 0, "vertices": 0, "gpuMilliseconds": 0.0, "pixels": 0, "sites": {}})
+        row.update({"draws": stats["draws"], "vertices": stats["vertices"], "gpuMilliseconds": stats["gpuMilliseconds"],
+                    "pixels": stats["pixels"],
+                    "where": max(stats["sites"], key=stats["sites"].get) if stats["sites"] else ""})
+        setup_rows.append(row)
+    setup_rows.sort(key=lambda row: (-row["draws"], -row["gpuMilliseconds"], row["setup"]))
+    program_rows = []
+    for key, stats in program_stats.items():
+        row = {name: value for name, value in stats.items() if not name.startswith("_")}
+        vertices = stats["vertices"]
+        slots = stats.get("slots")
+        row["vertexLoad"] = slots * vertices if slots is not None else None
+        row["vertexLoadPerFrame"] = (row["vertexLoad"] / max(frame_count, 1)) if row["vertexLoad"] is not None else None
+        row["where"] = max(stats["sites"], key=stats["sites"].get) if stats["sites"] else ""
+        program_rows.append(row)
+    program_rows.sort(key=lambda row: (-(row["vertexLoad"] or 0), -row["draws"]))
+    draw_pipeline["byStageCount"] = [draw_pipeline["byStageCount"][key] for key in sorted(draw_pipeline["byStageCount"])]
+    sampling["byFilter"] = sorted(sampling["byFilter"].values(), key=lambda entry: -entry["draws"])
+    sampling["byAnisotropy"] = sorted(sampling["byAnisotropy"].values(), key=lambda entry: entry["anisotropy"])
+    sampling["byMinify"] = sorted(sampling["byMinify"].values(), key=lambda entry: entry["minify"])
+    finding_list = []
+    for code in sorted(findings, key=lambda value: int(value[1:])):
+        finished = findings[code].finish()
+        if finished is not None:
+            finding_list.append(finished)
+    result = {"combinerSetups": setup_rows, "programs": program_rows, "drawPipeline": draw_pipeline, "sampling": sampling,
+              "targets": target_rows, "findings": finding_list}
+    if hardware:
+        last_target = next((draw.get("target") for draw in reversed(draws) if draw.get("target") is not None), None)
+        check = profile_nv2a_hardware_check(target_rows, hardware, only=last_target)
+        if check is not None:
+            result["hardwareCheck"] = check
+    return result
+
+
+def profile_gpu_sampling_summary(capture, draws, nv2a_summary, frame_positions, cycles):
+    """GPU time over the whole capture from the sampler's GPU get/put fields (contract CN2, XN5.2): each kept sample
+    weights the interval (1 / hz) and is attributed to the draw whose push buffer block holds its GpuGet, by call site,
+    combiner set-up, vertex program and pass (draw span). Positions are unwrapped with the push buffer ring's size and
+    the sample times pick the lap. None without GPU fields or the push buffer's region."""
+    cpu = capture.get("cpuSamples") or {}
+    samples = cpu.get("samples") or []
+    gpu_values = cpu.get("gpu")
+    region = capture.get("pushBuffer") or {}
+    size, base = int(region.get("size") or 0), int(region.get("base") or 0)
+    if not samples or not gpu_values or len(gpu_values) != len(samples) or not any(value is not None for value in gpu_values) or not size:
+        return None
+    first_time = capture["events"][0][1] if capture.get("events") else 0
+    marks = []
+    for draw in draws:
+        position = draw.get("pushBufferPosition")
+        if position is not None:
+            marks.append({"time": draw["at"], "offset": int(position), "draw": draw})
+    for entry in frame_positions or []:
+        marks.append({"time": (entry["time"] - first_time) / cycles, "offset": int(entry["position"]), "frame": entry["frame"]})
+    if not marks:
+        return None
+    marks.sort(key=lambda mark: (mark["time"], 0 if "draw" in mark else 1))
+    last_offset, unwrapped = None, 0
+    for mark in marks:
+        offset = mark["offset"] % size
+        if last_offset is None:
+            unwrapped = offset
+        else:
+            unwrapped += (offset - last_offset) % size
+        mark["unwrapped"] = unwrapped
+        last_offset = offset
+    ranges = []
+    for index, mark in enumerate(marks):
+        draw = mark.get("draw")
+        if draw is None:
+            continue
+        start = mark["unwrapped"]
+        end = marks[index + 1]["unwrapped"] if index + 1 < len(marks) else start
+        if end > start:
+            ranges.append((start, end, draw))
+    ranges.sort(key=lambda item: item[0])
+    range_starts = [item[0] for item in ranges]
+    mark_times = [mark["time"] for mark in marks]
+    setups = {entry["setup"]: entry for entry in (nv2a_summary or {}).get("combinerSetups", [])}
+    programs = {}
+    for entry in (nv2a_summary or {}).get("programs", []):
+        if entry.get("serial") is not None:
+            programs.setdefault(int(entry["serial"]) & 0xFFFF, entry)
+    site_stats, setup_stats, program_stats, pass_stats = {}, {}, {}, {}
+
+    def add(table, key, draw, fields):
+        entry = table.get(key)
+        if entry is None:
+            entry = dict(fields)
+            entry.update({"draws": set(), "samples": 0, "gpuMilliseconds": 0.0})
+            table[key] = entry
+        entry["draws"].add(id(draw))
+        entry["samples"] += 1
+        entry["gpuMilliseconds"] += interval
+
+    interval = 1000.0 / (cpu.get("hz") or 1000)
+    gpu_samples = busy_samples = draw_samples = idle_samples = other_samples = 0
+    last_offset = last_unwrapped = None
+    for sample, value in zip(samples, gpu_values):
+        if value is None:
+            continue
+        time_ms = (sample[0] - first_time) / cycles
+        gpu_get, gpu_put, busy = value
+        offset = ((int(gpu_get) & 0x03FFFFFF) - base) % size
+        if last_offset is None:
+            position = bisect.bisect_right(mark_times, time_ms) - 1
+            expected = marks[position]["unwrapped"] if position >= 0 else marks[0]["unwrapped"]
+            sample_unwrapped = offset + math.floor((expected - offset) / size + 0.5) * size
+        else:
+            sample_unwrapped = last_unwrapped + (offset - last_offset) % size
+        last_offset, last_unwrapped = offset, sample_unwrapped
+        gpu_samples += 1
+        if busy:
+            busy_samples += 1
+        draw = None
+        range_index = bisect.bisect_right(range_starts, sample_unwrapped) - 1
+        if range_index >= 0:
+            start, end, candidate = ranges[range_index]
+            if start <= sample_unwrapped < end:
+                draw = candidate
+        if draw is None:
+            if busy:
+                other_samples += 1
+            else:
+                idle_samples += 1
+            continue
+        draw_samples += 1
+        draw["sampledGpuMilliseconds"] = draw.get("sampledGpuMilliseconds", 0.0) + interval
+        draw["sampledGpuSamples"] = draw.get("sampledGpuSamples", 0) + 1
+        site = draw.get("site") or "(the SDK's own)"
+        add(site_stats, site, draw, {"site": site})
+        setup_number = draw.get("setupNumber")
+        if setup_number is not None:
+            setup_row = setups.get(setup_number)
+            add(setup_stats, setup_number, draw, {"setup": setup_number, "stages": setup_row.get("stages") if setup_row else None})
+        pipeline = draw.get("pipeline")
+        if pipeline and pipeline.get("program"):
+            serial = pipeline.get("programSerial")
+            program_row = programs.get(int(serial) & 0xFFFF) if serial is not None else None
+            key = serial if serial is not None else -1
+            add(program_stats, key, draw, {"serial": program_row.get("serial") if program_row else serial,
+                                           "slots": program_row.get("slots") if program_row else None,
+                                           "kind": program_row.get("kind") if program_row else "unknown"})
+        span = draw.get("span") or "(no pass)"
+        add(pass_stats, span, draw, {"span": span})
+    total_ms = draw_samples * interval
+
+    def rows(table, key_name):
+        result = []
+        for entry in table.values():
+            row = {key: value for key, value in entry.items() if key != "draws"}
+            row["draws"] = len(entry["draws"])
+            row["share"] = entry["gpuMilliseconds"] / total_ms if total_ms > 0 else 0.0
+            result.append(row)
+        result.sort(key=lambda row: (-row["gpuMilliseconds"], row.get(key_name) if row.get(key_name) is not None else 0))
+        return result
+
+    return {"hz": cpu.get("hz") or 0, "mode": cpu.get("mode", "title"), "resolutionMilliseconds": interval,
+            "samples": len(samples), "gpuSamples": gpu_samples, "busySamples": busy_samples, "drawSamples": draw_samples,
+            "idleSamples": idle_samples, "otherSamples": other_samples,
+            "estimatedDrawGpuMilliseconds": total_ms, "idleMilliseconds": idle_samples * interval,
+            "otherMilliseconds": other_samples * interval,
+            "byCallSite": rows(site_stats, "site"), "byCombinerSetup": rows(setup_stats, "setup"),
+            "byProgram": rows(program_stats, "serial"), "byPass": rows(pass_stats, "span")}
 
 
 def profile_draw_summary(draws, cycles, frames):
@@ -5779,8 +8205,8 @@ def profile_compare_rows(first, second):
     compareModels): rows of {section, name, a, b, unit}, None where a capture has no such measure."""
     rows = []
 
-    def add(section, name, a, b, unit):
-        rows.append({"section": section, "name": name, "a": a, "b": b, "unit": unit})
+    def add(section, name, a, b, unit, direction="down"):
+        rows.append({"section": section, "name": name, "a": a, "b": b, "unit": unit, "direction": direction})
 
     def both(left, right, section, unit):
         values = {}
@@ -5838,7 +8264,8 @@ def profile_compare_rows(first, second):
     for label, key in (("min free memory", "freeMemoryLowest"), ("peak heap", "heapUsedHighest"), ("peak GPU heap", "gpuHeapUsedHighest")):
         a, b = first["memory"][key], second["memory"][key]
         if a is not None or b is not None:
-            add("memory", label, None if a is None else a / 1024, None if b is None else b / 1024, "KB")
+            add("memory", label, None if a is None else a / 1024, None if b is None else b / 1024, "KB",
+                "up" if key == "freeMemoryLowest" else "down")
     if first["allocations"]["made"] or second["allocations"]["made"]:
         add("allocations", "outstanding at end", first["allocations"].get("outstandingBytes", 0) / 1024,
             second["allocations"].get("outstandingBytes", 0) / 1024, "KB")
@@ -5865,23 +8292,218 @@ def read_profile_capture(path):
     return capture
 
 
-def profile_compare(arguments):
-    """Prints two captures' measures side by side with the change: text, or --json."""
-    rows = profile_compare_rows(profile_report_data(read_profile_capture(arguments.first)), profile_report_data(read_profile_capture(arguments.second)))
-    if arguments.json:
-        print(json.dumps(rows, indent=2))
-        return
-    print(f"{arguments.first} -> {arguments.second}")
-    section = None
+def profile_row_change(row, noise=0.05):
+    """A compare row's direction against the noise band: improved, regressed, within noise, same or missing."""
+    a, b = row.get("a"), row.get("b")
+    if a is None or b is None:
+        return "missing"
+    delta = b - a
+    if delta == 0:
+        return "same"
+    up_better = row.get("direction") == "up"
+    better = (delta > 0) == up_better
+    if a == 0:
+        return "improved" if better else "regressed"
+    if abs(delta) / abs(a) <= noise:
+        return "within noise"
+    return "improved" if better else "regressed"
+
+
+def profile_compare_verdict(rows, noise=0.05):
+    """One-line opinion on two captures: what improved most, what regressed, and whether frame time moved."""
+    changed = []
     for row in rows:
-        if row["section"] != section:
-            section = row["section"]
-            print(f"{section}:")
-        shown = [("-" if value is None else f"{value:.2f}{row['unit'] and ' ' + row['unit']}") for value in (row["a"], row["b"])]
-        change = ""
-        if row["a"] is not None and row["b"] is not None:
-            change = f"{row['b'] - row['a']:+.2f}" + (f" ({(row['b'] - row['a']) / row['a'] * 100:+.0f}%)" if row["a"] else "")
-        print(f"  {row['name']}: {shown[0]} -> {shown[1]}  {change}")
+        status = profile_row_change(row, noise)
+        row["status"] = status
+        if status in ("improved", "regressed") and row.get("a") not in (None, 0):
+            changed.append((abs((row["b"] - row["a"]) / row["a"]) * 100.0, row))
+    improved = max((item for item in changed if item[1]["status"] == "improved"), default=None, key=lambda item: item[0])
+    regressed = max((item for item in changed if item[1]["status"] == "regressed"), default=None, key=lambda item: item[0])
+
+    def describe(item):
+        if item is None:
+            return "none"
+        percent, row = item
+        return (f"{row['name']} ({row['section']}: {row['a']:.2f} -> {row['b']:.2f} {row['unit']}, "
+                f"{percent:.0f}% {'lower' if row['b'] < row['a'] else 'higher'})")
+
+    frame_row = next((row for row in rows if row["section"] == "frames" and row["name"] == "average"), None)
+    frame_text = "frame time not measured"
+    if frame_row and frame_row.get("a") is not None and frame_row.get("b") is not None:
+        change = frame_row["b"] - frame_row["a"]
+        percent = (change / frame_row["a"] * 100.0) if frame_row["a"] else 0.0
+        frame_text = f"frame average {frame_row['a']:.2f} -> {frame_row['b']:.2f} ms ({change:+.2f} ms, {percent:+.0f}%)"
+    improved_count = sum(1 for row in rows if row.get("status") == "improved")
+    regressed_count = sum(1 for row in rows if row.get("status") == "regressed")
+    summary = (f"Verdict: improved {describe(improved)}; regressed {describe(regressed)}; {frame_text} "
+               f"({improved_count} improved, {regressed_count} regressed beyond {noise * 100:g}% noise)")
+    return {"summary": summary, "frame": frame_row, "improved": improved[1] if improved else None,
+            "regressed": regressed[1] if regressed else None, "noisePercent": noise * 100.0,
+            "improvedCount": improved_count, "regressedCount": regressed_count}
+
+
+def profile_parse_expect(spec):
+    """One --expect rule: KIND[:NAME]OPNUMBER[unit], for example span:waves<2ms or frame:average<17ms."""
+    match = re.match(r"^([a-z-]+)(?::([^<>=!]+))?(<=|>=|<|>|==)(-?\d+(?:\.\d+)?)(ms|%|kb|mb|x)?$", spec.strip(), re.I)
+    if not match:
+        fail(f"--expect {spec!r}: give KIND[:NAME]OPVALUE, for example span:waves<2ms or frame:average<17ms")
+    kind, name, op, raw, unit = match.groups()
+    kind = kind.lower()
+    if kind == "frame":
+        kind = "frames"
+    return {"spec": spec, "kind": kind, "name": (name or "").strip(), "op": op, "value": float(raw), "unit": (unit or "").lower()}
+
+
+def profile_expect_values(report, rule):
+    """The report values a parsed --expect rule compares, as (metric name, value, unit)."""
+    kind, name = rule["kind"], rule["name"]
+    if kind == "span":
+        entry = (report.get("spans") or {}).get(name)
+        if entry is None:
+            return f"span {name} (missing)", None, "ms"
+        value = entry.get("msPerFrame", entry.get("milliseconds", 0.0) / max(report["frames"].get("count", 1), 1))
+        return f"span {name} inclusive", value, "ms"
+    if kind == "counter":
+        entry = (report.get("counters") or {}).get(name)
+        return (f"counter {name}", None if entry is None else entry.get("last"), "count")
+    if kind in ("pass", "gpu-pass", "gpupass"):
+        entry = ((report.get("gpu") or {}).get("passes") or {}).get(name)
+        return (f"pass {name} average", None if entry is None else entry.get("averageMilliseconds"), "ms")
+    if kind == "frames":
+        fields = {"average": "averageMilliseconds", "longest": "longestMilliseconds", "p50": "p50Milliseconds",
+                  "p90": "p90Milliseconds", "p95": "p95Milliseconds", "p99": "p99Milliseconds", "budget": "budgetMs",
+                  "over-budget": "overBudget", "count": "count"}
+        field = fields.get(name or "average")
+        if field is None:
+            fail(f"--expect {rule['spec']}: frames names average, longest, p50, p90, p95, p99, budget, over-budget or count")
+        value = (report.get("frames") or {}).get(field)
+        unit = "count" if name in ("over-budget", "count") else "ms"
+        return f"frames {name or 'average'}", value, unit
+    if kind == "gpu":
+        return "GPU average", (report.get("gpu") or {}).get("averageMilliseconds"), "ms"
+    if kind == "overdraw":
+        return "captured frame overdraw", (report.get("capturedFrame") or {}).get("overdraw"), "x"
+    if kind == "allocations":
+        entry = report.get("allocations") or {}
+        if name in ("outstanding", "outstanding-bytes", "outstandingbytes"):
+            value = entry.get("outstandingBytes")
+            unit = rule.get("unit", "kb") or "kb"
+            if value is not None:
+                if unit == "b":
+                    value = float(value)
+                elif unit == "mb":
+                    value /= 1024.0 * 1024.0
+                else:
+                    value /= 1024.0
+                    unit = "kb"
+            return "allocations outstanding", value, unit
+        fail(f"--expect {rule['spec']}: allocations names outstanding")
+    fail(f"--expect {rule['spec']}: kind {kind!r} is not span, frames, counter, pass, gpu, overdraw or allocations")
+    return "", None, ""
+
+
+def profile_expect_holds(actual, op, expected):
+    if actual is None:
+        return False
+    return {"<": actual < expected, "<=": actual <= expected, ">": actual > expected, ">=": actual >= expected,
+            "==": actual == expected}[op]
+
+
+def profile_compare(arguments):
+    """Prints two captures' measures side by side with a verdict, optional --expect checks and --fail-on-regression;
+    text or --json rows. Multiple captures on a side are averaged."""
+    before_paths = getattr(arguments, "before_captures", None)
+    after_paths = getattr(arguments, "after_captures", None)
+    if before_paths is None or after_paths is None:
+        if hasattr(arguments, "captures"):
+            captures = list(arguments.captures)
+            if len(captures) < 2:
+                fail("compare needs at least one capture before a fix and one after: BEFORE AFTER")
+            before_paths, after_paths = [captures[0]], captures[1:]
+        else:
+            before_paths, after_paths = [arguments.first], [arguments.second]
+    before_reports = [profile_report_data(read_profile_capture(path), getattr(arguments, "budget_ms", None)) for path in before_paths]
+    after_reports = [profile_report_data(read_profile_capture(path), getattr(arguments, "budget_ms", None)) for path in after_paths]
+    if len(before_reports) == 1 and len(after_reports) == 1:
+        rows = profile_compare_rows(before_reports[0], after_reports[0])
+    else:
+        def side_rows(reports):
+            tables = [profile_compare_rows(report, report) for report in reports]
+            keys = [(row["section"], row["name"]) for row in tables[0]]
+            merged = {}
+            for key in keys:
+                values = []
+                unit, direction = "", "down"
+                for table in tables:
+                    found = next((row for row in table if (row["section"], row["name"]) == key), None)
+                    if found and found.get("a") is not None:
+                        values.append(found["a"])
+                        unit, direction = found.get("unit", ""), found.get("direction", "down")
+                merged[key] = (sum(values) / len(values) if values else None, unit, direction)
+            return merged
+        left, right = side_rows(before_reports), side_rows(after_reports)
+        rows = []
+        for key in list(left) + [key for key in right if key not in left]:
+            a = left[key][0] if key in left else None
+            b = right[key][0] if key in right else None
+            unit = (left.get(key) or right.get(key))[1]
+            direction = (left.get(key) or right.get(key))[2]
+            rows.append({"section": key[0], "name": key[1], "a": a, "b": b, "unit": unit, "direction": direction})
+    noise = float(getattr(arguments, "noise", 5.0) or 5.0) / 100.0
+    verdict = profile_compare_verdict(rows, noise)
+    option_sets = [tuple(report.get("capturedWith") or []) for report in before_reports + after_reports]
+    if len(set(option_sets)) > 1:
+        warning = ("warning: the captures were taken with different options ("
+                   + "; ".join(", ".join(options) or "always" for options in sorted(set(option_sets))) + ")")
+        print(warning, file=sys.stderr)
+    failures = []
+    for spec in getattr(arguments, "expect", None) or []:
+        rule = profile_parse_expect(spec)
+        label, actual, unit = profile_expect_values(after_reports[-1], rule)
+        holds = profile_expect_holds(actual, rule["op"], rule["value"])
+        item = {"expect": spec, "metric": label, "actual": actual, "op": rule["op"], "expected": rule["value"], "unit": unit,
+                "passed": holds}
+        if not holds:
+            failures.append(item)
+    if getattr(arguments, "fail_on_regression", False):
+        for row in rows:
+            key_performance = ((row["section"] == "frames" and row["name"] in ("average", "longest", "GPU average"))
+                               or (row["section"] == "GPU passes" and row.get("b", 0) - row.get("a", 0) > 1.0)
+                               or (row["section"] == "memory" and row["name"] == "min free memory"))
+            if key_performance and row.get("status") == "regressed" and row.get("a") not in (None, 0):
+                percent = (row["b"] - row["a"]) / abs(row["a"]) * 100.0
+                failures.append({"regression": f"{row['section']}:{row['name']}", "a": row["a"], "b": row["b"],
+                                 "percent": percent, "unit": row.get("unit", "")})
+    if getattr(arguments, "json", False):
+        print(json.dumps(rows, indent=2))
+        if not getattr(arguments, "quiet", False):
+            print(verdict["summary"], file=sys.stderr)
+    else:
+        print(f"{' -> '.join(before_paths)} -> {' -> '.join(after_paths)}")
+        print(verdict["summary"])
+        section = None
+        for row in rows:
+            if row["section"] != section:
+                section = row["section"]
+                print(f"{section}:")
+            shown = [("-" if value is None else f"{value:.2f}{row['unit'] and ' ' + row['unit']}") for value in (row["a"], row["b"])]
+            change = ""
+            if row["a"] is not None and row["b"] is not None:
+                change = f"{row['b'] - row['a']:+.2f}" + (f" ({(row['b'] - row['a']) / row['a'] * 100:+.0f}%)" if row["a"] else "")
+            status = row.get("status", "")
+            print(f"  {row['name']}: {shown[0]} -> {shown[1]}  {change}  {status}".rstrip())
+    for item in failures:
+        if "expect" in item:
+            actual_text = "missing" if item["actual"] is None else f"{item['actual']:.2f}"
+            print(f"xodk: check failed: expected {item['metric']} {item['op']} {item['expected']:g} {item['unit']}, got {actual_text}",
+                  file=sys.stderr)
+        else:
+            print(f"xodk: regression: {item['regression']} {item['a']:.2f} -> {item['b']:.2f} ({item['percent']:+.0f}%)",
+                  file=sys.stderr)
+    if failures:
+        if getattr(arguments, "quiet", False):
+            print(json.dumps({"verdict": verdict["summary"], "failures": failures}), file=sys.stderr)
+        sys.exit(1)
 
 
 def profile_check_failures(report, arguments):
@@ -5899,14 +8521,14 @@ def profile_check_failures(report, arguments):
             item["unit"] = unit
         failures.append(item)
 
-    if arguments.max_frame_ms is not None and frames["longestMilliseconds"] > arguments.max_frame_ms:
+    if getattr(arguments, "max_frame_ms", None) is not None and frames["longestMilliseconds"] > arguments.max_frame_ms:
         over("max-frame-ms", frames["longestMilliseconds"], arguments.max_frame_ms, unit="ms")
-    if arguments.p99_ms is not None and frames["p99Milliseconds"] > arguments.p99_ms:
+    if getattr(arguments, "p99_ms", None) is not None and frames["p99Milliseconds"] > arguments.p99_ms:
         over("p99-ms", frames["p99Milliseconds"], arguments.p99_ms, unit="ms")
-    if arguments.max_over_budget is not None and frames["overBudget"] > arguments.max_over_budget:
+    if getattr(arguments, "max_over_budget", None) is not None and frames["overBudget"] > arguments.max_over_budget:
         over("max-over-budget", frames["overBudget"], arguments.max_over_budget)
     frame_count = max(frames["count"], 1)
-    for spec in arguments.span or []:
+    for spec in getattr(arguments, "span", None) or []:
         name, equals, raw = spec.rpartition("=")
         if not equals or not name:
             fail(f"span limit {spec!r}: give NAME=MS")
@@ -5921,7 +8543,7 @@ def profile_check_failures(report, arguments):
         actual = entry["milliseconds"] / frame_count
         if actual > maximum:
             over("span", actual, maximum, name=name, unit="ms/frame")
-    for spec in arguments.counter or []:
+    for spec in getattr(arguments, "counter", None) or []:
         name, equals, raw = spec.rpartition("=")
         if not equals or not name:
             fail(f"counter limit {spec!r}: give NAME=VALUE")
@@ -5940,17 +8562,108 @@ def profile_check_failures(report, arguments):
 
 
 def has_check_limits(arguments):
-    return any([arguments.max_frame_ms is not None, arguments.p99_ms is not None, arguments.max_over_budget is not None,
-                arguments.span, arguments.counter])
+    return any([getattr(arguments, "max_frame_ms", None) is not None, getattr(arguments, "p99_ms", None) is not None,
+                getattr(arguments, "max_over_budget", None) is not None, getattr(arguments, "span", None),
+                getattr(arguments, "counter", None)])
+
+
+def profile_check_regressions(report, baseline, maximum_percent):
+    """Rows that regressed from the baseline beyond maximum_percent of the baseline value."""
+    failures = []
+    noise = maximum_percent / 100.0
+    for row in profile_compare_rows(baseline, report):
+        if profile_row_change(row, noise) == "regressed" and row.get("a") not in (None, 0):
+            failures.append({"limit": "max-regression", "section": row["section"], "name": row["name"],
+                             "actual": row["b"], "baseline": row["a"], "maximum": maximum_percent, "unit": "%"})
+    return failures
+
+
+def profile_resolve_check_limits(arguments, capture):
+    """Resolves check limits from the command line, then profile_limits.json in the title's folder or cwd. With no
+    limits at all, checks that no more than the first frame is over budget."""
+    explicit = has_check_limits(arguments) or getattr(arguments, "baseline", None) is not None
+    limits = {}
+    limits_path = None
+    if getattr(arguments, "limits", None):
+        limits_path = pathlib.Path(arguments.limits)
+        if not limits_path.is_file():
+            fail(f"--limits {arguments.limits}: no such file")
+    else:
+        candidates = []
+        if capture.get("titleFolder"):
+            candidates.append(pathlib.Path(capture["titleFolder"]) / "profile_limits.json")
+        candidates.append(pathlib.Path("profile_limits.json"))
+        limits_path = next((path for path in candidates if path.is_file()), None)
+    if limits_path is not None and limits_path.is_file():
+        try:
+            limits = json.loads(limits_path.read_text())
+        except (OSError, ValueError) as error:
+            fail(f"{limits_path}: {error}")
+        if not isinstance(limits, dict):
+            fail(f"{limits_path}: the limits file is a JSON object")
+    def pick(cli_key, file_key, default=None):
+        value = getattr(arguments, cli_key, None)
+        if value is None:
+            value = limits.get(file_key, default)
+        return value
+    spans = list(getattr(arguments, "span", None) or [])
+    file_spans = limits.get("span") or {}
+    if isinstance(file_spans, dict):
+        spans += [f"{name}={value}" for name, value in file_spans.items()]
+    elif isinstance(file_spans, list):
+        spans += [str(item) for item in file_spans]
+    counters = list(getattr(arguments, "counter", None) or [])
+    file_counters = limits.get("counter") or {}
+    if isinstance(file_counters, dict):
+        counters += [f"{name}={value}" for name, value in file_counters.items()]
+    elif isinstance(file_counters, list):
+        counters += [str(item) for item in file_counters]
+    max_regression = getattr(arguments, "max_regression", None)
+    if max_regression is None:
+        max_regression = limits.get("maxRegressionPercent", limits.get("maxRegression", 5.0))
+    if isinstance(max_regression, str):
+        max_regression = float(max_regression.rstrip("%"))
+    resolved = argparse.Namespace(
+        max_frame_ms=pick("max_frame_ms", "maxFrameMs"),
+        p99_ms=pick("p99_ms", "p99Ms"),
+        max_over_budget=pick("max_over_budget", "maxOverBudget"),
+        span=spans, counter=counters,
+        budget_ms=pick("budget_ms", "budgetMs"),
+        baseline=getattr(arguments, "baseline", None) or limits.get("baseline"),
+        max_regression=float(max_regression) if max_regression is not None else 5.0)
+    if resolved.baseline and not explicit and limits_path is not None and not (limits_path.parent / resolved.baseline).is_file() \
+            and not pathlib.Path(resolved.baseline).is_file() and limits_path.parent != pathlib.Path("."):
+        pass
+    has_any = (resolved.max_frame_ms is not None or resolved.p99_ms is not None or resolved.max_over_budget is not None
+               or resolved.span or resolved.counter or resolved.baseline)
+    if not has_any:
+        resolved.max_over_budget = 1
+    resolved.budget_ms = resolved.budget_ms if resolved.budget_ms is not None else getattr(arguments, "budget_ms", None)
+    resolved.limits_path = limits_path
+    return resolved
 
 
 def profile_check(arguments):
-    """Prints the limits a capture fails as a JSON list on standard output; exit status 0 when all pass, 1 otherwise."""
-    report = profile_report_data(read_profile_capture(arguments.capture), getattr(arguments, "budget_ms", None))
-    failures = profile_check_failures(report, arguments)
+    """Prints the limits a capture fails as JSON (with a short human line on standard error); exit 0 when all pass,
+    1 when a limit or baseline regression fails."""
+    capture = read_profile_capture(arguments.capture)
+    resolved = profile_resolve_check_limits(arguments, capture)
+    report = profile_report_data(capture, resolved.budget_ms)
+    failures = profile_check_failures(report, resolved)
+    if resolved.baseline:
+        baseline_path = pathlib.Path(resolved.baseline)
+        if not baseline_path.is_file() and resolved.limits_path is not None:
+            candidate = resolved.limits_path.parent / resolved.baseline
+            if candidate.is_file():
+                baseline_path = candidate
+        baseline = profile_report_data(read_profile_capture(baseline_path), resolved.budget_ms)
+        failures += profile_check_regressions(report, baseline, resolved.max_regression)
     print(json.dumps(failures))
     if failures:
+        names = ", ".join(item.get("name") or item.get("limit", "limit") for item in failures)
+        print(f"xodk: check failed: {len(failures)} limit(s): {names}", file=sys.stderr)
         sys.exit(1)
+    print("xodk: check passed", file=sys.stderr)
 
 
 def profile_export_chrome(capture):
@@ -6239,6 +8952,49 @@ def profile_disassemble(arguments):
             print(f"    {entry['line']}: {entry['samples']} samples{counter_text}")
 
 
+def profile_text_table(headers, rows, limit=None, note_more=None):
+    """An aligned plain-text table, widest first, at most limit rows, lines within 100 columns."""
+    if limit is not None and len(rows) > limit:
+        rows = rows[:limit]
+    cells = [[str(cell) for cell in row] for row in rows]
+    widths = [len(str(header)) for header in headers]
+    for row in cells:
+        for index, cell in enumerate(row):
+            widths[index] = max(widths[index], len(cell))
+    def line(cells_):
+        return "  " + "  ".join(cell.ljust(widths[index]) if index < len(cells_) - 1 else cell for index, cell in enumerate(cells_)).rstrip()
+    result = [line([str(header) for header in headers]), "  " + "  ".join("-" * width for width in widths)]
+    result += [line(row) for row in cells]
+    if limit is not None and note_more is not None and note_more > len(cells):
+        result.append(f"  ({note_more - len(cells)} more, see --json or the view)")
+    return result
+
+
+def profile_report_summary(report):
+    """A few kilobytes of report for an agent's first read: version, verdict, capture quality, top five findings and
+    the top five spans, functions and lines, each with its per-frame value."""
+    frames = report["frames"]
+    cpu = report.get("cpu") or {}
+    count = max(frames.get("count", 0), 1)
+    hz = cpu.get("hz") or 1000
+    findings = report.get("findings", [])
+    return {
+        "reportVersion": report.get("reportVersion", PROFILE_REPORT_VERSION),
+        "title": report.get("title", ""), "console": report.get("console", ""), "seconds": report.get("seconds", 0.0),
+        "verdict": report.get("verdict"),
+        "captureQuality": report.get("captureQuality"),
+        "findings": findings[:5], "totalFindings": len(findings),
+        "frames": {key: frames.get(key) for key in ("count", "averageMilliseconds", "longestMilliseconds", "budgetMs",
+                                                     "overBudget", "p99Milliseconds")},
+        "topSpans": [{"name": name, "calls": entry.get("calls"), "milliseconds": entry.get("milliseconds"),
+                      "msPerFrame": entry.get("msPerFrame"), "selfMilliseconds": entry.get("selfMilliseconds"),
+                      "selfMsPerFrame": entry.get("selfMsPerFrame"), "longestMilliseconds": entry.get("longestMilliseconds")}
+                     for name, entry in sorted((report.get("spans") or {}).items(), key=lambda item: -item[1].get("selfMilliseconds", 0))[:5]],
+        "topFunctions": [dict(entry, msPerFrame=entry.get("samples", 0) * 1000.0 / hz / count) for entry in cpu.get("self", [])[:5]],
+        "topLines": [dict(entry, msPerFrame=entry.get("milliseconds")) for entry in (cpu.get("titleLines") or [])[:5]],
+    }
+
+
 def profile_report(arguments):
     """Prints what a .xprof capture says: text for people, --json for agents and scripts."""
     try:
@@ -6249,13 +9005,42 @@ def profile_report(arguments):
         fail(f"{arguments.capture} is not an XODK profile capture")
     report = profile_report_data(capture, arguments.budget_ms)
     if arguments.json:
-        print(json.dumps(report, indent=2))
+        print(json.dumps(profile_report_summary(report) if arguments.summary else report, indent=2))
         return
     frames = report["frames"]
     thread_names = list((report.get("threadNames") or {}).values())
-    print(f"{report['title'] or 'the title'} on {report['console']}: {report['seconds']:.2f} s, {frames['count']} frames, "
-          f"threads: {report['threads']}" + (f" ({', '.join(thread_names)})" if thread_names else "")
-          + (f", {report['overwritten']} events lost to ring overflow" if report["overwritten"] else ""))
+    verdict = report.get("verdict") or {}
+    findings = report.get("findings") or []
+    captured_with = report.get("capturedWith") or []
+    print(f"{report['title'] or 'unknown title'} on {report['console'] or 'unknown console'}: {report['seconds']:.2f} s, "
+          f"{frames['count']} frames, threads: {report['threads']}" + (f" ({', '.join(thread_names)})" if thread_names else "")
+          + (", captured with: " + ", ".join(captured_with) if captured_with else ""))
+    print(f"Verdict: {verdict.get('summary', 'no verdict')}")
+    print(f"Trust:   {verdict.get('trustSummary', 'unknown')}")
+    quality_findings = [finding for finding in findings if finding.get("category") == "capture"]
+    if quality_findings:
+        print("Capture quality:")
+        for finding in quality_findings:
+            print(f"  {finding['severity'].upper():5}  {finding['summary']}")
+    performance = [finding for finding in findings if finding.get("category") != "capture"]
+    if performance:
+        print("Findings (ms a frame they cost):")
+        for index, finding in enumerate(performance, 1):
+            cost = f"{finding['costMsPerFrame']:.2f} ms" if finding["costMsPerFrame"] > 0 else "     -"
+            where = finding.get("where") or []
+            place = f"  {where[0]}" if where else ""
+            print(f" {index:2d}. {cost:>8}  {finding['severity'].upper():6}  {finding['summary']}{place}")
+            if finding.get("captureMore"):
+                print(f"      captureMore: {finding['captureMore']}")
+        print(f"Next: {verdict.get('next', '')}")
+    else:
+        print("Findings: none.")
+        if verdict.get("next"):
+            print(f"Next: {verdict.get('next')}")
+    if arguments.summary:
+        if arguments.json:
+            return
+        return
     print(f"frames: average {frames['averageMilliseconds']:.2f} ms, longest {frames['longestMilliseconds']:.2f} ms, budget {frames['budgetMs']:g} ms, "
           f"over budget {frames['overBudget']} (longest run {frames['longestOverBudgetRun']})")
     print(f"  p50 {frames['p50Milliseconds']:.2f} ms, p90 {frames['p90Milliseconds']:.2f} ms, p95 {frames['p95Milliseconds']:.2f} ms, "
@@ -6290,15 +9075,19 @@ def profile_report(arguments):
         for name, entry in gpu["passes"].items():
             print(f"  {name}: {entry['averageMilliseconds']:.2f} ms (longest {entry['longestMilliseconds']:.2f})")
     count = max(frames["count"], 1)
-    if report["spans"]:
-        print("spans by self time (per frame: calls, inclusive, self; longest):")
-        for name, entry in list(report["spans"].items())[:20]:
-            print(f"  {name}: {entry['calls'] / count:.1f}, {entry['milliseconds'] / count:.2f} ms, {entry['selfMilliseconds'] / count:.2f} ms, "
-                  f"{entry['longest']:.2f} ms" + (f", value {entry['value']}" if entry.get("value") else ""))
+    spans_sorted = sorted(report["spans"].items(), key=lambda item: -item[1].get("selfMsPerFrame", 0.0))
+    if spans_sorted:
+        print("spans by self time (per frame):")
+        span_rows = [[name, f"{entry['calls'] / count:.1f}", f"{entry['selfMilliseconds'] / count:.2f}",
+                      f"{entry['milliseconds'] / count:.2f}", f"{entry['longest']:.2f}"] for name, entry in spans_sorted]
+        for line in profile_text_table(["span", "calls", "self ms", "inclusive ms", "longest ms"], span_rows, 10, len(span_rows)):
+            print(line)
     if report["waits"]:
-        print("GPU waits (per frame: count, total; longest):")
-        for name, entry in report["waits"].items():
-            print(f"  {name}: {entry['calls'] / count:.1f}, {entry['milliseconds'] / count:.2f} ms, {entry['longest']:.2f} ms")
+        print("GPU waits (per frame):")
+        wait_rows = [[name, f"{entry['calls'] / count:.1f}", f"{entry['milliseconds'] / count:.2f}", f"{entry['longest']:.2f}"]
+                     for name, entry in report["waits"].items()]
+        for line in profile_text_table(["wait", "calls", "total ms", "longest ms"], wait_rows, 10, len(wait_rows)):
+            print(line)
     for name, entry in report["counters"].items():
         print(f"counter {name}: {entry['lowest']} to {entry['highest']}, last {entry['last']}")
     for name, times in report["marks"].items():
@@ -6323,15 +9112,21 @@ def profile_report(arguments):
     if draws["count"]:
         print(f"draw calls: {draws['perFrame']:.1f}/frame, {draws['averageMicroseconds']:.1f} µs/draw CPU, {draws['elementsPerDraw']:.0f} elements/draw, "
               f"{draws['stagedKilobytesPerFrame']:.1f} KB/frame of client arrays staged")
-        print("  CPU cost breakdown per draw: " + ", ".join(f"{name} {value:.1f} µs" for name, value in draws["parts"].items()))
-        print("  state groups sent (% of draws): " + ", ".join(f"{name} {share * 100:.0f}%" for name, share in draws["groupsSent"].items()))
-        for name, entry in list(draws["bySpan"].items())[:10]:
-            print(f"  span {name}: {entry['draws']:.1f} draws/frame, {entry['averageMicroseconds']:.1f} µs/draw")
-        print("  by call site (draws/frame, CPU ms/frame, µs/draw; state groups sent):")
-        for entry in draws["bySite"][:10]:
-            sent = ", ".join(f"{name} {share * 100:.0f}%" for name, share in sorted(entry["sent"].items(), key=lambda item: -item[1])[:4])
-            print(f"    {entry['draws']:6.1f} {entry['microsecondsPerFrame'] / 1000:6.2f} ms {entry['averageMicroseconds']:6.1f} µs  {entry['site']}"
-                  + (f"; sent {sent}" if sent else ""))
+        part_total = draws["averageMicroseconds"] or 1.0
+        part_rows = [[name, f"{value:.1f}", f"{value / part_total * 100:.0f}%"] for name, value in sorted(draws["parts"].items(), key=lambda item: -item[1])
+                     if value / part_total >= 0.02]
+        if part_rows:
+            print("  CPU cost per draw (µs, share):")
+            for line in profile_text_table(["part", "µs", "share"], part_rows, 10, len(part_rows)):
+                print("  " + line)
+        if draws["groupsSent"]:
+            print("  state groups sent: " + ", ".join(f"{name} {share * 100:.0f}%" for name, share in list(draws["groupsSent"].items())[:8]))
+        if draws["bySite"]:
+            print("  by call site (per frame):")
+            site_rows = [[f"{entry['draws']:.1f}", f"{entry['microsecondsPerFrame'] / 1000:.2f}", f"{entry['averageMicroseconds']:.1f}",
+                          entry["site"]] for entry in draws["bySite"]]
+            for line in profile_text_table(["draws", "CPU ms", "µs/draw", "call site"], site_rows, 10, len(site_rows)):
+                print("  " + line)
     cpu = report["cpu"]
     if cpu["samples"]:
         print(f"CPU samples: {cpu['samples']} at {cpu['hz']} Hz" + (f", {cpu['dropped']} dropped" if cpu["dropped"] else "") + "; "
@@ -6383,6 +9178,36 @@ def profile_report(arguments):
             print(f"    span {span}: {entry['calls']} calls, {events_[0]} {entry['total'][0]}, {events_[1]} {entry['total'][1]}")
         if counters.get("spanPreemptionsSubtracted"):
             print(f"    other threads' counts subtracted from {counters['spanPreemptionsSubtracted']} preempted spans")
+    nv2a = report.get("nv2a")
+    if nv2a and nv2a.get("hardwareCheck"):
+        check = nv2a["hardwareCheck"]
+        if check.get("available"):
+            if check.get("mismatches"):
+                print(f"hardware target check: {len(check['mismatches'])} mismatch(es) between TARGET records and OXOS-NV2A? tiles")
+                for mismatch in check["mismatches"]:
+                    print(f"  target {mismatch['target']} tile {mismatch['tile']}: {mismatch['what']}"
+                          + (f" — target {mismatch['targetValue']}, hardware {mismatch['hardwareValue']}" if "targetValue" in mismatch else ""))
+            else:
+                print(f"hardware target check: {check.get('targetsChecked', 0)} target(s) match OXOS-NV2A? tiles")
+    gpu_sampling = report.get("gpuSampling")
+    if gpu_sampling:
+        print(f"GPU samples ({gpu_sampling['gpuSamples']} of {gpu_sampling['samples']} samples with GPU fields, "
+              f"{gpu_sampling['resolutionMilliseconds']:.2f} ms resolution, {gpu_sampling['mode']} mode): "
+              f"{gpu_sampling['drawSamples']} in draws ({gpu_sampling['estimatedDrawGpuMilliseconds']:.1f} ms), "
+              f"{gpu_sampling['idleSamples']} idle, {gpu_sampling['otherSamples']} in other GPU work, "
+              f"{gpu_sampling['busySamples']} busy")
+        for title, key, columns in (
+                ("by call site", "byCallSite", ("site",)),
+                ("by combiner set-up", "byCombinerSetup", ("setup", "stages")),
+                ("by vertex program", "byProgram", ("serial", "slots", "kind")),
+                ("by pass", "byPass", ("span",))):
+            rows = gpu_sampling.get(key) or []
+            if rows:
+                print(f"  GPU time {title} (GPU ms, share, samples, draws):")
+                for row in rows[:12]:
+                    label = " ".join(str(row.get(column)) for column in columns if row.get(column) is not None)
+                    print(f"    {row['gpuMilliseconds']:6.2f} ms {row['share'] * 100:5.1f}%  {row['samples']:5d} samples  "
+                          f"{row['draws']:4d} draws  {label}")
     blocks = report["blocks"]
     if blocks["count"]:
         print(f"blocks: {blocks['count']} waits, {blocks['milliseconds']:.1f} ms, longest {blocks['longest']:.2f} ms ("
@@ -6484,6 +9309,12 @@ def profile_report(arguments):
     if pictures["count"]:
         print(f"frame replay: {pictures['count']} draws captured (`xodk profile pictures` exports them)")
     frame = report["capturedFrame"]
+    unmeasured = frame.get("unmeasured") or {}
+    unmeasured_total = sum(unmeasured.values())
+    if unmeasured_total:
+        causes = ", ".join(f"{name} {count}" for name, count in unmeasured.items() if count)
+        total_draws = frame.get("totalDraws", frame["draws"] + unmeasured_total)
+        print(f"captured frame unmeasured: {unmeasured_total} of {total_draws} draws ({causes})")
     if frame["draws"]:
         print(f"captured frame: {frame['draws']} draws, {frame['gpuMilliseconds']:.2f} ms GPU, {frame['pixels']} pixels written"
               + (f", overdraw {frame['overdraw']:.2f}x" if frame["screenPixels"] else ""))
@@ -6492,10 +9323,59 @@ def profile_report(arguments):
         print("  most expensive draws (GPU ms, pixels, CPU µs, span, call site):")
         for entry in frame["costliest"][:10]:
             print(f"    draw {entry['draw']}: {entry['gpuMilliseconds']:.3f} ms, {entry['pixels']} pixels, {entry['cpuMicroseconds']:.1f} µs, {entry['span']}, "
-                  f"{entry['site']}")
+                  f"{entry['site']}" + (" [GPU time includes unmeasured draws before it]" if entry.get("includesUnmeasured") else ""))
         print("  GPU time by call site:")
         for entry in frame["bySite"][:8]:
             print(f"    {entry['gpuMilliseconds']:6.2f} ms, {entry['draws']} draws, {entry['pixels']} pixels: {entry['site']}")
+    if nv2a:
+        setups = nv2a.get("combinerSetups", [])
+        if setups:
+            print("combiner set-ups (setup, stages, dead/copy-only, textures read/enabled, draws, GPU ms, pixels, where):")
+            for row in setups[:12]:
+                print(f"    set-up {row['setup']}: {row.get('stages', '?')} stages, dead {row.get('deadStages', [])}, copy-only "
+                      f"{row.get('copyOnlyStages', [])}, textures read {row.get('readsTextureUnits', [])}, enabled "
+                      f"{row.get('enabledTextureUnits', [])}, {row['draws']} draws, {row['gpuMilliseconds']:.2f} ms GPU, "
+                      f"{row['pixels']} pixels, {row.get('where', '')}")
+        program_rows = nv2a.get("programs", [])
+        if program_rows:
+            print("vertex programs (serial, slots, kind, draws, vertices, slots x vertices a frame, GPU ms, pixels, where):")
+            for row in program_rows[:12]:
+                load = row.get("vertexLoadPerFrame")
+                print(f"    program {row['serial']}: {row.get('slots')} slots, {row.get('kind')}, {row['draws']} draws, "
+                      f"{row['vertices']} vertices, " + (f"{load:.0f} slots x vertices/frame, " if load is not None else "unknown slots, ")
+                      + f"{row['gpuMilliseconds']:.2f} ms GPU, {row['pixels']} pixels, {row.get('where', '')}")
+        sampling = nv2a.get("sampling") or {}
+        if sampling.get("draws") and sampling.get("byFilter"):
+            print("texture sampling (minify, anisotropy, draws, GPU ms, pixels):")
+            for row in sampling["byFilter"][:12]:
+                print(f"    {row['minify']}, {row['anisotropy']}x: {row['draws']} draws, {row['gpuMilliseconds']:.2f} ms GPU, {row['pixels']} pixels")
+        pipeline = nv2a.get("drawPipeline") or {}
+        if pipeline.get("byStageCount"):
+            print("GPU time by combiner stage count (captured frame):")
+            for row in pipeline["byStageCount"]:
+                print(f"    {row['stages']} stages: {row['draws']} draws, {row['gpuMilliseconds']:.2f} ms GPU, {row['pixels']} pixels")
+        target_rows = nv2a.get("targets") or []
+        if target_rows:
+            print("render targets (target, size, samples, colour/depth, depth buffer, draws, GPU ms, pixels, depth culling, reasons):")
+            for row in target_rows[:12]:
+                depth = f"{row['depthFormat']}/{row['depthSource']}"
+                if row.get("hasDepth"):
+                    tile = f"tile {row['depthTile']}" if row.get("depthTiled") else "untiled"
+                    if row.get("depthCompressed"):
+                        tile += f", tags from {row['depthFirstTag']}"
+                    depth += f", {tile}"
+                    if row.get("swizzled"):
+                        depth += ", swizzled"
+                    if row.get("depthTiled") and not row.get("depthCompressed"):
+                        depth += ", uncompressed"
+                reasons = ", ".join(row.get("depthCullingReasons") or [])
+                print(f"    target {row['target']}: {row['width']}x{row['height']} x{row['samples']} {row['colorFormat']}/{depth}, "
+                      f"{row['draws']} draws, {row['gpuMilliseconds']:.2f} ms GPU, {row['pixels']} pixels, "
+                      f"depth culling {'on' if row.get('depthCulling') else 'off'}"
+                      + (f" ({reasons})" if reasons else ""))
+        if pipeline.get("byVertexBytes"):
+            print("draws by bytes per vertex: " + ", ".join(f"{key} B {value}" for key, value in sorted(
+                pipeline["byVertexBytes"].items(), key=lambda item: int(item[0]))))
 
 
 def wait_for_title_frame(host, port, name, timeout):
@@ -8248,59 +11128,92 @@ def main():
     profile_parser = commands.add_parser("profile", help="the title's profile: record it on the console, report it on the PC")
     profile_commands = profile_parser.add_subparsers(dest="profile_command", required=True)
     capture_parser = profile_commands.add_parser("capture", help="record the running title for some seconds and save a .xprof file")
-    capture_parser.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk)")
-    capture_parser.add_argument("--seconds", type=float, default=5.0,
-                                help="how long to record (default 5; with --trigger-frame-ms, seconds of CPU samples kept while waiting)")
-    capture_parser.add_argument("--stream", action="store_true",
-                                help="fetch events while the title runs, so the capture can be longer than the ring (oxos_gdb 1.2.3 or later)")
-    capture_parser.add_argument("--from-ring", action="store_true",
-                                help="read what the ring already holds without starting a recording (a frozen rolling buffer)")
-    capture_parser.add_argument("--trigger-frame-ms", type=int, metavar="MS",
-                                help="rolling buffer: wait for a frame longer than MS milliseconds, record --after-frames more frames, then freeze the ring")
-    capture_parser.add_argument("--after-frames", type=int, default=2, metavar="N",
-                                help="frames recorded after the slow frame before recording freezes (default 2)")
-    capture_parser.add_argument("--timeout", type=float, default=30.0, help="seconds to wait for the slow frame with --trigger-frame-ms (default 30)")
-    capture_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")
-    capture_parser.add_argument("--kernel-symbols", metavar="OXOSKRNL_ELF",
+    capture_common = capture_parser.add_argument_group("common")
+    capture_common.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk)")
+    capture_common.add_argument("--for", dest="capture_for", choices=sorted(PROFILE_PRESETS),
+                                help="preset options and length: quick (5 s), cpu (5 s, samples), draws (2 s, draws and samples), gpu (3 s, one frame), "
+                                     "memory (8 s, allocations), hitch (rolling trigger, 25 ms, samples), counters (5 s, cache counters and samples); default quick")
+    capture_common.add_argument("--seconds", type=float, default=None,
+                                help="how long to record (default from --for, else 5; with --trigger-frame-ms, seconds of CPU samples kept while waiting)")
+    capture_common.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")
+    capture_common.add_argument("--kernel-symbols", metavar="OXOSKRNL_ELF",
                                 help="the console's oxoskrnl.elf, to name kernel functions in the CPU samples (default: XODK_KERNEL_SYMBOLS from the environment or local.mk)")
-    capture_parser.add_argument("--out", metavar="FILE", help="the capture's file (default: profile-DATE-TIME.xprof here)")
-    capture_parser.add_argument("--ring-bytes", type=int, help="the ring's size when the capture starts the recording (default 2 MB)")
-    capture_parser.add_argument("--keep-recording", action="store_true", help="leave the title recording after the capture")
-    capture_parser.add_argument("--draws", action="store_true",
-                                help="record each OpenGL draw's cost by part and the state it sent (about 1.7 microseconds a draw more on a 1.4)")
-    capture_parser.add_argument("--samples", type=int, nargs="?", const=1000, default=0, metavar="HZ",
-                                help="also sample where the processor is, HZ times a second (1000 without HZ; OXOS's sampler, oxos_gdb 1.2.3)")
-    capture_parser.add_argument("--sample-idle", action="store_true",
-                                help="sample every tick including idle (sampler mode all), for per-thread run lanes at 1 ms resolution")
-    capture_parser.add_argument("--sample-depth", type=int, default=0, metavar="KB",
-                                help="how far up the stack the sampler's scan reads, 16 to 64 KB (oxos_gdb's depth=; its default is 16)")
-    capture_parser.add_argument("--walk-report", metavar="FILE",
-                                help="also write, for each sample whose stack walk stopped short, where and why it stopped, as JSON")
-    capture_parser.add_argument("--raw-samples", metavar="FILE",
-                                help="also write the sampler's records as they came (its scan's entries, classed) to FILE as JSON")
-    capture_parser.add_argument("--sample-words", type=int, default=0, metavar="WORDS",
-                                help="stack words a sample (up to 128; 16 with a scan, 64 without)")
-    capture_parser.add_argument("--sample-scan", type=int, default=160, metavar="N",
-                                help="also keep up to N words found further up the stack (return and stack addresses), for whole stacks; 0: none")
-    capture_parser.add_argument("--pictures", action="store_true",
-                                help="a small picture of the screen after each draw of one frame, to step through it (the frame takes far longer)")
-    capture_parser.add_argument("--frame", nargs="?", const="1", metavar="N|after-trigger",
-                                help="also capture one frame draw by draw: each draw's GPU time and the pixels it wrote (turns --draws on); N is the Nth frame from now (default 1), after-trigger the frame after the rolling-buffer trigger's slow frame")
-    capture_parser.add_argument("--frame-draws", type=int, metavar="N",
-                                help="the most draws a captured frame measures, 1 to 8191 (default 8191; the report buffer is 16 bytes a slot)")
-    capture_parser.add_argument("--counters", metavar="PRESET|EVENT,EVENT",
-                                help="count two Pentium III performance counter events (`xodk profile counters` lists them; needs oxos_gdb 1.2.3 or later and a console with counters)")
-    capture_parser.add_argument("--allocations", action="store_true",
-                                help="record each heap allocation with its stack, to list the memory allocated while recording and never freed by where it "
-                                     "was allocated (each allocation copies 500 bytes of its stack)")
-    capture_parser.add_argument("--budget-ms", type=float, metavar="MS",
+    capture_common.add_argument("--label", metavar="NAME", help="write build/profiles/NAME.xprof (with no --out)")
+    capture_common.add_argument("--out", metavar="FILE", help="the capture's file (default: build/profiles/LABEL.xprof with --label, else build/profiles/profile-DATE-TIME.xprof)")
+    capture_common.add_argument("--budget-ms", type=float, metavar="MS",
                                 help="the frame budget in milliseconds to judge frames against (default: the display's frame period from the title's refresh rate)")
-    add_check_limits(capture_parser)
+
+    capture_record = capture_parser.add_argument_group("what to record")
+    capture_record.add_argument("--draws", action="store_true", default=None,
+                                help="record each OpenGL draw's cost by part and the state it sent (about 1.7 microseconds a draw more on a 1.4)")
+    capture_record.add_argument("--samples", type=int, nargs="?", const=1000, default=None, metavar="HZ",
+                                help="also sample where the processor is, HZ times a second (1000 without HZ; OXOS's sampler, oxos_gdb 1.2.3)")
+    capture_record.add_argument("--allocations", action="store_true", default=None,
+                                help="record each heap allocation with its stack, to list the memory allocated while recording and never freed by where it "
+                                     "was allocated (each allocation copies a 512-byte stack slot)")
+    capture_record.add_argument("--counters", metavar="PRESET|EVENT,EVENT", default=None,
+                                help="count two Pentium III performance counter events (`xodk profile counters` lists them; needs oxos_gdb 1.2.3 or later and a console with counters)")
+    capture_record.add_argument("--frame", nargs="?", const="1", default=None, metavar="N|after-trigger",
+                                help="also capture one frame draw by draw: each draw's GPU time and the pixels it wrote (turns --draws on); N is the Nth frame from now (default 1), after-trigger the frame after the rolling-buffer trigger's slow frame")
+    capture_record.add_argument("--pictures", action="store_true", default=None,
+                                help="a small picture of the screen after each draw of one frame, to step through it (the frame takes far longer)")
+
+    capture_long = capture_parser.add_argument_group("long captures and hitches")
+    capture_long.add_argument("--stream", action="store_true",
+                              help="fetch events while the title runs, so the capture can be longer than the ring (oxos_gdb 1.2.3 or later)")
+    capture_long.add_argument("--from-ring", action="store_true",
+                              help="read what the ring already holds without starting a recording (a frozen rolling buffer)")
+    capture_long.add_argument("--trigger-frame-ms", type=int, default=None, metavar="MS",
+                              help="rolling buffer: wait for a frame longer than MS milliseconds, record --after-frames more frames, then freeze the ring")
+    capture_long.add_argument("--keep-recording", action="store_true", help="leave the title recording after the capture")
+
+    capture_limits = capture_parser.add_argument_group("limits")
+    add_check_limits(capture_limits)
+
+    capture_trouble = capture_parser.add_argument_group("troubleshooting")
+    capture_trouble.add_argument("--walk-report", metavar="FILE",
+                                 help="also write, for each sample whose stack walk stopped short, where and why it stopped, as JSON")
+    capture_trouble.add_argument("--raw-samples", metavar="FILE",
+                                 help="also write the sampler's records as they came (its scan's entries, classed) to FILE as JSON")
+
+    capture_tuning = capture_parser.add_argument_group("tuning (rarely needed)")
+    capture_tuning.add_argument("--sample-idle", action="store_true", default=None,
+                                help="sample every tick including idle (sampler mode all), for per-thread run lanes at 1 ms resolution")
+    capture_tuning.add_argument("--sample-depth", type=int, default=0, metavar="KB",
+                                help="how far up the stack the sampler's scan reads, 16 to 64 KB (oxos_gdb's depth=; its default is 16)")
+    capture_tuning.add_argument("--sample-words", type=int, default=0, metavar="WORDS",
+                                help="stack words a sample (up to 128; 16 with a scan, 64 without)")
+    capture_tuning.add_argument("--sample-scan", type=int, default=160, metavar="N",
+                                help="also keep up to N words found further up the stack (return and stack addresses), for whole stacks; 0: none")
+    capture_tuning.add_argument("--frame-draws", type=int, metavar="N",
+                                help="the most draws a captured frame measures, 1 to 8191 (default 8191; the report buffer is 16 bytes a slot)")
+    capture_tuning.add_argument("--ring-bytes", type=int, help="the ring's size when the capture starts the recording (default 2 MB)")
+    capture_tuning.add_argument("--after-frames", type=int, default=2, metavar="N",
+                                help="frames recorded after the slow frame before recording freezes (default 2)")
+    capture_tuning.add_argument("--timeout", type=float, default=30.0, help="seconds to wait for the slow frame with --trigger-frame-ms (default 30)")
     capture_parser.set_defaults(run=profile_capture)
+
+    features_parser = profile_commands.add_parser("features", help="the debugger's feature list as JSON")
+    features_parser.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk)")
+    features_parser.set_defaults(run=profile_features)
+
+    auto_parser = profile_commands.add_parser("auto", help="quick capture, classify it, take the one follow-up capture it calls for, print one report")
+    auto_parser.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk)")
+    auto_parser.add_argument("--for", dest="capture_for", choices=sorted(PROFILE_PRESETS), default="quick",
+                             help="the first capture's preset (default quick; follow-ups run only from quick)")
+    auto_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")
+    auto_parser.add_argument("--seconds", type=float, help="override the first capture's seconds")
+    auto_parser.add_argument("--budget-ms", type=float, metavar="MS", help="the frame budget in milliseconds")
+    auto_parser.add_argument("--out-dir", metavar="DIR", help="where the captures go (default build/profiles)")
+    auto_parser.add_argument("--out", metavar="FILE", help="the first capture's file")
+    auto_parser.add_argument("--json", action="store_true", help="the final report as JSON")
+    auto_parser.add_argument("--summary", action="store_true", help="a short report: verdict, capture quality, findings, top spans, functions and lines")
+    auto_parser.set_defaults(run=profile_auto)
     report_parser = profile_commands.add_parser("report", help="what a .xprof capture says: frames, spans, waits, the GPU, counters")
     report_parser.add_argument("capture", help="a .xprof file from `xodk profile capture`")
     report_parser.add_argument("--budget-ms", type=float, metavar="MS", help="the frame budget in milliseconds (default: the capture's, else the display's frame period)")
     report_parser.add_argument("--json", action="store_true", help="the report as JSON")
+    report_parser.add_argument("--summary", action="store_true", help="a short report: verdict, capture quality, findings, top spans, functions and lines")
     report_parser.set_defaults(run=profile_report)
     pictures_parser = profile_commands.add_parser("pictures", help="write a capture's pictures of a frame's draws as PNG files")
     pictures_parser.add_argument("capture", help="a .xprof file from `xodk profile capture --pictures`")
@@ -8315,10 +11228,22 @@ def main():
     live_parser.add_argument("--seconds", type=float, default=0.0, help="stop after this many seconds (default: run until Ctrl-C)")
     live_parser.add_argument("--budget-ms", type=float, metavar="MS", help="frame budget in milliseconds (default: the display's frame period)")
     live_parser.set_defaults(run=profile_live)
-    compare_parser = profile_commands.add_parser("compare", help="two captures' measures side by side: frames, passes, spans, waits, draws, CPU, memory")
-    compare_parser.add_argument("first", help="the capture before (a .xprof file)")
-    compare_parser.add_argument("second", help="the capture after")
-    compare_parser.add_argument("--json", action="store_true", help="the rows as JSON")
+    whatif_parser = profile_commands.add_parser("whatif", help="measure what parts of the draws cost on the GPU: switch one part off or down at a time and compare frame times")
+    whatif_parser.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk), then switches W1 to W8 or names (default: all)")
+    whatif_parser.add_argument("switches", nargs="*", help="switches to measure: W1 to W8 or one-pixel-scissor, tiny-textures, one-combiner-stage, anisotropy-off, nearest-filtering, depth-culling-off, skip-draws, blending-off")
+    whatif_parser.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")
+    whatif_parser.add_argument("--frames", type=int, default=60, metavar="N", help="frames measured for each baseline and each switch (default 60)")
+    whatif_parser.add_argument("--site", metavar="FILE:LINE", help="limit the switches to the draws called from this line of the title's code")
+    whatif_parser.add_argument("--json", action="store_true", help="the table as JSON")
+    whatif_parser.set_defaults(run=profile_what_if)
+    compare_parser = profile_commands.add_parser("compare", help="two captures' measures side by side with a verdict; --expect and --fail-on-regression for scripts")
+    compare_parser.add_argument("captures", nargs="+", help="captures before and after (BEFORE AFTER, or BEFORE... -- AFTER...)")
+    compare_parser.add_argument("--json", action="store_true", help="the rows as JSON (with status)")
+    compare_parser.add_argument("--expect", action="append", metavar="RULE", help="assert a metric after the change, e.g. span:waves<2ms or frame:average<17ms")
+    compare_parser.add_argument("--fail-on-regression", action="store_true", help="exit 1 when a metric regressed beyond the noise band")
+    compare_parser.add_argument("--noise", type=float, default=5.0, metavar="PERCENT", help="noise band in percent (default 5)")
+    compare_parser.add_argument("--budget-ms", type=float, metavar="MS", help="frame budget for both reports")
+    compare_parser.add_argument("--quiet", action="store_true", help="with --json, print only JSON on standard output")
     compare_parser.set_defaults(run=profile_compare)
     disassemble_parser = profile_commands.add_parser("disassemble",
                                                      help="disassemble a function from main.exe with its samples and counter deltas (1 ms sampling: statistical)")
@@ -8335,6 +11260,9 @@ def main():
     check_parser = profile_commands.add_parser("check", help="pass or fail a capture against limits; prints the failed limits as JSON")
     check_parser.add_argument("capture", help="a .xprof file from `xodk profile capture`")
     check_parser.add_argument("--budget-ms", type=float, metavar="MS", help="the frame budget in milliseconds (default: the capture's)")
+    check_parser.add_argument("--limits", metavar="FILE", help="limits file (default: profile_limits.json in the title's folder, else here)")
+    check_parser.add_argument("--baseline", metavar="BEFORE", help="before capture: fail when a metric regresses beyond --max-regression")
+    check_parser.add_argument("--max-regression", metavar="PERCENT", help="regression allowed against --baseline (default 5%%)")
     add_check_limits(check_parser)
     check_parser.set_defaults(run=profile_check)
 
@@ -8498,6 +11426,12 @@ def main():
         folder = local_setting("XODK_XEMU_FOLDER") or DEFAULT_XEMU_FOLDER
         if not xemu_address(folder, "console"):
             fail(f"XODK_TARGET=xemu, but no xemu runs for {folder}: start it with `make xemu` (or `xodk xemu start`)")
+    if getattr(arguments, "run", None) is profile_compare and "--" in sys.argv:
+        split = sys.argv.index("--")
+        after = sys.argv[split + 1:]
+        if after and len(arguments.captures) > len(after):
+            arguments.before_captures = arguments.captures[:len(arguments.captures) - len(after)]
+            arguments.after_captures = arguments.captures[len(arguments.captures) - len(after):]
     arguments.run(arguments)
 
 

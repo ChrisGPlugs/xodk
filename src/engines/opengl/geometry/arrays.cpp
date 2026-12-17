@@ -17,6 +17,7 @@
 
 #include "engines/opengl/emit/emit_vertex_program.h"
 #include "engines/opengl/emit/emitter.h"
+#include "engines/opengl/emit/emitter.h"
 #include "engines/opengl/emit/fixed_function.h"
 #include "engines/opengl/framebuffer/framebuffers.h"
 #include "engines/opengl/geometry/buffers.h"
@@ -347,6 +348,32 @@ ArraySet FindArrays(Context &context)
     return set;
 }
 
+// The profiler's DRAW_PIPELINE source facts for an array draw: the largest enabled array's stride (the bytes from one
+// vertex to the next in an interleaved layout), and buffer or client arrays.
+uint32_t ArrayVertexBytes(const ArraySet &set)
+{
+    uint32_t largest = 0;
+    for (uint32_t index = 0; index < ATTRIBUTES; index++) {
+        if ((set.enabled & MaskOf(static_cast<Attribute>(index))) == 0 || set.arrays[index] == nullptr)
+            continue;
+        const ClientArray &array = *set.arrays[index];
+        uint32_t stride = array.stride > 0 ? static_cast<uint32_t>(array.stride)
+                                           : static_cast<uint32_t>(array.size) * static_cast<uint32_t>(ComponentBytes(array.type));
+        largest = std::max(largest, stride);
+    }
+    return largest;
+}
+
+void NoteDrawSource(Context &context, gpu::Primitive primitive, bool indexed, const ArraySet &set)
+{
+    if (!context.drawMeasure.on)
+        return;
+    context.drawMeasure.primitiveKind = PrimitiveKindOf(primitive);
+    context.drawMeasure.indexed = indexed ? 1 : 0;
+    context.drawMeasure.vertexSource = (set.enabled & ~set.direct) != 0 ? 1 : 0;
+    context.drawMeasure.vertexBytes = ArrayVertexBytes(set);
+}
+
 // Whether a draw of the arrays stages any.
 bool StagesAny(const ArraySet &set)
 {
@@ -637,6 +664,8 @@ DrawWriter BeginDraw(Context &context, const VertexSetup &setup, AttributeMask u
     size_t room = std::min(bodyWords, CHUNK_WORDS);
     uint64_t lap = DrawLapStart(context);
     gpu::PushBuffer push = gpu::Reserve(DirtyStateWords(context) + DRAW_SETUP_WORDS + room);
+    if (context.drawMeasure.on)
+        context.drawMeasure.pushBufferOffset = gpu::GetPushBufferBlockOffset();
     DrawLapEnd(context, lap, &DrawMeasure::block);
     if (!context.drawMeasure.on) [[likely]] {
         WriteDirtyState(context, push);
@@ -843,6 +872,8 @@ void DrawGathered(Context &context, GLenum mode, const ArraySet &set, const uint
     std::optional<gpu::Primitive> primitive = ToPrimitive(mode);
     if (!primitive || count < MinimumVertices(mode))
         return;
+    if (context.drawMeasure.on)
+        context.drawMeasure.vertexSource = 1;
     DrawPlan plan = PlanDraw(context, mode);
     if (plan.count == 0)
         return;
@@ -921,6 +952,25 @@ void DrawIndexedInParts(Context &context, GLenum mode, const ArraySet &set, cons
     }
 }
 
+// The triangles count vertices of primitive make, for DRAW_GEOMETRY's misses per triangle (0 for points and lines).
+uint32_t PrimitiveTriangles(gpu::Primitive primitive, uint32_t vertices)
+{
+    switch (primitive) {
+    case gpu::Primitive::TRIANGLES:
+        return vertices / 3;
+    case gpu::Primitive::TRIANGLE_STRIP:
+    case gpu::Primitive::TRIANGLE_FAN:
+    case gpu::Primitive::POLYGON:
+        return vertices >= 3 ? vertices - 2 : 0;
+    case gpu::Primitive::QUADS:
+        return (vertices / 4) * 2;
+    case gpu::Primitive::QUAD_STRIP:
+        return vertices >= 4 ? ((vertices - 2) / 2) * 2 : 0;
+    default:
+        return 0;
+    }
+}
+
 // Draws count indices of type at indices (in CPU memory), lowest to highest; the indices are lowered by the lowest (and
 // the buffers' offsets moved to it) when arrays are staged or the highest is beyond gpu::VERTEX_INDEX_LIMIT.
 void DrawIndexed(Context &context, GLenum mode, const ArraySet &set, const uint8_t *indices, GLenum type, uint32_t count, uint32_t lowest,
@@ -947,6 +997,14 @@ void DrawIndexed(Context &context, GLenum mode, const ArraySet &set, const uint8
     VertexSetup setup;
     if (!SetUpArrays(context, set, Elements{static_cast<GLint>(base), vertices}, rebase, setup))
         return;
+    if (context.drawMeasure.on && profile::CapturesFrame()) {
+        uint32_t triangles = PrimitiveTriangles(*primitive, count);
+        if (triangles > 0) {
+            context.drawMeasure.geometryMisses += ModelVertexCache(context, indices, type, count);
+            context.drawMeasure.geometryTriangles += triangles;
+            context.drawMeasure.geometryCacheSize = static_cast<uint16_t>(std::clamp(context.vertexCacheSize, 1u, PROFILE_VERTEX_CACHE_MAX));
+        }
+    }
     DrawInPasses(context, *primitive, setup, set.unused, plan, IndexWords(count), [=](DrawWriter &writer) {
         WriteIndices(writer, indices, type, count, base);
     });
@@ -966,6 +1024,7 @@ void DrawArraysUnmeasured(Context &context, GLenum mode, GLint first, GLsizei co
     ArraySet set = FindArrays(context);
     if ((set.enabled & MaskOf(Attribute::POSITION)) == 0 || !primitive || vertices < MinimumVertices(mode) || !CanDraw(context))
         return;
+    NoteDrawSource(context, *primitive, false, set);
     // More vertices than one draw takes (more than the indices reach, staged arrays larger than half the ring) go in parts.
     uint32_t most = MostVerticesPerDraw(context, set, false);
     if (vertices > most) {
@@ -1003,6 +1062,8 @@ void DrawArraysUnmeasured(Context &context, GLenum mode, GLint first, GLsizei co
 
 void DrawArrays(Context &context, GLenum mode, GLint first, GLsizei count)
 {
+    if (WhatIfSkipsDraw(context))
+        return;
     AutomaticPass(context);
     if (!profile::RecordsDraws()) [[likely]] {
         DrawArraysUnmeasured(context, mode, first, count);
@@ -1022,6 +1083,7 @@ void DrawElementsUnmeasured(Context &context, GLenum mode, GLsizei count, GLenum
     ArraySet set = FindArrays(context);
     if ((set.enabled & MaskOf(Attribute::POSITION)) == 0 || !primitive || indexCount < MinimumVertices(mode) || !CanDraw(context))
         return;
+    NoteDrawSource(context, *primitive, true, set);
     const uint8_t *indexData = static_cast<const uint8_t *>(indices);
     BufferObject *elements = BoundBuffer(context, GL_ELEMENT_ARRAY_BUFFER);
     if (elements != nullptr) {
@@ -1044,6 +1106,8 @@ void DrawElementsUnmeasured(Context &context, GLenum mode, GLsizei count, GLenum
 
 void DrawElements(Context &context, GLenum mode, GLsizei count, GLenum type, const void *indices, GLuint start, GLuint end)
 {
+    if (WhatIfSkipsDraw(context))
+        return;
     AutomaticPass(context);
     if (!profile::RecordsDraws()) [[likely]] {
         DrawElementsUnmeasured(context, mode, count, type, indices, start, end);
@@ -1063,6 +1127,12 @@ void DrawStoredGeometryUnmeasured(Context &context, StoredGeometry &geometry)
     DrawPlan plan = PlanDraw(context, geometry.mode);
     if (plan.count == 0)
         return;
+    if (context.drawMeasure.on) {
+        context.drawMeasure.primitiveKind = PrimitiveKindOf(*primitive);
+        context.drawMeasure.indexed = 0;
+        context.drawMeasure.vertexSource = 3;
+        context.drawMeasure.vertexBytes = geometry.vertexBytes;
+    }
     ClaimGpu(context);
     VertexSetup setup;
     setup.carried = geometry.carried;
@@ -1086,6 +1156,8 @@ void DrawStoredGeometryUnmeasured(Context &context, StoredGeometry &geometry)
 
 void DrawStoredGeometry(Context &context, StoredGeometry &geometry)
 {
+    if (WhatIfSkipsDraw(context))
+        return;
     AutomaticPass(context);
     if (!profile::RecordsDraws()) [[likely]] {
         DrawStoredGeometryUnmeasured(context, geometry);

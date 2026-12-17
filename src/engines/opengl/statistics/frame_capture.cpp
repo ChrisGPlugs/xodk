@@ -6,6 +6,7 @@
 #include "engines/opengl/statistics/frame_capture.h"
 
 #include "engines/opengl/state/state.h"
+#include "engines/opengl/statistics/profile_pipeline.h"
 #include "engines/opengl/sync/sync.h"
 #include <xodk/graphics/gpu.hpp>
 #include <algorithm>
@@ -55,10 +56,25 @@ void BeginCapturedDraw(Context &context)
 {
     FrameCapture &capture = context.frameCapture;
     capture.drawMeasured = false;
-    // One report slot a draw after the frame's first; a frame of more draws leaves the rest unmeasured.
-    if (!profile::CapturesFrame() || capture.collecting || PixelQueryActive(context)
-        || capture.reports >= profile::CapturedFrameDrawLimit() || capture.reports + 2 > gpu::PROFILE_REPORT_SLOTS)
+    if (!profile::CapturesFrame())
         return;
+    if (!capture.capturedFrameSeen)
+        ResetVertexCacheModel(context);
+    capture.capturedFrameSeen = true;
+    // One report slot a draw after the frame's first; a frame of more draws leaves the rest unmeasured. Count the
+    // draws left out by cause, in the order the causes are tested.
+    if (capture.collecting) {
+        capture.unmeasuredCollecting++;
+        return;
+    }
+    if (PixelQueryActive(context)) {
+        capture.unmeasuredQuery++;
+        return;
+    }
+    if (capture.reports >= profile::CapturedFrameDrawLimit() || capture.reports + 2 > gpu::PROFILE_REPORT_SLOTS) {
+        capture.unmeasuredSlots++;
+        return;
+    }
     if (capture.reports == 0) {
         if (!capture.drawEvents)
             capture.drawEvents = std::make_unique<uint32_t[]>(gpu::PROFILE_REPORT_SLOTS);
@@ -91,6 +107,15 @@ void EndCapturedDraw(Context &context, uint32_t drawEvent)
 void FinishCapturedFrame(Context &context)
 {
     FrameCapture &capture = context.frameCapture;
+    if (capture.capturedFrameSeen && !profile::CapturesFrame()) {
+        // The captured frame ended at the EndFrame before this swap: write its unmeasured draw counts, one counter a
+        // cause, for the report and view.
+        profile::Count("captured frame unmeasured: query", capture.unmeasuredQuery);
+        profile::Count("captured frame unmeasured: slots", capture.unmeasuredSlots);
+        profile::Count("captured frame unmeasured: collecting", capture.unmeasuredCollecting);
+        capture.unmeasuredQuery = capture.unmeasuredSlots = capture.unmeasuredCollecting = 0;
+        capture.capturedFrameSeen = false;
+    }
     if (capture.collecting && gpu::HasPassed(capture.fence) && gpu::IsReportWritten(CaptureSlot(capture.reports)))
         RecordReports(capture);
     if (!capture.collecting && capture.reports > 0 && !profile::CapturesFrame()) {

@@ -51,6 +51,10 @@ struct CompiledVertexProgram {
     uint64_t serial = 0;
     std::array<gpu::ProgramInstruction, shader::PROGRAM_SLOTS> instructions{};
     uint32_t slotCount = 0;
+    // For the profiler's PIPELINE_PROGRAM record: 0 ARB, 1 NV (or Direct3D/microcode), 2 the clip-plane variant.
+    uint8_t kind = 0;
+    // The recording epoch whose PIPELINE_PROGRAM record was written, so a program is recorded once per recording.
+    mutable uint32_t profileEpoch = 0;
     // ARB text's parameters (state, env, local, numbers), each in its constant register.
     shader::ProgramParameters parameters;
     shader::ProgramInformation information;

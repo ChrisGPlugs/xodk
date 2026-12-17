@@ -31,11 +31,12 @@
 extern "C" {
 struct xodk_profile_state_block {
     uint32_t magic = 0x46525058;          // "XPRF"
-    uint32_t version = 10;                // the format's version (2: the pictures after requestedOptions; 3: the stacks and
+    uint32_t version = 12;                // the format's version (2: the pictures after requestedOptions; 3: the stacks and
                                           // allocations after them; 4: the thread names table; 5: the debug output ring; 6: the
                                           // rolling-buffer trigger; 7: the frame summary ring; 8: the draw frame interval; 9: the
                                           // allocation call sites and the memory snapshots; 10: the captured frame's draw limit,
-                                          // frame delay and after-trigger choice)
+                                          // frame delay and after-trigger choice; 11: the what-if switch words; 12: the push
+                                          // buffer's base address and size)
     uint32_t eventBytes = xodk::profile::EVENT_BYTES;
     uint32_t capacity = 0;                // events in the ring (a power of two); 0 before the first Start
     uint32_t ring = 0;                    // the ring's address
@@ -84,6 +85,14 @@ struct xodk_profile_state_block {
     uint32_t requestedFrameCaptureSkip = 0;  // with a start request: frames to skip before the captured frame
     uint32_t captureFrameTrigger = 0;     // 1: the captured frame follows the rolling-buffer trigger's slow frame
     uint32_t requestedCaptureFrameTrigger = 0;  // with a start request: 1 to capture the frame after the trigger
+    // What-if switches (CN3): whatIf and whatIfSite are written by the host (or RequestWhatIf); whatIfActive is the frame
+    // number once the switches are in force (0: none yet).
+    uint32_t whatIf = 0;
+    uint32_t whatIfSite = 0;
+    uint32_t whatIfActive = 0;
+    // The push buffer ring (version 12): its physical base address and size in bytes, written by the GPU driver.
+    uint32_t pushBufferBase = 0;
+    uint32_t pushBufferSize = 0;
 };
 xodk_profile_state_block xodk_profile_state;
 
@@ -127,7 +136,10 @@ static_assert(offsetof(xodk_profile_state_block, frameCaptureDraws) == 180
               && offsetof(xodk_profile_state_block, requestedFrameCaptureSkip) == 192
               && offsetof(xodk_profile_state_block, captureFrameTrigger) == 196
               && offsetof(xodk_profile_state_block, requestedCaptureFrameTrigger) == 200);
-static_assert(sizeof(xodk_profile_state_block) == 208);
+static_assert(offsetof(xodk_profile_state_block, whatIf) == 204 && offsetof(xodk_profile_state_block, whatIfSite) == 208
+              && offsetof(xodk_profile_state_block, whatIfActive) == 212);
+static_assert(offsetof(xodk_profile_state_block, pushBufferBase) == 216 && offsetof(xodk_profile_state_block, pushBufferSize) == 220);
+static_assert(sizeof(xodk_profile_state_block) == 224);
 static_assert(sizeof(xodk_profile_thread_name_entry) == 32 && sizeof(xodk_profile_thread_names) == 1028);
 
 namespace xodk::profile {
@@ -139,8 +151,17 @@ std::atomic<bool> capturingFrame{false};
 std::atomic<bool> capturingPictures{false};
 std::atomic<bool> recordingAllocations{false};
 std::atomic<bool> recordingCounters{false};
+std::atomic<uint32_t> recordingEpoch{0};
+std::atomic<uint32_t> whatIfMask{0};
+std::atomic<uint32_t> whatIfSite{0};
+std::atomic<uint32_t> whatIfEpoch{0};
 uint32_t drawCallSite = 0;
 }  // namespace detail
+
+namespace {
+// The push buffer's current put offset, from the GPU driver (null before the GPU starts).
+PushBufferPositionFunction pushBufferPosition = nullptr;
+}  // namespace
 
 namespace {
 
@@ -871,6 +892,10 @@ StartResult Start(const Settings &settings)
     }
     frameWaitCycles.store(0);
     frameDraws.store(0);
+    // A what-if run starts fresh with each recording: whatIfActive waits for the next request to change it, and the
+    // engine's own GPU frame timing starts again.
+    state.whatIfActive = 0;
+    detail::whatIfEpoch.store(0, std::memory_order_release);
     uint32_t captureDraws = std::clamp(settings.frameCaptureDraws, 1u, 8191u);
     state.frameCaptureDraws = captureDraws;
     state.frameCaptureSkip = settings.captureFrameAfterTrigger ? 0 : settings.captureFrameDelay;
@@ -900,6 +925,8 @@ StartResult Start(const Settings &settings)
     gpuDraws.store(0);
     state.options |= allocationSlots != nullptr ? OPTION_ALLOCATIONS : 0;
     detail::recording.store(true);
+    uint32_t epoch = detail::recordingEpoch.load(std::memory_order_relaxed) + 1;
+    detail::recordingEpoch.store(epoch != 0 ? epoch : 1, std::memory_order_relaxed);
     detail::recordingAllocations.store(allocationSlots != nullptr);
     detail::recordingCounters.store(settings.counters);
     if (settings.counters)
@@ -1025,6 +1052,16 @@ void NameThread(const char *name)
 void EndFrame()
 {
     xodk_profile_state_block &state = xodk_profile_state;
+    if (state.whatIf != detail::whatIfMask.load(std::memory_order_relaxed)
+        || state.whatIfSite != detail::whatIfSite.load(std::memory_order_relaxed)) {
+        detail::whatIfMask.store(state.whatIf, std::memory_order_relaxed);
+        detail::whatIfSite.store(state.whatIfSite, std::memory_order_relaxed);
+        uint32_t epoch = detail::whatIfEpoch.load(std::memory_order_relaxed) + 1;
+        if (epoch == 0)
+            epoch = 1;
+        detail::whatIfEpoch.store(epoch, std::memory_order_release);
+        state.whatIfActive = state.frames + 1;
+    }
     uint32_t request = state.request;
     if (request != 0) {
         state.request = 0;
@@ -1083,6 +1120,10 @@ void EndFrame()
     lastFrameEnd = now;
     state.frames++;
     detail::Write(EventType::FRAME, nullptr, state.frames);
+    if (pushBufferPosition != nullptr) {
+        detail::Write(EventType::FRAME_POSITION, nullptr, static_cast<int64_t>(pushBufferPosition()),
+                      static_cast<uint16_t>(state.frames));
+    }
     uint32_t freeMemory = static_cast<uint32_t>(runtime::memory::GetAvailableMemoryBytes());
     detail::Write(EventType::COUNT, "free memory", static_cast<int64_t>(freeMemory));
     // The C library's heap: what the title and the SDK allocated from it (new, malloc). Once every 60 frames: mallinfo
@@ -1362,6 +1403,95 @@ uint32_t RecordDraw(const DrawRecord &record)
                      | (field(record.blockCycles) << 48);
     detail::WriteAt(index + 3, EventType::DRAW_SETUP, nullptr, static_cast<int64_t>(setup), 0);
     return index;
+}
+
+uint32_t RecordingEpoch()
+{
+    return detail::recordingEpoch.load(std::memory_order_relaxed);
+}
+
+void RequestWhatIf(uint32_t mask, uint32_t site)
+{
+    xodk_profile_state_block &state = xodk_profile_state;
+    state.whatIfSite = site;
+    state.whatIf = mask;
+}
+
+uint32_t WhatIfMask()
+{
+    return detail::whatIfMask.load(std::memory_order_acquire);
+}
+
+uint32_t WhatIfSite()
+{
+    return detail::whatIfSite.load(std::memory_order_relaxed);
+}
+
+int WhatIfEpoch()
+{
+    return static_cast<int>(detail::whatIfEpoch.load(std::memory_order_acquire));
+}
+
+void RecordPipelineCombiners(uint32_t setupNumber, uint16_t stageCount, uint64_t value)
+{
+    if (!detail::recordingDraws.load(std::memory_order_relaxed))
+        return;
+    detail::Write(EventType::PIPELINE_COMBINERS, reinterpret_cast<const char *>(static_cast<uintptr_t>(setupNumber)),
+                  static_cast<int64_t>(value), stageCount);
+}
+
+void RecordPipelineProgram(uint32_t serialLow, uint16_t slots, uint64_t value)
+{
+    if (!detail::recordingDraws.load(std::memory_order_relaxed))
+        return;
+    detail::Write(EventType::PIPELINE_PROGRAM, reinterpret_cast<const char *>(static_cast<uintptr_t>(serialLow)),
+                  static_cast<int64_t>(value), slots);
+}
+
+void RecordDrawPipeline(uint32_t setupNumber, uint64_t value, uint16_t extra)
+{
+    if (!detail::recordingDraws.load(std::memory_order_relaxed))
+        return;
+    detail::Write(EventType::DRAW_PIPELINE, reinterpret_cast<const char *>(static_cast<uintptr_t>(setupNumber)),
+                  static_cast<int64_t>(value), extra);
+}
+
+void RecordDrawSampling(uint64_t value, uint16_t extra)
+{
+    if (!detail::recordingDraws.load(std::memory_order_relaxed))
+        return;
+    detail::Write(EventType::DRAW_SAMPLING, nullptr, static_cast<int64_t>(value), extra);
+}
+
+void RecordTarget(uint32_t targetNumber, uint64_t value)
+{
+    if (!detail::recording.load(std::memory_order_relaxed))
+        return;
+    detail::Write(EventType::TARGET, reinterpret_cast<const char *>(static_cast<uintptr_t>(targetNumber)),
+                  static_cast<int64_t>(value));
+}
+
+void RecordDrawGeometry(uint32_t misses, uint32_t triangles, uint16_t cacheSize)
+{
+    if (!detail::recordingDraws.load(std::memory_order_relaxed))
+        return;
+    uint64_t value = static_cast<uint64_t>(misses) | (static_cast<uint64_t>(triangles) << 32);
+    detail::Write(EventType::DRAW_GEOMETRY, nullptr, static_cast<int64_t>(value), cacheSize);
+}
+
+void RecordDrawPosition(uint32_t offset)
+{
+    if (!detail::recordingDraws.load(std::memory_order_relaxed))
+        return;
+    detail::Write(EventType::DRAW_POSITION, nullptr, static_cast<int64_t>(offset));
+}
+
+void SetPushBufferPosition(uint32_t base, uint32_t size, PushBufferPositionFunction currentOffset)
+{
+    xodk_profile_state_block &state = xodk_profile_state;
+    state.pushBufferBase = base;
+    state.pushBufferSize = size;
+    pushBufferPosition = currentOffset;
 }
 
 void RecordDrawGpu(uint32_t drawEvent, uint32_t nanoseconds, uint32_t pixels)

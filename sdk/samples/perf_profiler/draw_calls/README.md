@@ -1,100 +1,93 @@
-draw_calls
-==========
+# Draw calls
 
-![screenshot](screenshot.png)
+With the fixes off the meter shows OVER BUDGET at about 30 fps and 490 draws are submitted a frame; the crate field updates slowly.
 
-**Problem:** 144 crates, each drawn in immediate mode (`glBegin`/`glEnd`, 24 vertices submitted one call at a time),
-each binding its texture and enabling texturing and blending before the draw and disabling them after. The GPU could
-draw the whole field in a few draws; the CPU spends 11 ms per frame submitting it.
+**Measured on a 1.6 console.** Every figure in this README is from that console.
 
-**Covers:** per-draw CPU cost, state groups re-sent per draw, draw calls by call site, CPU sampling, automatic GPU
-passes, frame selection and draw limits, span durations, disassembly and flame diff.
+![Draw calls: the problem state on screen](screenshot.png)
 
-## 1. Run
+*The problem state: the shared frame meter, the scene and the fix panel.*
 
-`make run` in this folder. Frame statistics (146 draws per frame) are at the top left; the fixes (**Static VBO**,
-**Sort by texture**) are in the panel at the bottom right.
+## What you see
 
-## 2. Capture
+With the fixes off the meter shows OVER BUDGET at about 30 fps and 490 draws are submitted a frame; the crate field updates slowly.
 
-VS Code: **Profile**, 2 seconds, select **Draw calls** and **CPU samples**. Command line:
+The meter is the same in every `perf_profiler` sample: a bar for frame time against the 16.7 ms budget, a large OVER BUDGET
+or ON BUDGET status, the longest frame and a moving sweep. Additional bars appear when the cost is outside the frame
+time (audio or memory). The fix panel sits at the bottom right.
+
+## Capture
+
+Command line (the `draws` preset):
 
 ```sh
-bin/xodk profile capture HOST --seconds 2 --symbols build/bin/main.exe --draws --samples --out before.xprof
+bin/xodk profile capture HOST --for draws --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
-Each draw records three events; at 147 draws per frame the default 2 MB event ring fills in about 2.5 seconds. Keep
-the capture short or enlarge the ring with `--ring-bytes 8388608`.
+With `make profile FOR=draws` the same capture is written to
+`build/profiles/before.xprof` and reported in one step. Open the file in VS Code or run
+`bin/xodk profile report build/profiles/before.xprof`; the report starts with the verdict and findings.
 
-## 3. Diagnose
+## Diagnose
 
-![Draw call tables](profile_draws.png)
+![Profiler report before the fix](profile_before.png)
 
-*1.4 console: 147 draws per frame at 25 µs each; transform, texture stages and blend state re-sent by nearly every draw.*
+*The current text report for the problem capture: verdict, trust, first finding and call site.*
 
-- **Spans (per frame):** `crates`, 10.3 ms.
-- **Draw calls:** 147 per frame at 24.7 µs CPU each, of which 5.8 µs is state emission and 2.4 µs texture-stage setup.
-  A draw that changes no state costs a few µs.
-- **State groups sent:** transform 100%, texture stages 99%, blend 99%. Each crate has its own model-view matrix, and
-  each crate's texture and blend state differ from those left by the previous crate.
+1. Run the sample and watch the meter: with both fixes off it reads OVER BUDGET at about 30 fps.
+2. Capture with the `draws` preset. Read `Verdict` (`OVER BUDGET, CPU-bound`) and `Trust`; the ring is sized automatically for draw records.
+3. Read the first finding: `immediate_mode_draws`, about 490 draws a frame submitted vertex by vertex at `DrawCrateImmediately (main.cpp:189)`. The **draw calls by call site** table shows the same site; `state_resent_per_draw` reports transform state sent by every draw.
+4. Confirm with the `crates` span: it takes about 35 ms a frame of the 36 ms frame.
 
-![Call tree](profile_calls.png)
+The finding points to the draw calls by call site and state groups sent. The view shows the same finding in its summary panel; clicking the call
+site opens the source line.
 
-*1.4 console: `DrawCrateImmediately` 6.3 ms/frame inclusive, 2.7 ms of it under `glVertex3f`.*
+## Root cause
 
-- **Call tree:** `DrawCrateImmediately` 6.31 ms/frame; `glVertex3f` 2.70 ms and `glEnd`, where the batch is
-  submitted, 2.45 ms.
+`DrawCrateImmediately` calls `glBegin` at `main.cpp:189` once per crate, and binds, enables and disables state around every crate.
 
-## 4. Root cause
+## Fix
 
-![Draw calls by call site and title source lines](profile_where.png)
+**Static VBO** pre-transforms the crates into one vertex buffer and draws with `glDrawArrays`; **Sort by texture** groups crates by texture and sets texture and blending per group. Both on gives 3 draws and 60 fps.
 
-*1.4 console: 145 draws per frame issued at `main.cpp:188`; lines 192 and 194 cost 3.4 and 3.1 ms/frame.*
+At the console, plug the remote pad and play the script, or press the switches by hand:
 
-- **Draw calls by call site:** `DrawCrateImmediately (main.cpp:188)`, 145 draws per frame, 3.44 ms CPU, 23.7 µs per
-  draw, every draw re-sending transform, texture stages and blend. Line 188 is the per-crate `glBegin`.
-- **CPU: title source lines:** `main.cpp:192` (`glVertex3f`, once per vertex) 3.35 ms/frame; `main.cpp:194` (`glEnd`)
-  3.11 ms/frame.
-- The state churn comes from `StartCrateState` and `FinishCrateState`, which bind, enable and disable per crate; the
-  transform is re-sent because lines 186 and 187 set a matrix per crate.
+```sh
+bin/xodk pad --console HOST plug
+bin/xodk pad --console HOST play fix.pad
+```
 
-## 5. Fix
+Or press A once, then D-pad down and A between switches. Each switch prints a line such as
+`draw_calls: <switch> on`; `bin/xodk log HOST` shows it.
 
-- **Static VBO:** all crates are pre-transformed into one vertex buffer object at start-up (`MakeCrates`) and drawn with
-  `glDrawArrays`. No per-vertex calls, no per-crate matrix.
-- **Sort by texture:** crates are drawn grouped by texture, with texture and texturing set once per group and blending
-  left untouched.
+![The fixed state on screen](screenshot_fixed.png)
 
-With both enabled the field is two draw calls.
+*The fixed state after toggling the switch: the meter shows ON BUDGET and the symptom is gone.*
 
-## 6. Verify
+## Verify
 
-Capture again with the same options and compare. 1.4 console, both fixes enabled:
+![Compare output after the fix](verify.png)
 
-| Metric | Before | After |
-|---|---|---|
-| draw calls per frame | 147 | 4 |
-| `crates` span (ms/frame) | 10.89 | 0.31 |
-| `crates` GPU pass (ms/frame; GPU was CPU-starved) | 10.37 | 3.01 |
+*The compare command with the expected metric and regression check: exit 0 only after the fix.*
 
-Each fix can also be measured alone: **Sort by texture** keeps 144 immediate-mode draws but removes the texture and blend
-churn; **Static VBO** removes the per-vertex calls but keeps 144 draws, each re-sending its state.
+![Profiler report after the fix](profile_after.png)
 
-## 7. New in the updated view
+*The report after the fix: the verdict and findings for the fixed capture.*
 
-- **Automatic GPU passes:** when frame statistics are active and the title does not call `gl::BeginPass` itself, a pass
-  starts at each render target change, named by the target's size and format (up to 32 pass names/calls a frame).
-  Titles that call `gl::BeginPass` keep their own names; this sample's tables show `crates` and the SDK's automatic
-  passes like the draw pass.
-- **Span durations:** select `crates` in the duration histogram for p50/p99/max; clicking a bucket jumps to a frame.
-- **Disassembly:** click `DrawCrateImmediately` or `glDrawArrays` in the function tables to see samples per instruction
-  and source line (1 ms sampling: statistical), including the draw call sites.
-- **Differential flame graph:** with `--samples`, **Compare with…** an after capture, tick **Flame diff** to colour the
-  flame graph by the change in self samples a frame (red more, blue fewer); the comparison table includes CPU self
-  samples per frame and hardware counters when counted.
-- **Frame selection and draw limit:** `--frame 2` captures the second frame from now, `--frame after-trigger` the frame
-  after a slow frame with `--trigger-frame-ms`, and `--frame-draws N` (1 to 8191) limits the draws measured.
-- **Tables follow zoom and live view:** zoom to one crate draw batch and tick **Tables follow zoom**; **Profile Live**
-  follows the title without stopping it and pauses into a capture.
+Capture `after.xprof` with the same preset after the fix and compare:
 
-**Controls:** D-pad up/down selects a fix, A or left/right toggles it, BACK exits.
+```sh
+bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:crates<2ms" --fail-on-regression
+bin/xodk profile check build/profiles/after.xprof
+```
+
+The compare prints a verdict line, exits 0 after the fix, and exits 1 before it (the expectation or a regression fails).
+`profile check` uses the default limit of no more than one frame over budget; with the budget headroom you agreed,
+put `maxFrameMs`, `p99Ms`, `maxOverBudget`, `span` and `counter` limits in `profile_limits.json` beside the title and
+it is picked up. `make verify` runs the compare on the reference captures shipped here.
+
+## Reference captures
+
+`captures/before.xprof` and `captures/after.xprof` are console captures of the problem and fix states. With no
+console, run `bin/xodk profile report captures/before.xprof --summary`, `bin/xodk profile compare captures/before.xprof
+captures/after.xprof --expect "span:crates<2ms" --fail-on-regression`, or `make verify`.

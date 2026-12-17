@@ -35,10 +35,12 @@ def main():
 
     # Samples named in the table: `section/name` or a bare name in the same cell as one.
     sample_names = {path.name for path in (sdk / "samples").glob("*/*") if (path / "Makefile").exists()}
-    for row in re.findall(r"^\| [^|]+ \| ([^|]+) \|$", guide.split("## 10.")[1].split("## 11.")[0], re.M):
-        for name in re.findall(r"`([^`]+)`", row):
-            if name.split("/")[-1] not in sample_names:
-                problems.append(f"names the sample {name}, which does not exist")
+    if "## 10." in guide:
+        sample_table = guide.split("## 10.", 1)[1].split("## 11.", 1)[0]
+        for row in re.findall(r"^\| [^|]+ \| ([^|]+) \|$", sample_table, re.M):
+            for name in re.findall(r"`([^`]+)`", row):
+                if name.split("/")[-1] not in sample_names:
+                    problems.append(f"names the sample {name}, which does not exist")
 
     # Settings and hints.
     known = (sdk / "xodk.mk").read_text(encoding="utf-8") + "".join(page.read_text(encoding="utf-8") for page in (sdk / "docs").glob("*.md"))

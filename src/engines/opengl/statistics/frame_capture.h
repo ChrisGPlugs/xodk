@@ -15,7 +15,8 @@ namespace xodk::graphics::gl {
 struct Context;
 
 // Before a draw call: in a captured frame (and no occlusion query of the title's counting, which the capture's own
-// counting would disturb), the frame's first report and the pixel count started for the draw.
+// counting would disturb), the frame's first report and the pixel count started for the draw. Draws left unmeasured
+// by the title's query, the report slots or a previous frame still being read are counted by cause.
 void BeginCapturedDraw(Context &context);
 
 // After the draw call, with its DRAW event (profile::RecordDraw): the report after it; with profile::NO_EVENT (the

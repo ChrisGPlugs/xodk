@@ -15,6 +15,7 @@
 #include "engines/opengl/framebuffer/framebuffers.h"
 #include "engines/opengl/state/rounding.h"
 #include "engines/opengl/state/same_words.h"
+#include "engines/opengl/statistics/profile_targets.h"
 #include "engines/opengl/sync/sync.h"
 #include <algorithm>
 #include <cmath>
@@ -430,6 +431,11 @@ CombinerSetupChoice BuildCombiners(Context &context)
     cache.next = (cache.next + 1) % CombinerSetupCache::ENTRIES;
     cache.keys[index] = key;
     CombinerSetupCache::Entry &entry = cache.entries[index];
+    entry.profileNumber = 0;
+    entry.profileEpoch = 0;
+    entry.profileValue = 0;
+    entry.profileStageCount = 0;
+    entry.profileAnalyzed = false;
     for (int unit = 0; unit < TEXTURE_UNITS; unit++)
         entry.environments[unit] = units[unit].environment;
     entry.setup = context.combiners;
@@ -507,8 +513,54 @@ void ViewportMatrix(const Context &context, mat4 viewport)
 
 // --- Claiming the GPU and the dirty groups
 
+// Brings the what-if switches the draw being made sees up to date: the request from the profiler's epoch, and the
+// effective mask for this draw (a nonzero site limits the switches to the draws it made; internal passes see none).
+// Every change marks the state groups the switches affect dirty.
+void SyncWhatIf(Context &context)
+{
+    int epoch = profile::WhatIfEpoch();
+    if (epoch != static_cast<int>(context.whatIfEpoch)) {
+        context.whatIfEpoch = static_cast<uint32_t>(epoch);
+        context.whatIfMask = profile::WhatIfMask();
+        context.whatIfSite = profile::WhatIfSite();
+    }
+    uint32_t mask = context.whatIfMask;
+    if (context.whatIfSuspended != 0 || (context.whatIfSite != 0 && profile::detail::drawCallSite != context.whatIfSite))
+        mask = 0;
+    if (mask == context.whatIfAppliedMask)
+        return;
+    uint32_t changed = context.whatIfAppliedMask ^ mask;
+    context.whatIfAppliedMask = mask;
+    if ((changed & WHAT_IF_ONE_PIXEL_SCISSOR) != 0)
+        context.MarkDirty(Dirty::SCISSOR);
+    if ((changed & (WHAT_IF_TINY_TEXTURES | WHAT_IF_ANISOTROPY_OFF | WHAT_IF_NEAREST_FILTERING)) != 0)
+        context.MarkDirty(Dirty::TEXTURE_UNITS);
+    if ((changed & WHAT_IF_ONE_COMBINER_STAGE) != 0) {
+        InvalidateCombinerSetups(context);
+        context.MarkDirty(Dirty::COMBINERS);
+    }
+    if ((changed & WHAT_IF_DEPTH_CULLING_OFF) != 0)
+        context.MarkDirty(Dirty::STENCIL);
+    if ((changed & WHAT_IF_BLEND_OFF) != 0)
+        context.MarkDirty(Dirty::BLEND);
+}
+
+uint32_t WhatIfMaskOf(const Context &context)
+{
+    return context.whatIfSuspended != 0 ? 0 : context.whatIfAppliedMask;
+}
+
+bool WhatIfSkipsDraw(Context &context)
+{
+    SyncWhatIf(context);
+    return (context.whatIfAppliedMask & WHAT_IF_SKIP_DRAWS) != 0;
+}
+
 void ClaimGpu(Context &context)
 {
+    SyncWhatIf(context);
+    if (context.whatIfSuspended == 0)
+        RecordTargetForProfile(context);
     if (gpu::ClaimState(context.owner))
         context.dirty = ALL_DIRTY;
     ResolveFixedFunctionDependencies(context);
@@ -591,7 +643,27 @@ void WriteDirtyGroups(Context &context, gpu::PushBuffer &push)
     else if (context.IsDirty(Dirty::TEXTURE_BINDINGS))
         WriteReboundTextureStages(context, push);
     addLap(measure.stages);
-    if (context.IsDirty(Dirty::COMBINERS) || context.IsDirty(Dirty::COMBINER_MODE)) {
+    if ((WhatIfMaskOf(context) & WHAT_IF_ONE_COMBINER_STAGE) != 0) {
+        if (context.IsDirty(Dirty::COMBINERS) || context.IsDirty(Dirty::COMBINER_MODE)) {
+            shader::PixelSetup &setup = context.combiners;
+            setup = shader::PixelSetup{};
+            setup.stageCount = 1;
+            setup.constantsPerStage = true;
+            shader::CombinerStage &stage = setup.stages[0];
+            stage.rgb.a = shader::CombinerInput{shader::CombinerRegister::TEXTURE_0, false, shader::InputMapping::UNSIGNED_IDENTITY};
+            stage.rgb.b = shader::CombinerInput{shader::CombinerRegister::DIFFUSE, false, shader::InputMapping::UNSIGNED_IDENTITY};
+            stage.rgb.sumOutput = shader::CombinerRegister::SPARE_0;
+            stage.alpha.a = shader::CombinerInput{shader::CombinerRegister::TEXTURE_0, true, shader::InputMapping::UNSIGNED_IDENTITY};
+            stage.alpha.b = shader::CombinerInput{shader::CombinerRegister::DIFFUSE, true, shader::InputMapping::UNSIGNED_IDENTITY};
+            stage.alpha.sumOutput = shader::CombinerRegister::SPARE_0;
+            shader::FinalCombiner &last = setup.finalCombiner;
+            last.d = shader::CombinerInput{shader::CombinerRegister::SPARE_0, false, shader::InputMapping::UNSIGNED_IDENTITY};
+            last.g = shader::CombinerInput{shader::CombinerRegister::SPARE_0, true, shader::InputMapping::UNSIGNED_IDENTITY};
+            context.combinerSetups.appliedIndex = -1;
+            setup.Write(push);
+            WritePixelPipeline(context, push);
+        }
+    } else if (context.IsDirty(Dirty::COMBINERS) || context.IsDirty(Dirty::COMBINER_MODE)) {
         CombinerSetupChoice choice = BuildCombiners(context);
         CombinerSetupCache &setups = context.combinerSetups;
         if (choice.onGpu)
@@ -675,6 +747,10 @@ SurfaceRectangle DrawClipRectangle(const Context &context)
     uint32_t bottom = std::min(scissor.y + scissor.height, viewport.y + viewport.height);
     if (right <= left || bottom <= top)
         return SurfaceRectangle{0, 0, 0, 0};
+    if ((WhatIfMaskOf(context) & WHAT_IF_ONE_PIXEL_SCISSOR) != 0) {
+        right = std::min(right, left + 1);
+        bottom = std::min(bottom, top + 1);
+    }
     return SurfaceRectangle{left, top, right - left, bottom - top};
 }
 
@@ -718,8 +794,11 @@ void Clear(Context &context, GLbitfield mask)
     SurfaceRectangle rectangle = ScissorRectangle(context);
     if (planes == 0 || rectangle.width == 0 || rectangle.height == 0)
         return;
+    StencilContent *stencilContent = context.surface.hasStencil ? TargetStencilContent(context) : nullptr;
     int stencil = 0;
     planes = PlanDepthStencilClear(context, planes, rectangle, stencil);
+    if ((planes & gpu::CLEAR_DEPTH) != 0 && (planes & gpu::CLEAR_STENCIL) == 0 && stencilContent != nullptr && !stencilContent->uniform)
+        NoteDepthOnlyClearAfterStencil(context);
     ClaimGpu(context);
     MarkAttachmentsUsed(context);
     constexpr size_t CLEAR_WORDS = 10;

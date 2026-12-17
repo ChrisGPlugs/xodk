@@ -153,6 +153,13 @@ struct PushBufferStatistics {
 
 [[nodiscard]] PushBufferStatistics GetPushBufferStatistics();
 
+// The push buffer ring's physical base address and size in bytes, its current put position and the start of the block
+// being written (byte offsets from the base): for the profiler's per-draw and per-frame positions.
+[[nodiscard]] uint32_t GetPushBufferBase();
+[[nodiscard]] uint32_t GetPushBufferSize();
+[[nodiscard]] uint32_t GetPushBufferOffset();
+[[nodiscard]] uint32_t GetPushBufferBlockOffset();
+
 // Sends the GPU back to the start of the push buffer and waits until it is there. Not needed (the push buffer is a
 // ring); it drains the push buffer, for titles written for a push buffer that is rewound each frame.
 void RewindPushBuffer();
@@ -351,6 +358,17 @@ struct SurfaceMemory {
 // GPU rejects hidden pixels early, as with the window's depth buffer), compressed or not; a Z16 buffer only gets a tile
 // with tags, for the bandwidth, since 16-bit depth is not culled.
 [[nodiscard]] SurfaceMemory AllocateDepthBuffer(uint32_t depthFormat, uint32_t width, uint32_t height);
+
+// What a buffer in GPU memory lies in: a tile region and its depth compression, or none (GetCpuView's tiles): for
+// tools that report the target's layout.
+struct BufferTile {
+    bool tiled = false;
+    uint8_t index = 0;       // the tile region, 0 to 7
+    bool depth = false;      // a depth buffer's tile
+    bool compressed = false;
+    uint32_t firstTag = 0;   // the first depth compression tag
+};
+[[nodiscard]] BufferTile DescribeBufferTile(const void *memory);
 
 // A colour buffer of colorFormat (NV097_SET_SURFACE_FORMAT_COLOR_LE_...), width x height pixels, in a colour tile while
 // colour tiles are on.

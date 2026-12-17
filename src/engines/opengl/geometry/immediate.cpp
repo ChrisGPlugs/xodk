@@ -91,8 +91,16 @@ void DrawUnmeasured(Context &context, GLenum mode, const float (*vertices)[IMMED
     if (plan.count == 0)
         return;
     uint32_t floats = CarriedFloats(carried);
+    if (context.drawMeasure.on) {
+        context.drawMeasure.primitiveKind = PrimitiveKindOf(*primitive);
+        context.drawMeasure.indexed = 0;
+        context.drawMeasure.vertexSource = 2;
+        context.drawMeasure.vertexBytes = floats * sizeof(float);
+    }
     ClaimGpu(context);
     gpu::PushBuffer push = gpu::Reserve(DirtyStateWords(context) + DrawPlanWords(plan, DrawWords(count, floats)));
+    if (context.drawMeasure.on)
+        context.drawMeasure.pushBufferOffset = gpu::GetPushBufferBlockOffset();
     context.drawCount++;
     if (!context.drawMeasure.on) [[likely]] {
         WriteDirtyState(context, push);
@@ -128,6 +136,8 @@ void DrawUnmeasured(Context &context, GLenum mode, const float (*vertices)[IMMED
 // vertices inline in the push buffer (no arrays copied).
 void Draw(Context &context, GLenum mode, const float (*vertices)[IMMEDIATE_VERTEX_FLOATS], uint32_t count)
 {
+    if (WhatIfSkipsDraw(context))
+        return;
     AutomaticPass(context);
     if (!profile::RecordsDraws()) [[likely]] {
         DrawUnmeasured(context, mode, vertices, count);

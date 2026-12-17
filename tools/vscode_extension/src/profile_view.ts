@@ -42,6 +42,22 @@ export class ProfileEditorProvider implements vscode.CustomReadonlyEditorProvide
                 await openSource(message.site, document.model?.titleFolder ?? '');
             } else if (message.type === 'ready') {
                 void panel.webview.postMessage({ type: 'model', model: document.model, problem: document.problem });
+                if (this.toolPath && document.model) {
+                    // One rules table in the tool: the report's JSON summary carries the verdict and findings.
+                    const child = spawn('python3', ['-I', this.toolPath, 'profile', 'report', document.uri.fsPath, '--json', '--summary']);
+                    let stdout = '';
+                    child.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
+                    child.on('close', (code) => {
+                        if (code !== 0)
+                            return;
+                        try {
+                            void panel.webview.postMessage({ type: 'reportSummary', data: JSON.parse(stdout) });
+                        } catch {
+                            // The model's tables are still shown without the summary.
+                        }
+                    });
+                    child.on('error', () => {});
+                }
             } else if (message.type === 'compare' && document.model) {
                 // Another capture, its measures beside this one's (compareModels, as `xodk profile compare`).
                 const picked = await vscode.window.showOpenDialog({ canSelectMany: false, filters: { 'XODK profile': ['xprof'] },
@@ -212,6 +228,239 @@ export function openLiveProfile(options: LiveProfileOptions): void {
         void stopLive();
     });
 }
+
+export interface WhatIfOptions {
+    debuggerAddress: string;
+    symbols: string;
+    tool: string;
+    cwd: string;
+    env: Record<string, string>;
+    title: string;
+}
+
+// The What-if panel: picks switches, a call site and a frame count, runs `xodk profile whatif --json` and shows the
+// table of GPU, CPU and frame times before and after each switch, with the spread and the conclusion.
+export function openWhatIfProfile(options: WhatIfOptions): void {
+    const panel = vscode.window.createWebviewPanel('xodk.profileWhatIf', `XODK What-if: ${options.title}`,
+        vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true });
+    panel.webview.options = { enableScripts: true };
+    panel.webview.html = whatIfPage(panel.webview);
+    let running: ReturnType<typeof spawn> | undefined;
+    const killRunning = () => {
+        if (running && running.exitCode === null && !running.killed) {
+            running.kill('SIGKILL');
+        }
+        running = undefined;
+    };
+    panel.webview.onDidReceiveMessage(async (message: { type: string; switches?: string[]; frames?: number; site?: string }) => {
+        if (message.type !== 'run') {
+            return;
+        }
+        killRunning();
+        const frames = Math.max(1, Math.round(Number(message.frames) || 60));
+        const switches = (message.switches || []).filter((word) => typeof word === 'string' && word.length > 0);
+        const args = ['profile', 'whatif', options.debuggerAddress, '--symbols', options.symbols, '--frames', String(frames), '--json'];
+        if (message.site && message.site.trim()) {
+            args.push('--site', message.site.trim());
+        }
+        args.push(...switches);
+        const child = spawn('python3', ['-I', options.tool, ...args], { cwd: options.cwd, env: { ...process.env, ...options.env } });
+        running = child;
+        let stdout = '', stderr = '';
+        const timer = setTimeout(() => child.kill('SIGKILL'), 600000);
+        child.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
+        child.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
+        child.on('error', (error) => {
+            clearTimeout(timer);
+            if (running === child) {
+                running = undefined;
+                void panel.webview.postMessage({ type: 'error', message: String(error) });
+            }
+        });
+        child.on('close', (code) => {
+            clearTimeout(timer);
+            if (running !== child) {
+                return;
+            }
+            running = undefined;
+            if (code === 0) {
+                const line = stdout.trim().split('\n').reverse().find((text) => text.trim().startsWith('{'));
+                try {
+                    void panel.webview.postMessage({ type: 'result', data: JSON.parse(line || stdout) });
+                    return;
+                } catch (error) {
+                    const why = error instanceof Error ? error.message : String(error);
+                    void panel.webview.postMessage({ type: 'error', message: why });
+                    return;
+                }
+            }
+            const why = (stdout + '\n' + stderr).split('\n').map((text) => text.trim())
+                .filter((text) => text.startsWith('xodk: error:')).pop()
+                ?? (stderr.trim().split('\n').pop() || stdout.trim().split('\n').pop() || 'what-if failed');
+            void panel.webview.postMessage({ type: 'error', message: why.replace(/^xodk: error: /, '') });
+        });
+    });
+    panel.onDidDispose(() => {
+        killRunning();
+    });
+}
+
+// The What-if panel's page: switch checkboxes, the call site and frame count, Run, and the table.
+function whatIfPage(webview: vscode.Webview): string {
+    const key = nonce();
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${key}'; script-src 'nonce-${key}';">
+<style nonce="${key}">
+body { margin: 0; padding: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background);
+       font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
+header { padding: 8px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+header h1 { font-size: 1.2em; margin: 0 0 4px 0; }
+.note { opacity: 0.85; margin: 4px 0; }
+.controls { margin-top: 6px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.controls label { display: inline-flex; gap: 4px; align-items: center; }
+.controls input[type=number] { width: 64px; }
+.controls input[type=text] { width: 220px; }
+.controls input { padding: 2px 6px; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+                  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
+.controls button { padding: 2px 10px; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: none; cursor: pointer; }
+.controls button:hover { background: var(--vscode-button-hoverBackground); }
+.controls button:disabled { opacity: 0.5; cursor: default; }
+#switches { padding: 8px 12px; display: flex; gap: 14px; flex-wrap: wrap; border-bottom: 1px solid var(--vscode-panel-border); }
+#result { padding: 8px 12px; }
+#result h2 { font-size: 1.05em; margin: 0 0 6px 0; }
+#result table { border-collapse: collapse; width: 100%; }
+#result th, #result td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--vscode-panel-border); vertical-align: top; }
+#result th { font-weight: 600; }
+#result td.switch small { display: block; opacity: 0.75; }
+#result td.saves { color: var(--vscode-charts-green); }
+#result td.costs { color: var(--vscode-charts-red); }
+#result td.muted { opacity: 0.75; }
+#status { opacity: 0.9; }
+.error { color: var(--vscode-errorForeground, var(--vscode-charts-red)); }
+</style>
+</head>
+<body>
+<header><h1 id="heading">What-if</h1>
+<div class="note">The scene must hold still while a switch is measured; pictures are wrong on purpose.</div>
+<div class="controls">
+<label>frames <input id="frames" type="number" min="1" value="60"></label>
+<label>site <input id="site" type="text" placeholder="FILE:LINE (every draw when empty)"></label>
+<button id="run">Run what-if</button>
+<span id="status">idle</span>
+</div></header>
+<section id="switches"></section>
+<section id="result"></section>
+<script nonce="${key}">
+${WHATIF_SCRIPT}
+</script>
+</body>
+</html>`;
+}
+
+// The What-if panel's script (plain JavaScript, no template literals inside).
+const WHATIF_SCRIPT = String.raw`
+const vscodeApi = acquireVsCodeApi();
+const SWITCHES = [
+    ['W1', 'one-pixel-scissor', 'one-pixel scissor', 'what is left is vertex work and state; the drop is fill'],
+    ['W2', 'tiny-textures', 'tiny textures', 'the drop is texture memory traffic'],
+    ['W3', 'one-combiner-stage', 'one combiner stage', 'the drop is combiner work'],
+    ['W4', 'anisotropy-off', 'anisotropy off', 'the drop is anisotropic filtering'],
+    ['W5', 'nearest-filtering', 'nearest filtering', 'the change compares filter cost; a rise shows mipmaps were helping'],
+    ['W6', 'depth-culling-off', 'depth culling off', 'the rise is what Z-cull saves'],
+    ['W7', 'skip-draws', 'skip draws', 'the drop is that call site\'s whole GPU and CPU cost'],
+    ['W8', 'blending-off', 'blending off', 'the drop is the cost of reading the colour buffer back'],
+];
+const runButton = document.getElementById('run');
+const statusLine = document.getElementById('status');
+const resultBox = document.getElementById('result');
+const switchBox = document.getElementById('switches');
+
+for (const entry of SWITCHES) {
+    const label = document.createElement('label');
+    label.title = entry[3];
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = entry[1];
+    box.checked = true;
+    box.id = 'switch-' + entry[0];
+    label.appendChild(box);
+    label.appendChild(document.createTextNode(' ' + entry[0] + ' ' + entry[2]));
+    switchBox.appendChild(label);
+}
+
+function escapeText(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function statText(stat) {
+    if (!stat)
+        return '-';
+    return stat.mean.toFixed(2) + '±' + stat.spread.toFixed(2);
+}
+
+function renderResult(data) {
+    const frames = data.frames || 0;
+    const site = data.site || {};
+    let where = site.label || 'every draw';
+    if (site.address)
+        where += ' (0x' + Number(site.address).toString(16).padStart(8, '0') + ')';
+    let html = '<h2>' + frames + ' frames a measurement, ' + escapeText(where) + '</h2>';
+    if (!data.gpuAvailable) {
+        html += '<p class="note">GPU time is 0 in these frames (xemu\'s fixed time stamp, or the title has no GPU timer): no GPU conclusion can be drawn.</p>';
+    }
+    html += '<table><tr><th>switch</th><th>GPU ms baseline -> switch</th><th>Δ GPU</th><th>CPU ms baseline -> switch</th>' +
+        '<th>frame ms baseline -> switch</th><th>conclusion</th></tr>';
+    for (const sw of data.switches || []) {
+        const base = sw.baseline, after = sw.switched;
+        const delta = sw.delta ? sw.delta.gpuMs : 0;
+        let deltaClass = 'muted';
+        if (sw.conclusion) {
+            deltaClass = delta < 0 ? 'saves' : 'costs';
+        }
+        const deltaText = Math.abs(delta) < 0.005 ? '0.00' : (delta > 0 ? '+' : '') + delta.toFixed(2);
+        const conclusion = sw.conclusion || ('no conclusion: ' + (sw.reason || 'within the baseline spread'));
+        html += '<tr><td class="switch"><b>' + escapeText(sw.id) + '</b> ' + escapeText(sw.name) + '<small>' + escapeText(sw.does || '') +
+            '</small></td><td>' + statText(base.gpuMs) + ' -&gt; ' + statText(after.gpuMs) + '</td><td class="' + deltaClass + '">' + deltaText +
+            '</td><td>' + statText(base.cpuMs) + ' -&gt; ' + statText(after.cpuMs) + '</td><td>' + statText(base.frameMs) + ' -&gt; ' +
+            statText(after.frameMs) + '</td><td class="' + deltaClass + '">' + escapeText(conclusion) + '</td></tr>';
+    }
+    html += '</table>';
+    resultBox.innerHTML = html;
+}
+
+runButton.addEventListener('click', function () {
+    const switches = SWITCHES.map(function (entry) { return document.getElementById('switch-' + entry[0]); })
+        .filter(function (box) { return box.checked; }).map(function (box) { return box.value; });
+    if (switches.length === 0) {
+        statusLine.textContent = 'pick at least one switch';
+        return;
+    }
+    runButton.disabled = true;
+    statusLine.textContent = 'measuring...';
+    statusLine.className = '';
+    resultBox.innerHTML = '';
+    vscodeApi.postMessage({ type: 'run', switches: switches, frames: Number(document.getElementById('frames').value),
+        site: document.getElementById('site').value });
+});
+
+window.addEventListener('message', function (event) {
+    const message = event.data;
+    if (message.type === 'result') {
+        runButton.disabled = false;
+        statusLine.textContent = 'done';
+        renderResult(message.data || {});
+    } else if (message.type === 'error') {
+        runButton.disabled = false;
+        statusLine.textContent = 'failed: ' + (message.message || 'unknown');
+        statusLine.className = 'error';
+        resultBox.innerHTML = '';
+    }
+});
+vscodeApi.postMessage({ type: 'ready' });
+`;
 
 // The live view's page: a rolling frame graph with the budget line and the spans that ended in the last second.
 function livePage(webview: vscode.Webview): string {
@@ -422,6 +671,16 @@ header h1 { font-size: 1.2em; margin: 0 0 4px 0; }
 .controls button:hover { background: var(--vscode-button-hoverBackground); }
 .better { color: var(--vscode-charts-green); }
 .worse { color: var(--vscode-charts-red); }
+#summary { display: none; padding: 8px 12px 10px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+#summary .verdict { font-weight: 600; margin-bottom: 2px; }
+#summary .trust { opacity: 0.85; margin-bottom: 6px; }
+#summary h2 { font-size: 1em; margin: 8px 0 4px 0; }
+#summary .finding { margin: 3px 0; }
+#summary .finding .cost { display: inline-block; min-width: 68px; font-variant-numeric: tabular-nums; }
+#summary .finding .severity { display: inline-block; min-width: 58px; text-transform: uppercase; font-weight: 600; }
+#summary .finding .where { opacity: 0.8; }
+#summary .finding .fix { opacity: 0.85; margin-left: 68px; }
+#summary .capture-quality { margin-bottom: 6px; }
 #timeline { position: relative; border-bottom: 1px solid var(--vscode-panel-border); }
 #timeline canvas { display: block; width: 100%; cursor: grab; }
 #tip { position: absolute; pointer-events: none; display: none; padding: 4px 8px; white-space: nowrap;
@@ -495,7 +754,10 @@ tr.go:hover { background: var(--vscode-list-hoverBackground); }
 <div class="controls"><input id="search" type="search" placeholder="Search spans, functions, files (/)"><button id="compare">Compare with…</button>
 <label title="Tables summarize the visible range of the timeline instead of the whole capture"><input type="checkbox" id="rangeTables"> Tables follow zoom</label>
 <label id="flameDiffLabel" style="display:none" title="Colour the flame graph by the change in self samples a frame (after minus before)"><input type="checkbox" id="flameDiff"> Flame diff</label>
+<label title="Hide SDK, C library and C++ runtime functions from the function tables; turn off to see every function"><input type="checkbox" id="titleOnly" checked> Title code only</label>
 <span id="compared"></span></div></header>
+<section id="summary"><div id="verdict" class="verdict"></div><div id="trust" class="trust"></div>
+<div id="captureQuality" class="capture-quality"></div><div id="findings"></div></section>
 <div id="timeline"><canvas id="canvas"></canvas><div id="tip"></div></div>
 <section id="memory" style="display:none"><h2 id="memoryHeading"></h2>
 <div id="memoryPanel"><div id="memoryLegend"></div><div id="memoryChart"><canvas id="memoryPie"></canvas></div></div>
@@ -524,7 +786,7 @@ const SCRIPT = String.raw`
 const vscodeApi = acquireVsCodeApi();
 const canvas = document.getElementById('canvas');
 const tip = document.getElementById('tip');
-const GUTTER = 130;
+const GUTTER = 240;
 const RULER = 22;
 const FRAME_ROW = 22;
 const GPU_ROW = 22;
@@ -542,6 +804,7 @@ let hits = [];      // [{ x0, x1, y0, y1, text }] for the hover
 let drag = null;
 let flameHits = [];
 let cpuThread = null;          // the thread the flame graph and the call tree show (null: the main thread)
+let titleOnly = true;          // the function tables show title code first; SDK and library frames are hidden
 const openCalls = new Set();   // the call tree's open lines, by their path of names
 let search = '';           // the search box's text, lower case: what does not hold it is dimmed or left out
 let comparison = null;     // { file, openFile, rows, flameDiff } once a second capture was picked
@@ -616,6 +879,12 @@ function layout() {
         rows.push({ top: top, height: GPU_ROW, kind: 'gpu', label: 'GPU' });
         top += GPU_ROW;
     }
+    if (model.gpuLane && model.gpuLane.points.length > 0) {
+        rows.push({ top: top, height: 14, kind: 'gpulane', label: 'GPU lane' });
+        top += 14;
+        rows.push({ top: top, height: 30, kind: 'gpubacklog', label: 'GPU backlog' });
+        top += 30;
+    }
     if (model.frames.some(function (frame) { return frame.counters !== undefined; })) {
         rows.push({ top: top, height: COUNTER_ROW, kind: 'framecounters', label: 'frame counters' });
         top += COUNTER_ROW;
@@ -625,12 +894,12 @@ function layout() {
         // A lane under the spans for the thread's draws, when it made any.
         const drawLane = model.draws.some(function (draw) { return draw.thread === track.thread; }) ? DRAW_LANE : 0;
         const height = track.depths * SPAN_ROW + drawLane;
-        rows.push({ top: top, height: height, kind: 'track', label: track.label, track: track, drawLane: drawLane });
+        rows.push({ top: top, height: height, kind: 'track', label: track.label + ': spans', track: track, drawLane: drawLane });
         top += height + TRACK_GAP;
     }
     const runLanes = model.runs.length > 0 ? model.runs : model.sampledRuns;
     for (const lane of runLanes) {
-        const label = lane.sampled ? lane.name + ' (1 ms)' : lane.name;
+        const label = (lane.sampled ? lane.name + ' (1 ms)' : lane.name) + ': running';
         rows.push({ top: top, height: RUN_ROW, kind: 'runs', label: label, lane: lane });
         top += RUN_ROW + 3;
     }
@@ -648,9 +917,18 @@ function layout() {
         rows.push({ top: top, height: LOG_ROW, kind: 'log', label: 'Log' });
         top += LOG_ROW + TRACK_GAP;
     }
+    let flat = 0;
     for (const counter of model.counters) {
+        if (counter.lowest === counter.highest) {
+            flat++;
+            continue;
+        }
         rows.push({ top: top, height: COUNTER_ROW, kind: 'counter', label: counter.name, counter: counter });
         top += COUNTER_ROW + 4;
+    }
+    if (flat > 0) {
+        rows.push({ top: top, height: LOG_ROW, kind: 'flatcounters', label: flat + ' counter' + (flat === 1 ? '' : 's') + ' did not change' });
+        top += LOG_ROW + TRACK_GAP;
     }
     return top + 8;
 }
@@ -821,6 +1099,9 @@ function drawMemory() {
         if (parts.length > 0)
             details.push('<span>Since ' + milliseconds(map.change.fromAt) + ': ' + escapeText(parts.join(', ')) + '</span>');
     }
+    if (map.totalBytes > 64 * 1024 * 1024) {
+        details.push('<span><b>Title memory:</b> a title can use 64 MB; on a 128 MB console the extra 64 MB is not available to it and sits outside the title-visible memory.</span>');
+    }
     document.getElementById('memoryText').innerHTML = details.join('');
 }
 
@@ -875,7 +1156,7 @@ function drawTimeline() {
     for (const row of rows) {
         context.fillStyle = foreground;
         context.globalAlpha = 0.85;
-        context.fillText(row.label.length > 18 ? row.label.slice(0, 17) + '..' : row.label, 8, row.top + Math.min(row.height, SPAN_ROW) / 2);
+        context.fillText(row.label.length > 34 ? row.label.slice(0, 33) + '..' : row.label, 8, row.top + Math.min(row.height, SPAN_ROW) / 2);
         if (row.kind === 'counter') {
             // The counter's range under its name: the graph runs from the lowest value to the highest.
             context.globalAlpha = 0.6;
@@ -906,7 +1187,10 @@ function drawTimeline() {
                     context.fillText(milliseconds(length), x0 + 4, row.top + row.height / 2);
                 }
                 hits.push({ x0: x0, x1: x1, y0: row.top, y1: row.top + row.height, text: 'frame ' + frame.frame + ': ' + milliseconds(length) +
-                    (frame.gpu !== undefined ? ', GPU ' + milliseconds(frame.gpu) : '') });
+                    (frame.gpu !== undefined ? ', GPU ' + milliseconds(frame.gpu) : '') +
+                    (frame.cpuWaitMilliseconds !== undefined ? ', CPU waits for GPU ' + milliseconds(frame.cpuWaitMilliseconds) : '') +
+                    (frame.gpuIdleMilliseconds !== undefined ? ', GPU waits for CPU (idle) ' + milliseconds(frame.gpuIdleMilliseconds) +
+                        ', GPU busy ' + milliseconds(frame.gpuBusyMilliseconds) : '') });
             }
             // A thin line at each vertical blank, so a frame that missed one shows the gap.
             if (model.vblanks.length > 0) {
@@ -940,6 +1224,51 @@ function drawTimeline() {
                 hits.push({ x0: x0, x1: x0 + frame.gpu * scale, y0: row.top, y1: row.top + row.height,
                     text: 'GPU for frame ' + frame.frame + ': ' + milliseconds(frame.gpu) + (passes ? ' (' + passes + ')' : '') });
             }
+        } else if (row.kind === 'gpulane') {
+            const lane = model.gpuLane;
+            const tickWidth = Math.max(lane.resolutionMilliseconds * scale, 1);
+            for (const point of lane.points) {
+                if (!visible(point.time, point.time))
+                    continue;
+                const px = x(point.time);
+                context.fillStyle = point.busy ? runColor : border;
+                context.globalAlpha = point.busy ? 0.85 : 0.5;
+                context.fillRect(px, point.busy ? row.top + 1 : row.top + row.height - 3, tickWidth,
+                    point.busy ? row.height - 2 : 2);
+                hits.push({ x0: px, x1: px + tickWidth, y0: row.top, y1: row.top + row.height,
+                    text: 'GPU ' + (point.busy ? 'busy' : 'idle') + ' at ' + milliseconds(point.time) +
+                        ', backlog ' + (point.backlog / 1024).toFixed(1) + ' KB' });
+            }
+            context.globalAlpha = 1;
+        } else if (row.kind === 'gpubacklog') {
+            const lane = model.gpuLane;
+            let highest = 1;
+            for (const point of lane.points)
+                highest = Math.max(highest, point.backlog);
+            context.strokeStyle = fileColor;
+            context.lineWidth = 1.5;
+            context.beginPath();
+            let started = false;
+            for (const point of lane.points) {
+                if (!visible(point.time, point.time)) {
+                    started = false;
+                    continue;
+                }
+                const px = x(point.time);
+                const py = row.top + row.height - 3 - (point.backlog / highest) * (row.height - 8);
+                if (started) {
+                    context.lineTo(px, py);
+                } else {
+                    context.moveTo(px, py);
+                    started = true;
+                }
+            }
+            context.stroke();
+            context.lineWidth = 1;
+            context.fillStyle = fileColor;
+            context.globalAlpha = 0.75;
+            context.fillText('max ' + (highest / 1024).toFixed(1) + ' KB', GUTTER + 4, row.top + 8);
+            context.globalAlpha = 1;
         } else if (row.kind === 'framecounters') {
             const names = model.counterEvents;
             let highest = 1;
@@ -1024,9 +1353,18 @@ function drawTimeline() {
                 context.fillRect(position, row.top + row.height - tall, Math.max(1, Math.min(3, draw.milliseconds * scale)), tall);
                 context.globalAlpha = 1;
                 const sent = model.drawGroups.filter(function (name, bit) { return (draw.groups & (1 << bit)) !== 0; }).join(', ');
+                const pipeline = draw.pipeline ?
+                    '; ' + draw.pipeline.primitive + (draw.pipeline.indexed ? ', indexed' : ', not indexed') + ', ' +
+                    draw.pipeline.vertexSource + ', ' + draw.pipeline.vertexBytes + ' B/vertex, ' +
+                    (draw.pipeline.program ? 'vertex program ' + draw.pipeline.programSerial : 'fixed function') +
+                    (draw.pipeline.lights ? ', ' + draw.pipeline.lights + ' lights' : '') +
+                    (draw.pipeline.textureShader ? ', texture shader' : '') +
+                    (draw.pipeline.depthCulling ? '' : ', depth culling off (' + draw.pipeline.depthCullingOff.join(', ') + ')') : '';
+                const findings = draw.findings && draw.findings.length ? '; findings ' + draw.findings.join(', ') : '';
                 hits.push({ x0: position - 2, x1: position + 2, y0: row.top + row.height - 10, y1: row.top + row.height,
                     text: 'draw: ' + (draw.milliseconds * 1000).toFixed(1) + ' µs, ' + draw.elements + ' elements, ' + draw.site +
                         (draw.gpuMilliseconds !== undefined ? '; GPU ' + draw.gpuMilliseconds.toFixed(3) + ' ms, ' + draw.pixels + ' pixels' : '') +
+                        (draw.includesUnmeasured ? '; GPU time includes unmeasured draws before it' : '') + pipeline + findings +
                         (sent ? '; sent ' + sent : '') + (draw.stagedBytes ? '; ' + draw.stagedBytes + ' bytes copied' : '') });
             }
             for (const mark of model.marks) {
@@ -1607,17 +1945,33 @@ function matches(text) {
 
 // A table of lines under a title; a click on a line calls onClick with its index. While searching, only the lines that
 // hold the text stay (a table left with none is not shown).
-function table(title, headings, lines, onClick) {
+function table(title, headings, lines, onClick, rowStyle) {
     const section = document.createElement('section');
     if (search && !onClick) {
         lines = lines.filter(function (cells) { return cells.some(function (cell) { return matches(typeof cell === 'object' ? cell.stack : cell); }); });
         if (lines.length === 0)
             section.style.display = 'none';
     }
-    const headingCells = headings.map(function (heading) { return '<th>' + escapeText(heading) + '</th>'; }).join('');
+    const tips = {
+        'function': 'Function name and samples; a large self share means that function itself is the cost.',
+        'inclusive': 'Time or samples while the function is on the stack, including callees.',
+        'self': 'Time or samples spent in the function itself.',
+        'share': 'Share of the thread or capture samples.', 'calls': 'Calls or draws a frame.',
+        'span': 'Named span; large self time identifies the subsystem.',
+        'longest': 'Longest single call of the span or wait.', 'line': 'Title source line responsible.',
+        'where': 'Call site (function and file:line) that caused the record.',
+        'advice': 'Suggested fix; read the feature page before changing code.',
+        'size': 'Bytes or kilobytes; compare with free memory before adding more.',
+        'created at': 'Creation call site; use it to find the upload or allocation.',
+    };
+    const headingCells = headings.map(function (heading) {
+        const tip = tips[heading] ? ' title="' + escapeText(tips[heading]) + '"' : '';
+        return '<th' + tip + '>' + escapeText(heading) + '</th>';
+    }).join('');
     let html = '<h2>' + escapeText(title) + '</h2><table><tr>' + headingCells + '</tr>';
     lines.forEach(function (cells, index) {
-        html += '<tr' + (onClick ? ' class="go" data-index="' + index + '"' : '') + '>' + cells.map(function (cell) {
+        const style = rowStyle ? rowStyle(index) : '';
+        html += '<tr' + (onClick ? ' class="go" data-index="' + index + '"' : '') + (style ? ' style="' + escapeText(style) + '"' : '') + '>' + cells.map(function (cell) {
             // A site ("function (file:line)") opens its line in the editor; a stack is shown smaller.
             if (typeof cell === 'object')
                 return '<td class="stack">' + escapeText(cell.stack) + '</td>';
@@ -1744,9 +2098,49 @@ function showTables() {
     tables.innerHTML = '';
     if (comparison)
         tables.appendChild(comparisonTable());
+    if (model.nv2a && model.nv2a.findings.length > 0) {
+        const findings = model.nv2a.findings;
+        tables.appendChild(table('Findings', ['id', 'finding', 'draws', 'GPU ms', 'pixels', 'where', 'details', 'advice'],
+            findings.map(function (finding) {
+                const details = Object.keys(finding.details).map(function (name) { return name + ': ' + finding.details[name]; }).join(', ');
+                return [finding.id, finding.what, String(finding.draws), finding.gpuMilliseconds.toFixed(2), String(finding.pixels),
+                    finding.where, details, finding.advice];
+            }), function (index) {
+                const finding = findings[index];
+                if (finding.draw !== undefined && model.draws[finding.draw])
+                    goToTime(model.draws[finding.draw].time);
+            }));
+    }
+    if (model.nv2a && model.nv2a.targets && model.nv2a.targets.length > 0) {
+        const targets = model.nv2a.targets;
+        tables.appendChild(table('Render targets', ['target', 'size', 'colour / depth', 'depth buffer', 'draws', 'GPU ms', 'pixels',
+            'depth culling', 'reasons'],
+            targets.map(function (target) {
+                let depth = target.depthFormat + ' / ' + target.depthSource;
+                if (target.hasDepth) {
+                    depth += ', ' + (target.depthTiled ? 'tile ' + target.depthTile : 'untiled');
+                    if (target.depthCompressed)
+                        depth += ', tags from ' + target.depthFirstTag;
+                    if (target.swizzled)
+                        depth += ', swizzled';
+                }
+                let culling = target.depthCulling ? 'on' : 'off';
+                if (target.depthCulling && (target.titleDisabledDraws > 0 || target.stencilFailDraws > 0))
+                    culling = 'on for most draws';
+                return [String(target.target), target.width + ' x ' + target.height + (target.samples > 1 ? ' x' + target.samples : ''),
+                    target.colorFormat, depth, String(target.draws), target.gpuMilliseconds.toFixed(2), String(target.pixels), culling,
+                    target.depthCullingReasons.join(', ')];
+            })));
+    }
     const summary = rangeTables && rangeSummary ? rangeSummary : model.summary;
     const cpu = summary.cpu || model.cpu;
     const frames = Math.max(summary.frameCount, 1);
+    const titleFunction = function (name) {
+        return !/^(xodk::|SDL|std::|__|memcpy|memcmp|memset|strlen|strcmp|sinf|cosf|sin$|cos$|fmodf|reduce_fast|PusherPosition)/.test(name);
+    };
+    const filterTitle = function (entries) {
+        return titleOnly ? entries.filter(function (entry) { return titleFunction(entry.function); }) : entries;
+    };
     const visibleLog = rangeTables ? model.log.filter(function (entry) { return entry.time >= view.start && entry.time <= view.end; }) : model.log;
     tables.appendChild(table('Slowest frames', ['frame', 'time', 'GPU', 'at'], summary.slowest.map(function (frame) {
         return [String(frame.frame), milliseconds(frame.end - frame.start), frame.gpu !== undefined ? milliseconds(frame.gpu) : '-', milliseconds(frame.start)];
@@ -1788,6 +2182,14 @@ function showTables() {
             return [pass.name, milliseconds(pass.average), milliseconds(pass.longest)];
         })));
     }
+    const laneFrames = model.frames.filter(function (frame) { return frame.gpuIdleMilliseconds !== undefined; });
+    if (laneFrames.length > 0 && model.gpuLane) {
+        tables.appendChild(table('CPU and GPU waits per frame (sampled at ' + model.gpuLane.resolutionMilliseconds.toFixed(2) + ' ms)',
+            ['frame', 'CPU waits for GPU', 'GPU busy', 'GPU waits for CPU (idle)'], laneFrames.map(function (frame) {
+                return [String(frame.frame), milliseconds(frame.cpuWaitMilliseconds || 0), milliseconds(frame.gpuBusyMilliseconds || 0),
+                    milliseconds(frame.gpuIdleMilliseconds || 0)];
+            })));
+    }
     const draws = summary.draws;
     if (draws.count > 0) {
         tables.appendChild(table('Draw calls (' + draws.perFrame.toFixed(1) + '/frame, ' + draws.averageMicroseconds.toFixed(1) + ' µs/draw CPU)',
@@ -1806,20 +2208,71 @@ function showTables() {
             })));
     }
     const captured = summary.capturedFrame;
-    if (captured.draws > 0) {
+    const unmeasured = captured.unmeasured;
+    const unmeasuredTotal = unmeasured ? unmeasured.query + unmeasured.slots + unmeasured.collecting : 0;
+    if (captured.draws > 0 || unmeasuredTotal > 0) {
+        const causes = [];
+        if (unmeasured && unmeasured.query > 0)
+            causes.push(unmeasured.query + ' title occlusion query');
+        if (unmeasured && unmeasured.slots > 0)
+            causes.push(unmeasured.slots + ' report slots');
+        if (unmeasured && unmeasured.collecting > 0)
+            causes.push(unmeasured.collecting + ' previous frame still collecting');
+        const totalDraws = captured.totalDraws !== undefined ? captured.totalDraws : captured.draws + unmeasuredTotal;
+        const unmeasuredNote = unmeasuredTotal > 0 ? unmeasuredTotal + ' of ' + totalDraws + ' draws unmeasured (' + causes.join(', ') + ')' : '';
         const overdraw = captured.screenPixels > 0 ? ', overdraw ' + (captured.pixels / captured.screenPixels).toFixed(2) + 'x' : '';
-        tables.appendChild(table('Captured frame (' + captured.draws + ' draws, ' + captured.gpuMilliseconds.toFixed(2) + ' ms GPU' + overdraw + ')',
-            ['span', 'draws', 'GPU ms', 'pixels written'], captured.bySpan.map(function (entry) {
+        if (captured.draws > 0) {
+            tables.appendChild(table('Captured frame (' + captured.draws + ' draws, ' + captured.gpuMilliseconds.toFixed(2) + ' ms GPU' + overdraw +
+                (unmeasuredNote ? '; ' + unmeasuredNote : '') + ')',
+                ['span', 'draws', 'GPU ms', 'pixels written'], captured.bySpan.map(function (entry) {
+                    return [entry.name, String(entry.draws), entry.gpuMilliseconds.toFixed(2), String(entry.pixels)];
+                })));
+            const warningColumn = captured.costliest.some(function (entry) { return entry.draw.includesUnmeasured; });
+            const pipelineColumn = captured.costliest.some(function (entry) { return entry.draw.pipeline !== undefined; });
+            const findingColumn = captured.costliest.some(function (entry) { return entry.draw.findings !== undefined; });
+            const costliestHeadings = ['draw', 'GPU ms', 'pixels written', 'CPU µs', 'span', 'call site'];
+            if (pipelineColumn)
+                costliestHeadings.push('pipeline');
+            if (findingColumn)
+                costliestHeadings.push('findings');
+            if (warningColumn)
+                costliestHeadings.push('note');
+            const setupStages = function (draw) {
+                if (!draw.pipeline || !model.nv2a)
+                    return null;
+                const setup = model.nv2a.combinerSetups.find(function (entry) { return entry.setup === draw.pipeline.setup; });
+                return setup ? setup.stages : null;
+            };
+            tables.appendChild(table('Most expensive draws (GPU)', costliestHeadings, captured.costliest.map(function (entry) {
+                const row = [String(entry.index), (entry.draw.gpuMilliseconds || 0).toFixed(3), String(entry.draw.pixels || 0),
+                    (entry.draw.milliseconds * 1000).toFixed(1), entry.draw.span || '(no span)', entry.draw.site];
+                if (pipelineColumn) {
+                    const pipeline = entry.draw.pipeline;
+                    const stages = setupStages(entry.draw);
+                    row.push(pipeline ? (stages !== null ? stages + ' stages, ' : '') + pipeline.vertexBytes + ' B/vertex, ' +
+                        (pipeline.program ? 'program' : 'fixed function') + (pipeline.lights ? ', ' + pipeline.lights + ' lights' : '') : '');
+                }
+                if (findingColumn)
+                    row.push(entry.draw.findings ? entry.draw.findings.join(', ') : '');
+                if (warningColumn)
+                    row.push(entry.draw.includesUnmeasured ? 'GPU time includes unmeasured draws before it' : '');
+                return row;
+            }), null, function (index) {
+                const draw = captured.costliest[index].draw;
+                if (draw.findings && draw.findings.length)
+                    return 'background: rgba(241, 76, 76, 0.18)';
+                const stages = setupStages(draw);
+                if (stages !== null)
+                    return 'background: rgba(88, 166, 255, ' + (0.04 + 0.035 * stages).toFixed(3) + ')';
+                return '';
+            }));
+            tables.appendChild(table('GPU time by call site', ['call site', 'draws', 'GPU ms', 'pixels written'], captured.bySite.map(function (entry) {
                 return [entry.name, String(entry.draws), entry.gpuMilliseconds.toFixed(2), String(entry.pixels)];
             })));
-        const costliestHeadings = ['draw', 'GPU ms', 'pixels written', 'CPU µs', 'span', 'call site'];
-        tables.appendChild(table('Most expensive draws (GPU)', costliestHeadings, captured.costliest.map(function (entry) {
-            return [String(entry.index), (entry.draw.gpuMilliseconds || 0).toFixed(3), String(entry.draw.pixels || 0),
-                (entry.draw.milliseconds * 1000).toFixed(1), entry.draw.span || '(no span)', entry.draw.site];
-        })));
-        tables.appendChild(table('GPU time by call site', ['call site', 'draws', 'GPU ms', 'pixels written'], captured.bySite.map(function (entry) {
-            return [entry.name, String(entry.draws), entry.gpuMilliseconds.toFixed(2), String(entry.pixels)];
-        })));
+        } else {
+            tables.appendChild(table('Captured frame (' + unmeasuredNote + ')', ['unmeasured draws', 'causes'],
+                [[String(unmeasuredTotal), causes.join(', ')]]));
+        }
     }
     const files = summary.files;
     if (files.calls > 0) {
@@ -1865,8 +2318,11 @@ function showTables() {
         }
         const selfHeadings = counterColumns ? ['function', 'self', ...cpu.counterEvents] : ['function', 'self'];
         const totalHeadings = counterColumns ? ['function', 'inclusive', ...cpu.counterEvents] : ['function', 'inclusive'];
-        tables.appendChild(table('CPU: functions by self time (' + cpu.samples.length + ' samples)', selfHeadings, cpu.self.map(share)));
-        tables.appendChild(table('CPU: functions by inclusive time', totalHeadings, cpu.total.map(share)));
+        const selfRows = filterTitle(cpu.self);
+        const totalRows = filterTitle(cpu.total);
+        const barStyle = function (entries) { return function (index) { const share = entries[index] ? entries[index].share : 0; return 'background: linear-gradient(90deg, rgba(55,148,255,0.22) ' + (share * 100).toFixed(1) + '%, transparent ' + (share * 100).toFixed(1) + '%);'; }; };
+        tables.appendChild(table('CPU: functions by self time (' + cpu.samples.length + ' samples)', selfHeadings, selfRows.map(share), undefined, barStyle(selfRows)));
+        tables.appendChild(table('CPU: functions by inclusive time', totalHeadings, totalRows.map(share), undefined, barStyle(totalRows)));
         if (counterColumns) {
             const byCounter = cpu.self.filter(function (entry) { return entry.counters && entry.counters[0] > 0; }).slice()
                 .sort(function (a, b) {
@@ -2116,8 +2572,75 @@ window.addEventListener('keydown', function (event) {
     event.preventDefault();
 });
 
+function showReportSummary(data) {
+    const section = document.getElementById('summary');
+    if (!section || !data)
+        return;
+    section.style.display = 'block';
+    const verdict = data.verdict || {};
+    document.getElementById('verdict').textContent = verdict.summary || '';
+    document.getElementById('trust').textContent = 'Trust: ' + (verdict.trustSummary || '');
+    const qualityBox = document.getElementById('captureQuality');
+    const findingsBox = document.getElementById('findings');
+    qualityBox.innerHTML = '';
+    findingsBox.innerHTML = '';
+    const findings = data.findings || [];
+    const quality = findings.filter(function (finding) { return finding.category === 'capture'; });
+    const performance = findings.filter(function (finding) { return finding.category !== 'capture'; });
+    if (quality.length) {
+        qualityBox.innerHTML = '<b>Capture quality</b>';
+        for (const finding of quality) {
+            const line = document.createElement('div');
+            line.className = 'finding';
+            line.textContent = finding.severity.toUpperCase() + ': ' + finding.summary;
+            qualityBox.appendChild(line);
+        }
+    }
+    if (performance.length) {
+        const heading = document.createElement('h2');
+        heading.textContent = 'Findings (ms a frame they cost)';
+        findingsBox.appendChild(heading);
+        for (const finding of performance) {
+            const line = document.createElement('div');
+            line.className = 'finding';
+            const cost = document.createElement('span');
+            cost.className = 'cost';
+            cost.textContent = finding.costMsPerFrame > 0 ? finding.costMsPerFrame.toFixed(2) + ' ms' : '-';
+            const severity = document.createElement('span');
+            severity.className = 'severity';
+            severity.textContent = finding.severity;
+            const summary = document.createElement('span');
+            summary.textContent = finding.summary + ' ';
+            const where = document.createElement('span');
+            where.className = 'where';
+            where.textContent = (finding.where || []).join(', ');
+            line.appendChild(cost);
+            line.appendChild(severity);
+            line.appendChild(summary);
+            line.appendChild(where);
+            findingsBox.appendChild(line);
+            const fix = document.createElement('div');
+            fix.className = 'fix';
+            fix.textContent = (finding.fix || []).join(' ') + (finding.learn ? ' (' + finding.learn + ')' : '');
+            findingsBox.appendChild(fix);
+        }
+        if (verdict.next) {
+            const next = document.createElement('div');
+            next.className = 'trust';
+            next.textContent = 'Next: ' + verdict.next;
+            findingsBox.appendChild(next);
+        }
+    } else {
+        findingsBox.innerHTML = '<b>Findings:</b> none.';
+    }
+}
+
 window.addEventListener('message', function (event) {
     const message = event.data;
+    if (message.type === 'reportSummary') {
+        showReportSummary(message.data);
+        return;
+    }
     if (message.type === 'comparison') {
         comparison = { file: message.file, openFile: message.openFile, rows: message.rows };
         flameDiffMap = message.flameDiff || null;
@@ -2164,5 +2687,6 @@ window.addEventListener('message', function (event) {
     showTables();
     draw();
 });
+document.getElementById('titleOnly').addEventListener('change', function (event) { titleOnly = event.target.checked; showTables(); });
 vscodeApi.postMessage({ type: 'ready' });
 `;

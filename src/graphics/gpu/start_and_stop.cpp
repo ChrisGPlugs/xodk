@@ -17,6 +17,7 @@
 #include <cstring>
 #include <utility>
 #include <xodk/graphics/video.hpp>
+#include <xodk/profile/profile.hpp>
 #include "graphics/video/video_private.h"
 #include <xodk/debug/screen.hpp>
 
@@ -362,6 +363,7 @@ InitializeResult StartPusher()
     *reinterpret_cast<volatile uint32_t *>(PUSHER_START_ADDRESS) = (reinterpret_cast<uintptr_t>(driver.head) & 0x0FFFFFFF) + 1;
     __asm__ __volatile__("wbinvd" ::: "memory");
     StartPushBuffer();
+    profile::SetPushBufferPosition(GetPushBufferBase(), GetPushBufferSize(), &GetPushBufferOffset);
     uint32_t started = KeTickCount;
     for (;;) {
         uint32_t get = ReadPusherGet();
@@ -987,6 +989,7 @@ void Shutdown()
         framebuffer = 0;
     driver.dmaBuffer8 = driver.dmaBuffer2 = driver.dmaBuffer7 = driver.reportBuffer = nullptr;
     driver.head = driver.put = nullptr;
+    profile::SetPushBufferPosition(0, 0, nullptr);
     // The FIFO goes to channel 1 below: channel 0's user area is not read again.
     driver.userArea = nullptr;
     if (AvGetSavedDataAddress() == nullptr)

@@ -99,6 +99,24 @@ void SwapBuffers();
 // False without a context.
 [[nodiscard]] bool SetDepthCullingEnabled(bool enabled);
 
+// What-if switches: on purpose and wrongly change how draws are sent, to measure what each costs on the GPU
+// (programmatic profiler switches). The picture is wrong while one is on; site selects one call site (0: every draw).
+inline constexpr uint32_t WHAT_IF_ONE_PIXEL_SCISSOR = 1u << 0;   // scissor every draw to one pixel: what is left is vertex work
+inline constexpr uint32_t WHAT_IF_TINY_TEXTURES = 1u << 1;       // sample a 2 x 2 texel area in place of every texture
+inline constexpr uint32_t WHAT_IF_ONE_COMBINER_STAGE = 1u << 2;  // send one combiner stage (texture 0 x primary colour)
+inline constexpr uint32_t WHAT_IF_ANISOTROPY_OFF = 1u << 3;      // anisotropy 1 on every texture stage
+inline constexpr uint32_t WHAT_IF_NEAREST_FILTERING = 1u << 4;   // nearest filtering without mipmaps
+inline constexpr uint32_t WHAT_IF_DEPTH_CULLING_OFF = 1u << 5;   // turn depth culling off
+inline constexpr uint32_t WHAT_IF_SKIP_DRAWS = 1u << 6;          // drop the draws of the selected call site
+inline constexpr uint32_t WHAT_IF_BLEND_OFF = 1u << 7;           // send blending disabled
+[[nodiscard]] bool SetWhatIf(uint32_t mask, uint32_t site = 0);
+// The active what-if mask, or 0 when none is applied.
+[[nodiscard]] uint32_t GetWhatIf();
+// The entries the profiler's vertex cache model assumes for a captured frame's indexed draws (1 to 1024; default 16):
+// for measuring a title's index order against the NV2A's post-transform vertex cache.
+[[nodiscard]] bool SetVertexCacheSize(uint32_t entries);
+[[nodiscard]] uint32_t GetVertexCacheSize();
+
 // A compressed image (a DDS file's, from image::LoadDDS, or image::Compress's) as the texture bound to the active unit's
 // GL_TEXTURE_2D, or GL_TEXTURE_CUBE_MAP for a cube map: each level of each face through glCompressedTexImage2D, kept as
 // the blocks it is (the GPU decodes them as it samples), and GL_TEXTURE_MAX_LEVEL at its last level, so an image with

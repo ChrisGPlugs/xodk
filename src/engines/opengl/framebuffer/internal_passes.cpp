@@ -12,6 +12,7 @@
 
 #include "engines/opengl/geometry/geometry.h"
 #include "engines/opengl/state/display_lists.h"
+#include "engines/opengl/statistics/profile_targets.h"
 #include <xodk/profile/profile.hpp>
 
 namespace xodk::graphics::gl {
@@ -27,6 +28,7 @@ constexpr float CLEAR_DEPTH_SCALE = 0.999999f;
 void DrawPassQuad(Context &context, const char *profileName, const std::function<void(State &)> &setUp, const PassQuad &quad)
 {
     profile::Scope span(profileName);
+    context.whatIfSuspended++;
     State *saved = context.savedForPass.get();
     *saved = context.state;
     bool programEnabled = context.vertexProgram.enabled;
@@ -59,6 +61,7 @@ void DrawPassQuad(Context &context, const char *profileName, const std::function
     context.state = *saved;
     context.vertexProgram.enabled = programEnabled;
     context.dirty = ALL_DIRTY;
+    context.whatIfSuspended--;
 }
 
 void ClearByDrawing(Context &context, GLbitfield mask)
@@ -71,6 +74,11 @@ void ClearByDrawing(Context &context, GLbitfield mask)
     bool stencil = (mask & GL_STENCIL_BUFFER_BIT) != 0 && surface.hasStencil && (state.stencil.writeMask & 0xFF) != 0;
     if (!color && !depth && !stencil)
         return;
+    if (depth && !stencil && surface.hasStencil) {
+        StencilContent *content = TargetStencilContent(context);
+        if (content != nullptr && !content->uniform)
+            NoteDepthOnlyClearAfterStencil(context);
+    }
     // The title's scissor, write masks and clear values; everything else off. glOrtho's -1 to 1 puts z = 1 - 2 d at depth d.
     ScissorState scissor = state.scissor;
     bool savedColorMask[4] = {colorMask[0], colorMask[1], colorMask[2], colorMask[3]};

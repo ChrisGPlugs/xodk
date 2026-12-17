@@ -22,6 +22,7 @@
 #include <optional>
 #include <vector>
 #include <xodk.hpp>
+#include "../common/meter.hpp"
 
 namespace {
 
@@ -40,7 +41,7 @@ bool byKind = false;
 // --- Crates
 
 // CRATES_ACROSS x CRATES_ACROSS crates, CRATE_SPACING apart, alternating between two textures.
-constexpr int CRATES_ACROSS = 12;
+constexpr int CRATES_ACROSS = 22;
 constexpr int CRATE_COUNT = CRATES_ACROSS * CRATES_ACROSS;
 constexpr float CRATE_SPACING = 1.6f;
 constexpr float CRATE_HALF = 0.45f;
@@ -280,11 +281,8 @@ void SetUpCamera(float time)
 // Frame statistics overlay (top left), from the most recent frame statistics report.
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
-    gl::TextStyle style{.scale = 1.0f, .color = 0xFFFFFFFF, .shadowColor = 0xC0000000};
-    gl::PrintString(font, 16, 16, style, "DRAW CALLS\n%.1f fps, frame %.1f ms\nCPU %.1f ms, GPU %.1f ms\n%.0f draws/frame",
-                    static_cast<double>(report.framesPerSecond), static_cast<double>(report.averageFrameMilliseconds),
-                    static_cast<double>(report.averageCpuMilliseconds), static_cast<double>(report.averageGpuMilliseconds),
-                    static_cast<double>(report.drawsPerFrame));
+    (void)font;
+    perf_meter::DrawFrameMeter(report, 16.7f, "DRAW CALLS");
 }
 
 // Maps an SDL gamepad button to the ui::PressForm button.
@@ -380,8 +378,8 @@ int main()
             DrawCrates(crates);
             gl::EndPass(statistics);
         }
-        DrawNumbers(font, gl::GetLastFrameReport(statistics));
         ui::BeginFrame();
+        DrawNumbers(font, gl::GetLastFrameReport(statistics));
         DrawFixes(fields, form);
         ui::EndFrame();
         static_cast<void>(gl::EndFrame(statistics));

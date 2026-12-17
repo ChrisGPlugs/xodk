@@ -56,6 +56,13 @@ Set with `SDL_GL_SetAttribute` before `SDL_CreateWindow` (`gl::ContextAttributes
 - `SDL_GL_GetProcAddress` finds every one XODK has and returns null for the others.
 - `xodk::graphics::gl::SetDepthCullingEnabled(false)` (`xodk_gl_set_depth_culling_enabled`) turns Z-cull off in the
   current context, for measuring what it saves; leave it on.
+- `xodk::graphics::gl::SetWhatIf(mask, site)` (`xodk_gl_set_what_if`) and `GetWhatIf` (`xodk_gl_get_what_if`) apply the
+  profiler's what-if switches (`WHAT_IF_*` in `gl.hpp`) from the title's own code: they change how draws are sent, on
+  purpose and wrongly, to measure what each part costs. Applied at the next `EndFrame`; `site` (0: every draw) limits
+  them to the draws called from one call site. `xodk profile whatif` drives them from the PC
+  ([`docs/profiler/features/what_if.md`](profiler/features/what_if.md)).
+- `xodk::graphics::gl::SetVertexCacheSize(entries)` (`xodk_gl_set_vertex_cache_size`) and `GetVertexCacheSize` set the
+  entries (1 to 1024; default 16) of the profiler's captured-frame FIFO vertex cache model; it changes no drawing.
 - OpenGL ES 1.1 titles keep `glContextInit` and `glFlipNV2A`. While no OpenGL context is current, the shared entry
   points (`glClear`, `glDrawArrays`, ...) run OpenGL ES.
 

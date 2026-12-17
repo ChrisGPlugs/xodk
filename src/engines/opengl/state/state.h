@@ -15,6 +15,7 @@
 #include "engines/opengl/state/pixel_pipeline.h"
 #include "engines/opengl/state/vertex_program.h"
 #include <GL/gl.h>
+#include <array>
 #include <cglm/cglm.h>
 #include <cstddef>
 #include <cstdint>
@@ -546,7 +547,23 @@ struct DrawMeasure {
     uint64_t block = 0;
     uint32_t stagedBytes = 0;
     uint16_t groups = 0;
+    // For DRAW_PIPELINE: the primitive kind (0 points, 1 lines, 2 line loop, 3 line strip, 4 triangles, 5 triangle strip,
+    // 6 triangle fan, 7 quads, 8 quad strip, 9 polygon), whether indices drew, the vertex source (0 buffer, 1 client
+    // arrays, 2 immediate mode, 3 display list) and the bytes a vertex takes.
+    uint8_t primitiveKind = 0;
+    uint8_t indexed = 0;
+    uint8_t vertexSource = 0;
+    uint32_t vertexBytes = 0;
+    // DRAW_GEOMETRY's vertex cache model for a captured frame's indexed draw.
+    uint32_t geometryMisses = 0;
+    uint32_t geometryTriangles = 0;
+    uint16_t geometryCacheSize = 0;
+    // DRAW_POSITION: the byte offset in the push buffer ring where the draw's first block starts.
+    uint32_t pushBufferOffset = 0;
 };
+
+// The most entries the profiler's vertex cache model has (gl::SetVertexCacheSize).
+inline constexpr uint32_t PROFILE_VERTEX_CACHE_MAX = 1024;
 
 // The profiler's frame capture (statistics/frame_capture.cpp): the report slot after each draw of the captured frame,
 // the DRAW event each belongs to, and the fence after the frame while its reports are on their way.
@@ -561,6 +578,50 @@ struct FrameCapture {
     // The DRAW event of each measured draw: made at the first captured frame, kept out of the context's own memory so
     // the fields draws read stay close together.
     std::unique_ptr<uint32_t[]> drawEvents;
+    // Draws of the captured frame left unmeasured, by cause: the title's pixel query was active, the report slots or
+    // draw limit ran out, or the previous captured frame's reports were still being read.
+    uint32_t unmeasuredQuery = 0;
+    uint32_t unmeasuredSlots = 0;
+    uint32_t unmeasuredCollecting = 0;
+    // A draw of the captured frame reached BeginCapturedDraw since the counts were last written at its end.
+    bool capturedFrameSeen = false;
+};
+
+// The profiler's per-recording NV2A pipeline state (statistics/profile_pipeline.cpp): the epoch it belongs to, the
+// sampling record last written, and the number and analysis of a set-up that is built fresh each draw (not kept in the
+// combiner set-up cache: with texture shaders or clip planes).
+struct ProfilePipeline {
+    uint32_t epoch = 0;
+    uint64_t samplingValue = 0;
+    uint16_t samplingExtra = 0;
+    uint32_t samplingEpoch = 0;
+    bool samplingValid = false;
+    uint32_t fallbackNumber = 0;
+    uint32_t fallbackEpoch = 0;
+    uint64_t fallbackHash = 0;
+    uint64_t fallbackValue = 0;
+    uint8_t fallbackStageCount = 0;
+    bool fallbackValid = false;
+    // The captured frame's vertex cache model (X4.5): the indices last drawn, in first-in first-out order, keeping the
+    // newest vertexCacheCount of vertexCacheLimit.
+    std::array<uint32_t, PROFILE_VERTEX_CACHE_MAX> vertexCache{};
+    uint32_t vertexCacheCount = 0;
+    uint32_t vertexCacheNext = 0;
+    uint32_t vertexCacheLimit = 0;
+    // Draws with GL_ALWAYS and depth writes on since the recording started (per-frame delta in RecordFrameForProfile).
+    uint32_t alwaysDepthWrites = 0;
+};
+
+// The profiler's TARGET records (statistics/profile_targets.cpp): the recording epoch, the next target number, the
+// facts of the last target (to send a record only when they change), and the frame's depth-only clears that left
+// stencil written.
+struct ProfileTargets {
+    uint32_t epoch = 0;
+    uint32_t nextNumber = 1;
+    uint64_t lastKey = 0;
+    bool valid = false;
+    bool dirty = true;
+    uint32_t depthOnlyClears = 0;
 };
 
 // Where the staging ring's head and the push buffer were at the last swap, and the last resource snapshot answered
@@ -574,6 +635,7 @@ struct ProfileFrameMarks {
     uint32_t combinersOnGpu = 0;
     uint32_t combinersReplayed = 0;
     uint32_t combinersBuilt = 0;
+    uint32_t alwaysDepthWrites = 0;
 };
 
 // The register combiner wirings a title takes turns between, each with a serial number a combiner set-up's key holds
@@ -623,10 +685,18 @@ struct CombinerSetupCache {
     struct Entry {
         TextureEnvironment environments[TEXTURE_UNITS];
         shader::PixelSetup setup;
+        // For the profiler's PIPELINE_COMBINERS record: the set-up's number (assigned when kept), the recording epoch
+        // its record was written in, and its packed analysis (computed once when the set-up is built or first recorded).
+        uint32_t profileNumber = 0;
+        uint32_t profileEpoch = 0;
+        uint64_t profileValue = 0;
+        uint8_t profileStageCount = 0;
+        bool profileAnalyzed = false;
     };
     Key keys[ENTRIES];
     Entry entries[ENTRIES];
     int next = 0;
+    uint32_t nextProfileNumber = 0;
     std::unique_ptr<CombinerWirings> wirings;
     std::unique_ptr<CombinerSetupWords> encoded = std::make_unique<CombinerSetupWords>();
     // The entry whose set-up the GPU holds (context.combiners, with the constants applied since), -1 when none is known:
@@ -680,11 +750,30 @@ struct Surface {
     bool colorStandIn = false;
     // 1, 2 or 4 samples a pixel.
     int samples = 1;
+    // For the profiler's TARGET record: the depth buffer's memory and where it comes from (0 none, 1 the window's,
+    // 2 the multisampled buffers', 3 a renderbuffer, 4 a texture), and the bound framebuffer object (0: the window).
+    const void *depthMemory = nullptr;
+    const void *colorMemory = nullptr;
+    uint8_t depthSource = 0;
+    GLuint framebufferName = 0;
 };
 
 // --- The context
 
 struct FrameStatistics;
+
+// The what-if run's own GPU frame time stamps: four frames' start and end GL_TIMESTAMP queries (read a few frames
+// later, never waited for), each with the profiler's frame number and recording epoch it belongs to.
+struct WhatIfTiming {
+    GLuint stamps[4][2] = {};
+    bool generated = false;
+    int nextSlot = 0;
+    int activeSlot = -1;          // the slot whose start stamp belongs to the frame drawing now (-1: none)
+    uint16_t pendingFrame = 0;    // the profiler frame number of activeSlot's frame
+    bool pending[4] = {};
+    uint16_t frame[4] = {};
+    uint32_t epoch[4] = {};
+};
 
 struct Context {
     uint64_t dirty = ALL_DIRTY;
@@ -734,6 +823,20 @@ struct Context {
     DrawMeasure drawMeasure;
     FrameCapture frameCapture;
     ProfileFrameMarks profileMarks;
+    ProfilePipeline profilePipeline;
+    ProfileTargets profileTargets;
+    // The vertex cache entries the captured-frame index model assumes (SetVertexCacheSize).
+    uint32_t vertexCacheSize = 16;
+    // The what-if switches active in this context (sync in SyncWhatIf): the profile epoch, mask, call site and how many
+    // internal passes suspended them (the GL's own clears and resolves keep drawing normally).
+    uint32_t whatIfEpoch = 0;
+    uint32_t whatIfMask = 0;          // requested (the latest what-if request applied)
+    uint32_t whatIfSite = 0;
+    uint32_t whatIfAppliedMask = 0;   // effective for the draw being emitted: 0 when its site does not match
+    uint32_t whatIfSuspended = 0;
+    // The what-if run's own GPU frame time stamps (statistics/whatif_timing.cpp): at each swap a start and an end
+    // GL_TIMESTAMP query measure the frame for a title without FrameStatistics.
+    WhatIfTiming whatIfTiming;
     FrameStatistics *frameStatistics = nullptr;  // the active frame statistics, when a title measures frames
 
     Context();

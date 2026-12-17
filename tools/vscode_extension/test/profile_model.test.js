@@ -253,6 +253,138 @@ test('a captured frame: each draw\'s GPU time and pixels', () => {
     assert.deepEqual(frame.bySpan, [{ name: 'inner', draws: 1, gpuMilliseconds: 0.25, pixels: 1234 }]);
 });
 
+test('a captured frame: unmeasured draws by cause and the warning on a draw after them', () => {
+    const names = [...capture.names, 'captured frame unmeasured: query', 'captured frame unmeasured: slots',
+        'captured frame unmeasured: collecting'];
+    const events = capture.events.map((event) => [...event]);
+    const pictureAt = events.findIndex((event) => event[0] === 40);
+    events.splice(pictureAt + 1, 0,
+        [50, 4.7 * million, 7, 11, 0, 1000000 + 6 * 2 ** 32, 0],
+        [51, 4.8 * million, 7, 11, 0, 2000000 + 6 * 2 ** 32, 0],
+        [52, 4.9 * million, 7, 14, 0, [51, 500000, 10], 0]);
+    const frameAt = events.findIndex((event) => event[3] === 6 && event[5] === 2);
+    events.splice(frameAt + 1, 0,
+        [60, 10.1 * million, 7, 5, names.length - 3, 1, 0],
+        [61, 10.2 * million, 7, 5, names.length - 2, 0, 0],
+        [62, 10.3 * million, 7, 5, names.length - 1, 0, 0]);
+    const model = buildModel({ ...capture, names, events });
+    const frame = model.summary.capturedFrame;
+    assert.equal(frame.draws, 2);
+    assert.equal(frame.totalDraws, 3);
+    assert.deepEqual(frame.unmeasured, { query: 1, slots: 0, collecting: 0 });
+    assert.equal(frame.costliest[0].draw.includesUnmeasured, true);
+    assert.equal(frame.costliest[1].draw.includesUnmeasured, undefined);
+    assert.ok(!model.counters.some((counter) => counter.name.startsWith('captured frame unmeasured')));
+});
+
+test('NV2A pipeline records: combiner set-ups, programs, sampling and findings', () => {
+    const setupValue = 2 | (0 << 8) | (1 << 16) | (3 << 20) | (1 << 24) | (0xA << 40) | (4 << 48);
+    const programValue = 0 | (0x9 << 2) | (0x9 << 18) | (10 << 34);
+    const depthFacts = 12;
+    const flags = 1 | 4 | 8 | (0xF << 4);
+    const pipelineValue = 23 | (16 << 16) | (depthFacts << 24) + flags * 0x100000000;
+    const pipelineExtra = 4 | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 12);
+    const unit0 = 1 | (1 << 2) | (1 << 4) | (2 << 5) | (1 << 9) | (3 << 13);
+    const unit1 = 1 | 2 | (1 << 4) | (1 << 7) | (1 << 9) | (1 << 13);
+    const sampling = (unit1 * 65536 + unit0);
+    const events = capture.events.map((event) => [...event]);
+    const after = events.findIndex((event) => event[0] === 34) + 1;
+    events.splice(after, 0,
+        [70, 4.1 * million, 7, 64, 7, [setupValue % 0x100000000, Math.floor(setupValue / 0x100000000)], 2],
+        [71, 4.1 * million, 7, 65, 23, programValue, 16],
+        [72, 4.1 * million, 7, 66, 7, pipelineValue, pipelineExtra],
+        [73, 4.2 * million, 7, 67, 0, [sampling % 0x100000000, Math.floor(sampling / 0x100000000)], 0]);
+    const model = buildModel({ ...capture, events });
+    assert.ok(model.nv2a);
+    assert.equal(model.nv2a.combinerSetups.length, 1);
+    assert.deepEqual(model.nv2a.combinerSetups[0].deadStages, [1]);
+    assert.deepEqual(model.nv2a.combinerSetups[0].enabledTextureUnits, [0, 1]);
+    assert.equal(model.nv2a.programs[0].serial, 23);
+    assert.equal(model.nv2a.programs[0].vertexLoad, 96);
+    assert.equal(model.nv2a.drawPipeline.depthCulling.depth16, 1);
+    assert.deepEqual(model.nv2a.findings.map((finding) => finding.id), ['F1', 'F2', 'F4', 'F5', 'F6', 'F7', 'F10']);
+    assert.equal(model.nv2a.findings.find((finding) => finding.id === 'F10').details['16-bit depth, title turned it off'], 1);
+    assert.ok(model.draws[0].findings.includes('F1'));
+    assert.equal(model.draws[0].pipeline.primitive, 'triangles');
+});
+
+test('NV2A render targets, geometry and the N4 findings', () => {
+    function packTarget({ width = 640, height = 480, samples = 0, color = 3, depth = 2, hasColor = true, hasDepth = true,
+        hasStencil = true, swizzled = false, tiled = true, compressed = true, source = 1, tile = 1, firstTag = 0 } = {}) {
+        let value = BigInt(width & 0xFFF) | (BigInt(height & 0xFFF) << 12n) | (BigInt(samples & 3) << 24n) |
+            (BigInt(color & 0xF) << 26n) | (BigInt(depth & 3) << 30n);
+        const flags = (hasColor ? 1 : 0) | (hasDepth ? 2 : 0) | (hasStencil ? 4 : 0) | (swizzled ? 8 : 0) | (tiled ? 0x20 : 0) |
+            (compressed ? 0x40 : 0);
+        value |= BigInt(flags) << 33n;
+        value |= BigInt(source & 7) << 40n;
+        value |= BigInt(tiled ? tile : 0) << 43n;
+        value |= BigInt(tiled && compressed ? firstTag : 0) << 46n;
+        return [Number(value & 0xFFFFFFFFn), Number(value >> 32n)];
+    }
+    const names = [...capture.names, 'depth-only clears leaving stencil a frame', 'DrawMesh (main.cpp:90)'];
+    const clearName = names.length - 2, meshName = names.length - 1;
+    const events = capture.events.map((event) => [...event]);
+    const drawAt = events.findIndex((event) => event[0] === 31);
+    events.splice(drawAt, 0, [88, 2.4 * million, 7, 68, 1, packTarget(), 0]);
+    const fatPipeline = ((40 << 16) | (1 << 24)) + (1 | 4) * 2 ** 32;
+    const indexedPipeline = ((24 << 16) | (1 << 24)) + 4 * 2 ** 32;
+    events.push(
+        [90, 2.5 * million, 7, 68, 2, packTarget({ width: 256, height: 256, swizzled: true, tiled: false, compressed: false,
+            source: 4, hasStencil: false }), 0],
+        [91, 3.5 * million, 7, 11, meshName, 7200 * 2 ** 32 + 1000, 0],
+        [92, 3.5 * million, 7, 66, 1, fatPipeline, 4 | (1 << 13)],
+        [93, 3.5 * million, 7, 14, 0, [91, 2000000, 12000], 0],
+        [94, 3.6 * million, 7, 11, meshName, 9000 * 2 ** 32 + 1000, 0],
+        [95, 3.6 * million, 7, 66, 1, indexedPipeline, 4 | (1 << 4)],
+        [96, 3.6 * million, 7, 69, 0, [9000, 3000], 16],
+        [97, 3.6 * million, 7, 14, 0, [94, 1000000, 30000], 0],
+        [98, 3.7 * million, 7, 5, clearName, 2, 0],
+    );
+    const model = buildModel({ ...capture, names, events });
+    assert.ok(model.nv2a);
+    assert.deepEqual(model.nv2a.targets.map((target) => [target.target, target.width, target.height, target.depthSource,
+        target.depthTiled, target.depthTile, target.depthCompressed, target.depthCulling, target.depthCullingReasons.length]),
+        [[1, 640, 480, 'window', true, 1, true, true, 0],
+            [2, 256, 256, 'depth texture', false, null, false, false, 3]]);
+    assert.deepEqual(model.nv2a.findings.map((finding) => finding.id), ['F12', 'F13', 'F14', 'F15', 'F16', 'F17']);
+    assert.deepEqual(model.nv2a.findings.find((finding) => finding.id === 'F12').details,
+        { clears: 2, 'frames with clears': 1 });
+    assert.equal(model.nv2a.drawPipeline.depthAlwaysWriteOn, 1);
+    assert.equal(model.nv2a.drawPipeline.byVertexBytes['40'], 1);
+    const indexed = model.draws.find((draw) => draw.geometry);
+    assert.deepEqual([indexed.geometry.misses, indexed.geometry.triangles, indexed.geometry.missRatio, indexed.geometry.cacheSize],
+        [9000, 3000, 3, 16]);
+    assert.ok(indexed.findings.includes('F16'));
+    assert.ok(model.draws.find((draw) => draw.pipeline && draw.pipeline.depthAlwaysWrite).findings.includes('F13'));
+});
+
+test('GPU lane, backlog and the CPU and GPU waits per frame', () => {
+    const base = 0x01000000, size = 0x1000;
+    const tickets = [[0x100, 0x500, 1], [0x200, 0x500, 1], [0x400, 0x600, 1], [0x800, 0xA00, 1], [0x900, 0xC00, 1], [0xF00, 0xF00, 0]];
+    const events = [
+        [1, 0, 7, 1, 0, 1000 * million, 0], [2, 0, 7, 6, 0, 1, 0],
+        [3, 2 * million, 7, 11, 0, 1000 + 6 * 2 ** 32, 0], [4, 2 * million, 7, 70, 0, 0x100, 0],
+        [5, 8 * million, 7, 7, 0, 0, 0], [6, 9 * million, 7, 8, 0, 0, 0],
+        [7, 10 * million, 7, 6, 0, 2, 0], [8, 10 * million, 7, 71, 0, 0xF00, 1],
+    ];
+    const model = buildModel({
+        format: 'xodk-profile', version: 1, cyclesPerSecond: 1000 * million, names: ['', 'swap'],
+        pushBuffer: { base, size }, events,
+        cpuSamples: { hz: 1000, words: 16, mode: 'all', dropped: 0, stacks: [[]],
+            samples: [1, 2, 3, 4, 5, 6].map((t) => [t * million, 7, 0]),
+            gpu: tickets.map(([off, put, busy]) => [base + off, base + put, busy]) },
+    });
+    assert.ok(model.gpuLane);
+    assert.equal(model.gpuLane.resolutionMilliseconds, 1);
+    assert.deepEqual(model.gpuLane.points.map((point) => [point.busy, point.backlog]),
+        [[true, 0x400], [true, 0x300], [true, 0x200], [true, 0x200], [true, 0x300], [false, 0]]);
+    assert.deepEqual(model.gpuLane.points.map((point) => point.time), [1, 2, 3, 4, 5, 6]);
+    assert.equal(model.draws[0].pushBufferPosition, 0x100);
+    assert.equal(model.frames[0].cpuWaitMilliseconds, 1);
+    assert.equal(model.frames[0].gpuBusyMilliseconds, 5);
+    assert.equal(model.frames[0].gpuIdleMilliseconds, 1);
+});
+
 test('a resource inventory: by kind and the largest, with its shape', () => {
     const resources = buildModel(capture).summary.resources;
     assert.equal(resources.count, 1);

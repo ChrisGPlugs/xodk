@@ -9,6 +9,7 @@
 #include "engines/opengl/geometry/buffers.h"
 #include "engines/opengl/state/display_lists.h"
 #include "engines/opengl/state/state.h"
+#include "engines/opengl/statistics/profile_targets.h"
 #include "engines/opengl/texture/textures.h"
 #include <algorithm>
 #include <xodk/graphics/gpu.hpp>
@@ -92,6 +93,7 @@ void ForEachResource(Context &context, Record &&record)
 
 void RecordFrameForProfile(Context &context)
 {
+    RecordTargetFrameForProfile(context);
     ProfileFrameMarks &marks = context.profileMarks;
     // Not recording: the marks are forgotten, so that the next recording's first frame counts only itself.
     if (!profile::IsRecording()) {
@@ -114,6 +116,7 @@ void RecordFrameForProfile(Context &context)
         profile::Count("combiner set-ups on the GPU a frame", setups.onGpuCount - marks.combinersOnGpu);
         profile::Count("combiner set-ups replayed a frame", setups.replayedCount - marks.combinersReplayed);
         profile::Count("combiner set-ups built a frame", setups.builtCount - marks.combinersBuilt);
+        profile::Count("GL_ALWAYS depth writes a frame", context.profilePipeline.alwaysDepthWrites - marks.alwaysDepthWrites);
     }
     marks.known = true;
     marks.stagingHead = staging.head;
@@ -122,6 +125,7 @@ void RecordFrameForProfile(Context &context)
     marks.combinersOnGpu = setups.onGpuCount;
     marks.combinersReplayed = setups.replayedCount;
     marks.combinersBuilt = setups.builtCount;
+    marks.alwaysDepthWrites = context.profilePipeline.alwaysDepthWrites;
     uint32_t snapshot = profile::GetSnapshotNumber();
     if (snapshot == marks.snapshotNumber)
         return;

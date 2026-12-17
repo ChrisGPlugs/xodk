@@ -10,6 +10,7 @@
 #include "engines/opengl/state/state.h"
 #include "engines/opengl/statistics/draw_picture.h"
 #include "engines/opengl/statistics/frame_capture.h"
+#include "engines/opengl/statistics/profile_pipeline.h"
 #include <algorithm>
 #include <cstdint>
 #include <xodk/profile/profile.hpp>
@@ -63,6 +64,10 @@ public:
                                                 cycles(measure.arrays), measure.stagedBytes, measure.groups,
                                                 profile::detail::drawCallSite, cycles(measure.checks), cycles(measure.claim),
                                                 cycles(measure.vertexSetup), cycles(measure.block)});
+        if (drawEvent != profile::NO_EVENT) {
+            RecordDrawProfile(context, measure);
+            profile::RecordDrawPosition(measure.pushBufferOffset);
+        }
         EndCapturedDraw(context, drawEvent);
         TakeDrawPicture(context, drawEvent);
     }

@@ -95,6 +95,44 @@ enum class EventType : uint8_t {
     // A file call's position after it (RecordFileOffset): name: its path (BeginFile's); value: the new position in bytes
     // from the file's start (-1 unknown); extra: the FileOperation.
     FILE_OFFSET = 28,
+    // NV2A pipeline records (written while draws are recorded; profiling_format.md documents their values):
+    // PIPELINE_COMBINERS: name: the combiner set-up's number; extra: general stages; value: dead stages (bits 0-7),
+    //   copy-only stages (8-15), texture units the combiners read (16-19), texture units enabled (20-23), constants
+    //   read per stage (24-39), final combiner inputs in use (40-47), flags (48-50: fog, secondary colour, per-stage
+    //   constants), texture shader inputs read (51-54).
+    PIPELINE_COMBINERS = 64,
+    // PIPELINE_PROGRAM: name: the program serial's low 32 bits; extra: slots; value: kind (bits 0-1: ARB, NV,
+    //   clip-plane variant), attributes read (2-17), outputs written (18-33), constants read (34-41).
+    PIPELINE_PROGRAM = 65,
+    // DRAW_PIPELINE: after DRAW_SETUP; name: the combiner set-up's number; extra: primitive kind (0-3), indexed (4),
+    //   vertex source (5-6: buffer, client arrays, immediate, display list), vertex program on (7), lights enabled (8-11),
+    //   texture shader on (12), depth function GL_ALWAYS with depth writes on (13); value: program serial low 16 bits
+    //   (0-15), bytes per vertex (16-23), depth facts (24-31: culling on, stencil fail op, 16-bit depth, title turned it
+    //   off), blend on (32), alpha test on (33), depth write on (34), stencil on (35), colour write mask (36-39).
+    DRAW_PIPELINE = 66,
+    // DRAW_SAMPLING: when a texture stage changed; value: 16 bits per unit (enabled, has mipmaps, minify filter class
+    //   2 bits, magnify linear, anisotropy log2 2 bits, swizzled, compressed, texture shader mode class 3 bits, taken by
+    //   a clip plane, texture size class 3 bits: 1..32, 64, 128, 256, 512, 1024, 2048, 4096); extra: units whose stage
+    //   runs without a texture read.
+    DRAW_SAMPLING = 67,
+    // TARGET: a render target's facts, written when the target changes or a recording starts; name: the target's number
+    //   in the recording; value: width (bits 0-11), height (12-23), samples code (24-25: 0 one, 1 two, 2 four), colour
+    //   format code (26-29: 0 none, 1 RGB565, 2 RGB555, 3 RGBA8888, 4 RGB888, 5 RGBA4444, 6 other), depth format code
+    //   (30-32: 0 none, 1 Z16, 2 Z24S8), flags (33-39: has colour, has depth, has stencil, swizzled power-of-two,
+    //   colour stand-in, depth buffer tiled, depth buffer compressed), depth buffer source (40-42: 0 none, 1 window,
+    //   2 multisampled buffers, 3 renderbuffer, 4 texture), depth tile (43-45), depth compression first tag (46-62),
+    //   multisample filter nicest (63).
+    TARGET = 68,
+    // DRAW_GEOMETRY: in a captured frame, follows an indexed draw's DRAW_PIPELINE; value: the FIFO vertex cache model's
+    //   misses (low 32 bits) and triangles drawn (high 32 bits); extra: the cache's entries.
+    DRAW_GEOMETRY = 69,
+    // DRAW_POSITION: after a draw's DRAW event while draws are recorded; value: the byte offset in the push buffer
+    // ring where the draw's first block starts.
+    DRAW_POSITION = 70,
+    // FRAME_POSITION: at each swap while recording; value: the push buffer ring's put position in bytes at the swap;
+    // extra: the frame number's low 16 bits.
+    FRAME_POSITION = 71,
+    // Event types 72 to 79 are reserved for future NV2A records; 29 to 63 are unassigned.
 };
 
 // What a thread is blocked on (BLOCK_BEGIN and BLOCK_END's extra).
@@ -143,6 +181,13 @@ extern std::atomic<bool> recordingAllocations;
 extern uint32_t drawCallSite;
 extern std::atomic<bool> capturingFrame;
 extern std::atomic<bool> capturingPictures;
+// Incremented by each Start, so per-recording pipeline state knows when to record its set-ups and programs again.
+extern std::atomic<uint32_t> recordingEpoch;
+// The what-if switch request (written into the state block by the host or RequestWhatIf): applied at EndFrame, the mask
+// and site active for the draws that follow.
+extern std::atomic<uint32_t> whatIfMask;
+extern std::atomic<uint32_t> whatIfSite;
+extern std::atomic<uint32_t> whatIfEpoch;
 void Write(EventType type, const char *name, int64_t value, uint16_t extra = 0);
 // Copies debug output into the text ring and records one LOG event per line, while recording.
 void WriteLog(const char *text, size_t length);
@@ -202,7 +247,7 @@ class DrawCallSite {
 public:
     explicit DrawCallSite(const void *returnAddress)
     {
-        if (RecordsDraws() && detail::drawCallSite == 0) [[unlikely]] {
+        if ((RecordsDraws() || detail::whatIfSite.load(std::memory_order_relaxed) != 0) && detail::drawCallSite == 0) [[unlikely]] {
             detail::drawCallSite = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(returnAddress));
             owner = true;
         }
@@ -234,6 +279,32 @@ inline bool CapturesFrame()
 
 // A captured frame's draw as the GPU drew it: the time since the draw before it ended, and the pixels it wrote.
 void RecordDrawGpu(uint32_t drawEvent, uint32_t nanoseconds, uint32_t pixels);
+
+// The recording's epoch (incremented by Start): a pipeline record is written again for each recording.
+[[nodiscard]] uint32_t RecordingEpoch();
+
+// The what-if switches: RequestWhatIf writes the state block's whatIf/whatIfSite words (applied at the next EndFrame);
+// WhatIfMask, WhatIfSite and WhatIfEpoch are what the engine reads for its draws.
+void RequestWhatIf(uint32_t mask, uint32_t site);
+[[nodiscard]] uint32_t WhatIfMask();
+[[nodiscard]] uint32_t WhatIfSite();
+[[nodiscard]] int WhatIfEpoch();
+
+// The NV2A pipeline records (EventType::PIPELINE_COMBINERS, PIPELINE_PROGRAM, DRAW_PIPELINE, DRAW_SAMPLING). Written
+// only while draws are recorded in detail.
+void RecordPipelineCombiners(uint32_t setupNumber, uint16_t stageCount, uint64_t value);
+void RecordPipelineProgram(uint32_t serialLow, uint16_t slots, uint64_t value);
+void RecordDrawPipeline(uint32_t setupNumber, uint64_t value, uint16_t extra);
+void RecordDrawSampling(uint64_t value, uint16_t extra);
+void RecordTarget(uint32_t targetNumber, uint64_t value);
+void RecordDrawGeometry(uint32_t misses, uint32_t triangles, uint16_t cacheSize);
+void RecordDrawPosition(uint32_t offset);
+
+// The push buffer ring's physical base address, size in bytes, and a function returning its current put position as
+// a byte offset from the base: the GPU driver sets them when its push buffer starts and clears them at shutdown.
+// EndFrame writes the region into the state block and a FRAME_POSITION event at each swap while recording.
+using PushBufferPositionFunction = uint32_t (*)();
+void SetPushBufferPosition(uint32_t base, uint32_t size, PushBufferPositionFunction currentOffset);
 
 // Whether the frame being drawn takes a picture after each draw (Settings::pictures).
 inline bool CapturesPictures()

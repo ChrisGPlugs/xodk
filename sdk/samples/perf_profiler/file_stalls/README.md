@@ -1,85 +1,93 @@
-file_stalls
-===========
+# File stalls
 
-![screenshot](screenshot.png)
+With the fix off the moving ball hitches every two seconds; the meter flashes OVER BUDGET on the slow frame and the frame average stays near 16.6 ms.
 
-**Problem:** every two seconds the title streams the next 256 KB "level part" from disc on the main thread, as 128
-unbuffered 2 KB reads, each preceded by a seek to a scattered offset: the access pattern of record-by-record loading
-code. (The sample reads its own `default.xbe` as stand-in level data.) On a console hard disk the burst blocks the frame
-for 31 ms, a visible hitch.
+**Measured on a 1.6 console.** Every figure in this README is from that console.
 
-**Covers:** frame-time outliers, file I/O tracing, file calls by call site with caller stacks, file positions and
-seek distances, device split, and zoom-following tables.
+![File stalls: the problem state on screen](screenshot.png)
 
-## 1. Run
+*The problem state: the shared frame meter, the scene and the fix panel.*
 
-`make run` in this folder. The moving ball makes the hitch visible every two seconds; the fix (**Preload**) is in the
-panel at the bottom right.
+## What you see
 
-## 2. Capture
+With the fix off the moving ball hitches every two seconds; the meter flashes OVER BUDGET on the slow frame and the frame average stays near 16.6 ms.
 
-VS Code: **Profile**, 6 seconds (the stall recurs every 2 s), no options. Command line:
+The meter is the same in every `perf_profiler` sample: a bar for frame time against the 16.7 ms budget, a large OVER BUDGET
+or ON BUDGET status, the longest frame and a moving sweep. Additional bars appear when the cost is outside the frame
+time (audio or memory). The fix panel sits at the bottom right.
+
+## Capture
+
+Command line (the `quick` preset):
 
 ```sh
-bin/xodk profile capture HOST --seconds 6 --symbols build/bin/main.exe --out before.xprof
+bin/xodk profile capture HOST --for quick --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
-## 3. Diagnose
+With `make profile FOR=quick` the same capture is written to
+`build/profiles/before.xprof` and reported in one step. Open the file in VS Code or run
+`bin/xodk profile report build/profiles/before.xprof`; the report starts with the verdict and findings.
 
-![Slowest frame and its file calls](profile.png)
+## Diagnose
 
-*1.4 console, slowest frame (zoomed with N): 33.5 ms, of which 32.1 ms is the `level data` span, filled with reads of
-`D:\default.xbe`.*
+![Profiler report before the fix](profile_before.png)
 
-- **Header and frame row:** average frame 16.8 ms, maximum 33.5 ms; a long frame every two seconds.
-- **Slowest frames:** three frames of 33 ms, two seconds apart; all others 16.7 ms. N jumps to the slowest.
-- **Main thread in that frame:** the `level data` span takes 32.1 ms, with a dense row of blocking file calls below it.
-- **File I/O:** `D:\default.xbe`, 384 reads and 381 seeks, 93.6 ms total. **Slowest file calls:** the first read of each
-  part takes 4.6 ms (head seek), the rest about 0.2 ms; 128 of them add up to the stall.
+*The current text report for the problem capture: verdict, trust, first finding and call site.*
 
-## 4. Root cause
+1. Run the sample and watch the moving ball: a frame stalls about every two seconds and the meter flashes OVER BUDGET.
+2. Capture with the `quick` preset (or `hitch` to wait for the slow frame directly). Read `Verdict` and `Trust`.
+3. Read the first finding: `file_io_in_frame`, 256 file calls in the slow frame taking about 28 ms, at `ReadPartFromDisc (main.cpp:69)`. `hitches` names the slow frame.
+4. Confirm in the **slowest frames** table and in `files.slowest` / **file I/O by call site**: the reads and seeks come from `ReadPartFromDisc (main.cpp:69)`.
 
-![File I/O by call site](profile_where.png)
+The finding points to the slowest frame, file calls and call site. The view shows the same finding in its summary panel; clicking the call
+site opens the source line.
 
-*1.4 console: every read originates at `main.cpp:68` and every seek at `main.cpp:67`, both called from `main.cpp:217`.*
+## Root cause
 
-Each file call records its call stack, so the tables attribute I/O to title code rather than to the C library:
+`ReadPartFromDisc` calls unbuffered `std::fread` at `main.cpp:69` 128 times on the main thread for each 256 KB level part.
 
-- **File I/O by call site:** `ReadPartFromDisc (main.cpp:68)`, 384 calls, 92.8 ms, 768 KB; `main.cpp:67`, 381 seeks;
-  `main.cpp:62`, 3 opens. Line 68 is the 2 KB `std::fread`, line 67 the `std::fseek` before it, line 62 the
-  `std::fopen`. The callers column shows `main (main.cpp:217)`.
-- **Slowest file calls, call site column:** the 4.6 ms reads are also line 68.
-- Line 65 disables stdio buffering (`setvbuf(..., _IONBF, 0)`), so every `fread` is a separate disk request.
+## Fix
 
-## 5. Fix
+**Preload** reads the whole level once behind the start-up wait instead of streaming a part every two seconds. The longest frame falls from about 30 ms to 16.7 ms.
 
-**Preload** reads the whole level data into memory once at start-up (`LoadLevel`) and serves each part from RAM. In a
-real title: load before gameplay behind a loading screen, read whole files or large contiguous blocks, and stream on a
-dedicated thread when data must arrive during play.
+At the console, plug the remote pad and play the script, or press the switches by hand:
 
-## 6. Verify
+```sh
+bin/xodk pad --console HOST plug
+bin/xodk pad --console HOST play fix.pad
+```
 
-Capture again with the same options and compare. 1.4 console:
+Or press A once, then D-pad down and A between switches. Each switch prints a line such as
+`file_stalls: <switch> on`; `bin/xodk log HOST` shows it.
 
-| Metric | Before | After |
-|---|---|---|
-| longest frame (ms) | 33.11 | 16.73 |
-| file calls during the capture | 768 (93 ms) | 0 |
+![The fixed state on screen](screenshot_fixed.png)
 
-## 7. New in the updated view and report
+*The fixed state after toggling the switch: the meter shows ON BUDGET and the symptom is gone.*
 
-- **Tables follow zoom:** zoom to the slow frame (N) and tick **Tables follow zoom** to summarize only that frame's
-  spans, waits, file calls and CPU samples in the tables.
-- **File positions and seek distances:** the capture adds a `FILE_OFFSET` event after each file call. The JSON report's
-  `files.byPath` gains `offset`, `seekDistanceBytes` and `largestSeekBytes` per call and per path, `readBytesPerSecond`
-  and `writeBytesPerSecond`, and `files.byDevice` splits the totals between `disc` (`D:`), `hard disk` (`C:`, `E:`,
-  `F:`, `G:`) and `cache` (`X:`–`Z:`). On this sample the scattered reads show large seek jumps and the read throughput;
-  `xodk profile compare` shows before/after differences.
-- **Span durations:** the slow frame's `level data` span appears in the duration histogram with p50, p99 and max; a
-  long tail is the hitch.
-- **Frame selection:** `xodk profile capture --frame 2` (or `--frame after-trigger` with `--trigger-frame-ms`) captures
-  a chosen frame, including one after a slow frame, and `--frame-draws N` limits its draw measurement to N draws.
-- **Console log and run lanes:** with `oxos_gdb` 1.2.3's log times, kernel and extension lines join the Log row; with
-  the kernel's switch hook the run lanes and each span's running/not running split show preemption during the stall.
+## Verify
 
-**Controls:** D-pad up/down selects a fix, A or left/right toggles it, BACK exits.
+![Compare output after the fix](verify.png)
+
+*The compare command with the expected metric and regression check: exit 0 only after the fix.*
+
+![Profiler report after the fix](profile_after.png)
+
+*The report after the fix: the verdict and findings for the fixed capture.*
+
+Capture `after.xprof` with the same preset after the fix and compare:
+
+```sh
+bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "frame:longest<20ms" --fail-on-regression
+bin/xodk profile check build/profiles/after.xprof
+```
+
+The compare prints a verdict line, exits 0 after the fix, and exits 1 before it (the expectation or a regression fails).
+`profile check` uses the default limit of no more than one frame over budget; with the budget headroom you agreed,
+put `maxFrameMs`, `p99Ms`, `maxOverBudget`, `span` and `counter` limits in `profile_limits.json` beside the title and
+it is picked up. `make verify` runs the compare on the reference captures shipped here.
+
+## Reference captures
+
+`captures/before.xprof` and `captures/after.xprof` are console captures of the problem and fix states. With no
+console, run `bin/xodk profile report captures/before.xprof --summary`, `bin/xodk profile compare captures/before.xprof
+captures/after.xprof --expect "frame:longest<20ms" --fail-on-regression`, or `make verify`.

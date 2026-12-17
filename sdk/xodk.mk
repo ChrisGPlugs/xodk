@@ -326,6 +326,15 @@ deploy: all
 run: all
 	$(XODK_TOOL) deploy $(XBOX_DIR) $(XODK_DEPLOY_OPTIONS) --no-wait
 
+# Profiling shortcuts: a capture of the running title and its report; compare the labelled before and after captures.
+FOR ?= quick
+LABEL ?= before
+profile:
+	$(XODK_TOOL) profile capture $(XODK_CONSOLE) --for $(FOR) --out $(XODK_BUILD_ROOT)/profiles/$(LABEL).xprof --symbols $(BUILD)/main.exe
+	$(XODK_TOOL) profile report $(XODK_BUILD_ROOT)/profiles/$(LABEL).xprof
+profile-compare:
+	$(XODK_TOOL) profile compare $(XODK_BUILD_ROOT)/profiles/before.xprof $(XODK_BUILD_ROOT)/profiles/after.xprof
+
 # Before gdb attaches: the debugger answers (gdb connecting earlier can stall in xemu's port forward).
 wait_for_console:
 	$(XODK_TOOL) wait $(XODK_CONSOLE_GDB)

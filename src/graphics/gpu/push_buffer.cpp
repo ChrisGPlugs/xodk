@@ -285,6 +285,30 @@ PushBufferStatistics GetPushBufferStatistics()
     return driver.pushStatistics;
 }
 
+uint32_t GetPushBufferBase()
+{
+    return driver.head != nullptr ? PhysicalAddressOf(driver.head) : 0;
+}
+
+uint32_t GetPushBufferSize()
+{
+    return driver.head != nullptr ? static_cast<uint32_t>(driver.pushBufferBytes) : 0;
+}
+
+uint32_t GetPushBufferOffset()
+{
+    if (driver.head == nullptr || driver.put == nullptr)
+        return 0;
+    return static_cast<uint32_t>(driver.put - driver.head) * 4;
+}
+
+uint32_t GetPushBufferBlockOffset()
+{
+    if (driver.head == nullptr || driver.blockStart == nullptr)
+        return 0;
+    return static_cast<uint32_t>(driver.blockStart - driver.head) * 4;
+}
+
 // The ring makes this unnecessary; it stays for titles that rewind each frame (it also drains the push buffer).
 void RewindPushBuffer()
 {

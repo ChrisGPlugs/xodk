@@ -217,8 +217,9 @@ int main()
     Frame(statistics, FRAMES);
     uint64_t drawEvents = profile::GetStatistics().events - beforeDraws;
     std::snprintf(detail, sizeof(detail), "%llu events for a frame of 10 draws", static_cast<unsigned long long>(drawEvents));
-    // Four a draw, besides the frame's own.
-    Report(drawEvents >= 40 + 8, "each draw recorded as four events", detail);
+    // Four events a draw and its pipeline record, besides the frame's own (and the first draw's combiner set-up and
+    // sampling records).
+    Report(drawEvents >= 50 + 8, "each draw recorded with its parts and pipeline", detail);
     {
         // A glBegin/glEnd batch goes the immediate path, which the GL's own passes draw with too.
         uint64_t before = profile::GetStatistics().events;
@@ -229,7 +230,7 @@ int main()
         glEnd();
         uint64_t immediateEvents = profile::GetStatistics().events - before;
         std::snprintf(detail, sizeof(detail), "%llu events", static_cast<unsigned long long>(immediateEvents));
-        Report(immediateEvents == 4, "a glBegin/glEnd draw recorded", detail);
+        Report(immediateEvents == 6, "a glBegin/glEnd draw recorded with its pipeline and push buffer position", detail);
     }
     {
         // What recording draws adds to a draw: the scene's 10 draws timed 20 times with draws recorded, then without.
@@ -389,6 +390,46 @@ int main()
     CyclesPerScopePair();
     Frame(statistics, FRAMES);
     Report(!profile::IsRecording() && profile::GetStatistics().events == stopped, "nothing recorded after Stop");
+
+    status::Begin("what-if switches");
+    // Each switch changes how the next frame's draws are sent, and restores them afterwards; none leaves a GL error.
+    while (glGetError() != GL_NO_ERROR) {
+        // An error from earlier checks would be read as the switch's.
+    }
+    bool switchesClean = true;
+    char switchDetail[64] = "all eight switches";
+    for (uint32_t mask = 1; mask <= gl::WHAT_IF_BLEND_OFF; mask <<= 1) {
+        static_cast<void>(gl::SetWhatIf(mask, 0));
+        Frame(statistics, FRAMES);
+        GLenum onError = glGetError();
+        bool onApplied = gl::GetWhatIf() == mask;
+        static_cast<void>(gl::SetWhatIf(0, 0));
+        Frame(statistics, FRAMES + 1);
+        GLenum offError = glGetError();
+        bool offApplied = gl::GetWhatIf() == 0;
+        if (switchesClean && (!onApplied || onError != GL_NO_ERROR || !offApplied || offError != GL_NO_ERROR)) {
+            switchesClean = false;
+            std::snprintf(switchDetail, sizeof(switchDetail), "mask 0x%x: on %d/0x%04x, off %d/0x%04x", mask, onApplied ? 1 : 0,
+                          static_cast<unsigned>(onError), offApplied ? 1 : 0, static_cast<unsigned>(offError));
+        }
+    }
+    Report(switchesClean, "each what-if switch applies and restores without a GL error", switchDetail);
+    // W7 drops the draws of its call site: a site no draw has keeps them, site 0 drops them all.
+    static_cast<void>(gl::SetWhatIf(gl::WHAT_IF_SKIP_DRAWS, 0x7FFF0000u));
+    Frame(statistics, FRAMES);
+    uint64_t drawsBefore = gl::GetDrawCount();
+    Frame(statistics, FRAMES + 1);
+    uint64_t unskipped = gl::GetDrawCount() - drawsBefore;
+    static_cast<void>(gl::SetWhatIf(gl::WHAT_IF_SKIP_DRAWS, 0));
+    Frame(statistics, FRAMES + 2);
+    drawsBefore = gl::GetDrawCount();
+    Frame(statistics, FRAMES + 3);
+    uint64_t skipped = gl::GetDrawCount() - drawsBefore;
+    static_cast<void>(gl::SetWhatIf(0, 0));
+    Frame(statistics, FRAMES);
+    std::snprintf(detail, sizeof(detail), "%llu draws at a site no draw has, %llu with the switch over every draw",
+                  static_cast<unsigned long long>(unskipped), static_cast<unsigned long long>(skipped));
+    Report(unskipped >= 10 && skipped < unskipped, "W7 drops only the selected call site's draws", detail);
 
     std::printf("profile: done, %d passed, %d failed\n", passed, failed);
     status::Finish();

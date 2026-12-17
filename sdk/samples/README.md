@@ -16,7 +16,7 @@ them with `make samples` at the top of XODK's source tree. The XBE lands in `bui
 
 ## Profiling
 
-Seven titles, each with one common performance problem and a switch that fixes it. Each README is a profiler tutorial: diagnosis, root cause to the source line, fix and verification ([`docs/profiling.md`](../docs/profiling.md)). The READMEs and screenshots use the current profile view: hardware counters and counter comparisons, disassembly, run lanes, the Audio row, the memory map legend and pie chart, span durations, differential flame graphs, before/after comparisons and zoom-following tables; [`cache_misses`](perf_profiler/cache_misses/) has the full set of profiler-view screenshots.
+Eight titles, each with one common performance problem and a switch that fixes it. Each README is a profiler tutorial: diagnosis, root cause to the source line, fix and verification ([`docs/profiler/README.md`](../docs/profiler/README.md)). The READMEs and screenshots use the current profile view: hardware counters and counter comparisons, disassembly, run lanes, the Audio row, the memory map legend and pie chart, span durations, differential flame graphs, before/after comparisons and zoom-following tables; [`cache_misses`](perf_profiler/cache_misses/) has the full set of profiler-view screenshots.
 
 <table>
 <tr>
@@ -31,7 +31,7 @@ Seven titles, each with one common performance problem and a switch that fixes i
 </tr>
 <tr>
 <td align="left" valign="top" width="33%"><a href="perf_profiler/cache_misses/"><img src="perf_profiler/cache_misses/screenshot.png" alt="cache_misses" width="300" height="225"></a><br><b><a href="perf_profiler/cache_misses/">cache_misses</a></b><br><sub>cache misses: 64-byte padded records against packed arrays, measured with hardware counters</sub></td>
-<td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="perf_profiler/nv2a_pipeline/"><img src="perf_profiler/nv2a_pipeline/screenshot.png" alt="nv2a_pipeline" width="300" height="225"></a><br><b><a href="perf_profiler/nv2a_pipeline/">nv2a_pipeline</a></b><br><sub>dead combiner stages, a long vertex program and anisotropy, isolated by what-if switches</sub></td>
 <td width="33%"><img src="../../docs/images/spacer.png" alt="" width="300" height="1"></td>
 </tr>
 </table>

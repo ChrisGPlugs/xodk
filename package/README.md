@@ -36,9 +36,12 @@ Consoles need OXOS with its debugger (`oxos_gdb`); set-up for consoles and xemu:
 
 ## Coding agents
 
-`xodk/CLAUDE.md` is a guide for AI coding agents (Claude Code reads it): the console, the rules that keep titles fast
-(`xodk/PERFORMANCE.md`), how an agent builds, deploys, screenshots and debugs a title by itself, and the code style (`xodk/docs/cpp_style.md`). Titles
-started from `hello_world/` include this guide automatically.
+`AGENTS.md` at the root of the zip points at `xodk/AGENTS.md`, the core guide for AI coding agents (`xodk/CLAUDE.md`
+imports it for Claude Code): the console, the build, run, debug and measure loop, the rules that keep titles fast
+(`xodk/PERFORMANCE.md`), the code style (`xodk/docs/cpp_style.md`) and a routing table to the rest of the docs. For
+optimizing a title an agent follows `xodk/agents/optimize.md`; `xodk/agents/measurable_title.md` makes a title
+repeatable to profile; `xodk/agents/findings.md` lists every profiler finding. Titles started from `hello_world/`
+include the guide automatically through `hello_world/AGENTS.md` and `hello_world/CLAUDE.md`.
 
 ## Licences
 

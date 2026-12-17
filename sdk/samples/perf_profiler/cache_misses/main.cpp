@@ -19,6 +19,7 @@
 #include <optional>
 #include <span>
 #include <xodk.hpp>
+#include "../common/meter.hpp"
 
 namespace {
 
@@ -32,14 +33,14 @@ constexpr int HEIGHT = 480;
 
 // The data: ITEMS records read PASSES times a frame.
 constexpr int ITEMS = 8192;
-constexpr int PASSES = 4;
+constexpr int PASSES = 44;
 constexpr int GRID_COLUMNS = 128;
 constexpr int GRID_ROWS = ITEMS / GRID_COLUMNS;
 constexpr int RECORD_BYTES = 64;
 constexpr int CELL_SIZE = 2;
 constexpr float SCATTERED_ORIGIN_X = 40.0f;
 constexpr float PACKED_ORIGIN_X = 360.0f;
-constexpr float GRID_ORIGIN_Y = 150.0f;
+constexpr float GRID_ORIGIN_Y = 230.0f;
 
 // Fix switch; off at start so the scattered layout is measured.
 bool packedLayout = false;
@@ -194,21 +195,19 @@ void DrawPanels(void)
 
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
-    gl::TextStyle style{.scale = 1.0f, .color = 0xFFFFFFFF, .shadowColor = 0xC0000000};
-    gl::PrintString(font, 16, 16, style, "CACHE MISSES\n%.1f fps, frame %.1f ms\nCPU %.1f ms, GPU %.1f ms",
-                    static_cast<double>(report.framesPerSecond), static_cast<double>(report.averageFrameMilliseconds),
-                    static_cast<double>(report.averageCpuMilliseconds), static_cast<double>(report.averageGpuMilliseconds));
+    (void)font;
+    perf_meter::DrawFrameMeter(report, 16.7f, "CACHE MISSES");
 }
 
 void DrawHeadings(gl::TextFont *font)
 {
     gl::TextStyle heading{.scale = 1.0f, .color = 0xFFFFFFFF, .shadowColor = 0xC0000000};
     gl::TextStyle caption{.scale = 0.9f, .color = 0xFFB0D8FF, .shadowColor = 0xC0000000};
-    gl::PrintString(font, SCATTERED_ORIGIN_X, 92.0f, heading, "Scattered: 64-byte records, 512 KB");
-    gl::PrintString(font, SCATTERED_ORIGIN_X, 110.0f, caption, "%d dots, %d cache lines a pass", ITEMS, ITEMS);
-    gl::PrintString(font, PACKED_ORIGIN_X, 92.0f, heading, "Packed: two arrays, 64 KB");
-    gl::PrintString(font, PACKED_ORIGIN_X, 110.0f, caption, "%d cells, %d cache lines a pass", ITEMS, ITEMS / 8);
-    gl::PrintString(font, 16.0f, 300.0f, caption, "Profile with --counters cache: DCU_LINES_IN and L2_LINES_IN in the layout span.");
+    gl::PrintString(font, SCATTERED_ORIGIN_X, 172.0f, heading, "Scattered: 64-byte records, 512 KB");
+    gl::PrintString(font, SCATTERED_ORIGIN_X, 190.0f, caption, "%d dots, %d cache lines a pass", ITEMS, ITEMS);
+    gl::PrintString(font, PACKED_ORIGIN_X, 172.0f, heading, "Packed: two arrays, 64 KB");
+    gl::PrintString(font, PACKED_ORIGIN_X, 190.0f, caption, "%d cells, %d cache lines a pass", ITEMS, ITEMS / 8);
+    gl::PrintString(font, 16.0f, 410.0f, caption, "Profile with --counters cache: DCU_LINES_IN and L2_LINES_IN in the layout span.");
 }
 
 std::optional<Button> FormButton(int button)
@@ -306,8 +305,8 @@ int main()
             DrawHeadings(font);
             gl::EndPass(statistics);
         }
-        DrawNumbers(font, gl::GetLastFrameReport(statistics));
         ui::BeginFrame();
+        DrawNumbers(font, gl::GetLastFrameReport(statistics));
         DrawFixes(fields, form);
         ui::EndFrame();
         static_cast<void>(gl::EndFrame(statistics));

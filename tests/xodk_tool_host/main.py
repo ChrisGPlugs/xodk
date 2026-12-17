@@ -296,6 +296,205 @@ check(resources["count"] == 1 and resources["byKind"] == {"texture": {"count": 1
 frame = report["capturedFrame"]
 check(frame["draws"] == 1 and abs(frame["gpuMilliseconds"] - 0.25) < 1e-9 and frame["pixels"] == 1234 and list(frame["bySpan"]) == ["inner"],
       f"profile report: a captured frame's GPU time and pixels by draw ({frame})")
+# Unmeasured draws in a captured frame (XN0.2): a draw in the title's pixel query between two measured draws is counted
+# and the second measured draw's GPU time (since the report before) includes it.
+unmeasured = json.loads(json.dumps(capture))
+un_names = unmeasured["names"]
+for text in ("captured frame unmeasured: query", "captured frame unmeasured: slots", "captured frame unmeasured: collecting"):
+    un_names.append(text)
+un_events = unmeasured["events"]
+picture_at = next(index for index, event in enumerate(un_events) if event[0] == 40)
+un_events[picture_at + 1:picture_at + 1] = [
+    [50, 4.7 * million, 7, 11, 0, 1_000_000 | (6 << 32), 0],
+    [51, 4.8 * million, 7, 11, 0, 2_000_000 | (6 << 32), 0],
+    [52, 4.9 * million, 7, 14, 0, [51, 500000, 10], 0],
+]
+frame_at = next(index for index, event in enumerate(un_events) if event[3] == 6 and event[5] == 2)
+un_events[frame_at + 1:frame_at + 1] = [
+    [60, 10.1 * million, 7, 5, len(un_names) - 3, 1, 0],
+    [61, 10.2 * million, 7, 5, len(un_names) - 2, 0, 0],
+    [62, 10.3 * million, 7, 5, len(un_names) - 1, 0, 0],
+]
+un_report = xodk.profile_report_data(unmeasured)
+un_frame = un_report["capturedFrame"]
+un_order = un_frame["inOrder"]
+check(un_frame["draws"] == 2 and un_frame["totalDraws"] == 3 and un_frame["unmeasured"] == {"query": 1, "slots": 0, "collecting": 0}
+      and len(un_order) == 2 and not un_order[0].get("includesUnmeasured") and un_order[1].get("includesUnmeasured") is True
+      and un_frame["costliest"][0].get("includesUnmeasured") is True
+      and not any(name.startswith("captured frame unmeasured") for name in un_report["counters"]),
+      f"profile report: unmeasured draws by cause and the warning on a draw whose GPU time includes them ({un_frame})")
+# The NV2A pipeline records (XN1/XN2): a combiner set-up with a dead stage and a bound-but-unread unit, a vertex
+# program, a draw pipeline with depth culling off, and texture sampling with anisotropy on a large linear texture
+# without mipmaps and a texture shader stage read by nothing.
+nv2a_capture = json.loads(json.dumps(capture))
+nv_events = nv2a_capture["events"]
+setup_value = (2 | (0 << 8) | (1 << 16) | (3 << 20) | (1 << 24) | (0xA << 40) | (4 << 48) | (0 << 51))
+program_value = (0 | (0x9 << 2) | (0x9 << 18) | (10 << 34))
+depth_facts = 12  # 16-bit depth and the title turned it off
+frame_flags = 1 | 4 | 8 | (0xF << 4)  # blend, depth write, stencil, all colour channels
+pipeline_value = 23 | (16 << 16) | (depth_facts << 24) | (frame_flags << 32)
+pipeline_extra = 4 | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 12)
+unit0 = 1 | (1 << 2) | (1 << 4) | (2 << 5) | (1 << 9) | (3 << 13)
+unit1 = 1 | 2 | (1 << 4) | (1 << 7) | (1 << 9) | (1 << 13)
+sampling_packed = unit0 | (unit1 << 16)
+after_draw = next(index for index, event in enumerate(nv_events) if event[0] == 34) + 1
+nv_events[after_draw:after_draw] = [
+    [70, 4.1 * million, 7, 64, 7, [setup_value & 0xFFFFFFFF, setup_value >> 32], 2],
+    [71, 4.1 * million, 7, 65, 23, program_value, 16],
+    [72, 4.1 * million, 7, 66, 7, pipeline_value, pipeline_extra],
+    [73, 4.2 * million, 7, 67, 0, [sampling_packed & 0xFFFFFFFF, sampling_packed >> 32], 0],
+]
+nv2a = xodk.profile_report_data(nv2a_capture).get("nv2a")
+setup_row = nv2a["combinerSetups"][0] if nv2a and nv2a["combinerSetups"] else {}
+program_row = nv2a["programs"][0] if nv2a and nv2a["programs"] else {}
+finding_ids = [finding["id"] for finding in nv2a["findings"]] if nv2a else []
+check(nv2a is not None and setup_row.get("setup") == 7 and setup_row.get("stages") == 2 and setup_row.get("deadStages") == [1]
+      and setup_row.get("readsTextureUnits") == [0] and setup_row.get("enabledTextureUnits") == [0, 1]
+      and setup_row.get("constantsRead") == [[0, 0]] and setup_row.get("finalInputs") == ["B", "D"]
+      and setup_row.get("perStageConstants") is True and setup_row.get("draws") == 1,
+      f"profile NV2A: a combiner set-up record ({setup_row})")
+check(program_row.get("serial") == 23 and program_row.get("slots") == 16 and program_row.get("kind") == "ARB"
+      and program_row.get("attributesRead") == [0, 3] and program_row.get("outputsWritten") == ["position", "diffuse"]
+      and program_row.get("constantsRead") == 10 and program_row.get("vertexLoad") == 96 and program_row.get("draws") == 1,
+      f"profile NV2A: a vertex program record ({program_row})")
+pipeline = nv2a["drawPipeline"]
+check(pipeline["draws"] == 1 and pipeline["byPrimitive"] == {"triangles": 1} and pipeline["indexed"] == 1
+      and pipeline["byVertexSource"] == {"client arrays": 1} and pipeline["byShader"] == {"fixedFunction": 0, "program": 1}
+      and pipeline["depthCulling"] == {"on": 0, "off": 1, "stencilFail": 0, "depth16": 1, "titleOff": 1}
+      and pipeline["blendOn"] == 1 and pipeline["depthWriteOn"] == 1 and pipeline["stencilOn"] == 1,
+      f"profile NV2A: the draw pipeline summary ({pipeline})")
+sampling_row = nv2a["sampling"]
+check(sampling_row["draws"] == 1 and sorted((row["minify"], row["anisotropy"], row["draws"], row["pixels"])
+                                                 for row in sampling_row["byFilter"]) == [("linear", 4, 1, 1234), ("nearest", 1, 1, 1234)]
+      and sampling_row["units"]["anisotropic"] == 1 and sampling_row["units"]["noMipmaps"] == 1
+      and sampling_row["units"]["linear"] == 1 and sampling_row["units"]["textureShader"] == 2,
+      f"profile NV2A: texture sampling by filter and anisotropy ({sampling_row})")
+check(finding_ids == ["F1", "F2", "F4", "F5", "F6", "F7", "F10"]
+      and next(finding for finding in nv2a["findings"] if finding["id"] == "F10")["details"] == {"16-bit depth, title turned it off": 1},
+      f"profile NV2A: the findings from the pipeline records ({finding_ids})")
+# XN4: render targets, geometry findings (F13-F17), compression hazards (F12) and the hardware tile check.
+def pack_target(width=640, height=480, samples=0, color=3, depth=2, has_color=True, has_depth=True, has_stencil=True,
+                swizzled=False, color_stand_in=False, tiled=True, compressed=True, source=1, tile=1, first_tag=0, nicest=False):
+    value = (width & 0xFFF) | ((height & 0xFFF) << 12) | ((samples & 3) << 24) | ((color & 0xF) << 26) | ((depth & 3) << 30)
+    flags = ((1 if has_color else 0) | (2 if has_depth else 0) | (4 if has_stencil else 0) | (8 if swizzled else 0)
+             | (0x10 if color_stand_in else 0) | (0x20 if tiled else 0) | (0x40 if compressed else 0))
+    value |= flags << 33
+    value |= (source & 7) << 40
+    value |= (tile if tiled else 0) << 43
+    value |= (first_tag if tiled and compressed else 0) << 46
+    value |= (1 << 63) if nicest else 0
+    return [value & 0xFFFFFFFF, value >> 32]
+
+
+target_normal = xodk.profile_decode_target(1, pack_target())
+target_swizzled = xodk.profile_decode_target(2, pack_target(width=256, height=256, swizzled=True, color=3,
+                                                         tiled=False, compressed=False, source=4, has_stencil=False))
+check(target_normal["width"] == 640 and target_normal["height"] == 480 and target_normal["samples"] == 1
+      and target_normal["colorFormat"] == "RGBA8888" and target_normal["depthFormat"] == "Z24S8"
+      and target_normal["hasColor"] and target_normal["hasDepth"] and target_normal["hasStencil"]
+      and not target_normal["swizzled"] and target_normal["depthTiled"] and target_normal["depthCompressed"]
+      and target_normal["depthSource"] == "window" and target_normal["depthTile"] == 1 and target_normal["depthFirstTag"] == 0
+      and target_normal["multisampleFilter"] == "tent" and xodk.profile_target_culling_reasons(target_normal) == []
+      and xodk.profile_target_culling_reasons(target_swizzled) == ["depth texture", "power-of-two (swizzled) depth target", "not tiled"]
+      and xodk.profile_target_culling_reasons(xodk.profile_decode_target(3, pack_target(depth=1, has_stencil=False, source=1)))
+      == ["16-bit depth"],
+      f"profile NV2A: TARGET records decoded and the depth culling reasons ({target_normal['colorFormat']}, {target_swizzled['depthSource']})")
+geometry_decoded = xodk.profile_decode_draw_geometry([9000, 3000], 16)
+check(geometry_decoded["misses"] == 9000 and geometry_decoded["triangles"] == 3000
+      and abs(geometry_decoded["missRatio"] - 3.0) < 1e-9 and geometry_decoded["cacheSize"] == 16,
+      f"profile NV2A: DRAW_GEOMETRY's misses per triangle ({geometry_decoded})")
+# A capture with targets, compression hazards, GL_ALWAYS with depth writes, fat unindexed and poorly ordered meshes.
+nv4 = json.loads(json.dumps(nv2a_capture))
+nv4_names = nv4["names"]
+nv4_names += ["depth-only clears leaving stencil a frame", "DrawMesh (main.cpp:90)"]
+clear_name, mesh_name = len(nv4_names) - 2, len(nv4_names) - 1
+events4 = nv4["events"]
+draw31 = next(index for index, event in enumerate(events4) if event[0] == 31)
+events4.insert(draw31, [89, 2.4 * million, 7, 68, 1, pack_target(), 0])
+fat_pipeline_value = (40 << 16) | (1 << 24) | ((1 | 4) << 32)
+fat_pipeline_extra = 4 | (1 << 13)
+indexed_value = (24 << 16) | (1 << 24) | ((4) << 32)
+indexed_extra = 4 | (1 << 4)
+events4 += [
+    [90, 2.5 * million, 7, 68, 2, pack_target(width=256, height=256, swizzled=True, tiled=False, compressed=False,
+                                                source=4, has_stencil=False), 0],
+    [91, 3.5 * million, 7, 11, mesh_name, (7200 << 32) | 1000, 0],
+    [92, 3.5 * million, 7, 66, 1, fat_pipeline_value, fat_pipeline_extra],
+    [93, 3.5 * million, 7, 14, 0, [91, 2000000, 12000], 0],
+    [94, 3.6 * million, 7, 11, mesh_name, (9000 << 32) | 1000, 0],
+    [95, 3.6 * million, 7, 66, 1, indexed_value, indexed_extra],
+    [96, 3.6 * million, 7, 69, 0, [9000, 3000], 16],
+    [97, 3.6 * million, 7, 14, 0, [94, 1000000, 30000], 0],
+    [98, 3.7 * million, 7, 5, clear_name, 2, 0],
+]
+nv4_report = xodk.profile_report_data(nv4, finding_settings={"alwaysDepthMinPixels": 10000})
+nv4_summary = nv4_report.get("nv2a") or {}
+nv4_ids = [finding["id"] for finding in nv4_summary.get("findings", [])]
+target_rows = {row["target"]: row for row in nv4_summary.get("targets", [])}
+check(sorted(target_rows) == [1, 2] and target_rows[1]["draws"] == 1 and target_rows[2]["draws"] == 2 and target_rows[1]["depthCulling"]
+      and not target_rows[2]["depthCulling"] and target_rows[2]["depthCullingReasons"] == ["depth texture", "power-of-two (swizzled) depth target", "not tiled"]
+      and "F12" in nv4_ids and "F13" in nv4_ids and "F14" in nv4_ids and "F15" in nv4_ids and "F16" in nv4_ids and "F17" in nv4_ids
+      and nv4_summary["drawPipeline"]["depthAlwaysWriteOn"] == 1 and nv4_summary["drawPipeline"]["byVertexBytes"].get("40") == 1
+      and next(f for f in nv4_summary["findings"] if f["id"] == "F12")["details"] == {"clears": 2, "frames with clears": 1},
+      f"profile NV2A: targets, F12-F17 and geometry tables ({nv4_ids})")
+# OXOS-NV2A? tiles: parsing, a matching target and a compression mismatch.
+hardware_line = ("OXOS-NV2A tsc=0000012a05f20000 put=0002a4c0 get=0002a1f8 status=00000001 idle=1 "
+                 "tile1=03c00003,03ffffff,00001400 zcomp1=80000040")
+parsed_hardware = xodk.profile_parse_nv2a_answer(hardware_line)
+hardware_target = {"target": 1, "depthTiled": True, "depthTile": 1, "depthCompressed": True, "depthFirstTag": 0x100}
+hardware_match = xodk.profile_nv2a_hardware_check([hardware_target], parsed_hardware, only=1)
+hardware_bad = xodk.profile_nv2a_hardware_check([{**hardware_target, "depthFirstTag": 0x200}], parsed_hardware, only=1)
+check(parsed_hardware["tiles"][1]["start"] == 0x03c00003 and parsed_hardware["zcomp"][1] == 0x80000040
+      and hardware_match["targetsChecked"] == 1 and hardware_match["mismatches"] == []
+      and len(hardware_bad["mismatches"]) == 1 and hardware_bad["mismatches"][0]["what"] == "depth compression",
+      f"profile NV2A: OXOS-NV2A? tiles parsed and compared with the TARGET records ({hardware_match}, {hardware_bad})")
+
+# XN5: push buffer positions joined with the sampler's GPU get/put fields; GPU time by call site, set-up, program and pass.
+base_push = 0x01000000
+size_push = 0x1000
+gpu_capture = {
+    "format": "xodk-profile", "version": 1, "cyclesPerSecond": 1000 * million,
+    "names": ["", "render"], "pushBuffer": {"base": base_push, "size": size_push},
+    "events": [
+        [1, 0, 7, 1, 0, 1000 * million, 0], [2, 0, 7, 6, 0, 1, 0],
+        [3, 0.5 * million, 7, 2, 1, 0, 0],
+        [4, 2 * million, 7, 11, 0, 1000 + (6 << 32), 0],
+        [5, 2 * million, 7, 70, 0, 0x100, 0],
+        [6, 2 * million, 7, 64, 7, [0, 0], 2],
+        [7, 2 * million, 7, 65, 23, 0, 105],
+        [8, 2 * million, 7, 66, 7, (23 | (16 << 16) | (1 << 24)) + 1 * 2 ** 32, 4 | (1 << 7)],
+        [9, 4 * million, 7, 11, 0, 1000 + (900 << 32), 0],
+        [10, 4 * million, 7, 70, 0, 0x800, 0],
+        [11, 4 * million, 7, 66, 7, (23 | (16 << 16) | (1 << 24)) + 1 * 2 ** 32, 4 | (1 << 7)],
+        [12, 5 * million, 7, 3, 1, 0, 0],
+        [13, 10 * million, 7, 6, 0, 2, 0],
+        [14, 10 * million, 7, 71, 0, 0xF00, 1],
+    ],
+    "cpuSamples": {"hz": 1000, "words": 16, "mode": "all", "dropped": 0, "stacks": [[]],
+                   "samples": [[t * million, 7, 0] for t in range(1, 7)],
+                   "gpu": [[base_push + off, base_push + put, busy] for off, put, busy in (
+                       (0x100, 0x500, 1), (0x200, 0x500, 1), (0x400, 0x600, 1),
+                       (0x800, 0xA00, 1), (0x900, 0xC00, 1), (0xF00, 0xF00, 0))]},
+}
+gpu_sampling = xodk.profile_report_data(gpu_capture).get("gpuSampling") or {}
+check(gpu_sampling.get("gpuSamples") == 6 and gpu_sampling.get("busySamples") == 5 and gpu_sampling.get("drawSamples") == 5
+      and gpu_sampling.get("idleSamples") == 1 and gpu_sampling.get("otherSamples") == 0
+      and abs(gpu_sampling.get("estimatedDrawGpuMilliseconds", 0) - 5.0) < 1e-9
+      and gpu_sampling["byCallSite"][0]["site"] == "(the SDK's own)" and gpu_sampling["byCallSite"][0]["draws"] == 2
+      and gpu_sampling["byCallSite"][0]["samples"] == 5 and abs(gpu_sampling["byCallSite"][0]["gpuMilliseconds"] - 5.0) < 1e-9
+      and gpu_sampling["byCombinerSetup"][0]["setup"] == 7 and gpu_sampling["byCombinerSetup"][0]["stages"] == 2
+      and gpu_sampling["byProgram"][0]["serial"] == 23 and gpu_sampling["byProgram"][0]["slots"] == 105
+      and gpu_sampling["byProgram"][0]["samples"] == 5 and gpu_sampling["byPass"][0]["span"] == "render"
+      and gpu_sampling["byPass"][0]["samples"] == 5,
+      f"profile GPU sampling: get/put joined to draw blocks by call site, set-up, program and pass ({gpu_sampling})")
+gpu_record = xodk.SAMPLE.pack(1000, 0x1150, 0x5000, 0, 7, 0, 0, 2, 0x34) + struct.pack("<II", 1, 2) + struct.pack("<II", base_push + 0x200, base_push + 0x500) + struct.pack("<2I", 0, 0)
+gpu_nopmc = xodk.SAMPLE.pack(1000, 0x1150, 0x5000, 0, 7, 0, 0, 2, 0x10) + struct.pack("<II", base_push + 0x300, base_push + 0x600) + struct.pack("<2I", 0, 0)
+check(xodk.profile_sample_gpu_fields([gpu_record], pmc=True) == [[base_push + 0x200, base_push + 0x500, 1]]
+      and xodk.profile_sample_gpu_fields([gpu_nopmc], pmc=False) == [[base_push + 0x300, base_push + 0x600, 0]]
+      and xodk.profile_sample_gpu_fields([gpu_record], pmc=False) == [[base_push + 0x200, base_push + 0x500, 1]]
+      and xodk.profile_sample_gpu_fields([gpu_nopmc], pmc=False) == [[base_push + 0x300, base_push + 0x600, 0]],
+      "profile GPU sampling: the record's get, put and busy fields after the counters")
+
 # The same capture with lines (code frames): the draws by the line that called the GL, a file call and the allocations
 # outstanding by the title's line that made them (the allocator and the C library's frames passed over), and the title's
 # lines in the CPU samples.
@@ -951,6 +1150,60 @@ counter_rows = {row["name"]: (row["a"], row["b"]) for row in xodk.profile_compar
     if row["section"] == "hardware counters (per frame)"}
 check(counter_rows == {"DCU_LINES_IN": (10, 20), "L2_LINES_IN": (20, 30)},
       f"profile compare: hardware counter rows per frame ({counter_rows})")
+# The what-if switches: names, aliases and masks; the measurements' spread; the refusal to conclude when the baseline's
+# spread is not smaller than the change; the table and the version 11 state block words.
+switches_default = xodk.profile_what_if_switches([])
+switches_picked = xodk.profile_what_if_switches(["w1", "skip", "W8", "one-combiner-stage"])
+check([entry["mask"] for entry in switches_default] == [1 << bit for bit in range(8)]
+      and [entry["id"] for entry in switches_picked] == ["W1", "W7", "W8", "W3"]
+      and xodk.profile_what_if_switches(["all"])[7]["name"] == "blending-off",
+      f"what-if switches: default all 8, names, aliases and ids ({[entry['id'] for entry in switches_picked]})")
+records_base = [{"frameCycles": 16000, "waitCycles": 2000, "gpuNanoseconds": nanoseconds} for nanoseconds in (5_000_000, 5_100_000, 4_900_000)]
+records_lower = [{"frameCycles": 12000, "waitCycles": 2000, "gpuNanoseconds": nanoseconds} for nanoseconds in (2_000_000, 2_050_000, 1_950_000)]
+records_close = [{"frameCycles": 15900, "waitCycles": 2000, "gpuNanoseconds": nanoseconds} for nanoseconds in (5_050_000, 5_150_000, 4_950_000)]
+base_measures = xodk.profile_what_if_measures(records_base, 1_000_000)
+lower_measures = xodk.profile_what_if_measures(records_lower, 1_000_000)
+close_measures = xodk.profile_what_if_measures(records_close, 1_000_000)
+base_stats = base_measures["gpuMs"]
+check(base_stats["frames"] == 3 and abs(base_stats["mean"] - 5.0) < 1e-9 and abs(base_stats["spread"] - 0.2) < 1e-9
+      and abs(base_measures["cpuMs"]["mean"] - 14.0) < 1e-9 and abs(base_measures["frameMs"]["mean"] - 16.0) < 1e-9,
+      f"what-if measures: GPU, CPU (frame minus waits) and frame means and spread ({base_measures})")
+saves = xodk.profile_what_if_compare(base_measures, lower_measures)
+noise = xodk.profile_what_if_compare(base_measures, close_measures)
+check(saves["conclusion"] == "saves 3.00 ms GPU" and saves["conclusive"]["gpuMs"] and saves["reason"] is None
+      and noise["conclusion"] is None and not noise["conclusive"]["gpuMs"] and "spread 0.20 ms" in noise["reason"],
+      f"what-if compare: a conclusion above the baseline spread, none within it ({saves['conclusion']}, {noise['reason']})")
+zero_gpu = xodk.profile_what_if_measures([{"frameCycles": 16000, "waitCycles": 2000, "gpuNanoseconds": 0}] * 3, 1_000_000)
+no_gpu = xodk.profile_what_if_compare(zero_gpu, zero_gpu)
+check(no_gpu["conclusion"] is None and "GPU time unavailable" in no_gpu["reason"],
+      f"what-if compare: xemu's fixed time stamp gives no GPU conclusion ({no_gpu['reason']})")
+what_if_result = {"frames": 3, "site": {"address": 0x11c88, "label": "main.cpp:45", "text": "main.cpp:45"},
+                  "switches": [{"id": "W1", "name": "one-pixel-scissor", "mask": 1, "does": "scissor", "meaning": "fill",
+                                "baseline": base_measures, "switched": lower_measures, **saves}],
+                  "gpuAvailable": True}
+table_text = "\n".join(xodk.profile_what_if_table(what_if_result))
+check("5.00±0.20 -> 2.00±0.10" in table_text and "-3.00" in table_text and "saves 3.00 ms GPU" in table_text
+      and "main.cpp:45 (0x00011c88)" in table_text and "W1 one-pixel-scissor" in table_text,
+      f"what-if table: baseline against switch with spread and conclusion ({table_text.splitlines()[1]})")
+state_bytes = bytearray(xodk.PROFILE_STATE.pack(xodk.PROFILE_STATE_MAGIC, 11, 32, 16, 0, 1, 0, 0, 0, 7, 1_000_000, 0, 0))
+for size in (xodk.PROFILE_PICTURES.size, xodk.PROFILE_STACKS.size, xodk.PROFILE_THREADS.size, xodk.PROFILE_LOG.size,
+             xodk.PROFILE_TRIGGER.size, xodk.PROFILE_FRAME_RING.size, xodk.PROFILE_DRAW_INTERVAL.size, xodk.PROFILE_PHASE6.size,
+             xodk.PROFILE_FRAME_CHOICE.size):
+    state_bytes.extend(bytes(size))
+state_bytes.extend(xodk.PROFILE_WHAT_IF.pack(0x21, 0x11c88, 42))
+check(len(state_bytes) == 216
+      and xodk.read_profile_state(lambda address, length: bytes(state_bytes[address:address + length]), 0)
+      == {**xodk.read_profile_state(lambda address, length: bytes(state_bytes[address:address + length]), 0),
+          "whatIf": 0x21, "whatIfSite": 0x11c88, "whatIfActive": 42},
+      "the version 11 state block's what-if words at offsets 204, 208 and 212")
+struct.pack_into("<I", state_bytes, 4, 12)
+state_bytes.extend(xodk.PROFILE_PUSH_BUFFER.pack(0x03c00000, 512 * 1024))
+v12 = xodk.read_profile_state(lambda address, length: bytes(state_bytes[address:address + length]), 0)
+check(len(state_bytes) == 224 and v12["version"] == 12 and v12["whatIf"] == 0x21 and v12["pushBufferBase"] == 0x03c00000
+      and v12["pushBufferSize"] == 512 * 1024 and xodk.PROFILE_PUSH_BUFFER_BASE_OFFSET == 216
+      and xodk.PROFILE_PUSH_BUFFER_SIZE_OFFSET == 220,
+      f"the version 12 state block's push buffer base and size at offsets 216 and 220 ({v12.get('pushBufferBase'):#x})")
+
 # The debugger's features: OXOS-FEATURES? in any token order, unknown keys ignored, the OXOS-SAMPLE info fallback,
 # and no answer.
 def feature_exchange(replies):
@@ -1015,6 +1268,242 @@ with tempfile.TemporaryDirectory() as folder:
     shutil.copy(TOOL, folder)
     alone = subprocess.run([sys.executable, "-I", os.path.join(folder, "xodk.py"), "status", "--help"], capture_output=True, text=True, timeout=60)
     check(alone.returncode == 0, f"the tool runs without isonator.py beside it ({alone.stderr.strip()[-200:]})")
+
+# The profiler's findings, verdict and presets: one rules table, capture quality first, xemu timings left out.
+budget_report = xodk.profile_report_data(budget_capture, budget_ms=12)
+check(budget_report["reportVersion"] == xodk.PROFILE_REPORT_VERSION
+      and budget_report["verdict"]["status"] == "over_budget"
+      and any(f["id"] == "over_budget" for f in budget_report["findings"])
+      and all(f["id"] in xodk.PROFILE_FINDING_RULES for f in budget_report["findings"]),
+      f"profile findings: verdict, report version and rule ids ({budget_report['verdict']['summary']})")
+overwritten = json.loads(json.dumps(budget_capture))
+overwritten["overwritten"] = 3
+overwritten_report = xodk.profile_report_data(overwritten, budget_ms=12)
+check(overwritten_report["findings"][0]["id"] == "ring_overflowed"
+      and overwritten_report["findings"][0]["category"] == "capture"
+      and overwritten_report["verdict"]["trust"] == "reduced",
+      f"profile findings: capture quality prints before performance findings ({overwritten_report['findings'][0]['id']})")
+xemu_capture = json.loads(json.dumps(budget_capture))
+xemu_capture["isXemu"] = True
+xemu_report = xodk.profile_report_data(xemu_capture, budget_ms=12)
+check(xemu_report["verdict"]["status"] == "counts_only"
+      and xemu_report["findings"][0]["id"] == "timings_from_xemu"
+      and not any(f["id"] in ("over_budget", "hitches", "cpu_bound", "gpu_bound") for f in xemu_report["findings"]),
+      f"profile findings: xemu reports counts and trust only ({[f['id'] for f in xemu_report['findings']]})")
+summary_report = xodk.profile_report_summary(budget_report)
+check(summary_report["reportVersion"] == 1 and summary_report["verdict"]["status"] == "over_budget"
+      and "findings" in summary_report and len(summary_report["topSpans"]) <= 5 and len(summary_report["topFunctions"]) <= 5,
+      "profile summary: verdict, quality, findings and top five tables")
+
+import argparse
+def preset_namespace(preset, **values):
+    fields = {"capture_for": preset, "seconds": None, "draws": None, "samples": None, "sample_idle": None,
+              "pictures": None, "allocations": None, "frame": None, "counters": None, "trigger_frame_ms": None}
+    fields.update(values)
+    return argparse.Namespace(**fields)
+quick = xodk.profile_apply_preset(preset_namespace(None))
+draws = xodk.profile_apply_preset(preset_namespace("draws"))
+keep = xodk.profile_apply_preset(preset_namespace("draws", seconds=4.0, samples=250, draws=False))
+check(quick.seconds == 5.0 and not quick.draws and quick.samples == 0
+      and draws.seconds == 2.0 and draws.draws and draws.samples == 1000
+      and keep.seconds == 4.0 and keep.samples == 250 and not keep.draws,
+      f"profile presets: presets fill unset options and explicit options win ({draws.seconds}, {keep.seconds})")
+memory = xodk.profile_apply_preset(preset_namespace("memory"))
+hitch = xodk.profile_apply_preset(preset_namespace("hitch"))
+check(memory.allocations and memory.seconds == 8.0 and hitch.frame == "after-trigger" and hitch.trigger_frame_ms == 25,
+      "profile presets: memory and hitch defaults")
+auto_reports = [
+    {"verdict": {"status": "over_budget", "bottleneck": "gpu"}, "findings": [], "draws": {"count": 0}, "cpu": {"samples": 0}},
+    {"verdict": {"status": "over_budget", "bottleneck": "cpu"}, "findings": [], "draws": {"count": 0}, "cpu": {"samples": 0}},
+    {"verdict": {"status": "within_budget"}, "findings": [{"id": "hitches"}], "draws": {"count": 1}, "cpu": {"samples": 1}},
+    {"verdict": {"status": "within_budget"}, "findings": [{"id": "leak", "category": "memory"}], "draws": {"count": 1}, "cpu": {"samples": 1}},
+]
+followups = [xodk.profile_auto_followup(item) for item in auto_reports]
+check(followups == ["gpu", "draws", "hitch", "memory"], f"profile auto: the one follow-up a verdict calls for ({followups})")
+
+# Documentation tests: the profiler guide stays in step with the tool (docs/profiler/README.md).
+sdk_root = pathlib.Path(__file__).resolve().parents[2] / "sdk"
+profiler_docs = sdk_root / "docs" / "profiler"
+help_text = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "capture", "--help"],
+                           capture_output=True, text=True, timeout=60).stdout
+help_options = set(re.findall(r"^\s{2}(?:-\w, )?(--[a-z][a-z0-9-]+)", help_text, re.M))
+options_doc = (profiler_docs / "reference" / "capture_options.md").read_text()
+documented_options = set(re.findall(r"^\| `(--[a-z][a-z0-9-]+)", options_doc, re.M))
+check(help_options <= documented_options and documented_options <= help_options,
+      f"profiler docs: every capture option is documented and no other ({sorted(help_options ^ documented_options)})")
+
+report_doc = (profiler_docs / "reference" / "report_json.md").read_text()
+schema_keys = set()
+def collect_report_keys(value):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            schema_keys.add(key)
+            collect_report_keys(child)
+    elif isinstance(value, list):
+        for child in value[:5]:
+            collect_report_keys(child)
+collect_report_keys(report)
+collect_report_keys(budget_report)
+collect_report_keys(overwritten_report)
+data_values = {"(no span)", "D:\\data.bin", "inner", "outer", "main thread", "disc", "swap"}
+missing_keys = sorted(key for key in schema_keys if key not in report_doc and key not in data_values)
+doc_tokens = set(re.findall(r"`([A-Za-z][A-Za-z0-9_]+)`", report_doc))
+tool_source = TOOL.read_text() + (TOOL.parents[2] / "tools" / "vscode_extension" / "src" / "profile_model.ts").read_text()
+unknown_tokens = sorted(token for token in doc_tokens if token not in tool_source and token not in xodk.PROFILE_FINDING_RULES)
+check(not missing_keys and not unknown_tokens,
+      f"profiler docs: report JSON keys match the tool ({missing_keys[:8]}, {unknown_tokens[:8]})")
+
+findings_doc = (profiler_docs / "findings.md").read_text()
+missing_findings = [rule_id for rule_id in xodk.PROFILE_FINDING_RULES if f"### {rule_id}\n" not in findings_doc]
+bad_rules = []
+for rule_id, rule in xodk.PROFILE_FINDING_RULES.items():
+    if not (sdk_root / rule["learn"].replace("docs/", "docs/")).is_file():
+        bad_rules.append((rule_id, rule["learn"]))
+    if rule.get("sample") and not (sdk_root / rule["sample"]).is_dir():
+        bad_rules.append((rule_id, rule["sample"]))
+check(not missing_findings and not bad_rules,
+      f"profiler docs: every finding id has a section and valid learn and sample links ({missing_findings[:5]}, {bad_rules[:3]})")
+
+feature_headings = ["What it tells you", "When to reach for it", "Capture", "Read it", "Try it", "What to change",
+                    "Needs and limits", "For scripts and agents"]
+feature_problems = []
+feature_files = sorted((profiler_docs / "features").glob("*.md"))
+for path in feature_files:
+    text = path.read_text()
+    lines = text.splitlines()
+    headings = [line[3:].strip() for line in lines if line.startswith("## ")]
+    if headings != feature_headings:
+        feature_problems.append(f"{path.name}: headings {headings}")
+    if len(lines) > 120 or len(text.split()) > 800:
+        feature_problems.append(f"{path.name}: {len(lines)} lines, {len(text.split())} words")
+    if any(len(line) > 120 for line in lines):
+        feature_problems.append(f"{path.name}: line longer than 120")
+    for line in lines:
+        if line.startswith("|"):
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if any(len(cell.split()) > 25 for cell in cells):
+                feature_problems.append(f"{path.name}: table cell over 25 words")
+    if "samples/perf_profiler/" not in text:
+        feature_problems.append(f"{path.name}: no sample link")
+check(len(feature_files) >= 13 and not feature_problems,
+      f"profiler docs: every feature page has the eight headings, limits and a sample ({feature_problems[:4]})")
+
+banned = re.compile(r"\b(new|recently|updated|now|added|newly)\b", re.I)
+banned_hits = []
+for path in list(profiler_docs.rglob("*.md")) + sorted((sdk_root / "samples" / "perf_profiler").glob("*/README.md")) + [sdk_root / "samples" / "perf_profiler" / "README.md"]:
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        match = banned.search(line)
+        if match:
+            banned_hits.append(f"{path.name}:{number}:{match.group(0)}")
+check(not banned_hits, f"profiler docs: no changelog words ({banned_hits[:6]})")
+
+link_problems = []
+for path in list(profiler_docs.rglob("*.md")) + [sdk_root / "samples" / "perf_profiler" / "README.md"] + sorted((sdk_root / "samples" / "perf_profiler").glob("*/README.md")):
+    for target in re.findall(r"\]\(([^)]+)\)", path.read_text()):
+        if target.startswith(("http:", "https:", "#", "mailto:")):
+            continue
+        clean = target.split("#", 1)[0]
+        if not clean:
+            continue
+        if not (path.parent / clean).exists():
+            link_problems.append(f"{path.relative_to(sdk_root)} -> {target}")
+check(not link_problems, f"profiler docs: every relative link resolves ({link_problems[:6]})")
+
+t13_problems = [text for text, bad in (("1 023rd", "1 023rd"), ("eight lessons", "eight lessons")) if bad in "".join(p.read_text() for p in profiler_docs.rglob("*.md"))]
+check(not t13_problems, f"profiler docs: corrected numbers stay corrected ({t13_problems})")
+
+# T7: per-frame values and the short report.
+check(abs(report["spans"]["outer"]["msPerFrame"] - 6.0) < 1e-9 and abs(report["spans"]["outer"]["selfMsPerFrame"] - 3.0) < 1e-9
+      and abs(report["waits"]["swap"]["msPerFrame"] - 2.0) < 1e-9
+      and abs(report["gpu"]["passes"]["pass"]["msPerFrame"] - 3.0) < 1e-9,
+      "profile report: every span, wait and pass total has its per-frame value")
+short = xodk.profile_report_summary(budget_report)
+check(len(short["findings"]) <= 5 and short["totalFindings"] >= len(short["findings"])
+      and all("msPerFrame" in entry for entry in short["topSpans"])
+      and all("msPerFrame" in entry for entry in short["topFunctions"]),
+      f"profile summary: top five findings, spans and functions with per-frame values")
+
+
+def simple_capture(duration_ms, span_ms, name="waves"):
+    return {"format": "xodk-profile", "version": 1, "cyclesPerSecond": 1000 * million, "names": ["", name],
+            "events": [[1, 0, 7, 1, 0, 1000 * million, 60000], [2, 0, 7, 6, 0, 1, 0],
+                       [3, 0, 7, 2, 1, 0, 0], [4, span_ms * million, 7, 3, 1, 0, 0],
+                       [5, duration_ms * million, 7, 6, 0, 2, 0]]}
+
+
+# T8: compare verdict, noise band, --expect and --fail-on-regression.
+before_file = pathlib.Path(tempfile.mkdtemp(prefix="xodk_compare_")) / "before.xprof"
+after_file = before_file.parent / "after.xprof"
+before_file.write_text(json.dumps(simple_capture(10, 8)))
+after_file.write_text(json.dumps(simple_capture(5, 4)))
+before_simple = xodk.profile_report_data(xodk.read_profile_capture(before_file))
+after_simple = xodk.profile_report_data(xodk.read_profile_capture(after_file))
+compare_rows = xodk.profile_compare_rows(before_simple, after_simple)
+verdict = xodk.profile_compare_verdict(compare_rows)
+check(verdict["improved"]["name"] == "average" or verdict["improved"]["name"] == "waves"
+      and "improved" in verdict["summary"] and any(row["status"] == "improved" for row in compare_rows),
+      f"profile compare: verdict names what improved ({verdict['summary']})")
+expect_ok = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "compare", str(before_file), str(after_file),
+                            "--expect", "span:waves<5ms", "--fail-on-regression", "--quiet", "--json"],
+                           capture_output=True, text=True, timeout=60)
+expect_bad = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "compare", str(before_file), str(after_file),
+                             "--expect", "span:waves<2ms", "--quiet"], capture_output=True, text=True, timeout=60)
+regress = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "compare", str(after_file), str(before_file),
+                          "--fail-on-regression", "--quiet"], capture_output=True, text=True, timeout=60)
+check(expect_ok.returncode == 0 and expect_bad.returncode == 1 and regress.returncode == 1
+      and json.loads(expect_ok.stdout), f"profile compare: --expect and --fail-on-regression exit codes ({expect_ok.returncode}, {expect_bad.returncode}, {regress.returncode})")
+
+# T9: check with no limits checks the budget; limits file; baseline regression.
+check_dir = pathlib.Path(tempfile.mkdtemp(prefix="xodk_limits_"))
+over_file = check_dir / "over.xprof"
+over_file.write_text(json.dumps(budget_capture))
+no_limits = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "check", str(over_file), "--budget-ms", "12"],
+                           capture_output=True, text=True, timeout=60)
+limits_file = check_dir / "profile_limits.json"
+limits_file.write_text(json.dumps({"maxOverBudget": 0, "span": {"waves": 2.0}}))
+with_limits = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "check", str(over_file), "--budget-ms", "12",
+                              "--limits", str(limits_file)], capture_output=True, text=True, timeout=60)
+baseline_file = check_dir / "baseline.xprof"
+baseline_file.write_text(json.dumps(simple_capture(10, 8)))
+regression_check = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "check", str(after_file),
+                                   "--baseline", str(baseline_file), "--max-regression", "5"],
+                                  capture_output=True, text=True, timeout=60)
+check(no_limits.returncode == 1 and json.loads(no_limits.stdout)[0]["limit"] == "max-over-budget"
+      and "check failed" in no_limits.stderr
+      and with_limits.returncode == 1 and {"max-over-budget", "span"} <= {item["limit"] for item in json.loads(with_limits.stdout)}
+      and regression_check.returncode == 0,
+      f"profile check: default budget limit, limits file and baseline ({no_limits.returncode}, {with_limits.returncode}, {regression_check.returncode})")
+
+# The shipped reference captures: each sample's planted finding first before the fix, with its source line, and gone after.
+reference_expectations = {
+    "cpu_hot_function": ("hot_line", "main.cpp:99"),
+    "draw_calls": ("immediate_mode_draws", "main.cpp:189"),
+    "gpu_overdraw": ("overdraw", "main.cpp:134"),
+    "audio_thread": ("software_mixing_cost", "main.cpp:98"),
+    "file_stalls": ("file_io_in_frame", "main.cpp:69"),
+    "memory": ("leak", "main.cpp:50"),
+    "cache_misses": ("cache_misses", "main.cpp:103"),
+    "nv2a_pipeline": ("nv2a_dead_combiner_stage", "main.cpp:264"),
+}
+reference_problems = []
+for sample, (expected_id, expected_line) in reference_expectations.items():
+    for side in ("before", "after"):
+        capture_path = sdk_root / "samples" / "perf_profiler" / sample / "captures" / f"{side}.xprof"
+        if not capture_path.is_file():
+            reference_problems.append(f"{sample}/{side}: missing")
+            continue
+        sample_report = xodk.profile_report_data(xodk.read_profile_capture(capture_path))
+        performance = [finding for finding in sample_report["findings"] if finding.get("category") != "capture"]
+        first = performance[0] if performance else None
+        if side == "before":
+            if first is None or first["id"] != expected_id or not any(expected_line in place for place in first.get("where", [])):
+                reference_problems.append(f"{sample}/before: {first and first['id']} {first and first.get('where')} != {expected_id} {expected_line}")
+        else:
+            if any(finding["id"] == expected_id and any(expected_line in place for place in finding.get("where", [])) for finding in performance):
+                reference_problems.append(f"{sample}/after: {expected_id} at {expected_line} remains")
+            if sample == "nv2a_pipeline" and any(finding["category"] == "nv2a" for finding in performance):
+                reference_problems.append(f"{sample}/after: an NV2A finding remains")
+check(not reference_problems, f"reference captures: planted finding and line come first, and are gone after the fix ({reference_problems[:4]})")
 
 print(f"xodk_tool_host: done, {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

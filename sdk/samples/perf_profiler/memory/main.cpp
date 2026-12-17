@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// memory: a 256 KB buffer allocated every second and never freed (capped at 12 MB), and two 512 x 512 images
+// memory: a 2 MB buffer allocated every second and never freed (capped at 48 MB), and two 512 x 512 images
 // uploaded as uncompressed RGBA8 without mipmaps (1 MB each). The memory counters show the heap growing and
 // free memory falling once per second; outstanding allocations (--allocations) trace the leak to its call
 // site; the resource inventory lists both RGBA8 textures with their creation site.
@@ -19,6 +19,7 @@
 #include <optional>
 #include <vector>
 #include <xodk.hpp>
+#include "../common/meter.hpp"
 
 namespace {
 
@@ -38,8 +39,8 @@ bool compressed = false;
 // --- Leak
 
 // One LEAK_BYTES buffer per second; without the fix each is retained, up to LEAK_LIMIT buffers.
-constexpr size_t LEAK_BYTES = 256 * 1024;
-constexpr size_t LEAK_LIMIT = 48;
+constexpr size_t LEAK_BYTES = 2 * 1024 * 1024;
+constexpr size_t LEAK_LIMIT = 24;
 
 std::vector<std::unique_ptr<uint8_t[]>> kept;
 
@@ -135,10 +136,14 @@ void DrawPanels(const Pictures &pictures, float time)
 // Frame statistics and retained memory overlay (top left), from the most recent frame statistics report.
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
-    gl::TextStyle style{.scale = 1.0f, .color = 0xFFFFFFFF, .shadowColor = 0xC0000000};
-    gl::PrintString(font, 16, 16, style, "MEMORY\n%.1f fps, frame %.1f ms\nfree %.1f MB, leaked %u KB", static_cast<double>(report.framesPerSecond),
-                    static_cast<double>(report.averageFrameMilliseconds), static_cast<double>(report.freeMemoryBytes) / (1024.0 * 1024.0),
-                    static_cast<unsigned>(kept.size() * LEAK_BYTES / 1024));
+    (void)font;
+    constexpr float TOTAL_MEMORY = 64.0f * 1024.0f * 1024.0f;
+    float used = 1.0f - static_cast<float>(report.freeMemoryBytes) / TOTAL_MEMORY;
+    bool leaking = !freeBuffers && kept.size() * LEAK_BYTES >= 4u * 1024u * 1024u;
+    const char *symptom = kept.empty() ? nullptr : "Leak: buffers kept every second";
+    char text[80];
+    std::snprintf(text, sizeof(text), "memory used %.1f of 64 MB", static_cast<double>(used * 64.0f));
+    perf_meter::DrawFrameMeter(report, 16.7f, "MEMORY", symptom, used, text, leaking);
 }
 
 // Maps an SDL gamepad button to the ui::PressForm button.
@@ -236,8 +241,8 @@ int main()
         }
         glClear(GL_COLOR_BUFFER_BIT);
         DrawPanels(pictures, static_cast<float>(now - start) / 1000.0f);
-        DrawNumbers(font, gl::GetLastFrameReport(statistics));
         ui::BeginFrame();
+        DrawNumbers(font, gl::GetLastFrameReport(statistics));
         DrawFixes(fields, form);
         ui::EndFrame();
         static_cast<void>(gl::EndFrame(statistics));

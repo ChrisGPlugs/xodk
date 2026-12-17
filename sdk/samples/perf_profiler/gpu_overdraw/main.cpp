@@ -18,6 +18,7 @@
 #include <optional>
 #include <vector>
 #include <xodk.hpp>
+#include "../common/meter.hpp"
 
 namespace {
 
@@ -86,7 +87,7 @@ void SetUpCamera(float time)
 // --- Haze
 
 // HAZE_LAYERS layers of peak opacity HAZE_ALPHA; a single layer with the same combined opacity has 1 - (1 - a)^n.
-constexpr int HAZE_LAYERS = 12;
+constexpr int HAZE_LAYERS = 38;
 constexpr float HAZE_ALPHA = 0.06f;
 constexpr int NOISE_SIDE = 128;
 
@@ -178,10 +179,8 @@ void DrawHaze(GLuint noise, float time)
 // Frame statistics overlay (top left), from the most recent frame statistics report.
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
-    gl::TextStyle style{.scale = 1.0f, .color = 0xFFFFFFFF, .shadowColor = 0xC0000000};
-    gl::PrintString(font, 16, 16, style, "GPU OVERDRAW\n%.1f fps, frame %.1f ms\nCPU %.1f ms, GPU %.1f ms", static_cast<double>(report.framesPerSecond),
-                    static_cast<double>(report.averageFrameMilliseconds), static_cast<double>(report.averageCpuMilliseconds),
-                    static_cast<double>(report.averageGpuMilliseconds));
+    (void)font;
+    perf_meter::DrawFrameMeter(report, 16.7f, "GPU OVERDRAW");
 }
 
 // Maps an SDL gamepad button to the ui::PressForm button.
@@ -280,8 +279,8 @@ int main()
             DrawHaze(noise, time);
             gl::EndPass(statistics);
         }
-        DrawNumbers(font, gl::GetLastFrameReport(statistics));
         ui::BeginFrame();
+        DrawNumbers(font, gl::GetLastFrameReport(statistics));
         DrawFixes(fields, form);
         ui::EndFrame();
         static_cast<void>(gl::EndFrame(statistics));

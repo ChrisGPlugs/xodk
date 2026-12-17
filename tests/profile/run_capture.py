@@ -130,6 +130,12 @@ def main():
             sites = draws.get("bySite", [])
             check(sites and "main.cpp:" in sites[0].get("site", "") and sites[0].get("draws", 0) > 9.5,
                   f"the draws by the line that called the GL: {[(site.get('site'), site.get('draws')) for site in sites[:3]]}")
+            event_types = {}
+            for event in json.loads(capture.read_text())["events"]:
+                event_types[event[3]] = event_types.get(event[3], 0) + 1
+            check(event_types.get(11, 0) == event_types.get(66, 0) and event_types.get(64, 0) >= 1 and event_types.get(67, 0) >= 1,
+                  f"the draw pipeline records: {event_types.get(64, 0)} combiner set-up, {event_types.get(67, 0)} sampling, "
+                  f"{event_types.get(66, 0)} draw pipeline for {event_types.get(11, 0)} draws")
             resources = report.get("resources", {})
             kinds = resources.get("byKind", {})
             texture = next((resource for resource in resources.get("largest", []) if resource["kind"] == "texture"), {})
@@ -167,8 +173,11 @@ def main():
                                 "--out", str(limited), "--frame", "2", "--frame-draws", "5")
             code, output = tool("profile", "report", str(limited), "--json") if code == 0 else (code, output)
             limited_frame = json.loads(output).get("capturedFrame", {}) if code == 0 else {"failure": output.strip().splitlines()[-1:]}
-            check(limited_frame.get("draws") == 5 and limited_frame.get("pixels", 0) > 0,
-                  f"a chosen frame with a draw limit: {limited_frame.get('draws')} draws, {limited_frame.get('pixels')} pixels "
+            check(limited_frame.get("draws") == 5 and limited_frame.get("pixels", 0) > 0
+                  and limited_frame.get("totalDraws") == 10
+                  and limited_frame.get("unmeasured") == {"query": 0, "slots": 5, "collecting": 0},
+                  f"a chosen frame with a draw limit: {limited_frame.get('draws')} of {limited_frame.get('totalDraws')} draws measured, "
+                  f"{limited_frame.get('pixels')} pixels, unmeasured {limited_frame.get('unmeasured')} "
                   f"{limited_frame.get('failure', '')}")
             # Pictures of one frame's draws: one a draw, the last showing the scene's quads over the clear colour.
             pictured = work / "pictures.xprof"

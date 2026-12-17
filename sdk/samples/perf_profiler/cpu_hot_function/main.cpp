@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// cpu_hot_function: a 96 x 96 water grid displaced on the CPU every frame, with three sinf/cosf terms per
-// vertex: about 27 600 libm calls per frame. CPU samples (--samples) attribute the cost to the "waves" span
+// cpu_hot_function: a 200 x 200 water grid displaced on the CPU every frame, with three sinf/cosf terms per
+// vertex: about 120 000 libm calls per frame. CPU samples (--samples) attribute the cost to the "waves" span
 // and to UpdateWaves, which the compiler inlines into main.
 // Fix: "Sine table", lookups into a 1 024-entry table built at start-up.
 // See README.md for the walkthrough.
@@ -19,6 +19,7 @@
 #include <optional>
 #include <vector>
 #include <xodk.hpp>
+#include "../common/meter.hpp"
 
 namespace {
 
@@ -37,7 +38,7 @@ bool sineTable = false;
 // --- Water grid
 
 // WAVE_SIDE x WAVE_SIDE vertices, WAVE_SPACING apart; heights and colours are recomputed every frame.
-constexpr int WAVE_SIDE = 96;
+constexpr int WAVE_SIDE = 200;
 constexpr float WAVE_SPACING = 0.25f;
 constexpr int WAVE_VERTICES = WAVE_SIDE * WAVE_SIDE;
 constexpr int WAVE_INDICES = (WAVE_SIDE - 1) * (WAVE_SIDE - 1) * 6;
@@ -139,10 +140,8 @@ void SetUpCamera(float time)
 // Frame statistics overlay (top left), from the most recent frame statistics report.
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
-    gl::TextStyle style{.scale = 1.0f, .color = 0xFFFFFFFF, .shadowColor = 0xC0000000};
-    gl::PrintString(font, 16, 16, style, "CPU HOT FUNCTION\n%.1f fps, frame %.1f ms\nCPU %.1f ms, GPU %.1f ms", static_cast<double>(report.framesPerSecond),
-                    static_cast<double>(report.averageFrameMilliseconds), static_cast<double>(report.averageCpuMilliseconds),
-                    static_cast<double>(report.averageGpuMilliseconds));
+    (void)font;
+    perf_meter::DrawFrameMeter(report, 16.7f, "CPU HOT FUNCTION");
 }
 
 // Maps an SDL gamepad button to the ui::PressForm button.
@@ -240,8 +239,8 @@ int main()
             DrawWaves(waves);
             gl::EndPass(statistics);
         }
-        DrawNumbers(font, gl::GetLastFrameReport(statistics));
         ui::BeginFrame();
+        DrawNumbers(font, gl::GetLastFrameReport(statistics));
         DrawFixes(fields, form);
         ui::EndFrame();
         static_cast<void>(gl::EndFrame(statistics));

@@ -7,12 +7,14 @@
 
 #include "engines/opengl/state/state.h"
 
+#include "engines/opengl/emit/emitter.h"
 #include "engines/opengl/framebuffer/framebuffers.h"
 #include "engines/opengl/geometry/buffers.h"
 #include "engines/opengl/state/display_lists.h"
 #include "engines/opengl/state/resources.h"
 #include "engines/opengl/statistics/frame_capture.h"
 #include "engines/opengl/statistics/profile_records.h"
+#include "engines/opengl/statistics/whatif_timing.h"
 #include "engines/opengl/sync/sync.h"
 #include "engines/opengl/texture/textures.h"
 #include <algorithm>
@@ -522,6 +524,7 @@ void SwapBuffers()
     RecordFrameForProfile(*context);
     profile::EndFrame();
     FinishCapturedFrame(*context);
+    NoteWhatIfSwap(*context);
     if (context->modeFramebufferHeld)
         context->modeFramebufferHeld = !video::ReleaseFramebuffer();
     // FinishFrame targets the next back buffer, which sets the depth buffer's control word again: the context's goes
@@ -540,6 +543,32 @@ bool SetSwapInterval(int interval)
 }
 
 // The culling is sent with the stencil state (emit/fixed_function.cpp, WriteStencil), so that group is sent again.
+bool SetWhatIf(uint32_t mask, uint32_t site)
+{
+    if (currentContext == nullptr)
+        return false;
+    profile::RequestWhatIf(mask, site);
+    return true;
+}
+
+uint32_t GetWhatIf()
+{
+    return currentContext != nullptr ? profile::WhatIfMask() : 0;
+}
+
+bool SetVertexCacheSize(uint32_t entries)
+{
+    if (currentContext == nullptr || entries < 1 || entries > PROFILE_VERTEX_CACHE_MAX)
+        return false;
+    currentContext->vertexCacheSize = entries;
+    return true;
+}
+
+uint32_t GetVertexCacheSize()
+{
+    return currentContext != nullptr ? currentContext->vertexCacheSize : 0;
+}
+
 bool SetDepthCullingEnabled(bool enabled)
 {
     Context *context = currentContext;

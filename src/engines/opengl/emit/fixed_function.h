@@ -82,6 +82,10 @@ void WriteLogicOperation(const Context &context, gpu::PushBuffer &push);
 // Whether a draw writes stencil values (the test on, a write mask and an operation that changes the value).
 [[nodiscard]] bool DrawWritesStencil(const Context &context);
 
+// What OcclusionCulling decides for the context, as bits: 0 culling on, 1 stencil test with a fail operation other
+// than GL_KEEP (its writes mean the depth buffer cannot be compressed), 2 16-bit depth, 3 the title turned culling off.
+[[nodiscard]] uint8_t OcclusionCullingFacts(const Context &context);
+
 // --- Draws in passes
 
 // One pass of a draw: all of it, its front or back faces (two-sided stencil: the NV2A has one stencil state; polygon
@@ -106,7 +110,7 @@ struct DrawPlan {
 inline constexpr size_t DRAW_PASS_WORDS = 40 + SPRITE_STAGE_MOVE_WORDS;
 
 // The passes a draw of primitive mode takes: none when culling removes every face it would draw.
-[[nodiscard]] DrawPlan PlanDraw(const Context &context, GLenum mode);
+[[nodiscard]] DrawPlan PlanDraw(Context &context, GLenum mode);
 
 // The words a plan takes: drawWords per pass and each pass's state.
 [[nodiscard]] size_t DrawPlanWords(const DrawPlan &plan, size_t drawWords);

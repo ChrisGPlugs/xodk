@@ -144,7 +144,7 @@ Each is a complete title with its own README, in [`sdk/samples/`](sdk/samples/).
 
 ### Profiling
 
-Seven titles, each with one common performance problem and a switch that fixes it. Each README is a profiler tutorial: diagnosis, root cause to the source line, fix and verification ([`docs/profiling.md`](sdk/docs/profiling.md)). `bin/xodk profile capture HOST` records a running title through the debugger; captures open in the VS Code extension's profile view (timeline, flame graph, disassembly, memory map, hardware counters, before/after comparisons, live profile), and `profile report`, `check`, `compare`, `export`, `disassemble` and `pictures` serve scripts.
+Eight titles, each with one common performance problem and a switch that fixes it. Each README is a profiler tutorial: diagnosis, root cause to the source line, fix and verification ([`docs/profiler.md`](sdk/docs/profiler.md)). `bin/xodk profile capture HOST` records a running title through the debugger; captures open in the VS Code extension's profile view (timeline, flame graph, disassembly, memory map, hardware counters, before/after comparisons, live profile), and `profile report`, `check`, `compare`, `export`, `disassemble` and `pictures` serve scripts.
 
 <table>
 <tr>
@@ -159,7 +159,7 @@ Seven titles, each with one common performance problem and a switch that fixes i
 </tr>
 <tr>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/perf_profiler/cache_misses/"><img src="sdk/samples/perf_profiler/cache_misses/screenshot.png" alt="cache_misses" width="300" height="225"></a><br><b><a href="sdk/samples/perf_profiler/cache_misses/">cache_misses</a></b><br><sub>cache misses: 64-byte padded records against packed arrays, measured with hardware counters</sub></td>
-<td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/perf_profiler/nv2a_pipeline/"><img src="sdk/samples/perf_profiler/nv2a_pipeline/screenshot.png" alt="nv2a_pipeline" width="300" height="225"></a><br><b><a href="sdk/samples/perf_profiler/nv2a_pipeline/">nv2a_pipeline</a></b><br><sub>dead combiner stages, a long vertex program and anisotropy, isolated by what-if switches</sub></td>
 <td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
 </tr>
 </table>

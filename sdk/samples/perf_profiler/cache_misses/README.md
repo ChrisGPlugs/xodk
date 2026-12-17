@@ -1,116 +1,93 @@
-cache_misses
-============
+# Cache misses
 
-![screenshot](screenshot.png)
+With the fix off the meter shows OVER BUDGET at about 30 fps; the scattered-record layout makes the layout span take most of the frame.
 
-**Problem:** the same work over two data layouts, 8 192 values and their tags read four times a frame. Each record of
-the scattered layout sits in a 64-byte slot (512 KB for 64 KB of useful data), so every value comes from a cache line
-of its own; the packed layout keeps values and tags in two contiguous arrays (64 KB) that stay in the L2. The frame
-holds 60 fps either way, so frame time alone does not show the cost; the hardware counters do.
+**Measured on a 1.6 console.** Every figure in this README is from that console.
 
-**Covers:** Pentium III hardware counters (`--counters cache`), per-span counter deltas (`XODK_PROFILE_COUNTER_SCOPE`),
-per-function counter attribution from CPU samples, the counters' frame row and table columns, counter comparisons in
-**Compare with…**, the **Disassemble a function** panel with counter deltas, and the limits of statistical counter
-attribution. The updated VS Code view is shown throughout: run lanes, the frame counters row, counter columns, the
-memory map legend and pie chart, the span-duration histogram, the log row, differential flame colouring and the disassembly panel.
+![Cache misses: the problem state on screen](screenshot.png)
 
-## 1. Run
+*The problem state: the shared frame meter, the scene and the fix panel.*
 
-`make run` in this folder. Frame statistics are at the top left; the fix (**Packed layout**) is in the panel at the
-bottom right. The left panel draws each scattered record as one dot in its 64-byte slot; the right draws the packed
-arrays as a 128 x 64 grid of cells.
+## What you see
 
-## 2. Capture
+With the fix off the meter shows OVER BUDGET at about 30 fps; the scattered-record layout makes the layout span take most of the frame.
 
-Counters need a console with working performance counters and `oxos_gdb` 1.2.3 or later (in xemu `OXOS-FEATURES?`
-reports `pmc=0` and `--counters` refuses). VS Code: right-click the console in the XODK Consoles view, **Profile**,
-5 seconds, select **CPU samples**; the command line adds the counter pair:
+The meter is the same in every `perf_profiler` sample: a bar for frame time against the 16.7 ms budget, a large OVER BUDGET
+or ON BUDGET status, the longest frame and a moving sweep. Additional bars appear when the cost is outside the frame
+time (audio or memory). The fix panel sits at the bottom right.
+
+## Capture
+
+Command line (the `counters` preset):
 
 ```sh
-bin/xodk profile capture HOST --seconds 5 --symbols build/bin/main.exe --counters cache --samples --out before.xprof
+bin/xodk profile capture HOST --for counters --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
-`--counters cache` counts `DCU_LINES_IN` (lines brought into the L1 data cache) and `L2_LINES_IN` (lines brought into
-the L2). `bin/xodk profile counters` lists every event and preset. With `oxos_gdb` 1.2.3 and the kernel's switch hook,
-the same capture also records thread switches: the view's exact run lanes and per-span running/not running split.
+With `make profile FOR=counters` the same capture is written to
+`build/profiles/before.xprof` and reported in one step. Open the file in VS Code or run
+`bin/xodk profile report build/profiles/before.xprof`; the report starts with the verdict and findings.
 
-## 3. Diagnose
+## Diagnose
 
-![Timeline with run lanes, frame counters, memory map, frame-time histogram and span durations](profile.png)
+![Profiler report before the fix](profile_before.png)
 
-*1.4 console: 5.0 s capture (302 frames) of the scattered layout. The timeline shows the main thread's `layout`, `draw
-grids` and `ui` spans; the run lanes below it show the exact intervals each thread ran (main, the idle thread and the
-other title thread from the switch records); the `frame counters` row draws `DCU_LINES_IN` and `L2_LINES_IN` for every
-frame; and the span-duration histogram for `layout` gives p50 2.76 ms, p99 2.85 ms and max 2.86 ms. The memory map
-under the timeline shows the legend and pie chart with the title, heap, profiler, GPU and kernel/extension blocks at
-the snapshot.*
+*The current text report for the problem capture: verdict, trust, first finding and call site.*
 
-- **JSON report `cpu.counters`:** `spans.layout.average` is `[33255, 33849]` a call, 33 365 and 33 961 per frame:
-  33 365 L1 data line fills and 33 961 L2 line fills inside the `layout` span, almost all of the frame's `DCU_LINES_IN`
-  average of 61 365 and `L2_LINES_IN` average of 54 630. `functions` puts 41% of self samples on `ComputeLayout`.
-- **Spans table:** the `DCU_LINES_IN` and `L2_LINES_IN` columns put both counts on `layout` (2.76 ms/frame self,
-  10.1M and 10.3M over the capture); `draw grids` and `ui` show 0.
-- **Timeline:** the `frame counters` row draws both counts per frame; the spikes are frames where the colour update
-  evicted more lines. The counters below it track free memory, heap and the GPU heap.
-- **CPU: functions by `DCU_LINES_IN` (self):** `ComputeLayout` first, at `main.cpp:103`, the scattered read.
-- **Counters are global and statistical:** a sample's delta is what the whole processor counted between the two 1 ms
-  ticks around it, attributed to the sampled function; a span's `SCOPE_COUNTERS` delta includes any other thread that
-  ran during the span (interval timing preemptions are exact only with thread switch records).
+1. Run the sample and watch the meter: with the fix off it reads OVER BUDGET at about 30 fps.
+2. Capture with the `counters` preset. Read `Verdict` (`OVER BUDGET, CPU-bound`) and the first finding: `cache_misses`, about 22 700 cache line fills per ms at `ComputeLayout (main.cpp:103)`.
+3. In the view, read the counter columns on the functions and span tables and the frame counters row; `cpu.counters` gives the per-span `DCU_LINES_IN` and `L2_LINES_IN`.
+4. Confirm with the `layout` span, about 30 ms a frame, and the `ComputeLayout (main.cpp:103)` source line.
 
-![Counter tables: spans, source lines, functions by counter and CPU by span](profile_where.png)
+The finding points to the hardware counter columns, span counters and source lines. The view shows the same finding in its summary panel; clicking the call
+site opens the source line.
 
-*1.4 console: the spans table's `DCU_LINES_IN` and `L2_LINES_IN` columns, the title source lines ranked by self time
-(`ComputeLayout` at `main.cpp:102` and `main.cpp:103` are the first two), `CPU: functions by DCU_LINES_IN (self)`
-(`ComputeLayout` 6.6M L1 / 6.9M L2, about eight times the next function), and `CPU by span`.*
+## Root cause
 
-![Disassembly of ComputeLayout with per-instruction samples and counter deltas](profile_disassembly.png)
+`ComputeLayout` reads the scattered records at `main.cpp:103`: each useful 8-byte record sits in its own 64-byte cache line, so each pass fills four times the L1 and eleven times the L2 lines.
 
-*1.4 console: **Disassemble a function** on `(anonymous namespace)::ComputeLayout` (inlined into `_main`). The source
-line summary and the instruction table show samples and `DCU_LINES_IN` / `L2_LINES_IN` deltas beside each line and
-instruction; **only instructions with samples** filters the table to the hot loop over the scattered records. At 1 ms
-sampling the per-instruction and per-line figures are statistical; the hot loop at `main.cpp:102` starts with
-`andl $0x3f, %ecx` (108 samples, 1 199 859 / 1 254 149 counts).*
+## Fix
 
-## 4. Root cause
+**Packed layout** keeps values and tags in two contiguous arrays that stay in the L2. The `layout` span falls from about 30 ms to about 9 ms a frame and the frame holds 60 fps.
 
-`ScatteredRecord` (`main.cpp:48`) is 8 bytes of data padded to 64 bytes so each record starts on a line of its own.
-The loop at `main.cpp:101-103` reads one record per iteration: four passes over 8 192 records touch 32 768 lines a
-frame, and the 512 KB working set does not fit in the L2, so nearly every line is also an L2 miss.
+At the console, plug the remote pad and play the script, or press the switches by hand:
 
-The disassembly panel's line summary agrees: `main.cpp:102` carries 396 of the function's 658 samples (60%) and
-3 981 584 / 4 163 769 counter counts, `main.cpp:103` 197 samples (30%) and 1 943 158 / 2 037 406, and `main.cpp:100`
-65 samples (10%); the other lines have 0 samples.
+```sh
+bin/xodk pad --console HOST plug
+bin/xodk pad --console HOST play fix.pad
+```
 
-## 5. Fix
+Or press A once, then D-pad down and A between switches. Each switch prints a line such as
+`cache_misses: <switch> on`; `bin/xodk log HOST` shows it.
 
-**Packed layout** stores the same values and tags in two flat arrays (`main.cpp:92-94`): four passes touch 2 048 lines
-for the data (eight records a line), and the 64 KB working set stays in the L2.
+![The fixed state on screen](screenshot_fixed.png)
 
-## 6. Verify
+*The fixed state after toggling the switch: the meter shows ON BUDGET and the symptom is gone.*
 
-Capture again with the same options as `after.xprof`, then **Compare with…** in the view (or
-`bin/xodk profile compare before.xprof after.xprof`). 1.4 console:
+## Verify
 
-| Metric | Before | After |
-|---|---|---|
-| `layout` span, self (ms/frame) | 2.76 | 1.11 |
-| `layout` span, `DCU_LINES_IN` per frame | 33 365 | 8 477 |
-| `layout` span, `L2_LINES_IN` per frame | 33 961 | 2 637 |
-| all frames, average `DCU_LINES_IN` | 61 365 | 36 736 |
-| all frames, average `L2_LINES_IN` | 54 630 | 22 964 |
-| frame time, average (ms) | 16.64 | 16.66 |
+![Compare output after the fix](verify.png)
 
-The frame time does not change (both layouts hold 60 fps); the fix cuts the cache misses and the span's self time,
-leaving CPU headroom for other work.
+*The compare command with the expected metric and regression check: exit 0 only after the fix.*
 
-![Compare with the packed layout: differential flame graph and comparison table](profile_compare.png)
+![Profiler report after the fix](profile_after.png)
 
-*1.4 console: **Compare with…** `after.xprof` with **Flame diff** on. The comparison table labels the open capture
-`before` and the compared one `after`. The flame graph colours each function by the change in self samples a frame
-from before to after (red more, blue fewer). The comparison table adds
-`hardware counters (per frame)` and `hardware counters by span (per frame)` rows from the report's
-`cpu.counters.frames` and `cpu.counters.spans`: `layout DCU_LINES_IN` falls from 33 365 to 8 477 and `L2_LINES_IN` from
-33 961 to 2 637; frame averages fall from 61 365 / 54 630 to 36 736 / 22 964. `CPU self samples (per frame)` and the
-resource/outstanding-allocation rows are from the same comparison.*
+*The report after the fix: the verdict and findings for the fixed capture.*
 
-**Controls:** D-pad up/down selects a fix, A or left/right toggles it, BACK exits.
+Capture `after.xprof` with the same preset after the fix and compare:
+
+```sh
+bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:layout<15ms" --fail-on-regression
+bin/xodk profile check build/profiles/after.xprof
+```
+
+The compare prints a verdict line, exits 0 after the fix, and exits 1 before it (the expectation or a regression fails).
+`profile check` uses the default limit of no more than one frame over budget; with the budget headroom you agreed,
+put `maxFrameMs`, `p99Ms`, `maxOverBudget`, `span` and `counter` limits in `profile_limits.json` beside the title and
+it is picked up. `make verify` runs the compare on the reference captures shipped here.
+
+## Reference captures
+
+`captures/before.xprof` and `captures/after.xprof` are console captures of the problem and fix states. With no
+console, run `bin/xodk profile report captures/before.xprof --summary`, `bin/xodk profile compare captures/before.xprof
+captures/after.xprof --expect "span:layout<15ms" --fail-on-regression`, or `make verify`.

@@ -25,7 +25,10 @@ export interface Capture {
     // samples as [time in cycles, thread, stack index].
     // frameStacks: the same stacks as codeFrames indexes, with their lines (captures since lines were recorded).
     cpuSamples?: { hz: number; words: number; scan?: number; mode?: string; dropped: number; stacks: number[][]; frameStacks?: number[][];
-        samples: number[][]; levels?: number[]; counters?: { events: [string, string]; deltas: number[][] } };
+        samples: number[][]; levels?: number[]; counters?: { events: [string, string]; deltas: number[][] };
+        gpu?: ([number, number, number] | null)[] };  // [GpuGet, GpuPut, busy] per sample (contract CN2)
+    // The push buffer ring (state block version 12): physical base address and size in bytes.
+    pushBuffer?: { base: number; size: number };
     // Counter totals without CPU samples (capture --counters without --samples): two OXOS-PMC info reads.
     pmc?: { events: [string, string]; totals: [number, number]; seconds: number };
     pictures?: { format: string; items: [number, number, number, string][] };  // [offset, width, height, base64]
@@ -183,7 +186,9 @@ export const EVENT = {
     START: 1, BEGIN: 2, END: 3, MARK: 4, COUNT: 5, FRAME: 6, WAIT_BEGIN: 7, WAIT_END: 8, GPU_FRAME: 9, GPU_PASS: 10,
     DRAW: 11, DRAW_PARTS: 12, DRAW_STATE: 13, DRAW_GPU: 14, SNAPSHOT: 15, RESOURCE: 16, RESOURCE_SHAPE: 17,
     FILE_BEGIN: 18, FILE_END: 19, DRAW_PICTURE: 20, DRAW_SETUP: 21, LOG: 22, VBLANK: 23, FRAME_COUNTERS: 24,
-    SCOPE_COUNTERS: 25, BLOCK_BEGIN: 26, BLOCK_END: 27,
+    SCOPE_COUNTERS: 25, BLOCK_BEGIN: 26, BLOCK_END: 27, FILE_OFFSET: 28,
+    PIPELINE_COMBINERS: 64, PIPELINE_PROGRAM: 65, DRAW_PIPELINE: 66, DRAW_SAMPLING: 67,
+    TARGET: 68, DRAW_GEOMETRY: 69, DRAW_POSITION: 70, FRAME_POSITION: 71,
 } as const;
 
 // What a thread is blocked on (BLOCK_BEGIN and BLOCK_END extra; BlockKind in profile.hpp).
@@ -270,6 +275,12 @@ export interface Memory {
 export const DRAW_GROUPS = ['transform', 'texture matrices', 'lights', 'fog', 'texture stages', 'combiners', 'combiner constants', 'raster',
     'blend', 'depth', 'stencil', 'scissor', 'vertex program', 'program constants', 'viewport', 'other'];
 
+// The counters a captured frame writes for its unmeasured draws, by cause.
+const UNMEASURED_COUNTERS: Record<string, 'query' | 'slots' | 'collecting'> = {
+    'captured frame unmeasured: query': 'query', 'captured frame unmeasured: slots': 'slots',
+    'captured frame unmeasured: collecting': 'collecting',
+};
+
 // The parts of a draw's time (DRAW_PARTS, then the arrays' time, then DRAW_SETUP's). The console times the program,
 // texture stages and combiners inside the state it sends; the model takes them out of it, so the parts add up ("other
 // state"), and what none covers is the rest of the draw call.
@@ -293,6 +304,175 @@ export interface Draw {
     // In the pictures' frame (xodk profile capture --pictures): the picture of the render target after it.
     picture?: number;
     upsideDown?: boolean;
+    // In a captured frame: the frame it was drawn in, and whether its GPU time includes unmeasured draws before it.
+    frame?: number;
+    includesUnmeasured?: boolean;
+    // The NV2A pipeline facts recorded for it (--draws), its texture sampling state, the vertex cache model of a
+    // captured indexed draw, the render target it was drawn into and the findings it triggers.
+    pipeline?: DrawPipelineFacts;
+    sampling?: SamplingState;
+    geometry?: DrawGeometry;
+    target?: number;
+    pushBufferPosition?: number;  // byte offset in the push buffer ring where the draw's block starts
+    findings?: string[];
+}
+
+export interface DrawGeometry {
+    misses: number;
+    triangles: number;
+    missRatio: number;
+    cacheSize: number;
+}
+
+export interface Nv2aTarget {
+    target: number;
+    width: number;
+    height: number;
+    samples: number;
+    colorFormat: string;
+    depthFormat: string;
+    hasColor: boolean;
+    hasDepth: boolean;
+    hasStencil: boolean;
+    swizzled: boolean;
+    colorStandIn: boolean;
+    depthTiled: boolean;
+    depthCompressed: boolean;
+    depthSource: string;
+    depthTile: number | null;
+    depthFirstTag: number | null;
+    multisampleFilter: string;
+    draws: number;
+    vertices: number;
+    pixels: number;
+    gpuMilliseconds: number;
+    titleDisabledDraws: number;
+    stencilFailDraws: number;
+    depthCulling: boolean;
+    depthCullingReasons: string[];
+}
+
+export interface DrawPipelineFacts {
+    setup: number;
+    primitive: string;
+    indexed: boolean;
+    vertexSource: string;
+    program: boolean;
+    programSerial: number;
+    lights: number;
+    textureShader: boolean;
+    vertexBytes: number;
+    depthCulling: boolean;
+    depthCullingOff: string[];
+    blend: boolean;
+    alphaTest: boolean;
+    depthWrite: boolean;
+    stencil: boolean;
+    colorWriteMask: number;
+    depthAlwaysWrite: boolean;
+}
+
+export interface SamplingUnit {
+    enabled: boolean;
+    mipmaps: boolean;
+    minify: string;
+    magnifyLinear: boolean;
+    anisotropy: number;
+    swizzled: boolean;
+    compressed: boolean;
+    shaderMode: string;
+    clipPlane: boolean;
+    sizeClass: number;
+}
+
+export interface SamplingState {
+    units: SamplingUnit[];
+    runsWithoutTexture: number[];
+}
+
+export interface Nv2aCombinerSetup {
+    setup: number;
+    stages: number | null;
+    deadStages: number[];
+    copyOnlyStages: number[];
+    readsTextureUnits: number[];
+    enabledTextureUnits: number[];
+    shaderReadTextureUnits: number[];
+    constantsRead: number[][];
+    finalInputs: string[];
+    readsFog: boolean;
+    readsSecondary: boolean;
+    perStageConstants: boolean;
+    unknown?: boolean;
+    draws: number;
+    vertices: number;
+    gpuMilliseconds: number;
+    pixels: number;
+    where: string;
+}
+
+export interface Nv2aProgram {
+    serial: number;
+    slots: number | null;
+    kind: string;
+    attributesRead: number[];
+    outputsWritten: (string | number)[];
+    constantsRead: number | null;
+    unknown?: boolean;
+    draws: number;
+    vertices: number;
+    vertexLoad: number | null;
+    vertexLoadPerFrame: number | null;
+    gpuMilliseconds: number;
+    pixels: number;
+    where: string;
+}
+
+export interface Nv2aDrawPipelineSummary {
+    draws: number;
+    byPrimitive: Record<string, number>;
+    indexed: number;
+    nonIndexed: number;
+    byVertexSource: Record<string, number>;
+    byVertexBytes: Record<string, number>;
+    depthCulling: { on: number; off: number; stencilFail: number; depth16: number; titleOff: number };
+    blendOn: number;
+    alphaTestOn: number;
+    depthWriteOn: number;
+    stencilOn: number;
+    depthAlwaysWriteOn: number;
+    byShader: { fixedFunction: number; program: number };
+    byStageCount: { stages: number; draws: number; pixels: number; gpuMilliseconds: number }[];
+}
+
+export interface Nv2aSamplingSummary {
+    draws: number;
+    byFilter: { minify: string; anisotropy: number; draws: number; pixels: number; gpuMilliseconds: number }[];
+    byAnisotropy: { anisotropy: number; draws: number; pixels: number; gpuMilliseconds: number }[];
+    byMinify: { minify: string; draws: number; pixels: number; gpuMilliseconds: number }[];
+    units: Record<string, number>;
+}
+
+export interface Nv2aFinding {
+    id: string;
+    what: string;
+    where: string;
+    draws: number;
+    pixels: number;
+    gpuMilliseconds: number;
+    sites: { site: string; draws: number; pixels: number; gpuMilliseconds: number }[];
+    advice: string;
+    details: Record<string, number>;
+    draw?: number;
+}
+
+export interface Nv2aSummary {
+    combinerSetups: Nv2aCombinerSetup[];
+    programs: Nv2aProgram[];
+    drawPipeline: Nv2aDrawPipelineSummary;
+    sampling: Nv2aSamplingSummary;
+    targets: Nv2aTarget[];
+    findings: Nv2aFinding[];
 }
 
 // The pictures of a frame's draws: RGB565, base64, rows top to bottom as the memory held them, each of its own size (the
@@ -304,6 +484,9 @@ export interface Pictures {
 
 export interface CapturedFrame {
     draws: number;
+    totalDraws?: number;
+    unmeasured?: { query: number; slots: number; collecting: number };
+    frame?: number;
     gpuMilliseconds: number;
     pixels: number;
     screenPixels: number;
@@ -371,6 +554,23 @@ export interface Frame {
     gpu?: number;  // the GPU's time for the frame, when read
     passes: { name: string; milliseconds: number }[];
     counters?: [number, number];  // the frame's FRAME_COUNTERS deltas
+    // From the GPU sampler's get/put fields (contract CN2): time the main thread waited for the GPU, and the GPU's busy
+    // and idle time in the frame at the sampling resolution.
+    cpuWaitMilliseconds?: number;
+    gpuBusyMilliseconds?: number;
+    gpuIdleMilliseconds?: number;
+}
+
+export interface GpuLanePoint {
+    time: number;     // milliseconds from the capture's start
+    busy: boolean;
+    backlog: number;  // bytes between the FIFO's get and put pointers, unwrapped with the ring's size
+}
+
+export interface GpuLane {
+    hz: number;
+    resolutionMilliseconds: number;
+    points: GpuLanePoint[];
 }
 
 export interface Counter {
@@ -446,6 +646,8 @@ export interface ProfileModel {
     pictures: Pictures;
     audio: AudioSummary | null;
     memoryMap: MemoryMap | null;
+    nv2a: Nv2aSummary | null;
+    gpuLane: GpuLane | null;  // the GPU's busy/idle ticks and backlog, with the GPU sampler's fields
     summary: Summary;
 }
 
@@ -479,6 +681,634 @@ function addTotals(table: Map<string, Totals>, name: string, total: number, self
     table.set(name, entry);
 }
 
+const DRAW_PRIMITIVES = ['points', 'lines', 'line loop', 'line strip', 'triangles', 'triangle strip', 'triangle fan', 'quads',
+    'quad strip', 'polygon'];
+const VERTEX_SOURCES = ['buffer', 'client arrays', 'immediate', 'display list'];
+const PROGRAM_KINDS = ['ARB', 'NV', 'clip-plane variant'];
+const PROGRAM_OUTPUTS: Record<number, string> = {
+    0: 'position', 3: 'diffuse', 4: 'specular', 5: 'fog', 6: 'point size', 7: 'back diffuse', 8: 'back specular',
+    9: 'texcoord 0', 10: 'texcoord 1', 11: 'texcoord 2', 12: 'texcoord 3',
+};
+const MINIFY_CLASSES = ['nearest', 'linear', 'mip nearest', 'mip linear'];
+const SHADER_MODE_CLASSES = ['none', 'plain', 'dependent read', 'dot product', 'cull or clip plane', 'depth replace'];
+const FINDING_DEFAULTS = {
+    longStageCount: 4, longStageMinPixels: 10000, largeTextureSizeClass: 3, linearTextureSizeClass: 2,
+    heavyProgramLoad: 100000, heavyLightingLoad: 20000, alwaysDepthMinPixels: 10000, largeMeshVertices: 1000,
+    fatVertexBytes: 32, vertexCacheMissRatio: 1.5,
+};
+
+function unpackWords(value: number | number[]): [number, number] {
+    if (Array.isArray(value)) {
+        return [value[0] >>> 0, value[1] >>> 0];
+    }
+    return [value >>> 0, Math.floor(value / 0x100000000) >>> 0];
+}
+
+function bitsOf(value: number, count = 32): number[] {
+    const result: number[] = [];
+    for (let index = 0; index < count; index++) {
+        if (Math.floor(value / 2 ** index) % 2 === 1) {
+            result.push(index);
+        }
+    }
+    return result;
+}
+
+const TARGET_COLOR_FORMATS = ['none', 'RGB565', 'RGB555', 'RGBA8888', 'RGB888', 'RGBA4444', 'other'];
+const TARGET_DEPTH_FORMATS = ['none', 'Z16', 'Z24S8'];
+const TARGET_DEPTH_SOURCES = ['none', 'window', 'multisampled', 'renderbuffer', 'depth texture'];
+
+function decodeTarget(target: number, value: number | number[]): Nv2aTarget {
+    const [low, high] = unpackWords(value);
+    const samplesCode = (low >>> 24) & 0x3;
+    const colorCode = (low >>> 26) & 0xF;
+    const depthCode = (low >>> 30) & 0x3;
+    const flags = (high >>> 1) & 0x7F;   // bits 33-39 of the 64-bit value are bits 1-7 of the high word
+    const depthSourceCode = (high >>> 8) & 0x7;
+    const tile = (high >>> 11) & 0x7;
+    const firstTag = (high >>> 14) & 0x1FFFF;
+    const filterNicest = ((high >>> 31) & 1) !== 0;
+    const tiled = (flags & 0x20) !== 0;
+    const compressed = (flags & 0x40) !== 0;
+    return {
+        target, width: low & 0xFFF, height: (low >>> 12) & 0xFFF, samples: [1, 2, 4, 4][samplesCode] ?? 1,
+        colorFormat: TARGET_COLOR_FORMATS[colorCode] ?? '?', depthFormat: TARGET_DEPTH_FORMATS[depthCode] ?? '?',
+        hasColor: (flags & 1) !== 0, hasDepth: (flags & 2) !== 0, hasStencil: (flags & 4) !== 0,
+        swizzled: (flags & 8) !== 0, colorStandIn: (flags & 0x10) !== 0, depthTiled: tiled, depthCompressed: compressed,
+        depthSource: TARGET_DEPTH_SOURCES[depthSourceCode] ?? '?', depthTile: tiled ? tile : null,
+        depthFirstTag: compressed ? firstTag : null, multisampleFilter: filterNicest ? 'convolution' : 'tent',
+        draws: 0, vertices: 0, pixels: 0, gpuMilliseconds: 0, titleDisabledDraws: 0, stencilFailDraws: 0,
+        depthCulling: true, depthCullingReasons: [],
+    };
+}
+
+function decodeGeometry(value: number | number[], extra: number): DrawGeometry {
+    const [misses, triangles] = unpackWords(value);
+    return { misses, triangles, missRatio: triangles > 0 ? misses / triangles : 0, cacheSize: extra };
+}
+
+function targetCullingReasons(target: Nv2aTarget): string[] {
+    const reasons: string[] = [];
+    if (!target.hasDepth || target.depthFormat === 'none') {
+        reasons.push('no depth buffer');
+        return reasons;
+    }
+    if (target.depthFormat === 'Z16')
+        reasons.push('16-bit depth');
+    if (target.depthSource === 'depth texture')
+        reasons.push('depth texture');
+    if (target.swizzled)
+        reasons.push('power-of-two (swizzled) depth target');
+    if (!target.depthTiled)
+        reasons.push('not tiled');
+    return reasons;
+}
+
+function decodeCombinerSetup(setup: number, stageCount: number, value: number | number[]): Nv2aCombinerSetup {
+    const [low, high] = unpackWords(value);
+    const dead = low & 0xFF;
+    const copy = (low >>> 8) & 0xFF;
+    const reads = (low >>> 16) & 0xF;
+    const enabled = (low >>> 20) & 0xF;
+    const constants = ((low >>> 24) & 0xFF) | ((high & 0xFF) << 8);
+    const finalInputs = (high >>> 8) & 0xFF;
+    const flags = (high >>> 16) & 0x7;
+    const shaderReads = (high >>> 19) & 0xF;
+    const constantsRead: number[][] = [];
+    for (let stage = 0; stage < stageCount; stage++) {
+        for (let constant = 0; constant < 2; constant++) {
+            if ((constants >>> (stage * 2 + constant)) & 1) {
+                constantsRead.push([stage, constant]);
+            }
+        }
+    }
+    return {
+        setup, stages: stageCount, deadStages: bitsOf(dead, stageCount), copyOnlyStages: bitsOf(copy, stageCount),
+        readsTextureUnits: bitsOf(reads, 4), enabledTextureUnits: bitsOf(enabled, 4),
+        shaderReadTextureUnits: bitsOf(shaderReads, 4), constantsRead,
+        finalInputs: [...'ABCDEFG'].filter((_, index) => ((finalInputs >> index) & 1) !== 0),
+        readsFog: (flags & 1) !== 0, readsSecondary: (flags & 2) !== 0, perStageConstants: (flags & 4) !== 0,
+        draws: 0, vertices: 0, gpuMilliseconds: 0, pixels: 0, where: '',
+    };
+}
+
+function decodeProgram(serial: number, slots: number, value: number | number[]): Nv2aProgram {
+    const number = Array.isArray(value) ? value[0] + value[1] * 0x100000000 : value;
+    const kind = number % 4;
+    const attributes = Math.floor(number / 4) % 0x10000;
+    const outputs = Math.floor(number / 262144) % 0x10000;
+    const constants = Math.floor(number / 17179869184) % 0x100;
+    return {
+        serial, slots, kind: PROGRAM_KINDS[kind] ?? '?', attributesRead: bitsOf(attributes, 16),
+        outputsWritten: bitsOf(outputs, 16).map((index) => PROGRAM_OUTPUTS[index] ?? index),
+        constantsRead: constants, draws: 0, vertices: 0, vertexLoad: null, vertexLoadPerFrame: null,
+        gpuMilliseconds: 0, pixels: 0, where: '',
+    };
+}
+
+function decodeDrawPipeline(setup: number, value: number | number[], extra: number): DrawPipelineFacts {
+    const number = Array.isArray(value) ? value[0] + value[1] * 0x100000000 : value;
+    const flags = Math.floor(number / 0x100000000) & 0xFF;
+    const depth = Math.floor(number / 0x1000000) & 0xFF;
+    const primitive = extra & 0xF;
+    const reasons: string[] = [];
+    if ((depth & 1) === 0) {
+        if ((depth & 2) !== 0)
+            reasons.push('stencil fail operation');
+        if ((depth & 4) !== 0)
+            reasons.push('16-bit depth');
+        if ((depth & 8) !== 0)
+            reasons.push('title turned it off');
+    }
+    return {
+        setup, primitive: DRAW_PRIMITIVES[primitive] ?? '?', indexed: (extra & 0x10) !== 0,
+        vertexSource: VERTEX_SOURCES[(extra >>> 5) & 0x3] ?? '?', program: (extra & 0x80) !== 0,
+        programSerial: number % 0x10000, lights: (extra >>> 8) & 0xF, textureShader: (extra & 0x1000) !== 0,
+        vertexBytes: Math.floor(number / 0x10000) & 0xFF, depthCulling: (depth & 1) !== 0, depthCullingOff: reasons,
+        blend: (flags & 1) !== 0, alphaTest: (flags & 2) !== 0, depthWrite: (flags & 4) !== 0, stencil: (flags & 8) !== 0,
+        colorWriteMask: (flags >>> 4) & 0xF, depthAlwaysWrite: (extra & 0x2000) !== 0,
+    };
+}
+
+function decodeSampling(value: number | number[], extra: number): SamplingState {
+    const [low, high] = unpackWords(value);
+    const units: SamplingUnit[] = [];
+    for (let unit = 0; unit < 4; unit++) {
+        const bits = unit < 2 ? (low >>> (unit * 16)) & 0xFFFF : (high >>> ((unit - 2) * 16)) & 0xFFFF;
+        const shaderMode = (bits >>> 9) & 0x7;
+        units.push({
+            enabled: (bits & 1) !== 0, mipmaps: (bits & 2) !== 0, minify: MINIFY_CLASSES[(bits >>> 2) & 0x3] ?? '?',
+            magnifyLinear: (bits & 0x10) !== 0, anisotropy: 1 << ((bits >>> 5) & 0x3), swizzled: (bits & 0x80) !== 0,
+            compressed: (bits & 0x100) !== 0, shaderMode: SHADER_MODE_CLASSES[shaderMode] ?? '?',
+            clipPlane: (bits & 0x1000) !== 0, sizeClass: (bits >>> 13) & 0x7,
+        });
+    }
+    const runs: number[] = [];
+    for (let unit = 0; unit < 4; unit++) {
+        if (((extra >>> unit) & 1) !== 0)
+            runs.push(unit);
+    }
+    return { units, runsWithoutTexture: runs };
+}
+
+interface FindingSite { site: string; draws: number; pixels: number; gpuMilliseconds: number; }
+interface FindingBuilder {
+    id: string;
+    what: string;
+    advice: string;
+    indices: Set<number>;
+    sites: Map<string, FindingSite>;
+    details: Record<string, number>;
+    events?: number;
+}
+
+function summarizeNv2a(draws: Draw[], combinerSetups: Map<number, Nv2aCombinerSetup>, programs: Map<number, Nv2aProgram>,
+    unmeasured: CapturedFrame['unmeasured'] | undefined, frameCount: number, targets: Map<number, Nv2aTarget>,
+    counters: Map<string, Counter>): Nv2aSummary | null {
+    const clearPoints = counters.get('depth-only clears leaving stencil a frame')?.points ?? [];
+    const totalClears = clearPoints.reduce((sum, point) => sum + Math.max(0, point[1]), 0);
+    if (combinerSetups.size === 0 && programs.size === 0 && targets.size === 0 && totalClears === 0
+        && !draws.some((draw) => draw.pipeline !== undefined || draw.sampling !== undefined || draw.geometry !== undefined)) {
+        return null;
+    }
+    const targetRows = [...targets.values()].sort((a, b) => a.target - b.target);
+    for (const target of targetRows) {
+        target.depthCullingReasons = targetCullingReasons(target);
+        target.depthCulling = target.depthCullingReasons.length === 0;
+    }
+    const targetByNumber = new Map<number, Nv2aTarget>(targetRows.map((target) => [target.target, target]));
+    const setups = new Map<number, Nv2aCombinerSetup>();
+    for (const [number, setup] of combinerSetups) {
+        setups.set(number, { ...setup, deadStages: [...setup.deadStages], copyOnlyStages: [...setup.copyOnlyStages],
+            readsTextureUnits: [...setup.readsTextureUnits], enabledTextureUnits: [...setup.enabledTextureUnits],
+            shaderReadTextureUnits: [...setup.shaderReadTextureUnits], finalInputs: [...setup.finalInputs], draws: 0, vertices: 0,
+            gpuMilliseconds: 0, pixels: 0, where: '' });
+    }
+    const programsByLow16 = new Map<number, number[]>();
+    for (const [serial, program] of programs) {
+        program.draws = 0;
+        program.vertices = 0;
+        program.gpuMilliseconds = 0;
+        program.pixels = 0;
+        program.where = '';
+        const list = programsByLow16.get(serial & 0xFFFF) ?? [];
+        list.push(serial);
+        programsByLow16.set(serial & 0xFFFF, list);
+    }
+    const unresolvedPrograms = new Map<number, Nv2aProgram & { indices: number[] }>();
+    const programIndices = new Map<number, number[]>();
+    const siteDraws = new Map<Map<string, number>, Map<string, number>>();
+    const drawPipeline: Nv2aDrawPipelineSummary = {
+        draws: 0, byPrimitive: {}, indexed: 0, nonIndexed: 0, byVertexSource: {}, byVertexBytes: {},
+        depthCulling: { on: 0, off: 0, stencilFail: 0, depth16: 0, titleOff: 0 },
+        blendOn: 0, alphaTestOn: 0, depthWriteOn: 0, stencilOn: 0, depthAlwaysWriteOn: 0,
+        byShader: { fixedFunction: 0, program: 0 }, byStageCount: [],
+    };
+    const stageCounts = new Map<number, { stages: number; draws: number; pixels: number; gpuMilliseconds: number }>();
+    const sampling: Nv2aSamplingSummary = {
+        draws: 0, byFilter: [], byAnisotropy: [], byMinify: [],
+        units: { enabled: 0, anisotropic: 0, noMipmaps: 0, linear: 0, compressed: 0, textureShader: 0, clipPlane: 0, runsWithoutTexture: 0 },
+    };
+    const filterStats = new Map<string, { minify: string; anisotropy: number; draws: number; pixels: number; gpuMilliseconds: number }>();
+    const anisotropyStats = new Map<number, { anisotropy: number; draws: number; pixels: number; gpuMilliseconds: number }>();
+    const minifyStats = new Map<string, { minify: string; draws: number; pixels: number; gpuMilliseconds: number }>();
+    const findings = new Map<string, FindingBuilder>();
+    const finding = (id: string, what: string, advice: string): FindingBuilder => {
+        let builder = findings.get(id);
+        if (!builder) {
+            builder = { id, what, advice, indices: new Set(), sites: new Map(), details: {} };
+            findings.set(id, builder);
+        }
+        return builder;
+    };
+    const addFinding = (builder: FindingBuilder, draw: Draw, index: number, detail?: string) => {
+        if (builder.indices.has(index))
+            return;
+        builder.indices.add(index);
+        const site = draw.site || "(the SDK's own)";
+        const entry = builder.sites.get(site) ?? { site, draws: 0, pixels: 0, gpuMilliseconds: 0 };
+        entry.draws += 1;
+        if (draw.gpuMilliseconds !== undefined) {
+            entry.pixels += draw.pixels ?? 0;
+            entry.gpuMilliseconds += draw.gpuMilliseconds;
+        }
+        builder.sites.set(site, entry);
+        if (detail !== undefined)
+            builder.details[detail] = (builder.details[detail] ?? 0) + 1;
+    };
+    const addSiteCount = (map: Map<string, number>, site: string) => {
+        map.set(site, (map.get(site) ?? 0) + 1);
+    };
+    const updateSetupTopSite = (setup: Nv2aCombinerSetup, sites: Map<string, number>) => {
+        // handled below through the top site map
+    };
+    const setupSites = new Map<number, Map<string, number>>();
+    const programSites = new Map<number, Map<string, number>>();
+    for (let index = 0; index < draws.length; index++) {
+        const draw = draws[index];
+        const pipeline = draw.pipeline;
+        const samplingState = draw.sampling;
+        const captured = draw.gpuMilliseconds !== undefined;
+        const pixels = captured ? draw.pixels ?? 0 : 0;
+        const gpuMs = captured ? draw.gpuMilliseconds ?? 0 : 0;
+        const targetRow = draw.target !== undefined ? targetByNumber.get(draw.target) : undefined;
+        if (targetRow) {
+            targetRow.draws += 1;
+            targetRow.vertices += draw.elements;
+            if (captured) {
+                targetRow.pixels += pixels;
+                targetRow.gpuMilliseconds += gpuMs;
+            }
+            if (draw.pipeline) {
+                if (draw.pipeline.depthCullingOff.includes('title turned it off'))
+                    targetRow.titleDisabledDraws += 1;
+                if (draw.pipeline.depthCullingOff.includes('stencil fail operation'))
+                    targetRow.stencilFailDraws += 1;
+            }
+        }
+        let setup: Nv2aCombinerSetup | undefined;
+        if (pipeline !== undefined) {
+            drawPipeline.draws += 1;
+            drawPipeline.byPrimitive[pipeline.primitive] = (drawPipeline.byPrimitive[pipeline.primitive] ?? 0) + 1;
+            if (pipeline.indexed)
+                drawPipeline.indexed += 1;
+            else
+                drawPipeline.nonIndexed += 1;
+            drawPipeline.byVertexSource[pipeline.vertexSource] = (drawPipeline.byVertexSource[pipeline.vertexSource] ?? 0) + 1;
+            const vertexBytesKey = String(pipeline.vertexBytes);
+            drawPipeline.byVertexBytes[vertexBytesKey] = (drawPipeline.byVertexBytes[vertexBytesKey] ?? 0) + 1;
+            if (pipeline.program)
+                drawPipeline.byShader.program += 1;
+            else
+                drawPipeline.byShader.fixedFunction += 1;
+            if (pipeline.blend)
+                drawPipeline.blendOn += 1;
+            if (pipeline.alphaTest)
+                drawPipeline.alphaTestOn += 1;
+            if (pipeline.depthWrite)
+                drawPipeline.depthWriteOn += 1;
+            if (pipeline.stencil)
+                drawPipeline.stencilOn += 1;
+            if (pipeline.depthAlwaysWrite && pipeline.depthWrite)
+                drawPipeline.depthAlwaysWriteOn += 1;
+            if (pipeline.depthCulling)
+                drawPipeline.depthCulling.on += 1;
+            else {
+                drawPipeline.depthCulling.off += 1;
+                if (pipeline.depthCullingOff.includes('stencil fail operation'))
+                    drawPipeline.depthCulling.stencilFail += 1;
+                if (pipeline.depthCullingOff.includes('16-bit depth'))
+                    drawPipeline.depthCulling.depth16 += 1;
+                if (pipeline.depthCullingOff.includes('title turned it off'))
+                    drawPipeline.depthCulling.titleOff += 1;
+            }
+            setup = setups.get(pipeline.setup);
+            if (!setup) {
+                setup = { setup: pipeline.setup, stages: null, deadStages: [], copyOnlyStages: [], readsTextureUnits: [],
+                    enabledTextureUnits: [], shaderReadTextureUnits: [], constantsRead: [], finalInputs: [], readsFog: false,
+                    readsSecondary: false, perStageConstants: false, unknown: true, draws: 0, vertices: 0, gpuMilliseconds: 0,
+                    pixels: 0, where: '' };
+                setups.set(pipeline.setup, setup);
+            }
+            setup.draws += 1;
+            setup.vertices += draw.elements;
+            setup.gpuMilliseconds += gpuMs;
+            setup.pixels += pixels;
+            const sites = setupSites.get(pipeline.setup) ?? new Map<string, number>();
+            addSiteCount(sites, draw.site);
+            setupSites.set(pipeline.setup, sites);
+            if (captured) {
+                const stages = setup.stages ?? 0;
+                const entry = stageCounts.get(stages) ?? { stages, draws: 0, pixels: 0, gpuMilliseconds: 0 };
+                entry.draws += 1;
+                entry.pixels += pixels;
+                entry.gpuMilliseconds += gpuMs;
+                stageCounts.set(stages, entry);
+            }
+            if (pipeline.program) {
+                const serial = pipeline.programSerial;
+                const candidates = programsByLow16.get(serial) ?? [];
+                const key = candidates.length > 0 ? candidates[0] : -1 - serial;
+                let program: Nv2aProgram | undefined = candidates.length > 0 ? programs.get(key) : unresolvedPrograms.get(key);
+                if (!program) {
+                    program = { serial, slots: null, kind: 'unknown', attributesRead: [], outputsWritten: [], constantsRead: null,
+                        unknown: true, draws: 0, vertices: 0, vertexLoad: null, vertexLoadPerFrame: null, gpuMilliseconds: 0,
+                        pixels: 0, where: '' } as Nv2aProgram;
+                    unresolvedPrograms.set(key, program as Nv2aProgram & { indices: number[] });
+                }
+                program.draws += 1;
+                program.vertices += draw.elements;
+                program.gpuMilliseconds += gpuMs;
+                program.pixels += pixels;
+                const sites = programSites.get(key) ?? new Map<string, number>();
+                addSiteCount(sites, draw.site);
+                programSites.set(key, sites);
+                const indices = programIndices.get(key) ?? [];
+                indices.push(index);
+                programIndices.set(key, indices);
+                if (program.slots !== null && pipeline.program && program.slots * draw.elements >= FINDING_DEFAULTS.heavyProgramLoad) {
+                    addFinding(finding('F9', 'heavy vertex load', 'PERFORMANCE.md section 4: shorten vertex programs or reduce vertices; rank programs by slots times vertices.'),
+                        draw, index);
+                }
+            } else if (pipeline.lights > 0 && pipeline.lights * draw.elements >= FINDING_DEFAULTS.heavyLightingLoad) {
+                addFinding(finding('F9', 'heavy vertex load', 'PERFORMANCE.md section 4: reduce enabled lights or vertices (fixed-function lighting is per vertex).'),
+                    draw, index, `${pipeline.lights} lights`);
+            }
+            if (setup.deadStages.length > 0 || setup.copyOnlyStages.length > 0) {
+                if (!captured || pixels > 0) {
+                    const f1 = finding('F1', 'dead or copy-only combiner stage', 'PERFORMANCE.md section 4: merge passes into the combiners; remove stages whose outputs nothing reads.');
+                    addFinding(f1, draw, index);
+                    if (setup.deadStages.length > 0)
+                        f1.details['dead stages'] = (f1.details['dead stages'] ?? 0) + setup.deadStages.length;
+                    if (setup.copyOnlyStages.length > 0)
+                        f1.details['copy-only stages'] = (f1.details['copy-only stages'] ?? 0) + setup.copyOnlyStages.length;
+                }
+            }
+            const unread = setup.enabledTextureUnits.filter((unit) => !setup!.readsTextureUnits.includes(unit)
+                && !setup!.shaderReadTextureUnits.includes(unit));
+            if (unread.length > 0) {
+                addFinding(finding('F2', 'texture bound but never read', 'PERFORMANCE.md section 4: disable unused texture units or read their stage; every enabled stage costs texture setup and reads.'),
+                    draw, index, unread.length === 1 ? `unit ${unread[0]}` : 'units');
+            }
+            const stages = setup.stages ?? 0;
+            if (stages >= FINDING_DEFAULTS.longStageCount && captured && pixels >= FINDING_DEFAULTS.longStageMinPixels) {
+                addFinding(finding('F3', 'long combiner set-up over many pixels', 'PERFORMANCE.md section 4: fewer general stages cost less fill; merge passes into fewer combiners.'),
+                    draw, index, `${stages} stages`);
+            }
+            if (!pipeline.depthCulling) {
+                const reasons = pipeline.depthCullingOff.length > 0 ? pipeline.depthCullingOff.join(', ') : 'off';
+                addFinding(finding('F10', 'depth culling off', 'PERFORMANCE.md section 4: keep Z-cull on; prefer Z24S8, avoid stencil fail operations and do not disable culling.'),
+                    draw, index, reasons);
+            }
+            if (pipeline.depthAlwaysWrite && pipeline.depthWrite && captured && pixels >= FINDING_DEFAULTS.alwaysDepthMinPixels) {
+                addFinding(finding('F13', 'GL_ALWAYS with depth writes', 'PERFORMANCE.md section 4: avoid GL_ALWAYS with depth writes on big surfaces; the packets cannot be stored compressed.'),
+                    draw, index);
+            }
+            if (pipeline.primitive === 'triangles' && !pipeline.indexed && draw.elements >= FINDING_DEFAULTS.largeMeshVertices) {
+                addFinding(finding('F14', 'unindexed triangle lists on large meshes', 'PERFORMANCE.md section 7: index the mesh (glDrawElements or glDrawRangeElements with 16-bit indices) so shared vertices are transformed once.'),
+                    draw, index);
+            }
+            if (pipeline.vertexBytes > FINDING_DEFAULTS.fatVertexBytes && draw.elements >= FINDING_DEFAULTS.largeMeshVertices) {
+                addFinding(finding('F15', 'fat vertices on large meshes', 'PERFORMANCE.md section 7: compact vertex formats (4-byte colours, 16-bit components, fewer attributes) to cut vertex fetch and staging bandwidth.'),
+                    draw, index, `${pipeline.vertexBytes} bytes a vertex`);
+            }
+            if (draw.geometry && draw.geometry.triangles > 0 && draw.elements >= FINDING_DEFAULTS.largeMeshVertices
+                && draw.geometry.missRatio > FINDING_DEFAULTS.vertexCacheMissRatio) {
+                addFinding(finding('F16', 'poor index order for the vertex cache', 'PERFORMANCE.md section 7: order indices so each triangle reuses recently used vertices (a vertex-cache-aware reorder); measure with the FIFO cache model.'),
+                    draw, index);
+            }
+            if (targetRow && !targetRow.depthCulling) {
+                const reason = targetRow.depthCullingReasons[0] ?? 'not cullable';
+                addFinding(finding('F17', 'render target whose depth buffer cannot be culled', 'PERFORMANCE.md section 4: use a tiled Z24S8 depth buffer: the window\'s, a depth renderbuffer up to the fifth, not power-of-two, not 16-bit, not a depth texture.'),
+                    draw, index, reason);
+            }
+        }
+        if (samplingState !== undefined) {
+            sampling.draws += 1;
+            const pairs = new Set<string>();
+            const anisotropies = new Set<number>();
+            const minifies = new Set<string>();
+            let shaderChain = 0;
+            let run = 0;
+            for (let unitIndex = 0; unitIndex < samplingState.units.length; unitIndex++) {
+                const unit = samplingState.units[unitIndex];
+                if (unit.enabled) {
+                    sampling.units.enabled += 1;
+                    pairs.add(unit.minify + ',' + unit.anisotropy);
+                    anisotropies.add(unit.anisotropy);
+                    minifies.add(unit.minify);
+                    if (unit.anisotropy > 1)
+                        sampling.units.anisotropic += 1;
+                    if (!unit.mipmaps)
+                        sampling.units.noMipmaps += 1;
+                    if (!unit.swizzled)
+                        sampling.units.linear += 1;
+                    if (unit.compressed)
+                        sampling.units.compressed += 1;
+                    if (unit.shaderMode !== 'none')
+                        sampling.units.textureShader += 1;
+                    if (unit.clipPlane)
+                        sampling.units.clipPlane += 1;
+                }
+                if (samplingState.runsWithoutTexture.includes(unitIndex))
+                    sampling.units.runsWithoutTexture += 1;
+                if (unit.shaderMode === 'dependent read' || unit.shaderMode === 'dot product') {
+                    run += 1;
+                    shaderChain = Math.max(shaderChain, run);
+                } else {
+                    run = 0;
+                }
+            }
+            for (const pair of pairs) {
+                const [minify, rawAnisotropy] = pair.split(',');
+                const anisotropy = Number(rawAnisotropy);
+                const key = pair;
+                const entry = filterStats.get(key) ?? { minify, anisotropy, draws: 0, pixels: 0, gpuMilliseconds: 0 };
+                entry.draws += 1;
+                entry.pixels += pixels;
+                entry.gpuMilliseconds += gpuMs;
+                filterStats.set(key, entry);
+            }
+            for (const anisotropy of anisotropies) {
+                const entry = anisotropyStats.get(anisotropy) ?? { anisotropy, draws: 0, pixels: 0, gpuMilliseconds: 0 };
+                entry.draws += 1;
+                entry.pixels += pixels;
+                entry.gpuMilliseconds += gpuMs;
+                anisotropyStats.set(anisotropy, entry);
+            }
+            for (const minify of minifies) {
+                const entry = minifyStats.get(minify) ?? { minify, draws: 0, pixels: 0, gpuMilliseconds: 0 };
+                entry.draws += 1;
+                entry.pixels += pixels;
+                entry.gpuMilliseconds += gpuMs;
+                minifyStats.set(minify, entry);
+            }
+            const enabled = samplingState.units.filter((unit) => unit.enabled);
+            if (enabled.some((unit) => unit.anisotropy > 1)) {
+                addFinding(finding('F4', 'anisotropic filtering on', 'PERFORMANCE.md section 7: leave anisotropic filtering off unless the surface needs it.'),
+                    draw, index);
+            }
+            if (enabled.some((unit) => !unit.mipmaps && unit.sizeClass >= FINDING_DEFAULTS.largeTextureSizeClass)) {
+                addFinding(finding('F5', 'large texture without mipmaps', 'PERFORMANCE.md section 7: mipmap anything minified; use power-of-two swizzled textures.'),
+                    draw, index);
+            }
+            if (enabled.some((unit) => !unit.swizzled && !unit.compressed && unit.sizeClass >= FINDING_DEFAULTS.linearTextureSizeClass)) {
+                addFinding(finding('F6', 'linear (non-power-of-two) texture', 'PERFORMANCE.md section 7: power-of-two swizzled textures sample fastest.'),
+                    draw, index);
+            }
+            if (pipeline !== undefined && pipeline.textureShader && setup !== undefined && setup.stages !== null) {
+                const reads = new Set([...setup.readsTextureUnits, ...setup.shaderReadTextureUnits]);
+                const unread = samplingState.units.map((unit, unitIndex) => unit.shaderMode !== 'none' && !reads.has(unitIndex) ? unitIndex : -1).filter((value) => value >= 0);
+                if (unread.length > 0) {
+                    const f7 = finding('F7', 'texture shader stage with no effect', 'PERFORMANCE.md section 4: disable texture shader stages whose result nothing reads.');
+                    addFinding(f7, draw, index);
+                    if (shaderChain > 1)
+                        f7.details['longest dependent-read chain'] = Math.max(f7.details['longest dependent-read chain'] ?? 0, shaderChain);
+                }
+            }
+            const clipStages = samplingState.units.filter((unit) => unit.clipPlane).length;
+            if (clipStages > 0) {
+                addFinding(finding('F8', 'clip planes taking texture stages', 'PERFORMANCE.md section 4: clip planes occupy texture stages and their coordinate generation.'),
+                    draw, index, `${clipStages} stage(s)`);
+            }
+        }
+    }
+    for (const [key, program] of programs) {
+        if (program.slots !== null && (program.vertices / Math.max(frameCount, 1)) * program.slots >= FINDING_DEFAULTS.heavyProgramLoad) {
+            for (const index of programIndices.get(key) ?? []) {
+                addFinding(finding('F9', 'heavy vertex load', 'PERFORMANCE.md section 4: shorten vertex programs or reduce vertices; rank programs by slots times vertices.'),
+                    draws[index], index);
+            }
+        }
+    }
+    if (totalClears > 0) {
+        const builder = finding('F12', 'depth-only clear after stencil was written',
+            'PERFORMANCE.md section 4: clear depth and stencil together (or while no draw has written stencil); a depth-only clear leaves the buffer uncompressed.');
+        builder.events = totalClears;
+        builder.sites.set('glClear (depth only)', { site: 'glClear (depth only)', draws: totalClears, pixels: 0, gpuMilliseconds: 0 });
+        builder.details.clears = totalClears;
+        builder.details['frames with clears'] = clearPoints.filter((point) => point[1] > 0).length;
+    }
+    if (unmeasured !== undefined) {
+        const total = unmeasured.query + unmeasured.slots + unmeasured.collecting;
+        if (total > 0) {
+            const builder: FindingBuilder = { id: 'F11', what: 'unmeasured draws in the captured frame',
+                advice: "docs/profiler/features/gpu_frame.md: shorten the captured frame, raise --frame-draws, or end the title's pixel query before the captured frame.",
+                indices: new Set(), sites: new Map(), details: {} };
+            for (let index = 0; index < total; index++)
+                builder.indices.add(-1 - index);
+            builder.sites.set('frame capture', { site: 'frame capture', draws: total, pixels: 0, gpuMilliseconds: 0 });
+            for (const [cause, count] of Object.entries(unmeasured)) {
+                if (count > 0)
+                    builder.details[cause] = count;
+            }
+            findings.set('F11', builder);
+        }
+    }
+    const finishedFindings: Nv2aFinding[] = [];
+    for (const id of [...findings.keys()].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))) {
+        const builder = findings.get(id)!;
+        if (builder.indices.size === 0 && (builder.events ?? 0) === 0)
+            continue;
+        const sites = [...builder.sites.values()].sort((a, b) => b.draws - a.draws || b.pixels - a.pixels || a.site.localeCompare(b.site));
+        const finding: Nv2aFinding = {
+            id, what: builder.what, where: sites[0]?.site ?? '', draws: builder.indices.size > 0 ? builder.indices.size : builder.events ?? 0,
+            pixels: sites.reduce((sum, site) => sum + site.pixels, 0),
+            gpuMilliseconds: sites.reduce((sum, site) => sum + site.gpuMilliseconds, 0),
+            sites: sites.slice(0, 8), advice: builder.advice, details: builder.details,
+        };
+        const firstDraw = [...builder.indices].filter((value) => value >= 0).sort((a, b) => a - b)[0];
+        if (firstDraw !== undefined) {
+            finding.draw = firstDraw;
+            for (const drawIndex of builder.indices) {
+                if (drawIndex >= 0) {
+                    const draw = draws[drawIndex];
+                    draw.findings = draw.findings ?? [];
+                    if (!draw.findings.includes(id))
+                        draw.findings.push(id);
+                }
+            }
+        }
+        finishedFindings.push(finding);
+    }
+    const setupRows = [...setups.values()].map((setup) => {
+        const sites = setupSites.get(setup.setup);
+        if (sites && sites.size > 0) {
+            setup.where = [...sites.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+        }
+        return setup;
+    }).sort((a, b) => b.draws - a.draws || b.gpuMilliseconds - a.gpuMilliseconds || a.setup - b.setup);
+    const programRows = [...programs.values()].map((program) => {
+        const key = [...programs.keys()].find((candidate) => programs.get(candidate) === program)!;
+        program.vertexLoad = program.slots !== null ? program.slots * program.vertices : null;
+        program.vertexLoadPerFrame = program.vertexLoad !== null ? program.vertexLoad / Math.max(frameCount, 1) : null;
+        const sites = programSites.get(key);
+        if (sites && sites.size > 0) {
+            program.where = [...sites.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+        }
+        return program;
+    }).sort((a, b) => (b.vertexLoad ?? 0) - (a.vertexLoad ?? 0) || b.draws - a.draws);
+    drawPipeline.byStageCount = [...stageCounts.values()].sort((a, b) => a.stages - b.stages);
+    sampling.byFilter = [...filterStats.values()].sort((a, b) => b.draws - a.draws);
+    sampling.byAnisotropy = [...anisotropyStats.values()].sort((a, b) => a.anisotropy - b.anisotropy);
+    sampling.byMinify = [...minifyStats.values()].sort((a, b) => a.minify.localeCompare(b.minify));
+    return { combinerSetups: setupRows, programs: programRows, drawPipeline, sampling, targets: targetRows, findings: finishedFindings };
+}
+
+// The GPU lane from the sampler's get/put fields (contract CN2): each sample's busy flag and the backlog between get
+// and put, unwrapped with the push buffer ring's size.
+function summarizeGpuLane(capture: Capture, at: (time: number) => number): GpuLane | null {
+    const cpu = capture.cpuSamples;
+    const fields = cpu?.gpu;
+    const region = capture.pushBuffer;
+    if (!cpu || !fields || fields.length !== cpu.samples.length || !region || !region.size)
+        return null;
+    const size = region.size, base = region.base;
+    const points: GpuLanePoint[] = [];
+    let lastGet: number | undefined, lastPut: number | undefined, getUnwrapped = 0, putUnwrapped = 0;
+    for (let index = 0; index < cpu.samples.length; index++) {
+        const field = fields[index];
+        if (!field)
+            continue;
+        const rawGet = field[0] & 0x03FFFFFF, rawPut = field[1] & 0x03FFFFFF;
+        const getOffset = ((rawGet - base) % size + size) % size;
+        const putOffset = ((rawPut - base) % size + size) % size;
+        if (lastGet === undefined || lastPut === undefined) {
+            getUnwrapped = getOffset;
+            putUnwrapped = putOffset;
+        } else {
+            getUnwrapped += (getOffset - lastGet + size) % size;
+            putUnwrapped += (putOffset - lastPut + size) % size;
+        }
+        lastGet = getOffset;
+        lastPut = putOffset;
+        points.push({ time: at(cpu.samples[index][0] as number), busy: field[2] !== 0, backlog: Math.max(0, putUnwrapped - getUnwrapped) });
+    }
+    if (points.length === 0)
+        return null;
+    return { hz: cpu.hz || 1000, resolutionMilliseconds: 1000 / (cpu.hz || 1000), points };
+}
+
 export function buildModel(capture: Capture): ProfileModel {
     const cyclesPerMillisecond = capture.cyclesPerSecond / 1000;
     const first = capture.events.length > 0 ? capture.events[0][1] as number : 0;
@@ -496,6 +1326,11 @@ export function buildModel(capture: Capture): ProfileModel {
     const draws: Draw[] = [];
     const lastDraw = new Map<number, Draw>();
     const drawsBySequence = new Map<number, Draw>();
+    const combinerSetups = new Map<number, Nv2aCombinerSetup>();
+    const programs = new Map<number, Nv2aProgram>();
+    const samplingByThread = new Map<number, SamplingState>();
+    const targets = new Map<number, Nv2aTarget>();
+    const targetByThread = new Map<number, number>();
     let screenPixels = 0;
     // Each owner's last inventory (a newer one replaces it), and the list the next resource joins.
     const snapshots = new Map<string, { at: number; resources: Resource[] }>();
@@ -510,6 +1345,10 @@ export function buildModel(capture: Capture): ProfileModel {
     const frameThreads = new Map<number, number>();
     let lastFrameTime: number | undefined;
     let refreshMilliHz = 0;
+    let currentFrameNumber = 1;
+    let lastFrameValue = 0;
+    let unmeasuredCounts: CapturedFrame['unmeasured'];
+    let unmeasuredFrame: number | undefined;
     for (const event of capture.events) {
         const [sequence, time, thread, type, nameIndex, , extra] = event as number[];
         const value = typeof event[5] === 'number' ? event[5] : 0;
@@ -530,6 +1369,8 @@ export function buildModel(capture: Capture): ProfileModel {
                 framesByNumber.set(value & 0xFFFF, frame);
             }
             lastFrameTime = time;
+            lastFrameValue = value;
+            currentFrameNumber = value + 1;
             break;
         }
         case EVENT.BEGIN:
@@ -572,6 +1413,12 @@ export function buildModel(capture: Capture): ProfileModel {
             break;
         }
         case EVENT.COUNT: {
+            if (name in UNMEASURED_COUNTERS) {
+                unmeasuredCounts = unmeasuredCounts ?? { query: 0, slots: 0, collecting: 0 };
+                unmeasuredCounts[UNMEASURED_COUNTERS[name]] = value;
+                unmeasuredFrame = lastFrameValue || Math.max(0, currentFrameNumber - 1);
+                break;
+            }
             const counter = counters.get(name) ?? { name, points: [], lowest: value, highest: value };
             counter.points.push([at(time), value]);
             counter.lowest = Math.min(counter.lowest, value);
@@ -612,7 +1459,12 @@ export function buildModel(capture: Capture): ProfileModel {
             const cycles = value % 0x100000000;
             const draw: Draw = { time: at(time), thread, span: open.length > 0 ? open[open.length - 1].name : '', site: name || "(the SDK's own)",
                 milliseconds: cycles / cyclesPerMillisecond,
-                elements: Math.floor(value / 0x100000000), parts: new Array(DRAW_PARTS.length).fill(0), groups: 0, stagedBytes: 0 };
+                elements: Math.floor(value / 0x100000000), parts: new Array(DRAW_PARTS.length).fill(0), groups: 0, stagedBytes: 0,
+                frame: currentFrameNumber };
+            if (samplingByThread.has(thread))
+                draw.sampling = samplingByThread.get(thread);
+            if (targetByThread.has(thread))
+                draw.target = targetByThread.get(thread);
             draws.push(draw);
             lastDraw.set(thread, draw);
             drawsBySequence.set(sequence, draw);
@@ -702,6 +1554,47 @@ export function buildModel(capture: Capture): ProfileModel {
             }
             break;
         }
+        case EVENT.PIPELINE_COMBINERS:
+            combinerSetups.set(nameIndex, decodeCombinerSetup(nameIndex, extra, event[5] as number | number[]));
+            break;
+        case EVENT.PIPELINE_PROGRAM:
+            programs.set(nameIndex, decodeProgram(nameIndex, extra, event[5] as number));
+            break;
+        case EVENT.DRAW_PIPELINE: {
+            const draw = lastDraw.get(thread);
+            if (draw) {
+                draw.pipeline = decodeDrawPipeline(nameIndex, event[5] as number | number[], extra);
+            }
+            break;
+        }
+        case EVENT.DRAW_SAMPLING: {
+            const state = decodeSampling(event[5] as number | number[], extra);
+            samplingByThread.set(thread, state);
+            const draw = lastDraw.get(thread);
+            if (draw)
+                draw.sampling = state;
+            break;
+        }
+        case EVENT.TARGET: {
+            const target = decodeTarget(nameIndex, event[5] as number | number[]);
+            targets.set(nameIndex, target);
+            targetByThread.set(thread, nameIndex);
+            break;
+        }
+        case EVENT.DRAW_GEOMETRY: {
+            const draw = lastDraw.get(thread);
+            if (draw)
+                draw.geometry = decodeGeometry(event[5] as number | number[], extra);
+            break;
+        }
+        case EVENT.DRAW_POSITION: {
+            const draw = lastDraw.get(thread);
+            if (draw)
+                draw.pushBufferPosition = value;
+            break;
+        }
+        case EVENT.FRAME_POSITION:
+            break;
         case EVENT.DRAW_PARTS: {
             const draw = lastDraw.get(thread);
             const fields = event[5];
@@ -869,6 +1762,53 @@ export function buildModel(capture: Capture): ProfileModel {
         for (const thread of sampledOrder)
             sampledRuns.push({ thread, name: nameOfThread(thread), intervals: sampleRuns.get(thread)!, sampled: true });
     }
+    const measuredDraws = draws.filter((draw) => draw.gpuMilliseconds !== undefined);
+    const capturedFrameNumber = unmeasuredCounts ? unmeasuredFrame : measuredDraws[0]?.frame;
+    if (unmeasuredCounts) {
+        // A measured draw's GPU time runs from the report after the draw before to its own report: unmeasured draws
+        // between the two are charged to it. Unmeasured draws before the first measured draw are before its first
+        // report and are not charged to it.
+        let seenMeasured = false;
+        let pendingUnmeasured = false;
+        for (const draw of draws) {
+            if (capturedFrameNumber !== undefined && draw.frame !== capturedFrameNumber)
+                continue;
+            if (draw.gpuMilliseconds !== undefined) {
+                if (pendingUnmeasured)
+                    draw.includesUnmeasured = true;
+                pendingUnmeasured = false;
+                seenMeasured = true;
+            } else if (seenMeasured) {
+                pendingUnmeasured = true;
+            }
+        }
+    }
+    const gpuLane = summarizeGpuLane(capture, at);
+    if (gpuLane) {
+        const mainTrack = tracks.find((track) => track.thread === mainThread);
+        const waitSpans = mainTrack ? mainTrack.spans.filter((span) => span.wait) : [];
+        for (const frame of frames) {
+            let waited = 0;
+            for (const span of waitSpans) {
+                const overlap = Math.min(span.end, frame.end) - Math.max(span.start, frame.start);
+                if (overlap > 0)
+                    waited += overlap;
+            }
+            frame.cpuWaitMilliseconds = waited;
+            let busy = 0, idle = 0;
+            for (const point of gpuLane.points) {
+                if (point.time < frame.start || point.time > frame.end)
+                    continue;
+                if (point.busy)
+                    busy++;
+                else
+                    idle++;
+            }
+            frame.gpuBusyMilliseconds = busy * gpuLane.resolutionMilliseconds;
+            frame.gpuIdleMilliseconds = idle * gpuLane.resolutionMilliseconds;
+        }
+    }
+    const nv2a = summarizeNv2a(draws, combinerSetups, programs, unmeasuredCounts, Math.max(frames.length, 1), targets, counters);
     const seconds = captureEndMs / 1000;
     const budgetMs = capture.budgetMs ?? (refreshMilliHz > 0 ? Math.round(1000000 / refreshMilliHz * 10) / 10 : 16.7);
     const log: LogEntry[] = [];
@@ -909,8 +1849,10 @@ export function buildModel(capture: Capture): ProfileModel {
         pictures: picturesOf(capture, draws),
         audio: summarizeAudio(counters, marks),
         memoryMap: summarizeMemoryMap(capture, snapshots, at),
+        nv2a,
+        gpuLane,
         summary: summarize(frames, spanTotals, waitTotals, draws, screenPixels, counters, snapshots, fileCalls,
-            summarizeAllocations(capture, framesOf, Math.max(frames.length, 1))),
+            summarizeAllocations(capture, framesOf, Math.max(frames.length, 1)), unmeasuredCounts, capturedFrameNumber),
     };
 }
 
@@ -1161,7 +2103,8 @@ function summarizeResources(snapshots: Map<string, { at: number; resources: Reso
     };
 }
 
-function summarizeCapturedFrame(draws: Draw[], screenPixels: number): CapturedFrame {
+function summarizeCapturedFrame(draws: Draw[], screenPixels: number, unmeasured?: CapturedFrame['unmeasured'],
+    capturedFrameNumber?: number): CapturedFrame {
     const measured = draws.filter((draw) => draw.gpuMilliseconds !== undefined);
     const spans = new Map<string, { draws: number; gpuMilliseconds: number; pixels: number }>();
     const sites = new Map<string, { draws: number; gpuMilliseconds: number; pixels: number }>();
@@ -1174,8 +2117,11 @@ function summarizeCapturedFrame(draws: Draw[], screenPixels: number): CapturedFr
             table.set(key, entry);
         }
     }
+    const unmeasuredTotal = unmeasured ? unmeasured.query + unmeasured.slots + unmeasured.collecting : 0;
     return {
         draws: measured.length,
+        ...(unmeasured !== undefined ? { unmeasured, totalDraws: measured.length + unmeasuredTotal } : {}),
+        ...(capturedFrameNumber !== undefined ? { frame: capturedFrameNumber } : {}),
         gpuMilliseconds: measured.reduce((sum, draw) => sum + (draw.gpuMilliseconds ?? 0), 0),
         pixels: measured.reduce((sum, draw) => sum + (draw.pixels ?? 0), 0),
         screenPixels,
@@ -1326,7 +2272,7 @@ function summarizeMemoryMap(capture: Capture, snapshots: Map<string, { at: numbe
 
 function summarize(frames: Frame[], spanTotals: Map<string, Totals>, waitTotals: Map<string, Totals>, draws: Draw[],
     screenPixels: number, counters: Map<string, Counter>, snapshots: Map<string, { at: number; resources: Resource[] }>,
-    fileCalls: FileCall[], allocations: Allocations): Summary {
+    fileCalls: FileCall[], allocations: Allocations, unmeasured?: CapturedFrame['unmeasured'], capturedFrameNumber?: number): Summary {
     const times = frames.map((frame) => frame.end - frame.start);
     const gpuFrames = frames.filter((frame) => frame.gpu !== undefined);
     const passes = new Map<string, { total: number; longest: number; frames: number }>();
@@ -1351,7 +2297,7 @@ function summarize(frames: Frame[], spanTotals: Map<string, Totals>, waitTotals:
         spans: [...spanTotals.entries()].map(([name, totals]) => ({ name, totals })).sort((a, b) => b.totals.selfMilliseconds - a.totals.selfMilliseconds),
         waits: [...waitTotals.entries()].map(([name, totals]) => ({ name, totals })).sort((a, b) => b.totals.milliseconds - a.totals.milliseconds),
         draws: summarizeDraws(draws, frames.length),
-        capturedFrame: summarizeCapturedFrame(draws, screenPixels),
+        capturedFrame: summarizeCapturedFrame(draws, screenPixels, unmeasured, capturedFrameNumber),
         memory: summarizeMemory(counters),
         resources: summarizeResources(snapshots),
         files: summarizeFiles(fileCalls),
@@ -1505,6 +2451,8 @@ export function summarizeRange(model: ProfileModel, start: number, end: number):
     }
     const times = frames.map((frame) => frame.end - frame.start);
     const screenPixels = model.summary.capturedFrame.screenPixels;
+    const captured = model.summary.capturedFrame;
+    const capturedInRange = captured.frame !== undefined && model.draws.some((draw) => draw.frame === captured.frame && draw.time >= start && draw.time <= end);
     return {
         frameCount: frames.length,
         averageFrame: times.length > 0 ? times.reduce((sum, time) => sum + time, 0) / times.length : 0,
@@ -1517,7 +2465,8 @@ export function summarizeRange(model: ProfileModel, start: number, end: number):
         spans: [...spanTotals.entries()].map(([name, totals]) => ({ name, totals })).sort((a, b) => b.totals.selfMilliseconds - a.totals.selfMilliseconds),
         waits: [...waitTotals.entries()].map(([name, totals]) => ({ name, totals })).sort((a, b) => b.totals.milliseconds - a.totals.milliseconds),
         draws: summarizeDraws(draws, frames.length),
-        capturedFrame: summarizeCapturedFrame(draws, screenPixels),
+        capturedFrame: summarizeCapturedFrame(draws, screenPixels, capturedInRange ? captured.unmeasured : undefined,
+            capturedInRange ? captured.frame : undefined),
         memory: summarizeMemory(counters),
         resources: model.summary.resources,
         files: summarizeFiles(fileCalls),

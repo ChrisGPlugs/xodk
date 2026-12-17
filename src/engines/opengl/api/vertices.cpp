@@ -152,7 +152,7 @@ extern "C" void APIENTRY glBegin(GLenum mode)
     if (!IsRecording(*context) && !CheckVertexProgramForDraw(*context))
         return;
     // The pair's draws (a full batch while vertices come, the rest at glEnd) are the code's that called glBegin.
-    if (profile::RecordsDraws()) [[unlikely]]
+    if (profile::RecordsDraws() || profile::WhatIfSite() != 0) [[unlikely]]
         profile::detail::drawCallSite = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
     BeginPrimitive(*context, mode);
 }

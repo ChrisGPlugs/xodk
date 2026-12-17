@@ -20,7 +20,7 @@ FIXED_TIME = (2026, 1, 1, 0, 0, 0)
 LEFT_OUT_FILES = {".xodk_staged", ".xodk_staged_headers", ".xodk_installed"}
 
 
-SHIPPED = ("README.md", "LICENSE", "xodk", "vscode_extension", "hello_world")
+SHIPPED = ("README.md", "AGENTS.md", "LICENSE", "xodk", "vscode_extension", "hello_world")
 
 
 def files_to_ship(package):

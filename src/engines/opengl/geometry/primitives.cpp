@@ -81,6 +81,33 @@ std::optional<gpu::Primitive> ToPrimitive(GLenum mode)
     }
 }
 
+uint8_t PrimitiveKindOf(gpu::Primitive primitive)
+{
+    switch (primitive) {
+    case gpu::Primitive::POINTS:
+        return 0;
+    case gpu::Primitive::LINES:
+        return 1;
+    case gpu::Primitive::LINE_LOOP:
+        return 2;
+    case gpu::Primitive::LINE_STRIP:
+        return 3;
+    case gpu::Primitive::TRIANGLES:
+        return 4;
+    case gpu::Primitive::TRIANGLE_STRIP:
+        return 5;
+    case gpu::Primitive::TRIANGLE_FAN:
+        return 6;
+    case gpu::Primitive::QUADS:
+        return 7;
+    case gpu::Primitive::QUAD_STRIP:
+        return 8;
+    case gpu::Primitive::POLYGON:
+        return 9;
+    }
+    return 0;
+}
+
 uint32_t MinimumVertices(GLenum mode)
 {
     switch (mode) {

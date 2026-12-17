@@ -1,82 +1,93 @@
-cpu_hot_function
-================
+# CPU hot function
 
-![screenshot](screenshot.png)
+With the fix off the meter shows OVER BUDGET at about 30 fps and the wave surface crawls; the `waves` span takes the frame.
 
-**Problem:** a 96 x 96 water grid is displaced on the CPU every frame. Each of its 9 216 vertices calls `sinf` and
-`cosf` three times, about 27 600 libm calls per frame. The title holds 60 fps, but the displacement takes most of the
-CPU budget.
+**Measured on a 1.6 console.** Every figure in this README is from that console.
 
-**Covers:** spans, CPU sampling, the call tree, source-line attribution of inlined code, the span-duration
-histogram, disassembly with per-instruction samples, sampled run lanes, and zoom-following tables.
+![CPU hot function: the problem state on screen](screenshot.png)
 
-## 1. Run
+*The problem state: the shared frame meter, the scene and the fix panel.*
 
-`make run` in this folder. Frame statistics are at the top left; the fix (**Sine table**) is in the panel at the bottom
-right.
+## What you see
 
-## 2. Capture
+With the fix off the meter shows OVER BUDGET at about 30 fps and the wave surface crawls; the `waves` span takes the frame.
 
-VS Code: right-click the console in the XODK Consoles view, **Profile**, 5 seconds, select **CPU samples**. Command
-line:
+The meter is the same in every `perf_profiler` sample: a bar for frame time against the 16.7 ms budget, a large OVER BUDGET
+or ON BUDGET status, the longest frame and a moving sweep. Additional bars appear when the cost is outside the frame
+time (audio or memory). The fix panel sits at the bottom right.
+
+## Capture
+
+Command line (the `cpu` preset):
 
 ```sh
-bin/xodk profile capture HOST --seconds 5 --symbols build/bin/main.exe --samples --out before.xprof
+bin/xodk profile capture HOST --for cpu --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
-## 3. Diagnose
+With `make profile FOR=cpu` the same capture is written to
+`build/profiles/before.xprof` and reported in one step. Open the file in VS Code or run
+`bin/xodk profile report build/profiles/before.xprof`; the report starts with the verdict and findings.
 
-![Flame graph and call tree of the main thread](profile.png)
+## Diagnose
 
-*1.4 console: `UpdateWaves` costs 5.4 ms/frame inclusive, 2.9 ms in `sinf` and 1.4 ms in `cosf`.*
+![Profiler report before the fix](profile_before.png)
 
-- **Spans (per frame):** `waves` has the highest self time, 6.3 ms/frame. That identifies the subsystem, not the code.
-- **Flame graph:** below `main` and `UpdateWaves`, most of the width is `sinf` and `cosf`, which bottom out in libm's
-  `reduce_fast` and `sinf_poly`.
-- **Call tree:** `UpdateWaves` 5.36 ms inclusive; `sinf` 2.93 ms, `cosf` 1.35 ms, with self time close to inclusive time.
-  The cost is in the trigonometric functions themselves, not in anything they call.
+*The current text report for the problem capture: verdict, trust, first finding and call site.*
 
-## 4. Root cause
+1. Run the sample and watch the meter: with the fix off it reads OVER BUDGET at about 30 fps.
+2. Capture with the `cpu` preset and open the report or capture. Read `Verdict` (`OVER BUDGET, CPU-bound`) and `Trust` (`good`).
+3. Read the first finding: `hot_line` at `UpdateWaves (main.cpp:99)`, with `costMsPerFrame` about 23 ms. In the view, the summary panel shows the same finding; the **CPU: title source lines** table and the flame graph put most samples on that line.
+4. Confirm with the `waves` span: its self time is about 27 ms a frame, so the span table points to the same subsystem.
 
-- **Call tree, top line:** 86% of `UpdateWaves`'s samples are at `main.cpp:98`.
-- **CPU: title source lines (inclusive):** `UpdateWaves (main.cpp:98)`, 4.6 ms/frame, 58% of the main thread. Line 98
-  computes the vertex height as the sum of three `std::sin`/`std::cos` terms.
-- **CPU: hottest source lines (self):** `reduce_fast (sincosf.h:135)`, 18%: libm's argument reduction, called from
-  line 98.
+The finding points to the CPU: title source lines table, call tree and flame graph. The view shows the same finding in its summary panel; clicking the call
+site opens the source line.
 
-`UpdateWaves` is inlined into `main`; the profiler resolves inlined frames and line numbers from the DWARF data in
-`main.exe`. Clicking a line in any table opens it in the editor.
+## Root cause
 
-## 5. Fix
+`UpdateWaves` at `main.cpp:99` calls `std::sin` and `std::cos` three times for each of the 40 000 grid vertices every frame.
 
-**Sine table** replaces the libm calls with lookups into a 1 024-entry table built at start-up (`TableSine`,
-`TableCosine`). In a real title the options are a lookup table, a polynomial approximation, or moving the displacement
-into a vertex program.
+## Fix
 
-## 6. Verify
+**Sine table** looks each angle up in a 1 024-entry table built at start-up. The frame returns to 60 fps with the `waves` span about 5 ms a frame.
 
-Capture again with the same options as `after.xprof`, then **Compare with…** in the view (or
-`bin/xodk profile compare before.xprof after.xprof`). 1.4 console:
+At the console, plug the remote pad and play the script, or press the switches by hand:
 
-| Metric | Before | After |
-|---|---|---|
-| `waves` span, self (ms/frame) | 6.40 | 1.19 |
-| `sinf` / `cosf` self time (% of samples) | 37 / 18 | 0 / 0 |
-| swap wait, i.e. frame headroom (ms/frame) | 7.4 | 12.6 |
+```sh
+bin/xodk pad --console HOST plug
+bin/xodk pad --console HOST play fix.pad
+```
 
-## 7. New in the updated view
+Or press A once, then D-pad down and A between switches. Each switch prints a line such as
+`cpu_hot_function: <switch> on`; `bin/xodk log HOST` shows it.
 
-- **Span durations:** select `waves` to see the distribution of its durations with p50, p99 and max; clicking a bucket
-  zooms the timeline to that span. A wide cluster near the average points at a steady cost rather than a few outliers.
-- **Disassembly:** in the tables, click `UpdateWaves` or `sinf` under **Disassemble a function**. It disassembles the
-  function from `main.exe` with `llvm-objdump`, with CPU samples per instruction and per source line beside it (and
-  counter deltas with `--counters`). **only instructions with samples** filters the table; at 1 ms sampling the figures
-  are statistical.
-- **Tables follow zoom:** tick the box in the header after zooming to a frame (N) to summarize the visible range in the
-  tables instead of the whole capture.
-- **Run lanes:** with the kernel's switch hook and `oxos_gdb` 1.2.3, the exact per-thread run lanes and each span's
-  running / not running split appear in the view. On an older kernel, capture with `--sample-idle` (sampler mode `all`)
-  for 1 ms sampled run lanes as the fallback.
-- **Live view:** **Profile Live** follows the running title without stopping it and can pause into a capture.
+![The fixed state on screen](screenshot_fixed.png)
 
-**Controls:** D-pad up/down selects a fix, A or left/right toggles it, BACK exits.
+*The fixed state after toggling the switch: the meter shows ON BUDGET and the symptom is gone.*
+
+## Verify
+
+![Compare output after the fix](verify.png)
+
+*The compare command with the expected metric and regression check: exit 0 only after the fix.*
+
+![Profiler report after the fix](profile_after.png)
+
+*The report after the fix: the verdict and findings for the fixed capture.*
+
+Capture `after.xprof` with the same preset after the fix and compare:
+
+```sh
+bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:waves<15ms" --fail-on-regression
+bin/xodk profile check build/profiles/after.xprof
+```
+
+The compare prints a verdict line, exits 0 after the fix, and exits 1 before it (the expectation or a regression fails).
+`profile check` uses the default limit of no more than one frame over budget; with the budget headroom you agreed,
+put `maxFrameMs`, `p99Ms`, `maxOverBudget`, `span` and `counter` limits in `profile_limits.json` beside the title and
+it is picked up. `make verify` runs the compare on the reference captures shipped here.
+
+## Reference captures
+
+`captures/before.xprof` and `captures/after.xprof` are console captures of the problem and fix states. With no
+console, run `bin/xodk profile report captures/before.xprof --summary`, `bin/xodk profile compare captures/before.xprof
+captures/after.xprof --expect "span:waves<15ms" --fail-on-regression`, or `make verify`.

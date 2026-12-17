@@ -116,14 +116,16 @@ $(XODK_SDK)/lib/%.a: $(LIBRARIES)/%.a
 
 # --- The fragment, the documents and the samples
 
-XODK_SDK_DOCS := $(patsubst $(XODK)/sdk/%,$(XODK_SDK)/%,$(wildcard $(XODK)/sdk/docs/*.md))
+XODK_SDK_DOCS := $(patsubst $(XODK)/sdk/%,$(XODK_SDK)/%,$(wildcard $(XODK)/sdk/docs/*.md $(XODK)/sdk/docs/profiler/*.md $(XODK)/sdk/docs/profiler/features/*.md $(XODK)/sdk/docs/profiler/reference/*.md))
 # XODK's code style (docs/cpp_style.md), which the SDK's code and samples follow and the agent guide asks titles to follow.
 XODK_SDK_STYLE_GUIDE := $(XODK_SDK)/docs/cpp_style.md
+XODK_SDK_AGENT_DOCS := $(XODK_SDK)/AGENTS.md $(XODK_SDK)/agents/optimize.md $(XODK_SDK)/agents/findings.md $(XODK_SDK)/agents/measurable_title.md
 XODK_SDK_FILES := \
     $(XODK_SDK)/xodk.mk \
     $(XODK_SDK)/README.md \
     $(XODK_SDK)/PERFORMANCE.md \
     $(XODK_SDK)/CLAUDE.md \
+    $(XODK_SDK_AGENT_DOCS) \
     $(XODK_SDK_DOCS) \
     $(XODK_SDK_STYLE_GUIDE) \
     $(XODK_SDK)/THIRD_PARTY.md \
@@ -135,7 +137,7 @@ XODK_SDK_FILES := \
     $(XODK_HOST_TOOLS)/xodk \
     $(addprefix $(XODK_HOST_TOOLS)/,xodk-cc xodk-c++ xodk-link xodk-ar)
 
-$(XODK_SDK)/xodk.mk $(XODK_SDK)/README.md $(XODK_SDK)/PERFORMANCE.md $(XODK_SDK)/CLAUDE.md $(XODK_SDK_DOCS): $(XODK_SDK)/%: $(XODK)/sdk/%
+$(XODK_SDK)/xodk.mk $(XODK_SDK)/README.md $(XODK_SDK)/PERFORMANCE.md $(XODK_SDK)/CLAUDE.md $(XODK_SDK_AGENT_DOCS) $(XODK_SDK_DOCS): $(XODK_SDK)/%: $(XODK)/sdk/%
 	@mkdir -p $(@D)
 	$(QUIET)cp -p $< $@
 $(XODK_SDK_STYLE_GUIDE): $(XODK)/docs/cpp_style.md
@@ -206,9 +208,12 @@ sdk_folders:
 	$(QUIET)cp -p $(XODK)/third_party/ca_certificates/cacert.pem $(XODK_SDK)/share/certificates/mozilla_ca_bundle.pem
 	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ $(XODK)/sdk/samples/ $(XODK_SDK)/samples/
 	$(QUIET)rsync -a --delete $(XODK)/sdk/vscode/ $(XODK_SDK)/vscode/
+	$(QUIET)mkdir -p $(XODK_SDK)/docs/images
+	$(QUIET)rsync -a --delete $(XODK)/sdk/docs/images/ $(XODK_SDK)/docs/images/
 	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ --exclude xodk_dash.xbe --exclude xodk_dash.version --exclude isonator_launcher.xbe $(XODK)/sdk/tools/ $(XODK_SDK)/tools/
 	$(QUIET)rm -rf $(XODK_SDK)/vscode_extension
 	$(QUIET)cp -p $(XODK)/package/README.md $(XODK_PACKAGE)/README.md
+	$(QUIET)cp -p $(XODK)/package/AGENTS.md $(XODK_PACKAGE)/AGENTS.md
 	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ $(XODK)/package/hello_world/ $(XODK_PACKAGE)/hello_world/
 
 # --- The package
@@ -218,11 +223,14 @@ sdk_folders:
 # The host tools are built for this machine, so a package is for one host system.
 XODK_HOST_SYSTEM := $(shell uname -s | tr A-Z a-z)_$(shell uname -m)
 
-# The guide for coding agents (sdk/CLAUDE.md) must name only what the SDK has: every package checks it.
+# The guides for coding agents (sdk/AGENTS.md and agents/) must name only what the SDK has: every package checks them.
 .PHONY: check_agent_guide
 check_agent_guide: sdk
-	@echo "[ CHECK] CLAUDE.md"
-	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/CLAUDE.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	@echo "[ CHECK] AGENTS.md"
+	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/AGENTS.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/optimize.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/measurable_title.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	$(QUIET)python3 -I $(XODK)/tools/generate_agent_findings.py --check
 
 .PHONY: package
 package: sdk dash isonator vscode_extension

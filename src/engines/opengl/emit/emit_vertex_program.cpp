@@ -55,6 +55,15 @@ const CompiledVertexProgram *ActiveProgram(const Context &context)
     return ClipPlaneVariant(BoundVertexProgram(state), context.state.fixedFunction.derived.clipPlaneStages);
 }
 
+}  // namespace
+
+const CompiledVertexProgram *ActiveVertexProgram(const Context &context)
+{
+    return ActiveProgram(context);
+}
+
+namespace {
+
 // --- Matrices
 
 void RowOf(const mat4 &matrix, int row, float value[4])

@@ -20,6 +20,8 @@
 
 #include "engines/opengl/emit/fixed_function.h"
 
+#include "engines/opengl/emit/emitter.h"
+
 #include "engines/opengl/emit/emit_combiners.h"
 #include "engines/opengl/emit/emit_textures.h"
 #include "engines/opengl/emit/emit_vertex_program.h"
@@ -385,7 +387,8 @@ bool WritesAlpha(const Context &context)
 
 bool BlendingApplies(const Context &context)
 {
-    return context.state.color.blend && !context.state.fixedFunction.logicOperation.enabled;
+    return context.state.color.blend && !context.state.fixedFunction.logicOperation.enabled
+           && (WhatIfMaskOf(context) & WHAT_IF_BLEND_OFF) == 0;
 }
 
 // Whether blending needs a pass for the colour channels and one for alpha: the functions or equations differ and both
@@ -735,21 +738,36 @@ void WriteBlend(const Context &context, gpu::PushBuffer &push)
 
 namespace {
 
+uint32_t OcclusionCulling(const Context &context)
+{
+    uint32_t depth = (OcclusionCullingFacts(context) & 1) != 0 ? NV097_SET_OCCLUDE_ZSTENCIL_EN_OCCLUDE_ZEN : 0;
+    return NV097_SET_OCCLUDE_ZSTENCIL_EN_OCCLUDE_STENCIL_EN | depth;
+}
+
+}  // namespace
+
 // The GPU's occlusion culling (method 0x1D84): bit 1 culls by stencil, bit 0 by depth. Depth culling is left off while
 // the stencil test runs with a fail operation other than GL_KEEP on either face, as the hardware's documentation asks,
 // on 16-bit depth buffers, where it rejects pixels of equal depth that GL_LEQUAL must keep, and while the title has
 // turned it off (SetDepthCullingEnabled).
-uint32_t OcclusionCulling(const Context &context)
+uint8_t OcclusionCullingFacts(const Context &context)
 {
     const StencilFaceState &faces = context.state.fixedFunction.stencil;
     bool stencilChanges = context.state.stencil.test && HasStencil(context)
                           && (faces.faces[STENCIL_FRONT].fail != GL_KEEP || faces.faces[faces.BackSlot()].fail != GL_KEEP);
     bool depth16 = context.surface.hasDepth && context.surface.depthBits == 16;
-    uint32_t depth = stencilChanges || depth16 || !context.depthCulling ? 0 : NV097_SET_OCCLUDE_ZSTENCIL_EN_OCCLUDE_ZEN;
-    return NV097_SET_OCCLUDE_ZSTENCIL_EN_OCCLUDE_STENCIL_EN | depth;
+    uint8_t facts = 0;
+    bool titleDisabled = !context.depthCulling || (WhatIfMaskOf(context) & WHAT_IF_DEPTH_CULLING_OFF) != 0;
+    if (!stencilChanges && !depth16 && !titleDisabled)
+        facts |= 1;
+    if (stencilChanges)
+        facts |= 2;
+    if (depth16)
+        facts |= 4;
+    if (titleDisabled)
+        facts |= 8;
+    return facts;
 }
-
-}  // namespace
 
 // The front face's state and the occlusion culling it allows; PlanDraw's passes send the back face's.
 void WriteStencil(const Context &context, gpu::PushBuffer &push)
@@ -791,8 +809,9 @@ bool DrawWritesStencil(const Context &context)
 
 // --- Draws in passes
 
-DrawPlan PlanDraw(const Context &context, GLenum mode)
+DrawPlan PlanDraw(Context &context, GLenum mode)
 {
+    SyncWhatIf(context);
     DrawPlan plan;
     plan.spriteStageMove = mode == GL_POINTS && NeedsSpriteStageMove(context);
     const PolygonRasterState &polygons = context.state.fixedFunction.polygons;

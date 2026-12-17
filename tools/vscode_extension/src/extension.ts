@@ -19,7 +19,7 @@ import { ConsoleRegistry, ConsoleState, Title, TitleFolder, TitleXbe } from './r
 import { readXemuFolder, scanNetwork } from './discovery';
 import { DISPLAY_LINE, DisplayQuestion, readDisplayAnswer } from './display_answer';
 import { Helpers, planSession, SessionSettings, TitlePaths } from './session';
-import { openLiveProfile, PROFILE_VIEW_TYPE, ProfileEditorProvider } from './profile_view';
+import { openLiveProfile, openWhatIfProfile, PROFILE_VIEW_TYPE, ProfileEditorProvider } from './profile_view';
 import { lastJson, run } from './tool';
 import { ControllerAction, ControllerTarget, controllerFollows, showController } from './virtual_pad';
 import { bridgeLine, debuggerWentQuiet, SerialFacts, takeSerialLine, withSerialPort } from './transport';
@@ -388,26 +388,77 @@ async function captureProfile(target: Console): Promise<void> {
         void vscode.window.showErrorMessage('XODK: end the debug session first: the profile is read through the same debugger');
         return;
     }
-    const length = await vscode.window.showQuickPick(['5 seconds', '10 seconds', '3 seconds', '30 seconds'], { title: 'XODK: record for' });
-    if (!length) {
-        return;
+    // The debugger's feature list decides which presets this console can run.
+    let supports: Record<string, boolean> = {};
+    try {
+        const probe = await tool(['profile', 'features', target.debuggerAddress], true, target);
+        if (probe.code === 0) {
+            const parsed = JSON.parse(probe.output.trim().split('\n').pop() ?? '{}') as { supports?: Record<string, boolean> };
+            supports = parsed.supports ?? {};
+        }
+    } catch {
+        supports = {};
     }
-    // Frames, spans, waits, the GPU, memory, resources and files always; these add to them (docs/profiling.md, "Taking
-    // captures").
-    const details = [
-        { label: 'CPU samples', description: 'sampled call stacks: call tree, flame graph, source lines (oxos_gdb 1.2.3)', options: ['--samples'] },
-        { label: 'Draw calls', description: 'per-draw CPU cost, state groups sent, call site', options: ['--draws'] },
-        { label: 'GPU frame capture', description: 'per-draw GPU time and pixels written for one frame, overdraw', options: ['--frame'] },
-        { label: 'Frame replay', description: 'the render target after each draw of one frame', options: ['--pictures'] },
-        { label: 'Allocations', description: 'outstanding heap allocations by call site', options: ['--allocations'] },
+    const presets = [
+        { label: 'Quick look', description: '5 s: frames, spans, waits, memory and file I/O', preset: 'quick', needs: '' },
+        { label: 'CPU', description: '5 s: CPU samples, call tree, flame graph, source lines', preset: 'cpu', needs: 'sample',
+          reason: 'needs a current OXOS debugger with CPU samples' },
+        { label: 'Draw calls', description: '2 s: per-draw CPU cost, state groups, call sites, CPU samples', preset: 'draws', needs: 'sample',
+          reason: 'needs a current OXOS debugger with CPU samples' },
+        { label: 'GPU frame', description: '3 s: one frame captured draw by draw, GPU time, overdraw', preset: 'gpu', needs: '' },
+        { label: 'Memory', description: '8 s: memory map, allocation call sites, resources', preset: 'memory', needs: '' },
+        { label: 'Catch a hitch', description: 'waits for a frame over 25 ms, records it with samples', preset: 'hitch', needs: '' },
+        { label: 'Cache and branch counters', description: '5 s: hardware counters and CPU samples', preset: 'counters', needs: 'pmc',
+          reason: 'no usable hardware counters on this console' },
+        { label: 'Custom\u2026', description: 'choose the length and individual record options', preset: '', needs: '' },
     ];
-    const chosen = await vscode.window.showQuickPick(details, {
-        title: 'XODK profile: frames, spans, GPU waits, memory and file I/O are always recorded. Add:', canPickMany: true,
+    const items = presets.map((entry) => {
+        const unavailable = entry.needs !== '' && supports[entry.needs] === false;
+        return {
+            label: unavailable ? `$(circle-slash) ${entry.label}` : entry.label,
+            description: unavailable ? `Unavailable: ${entry.reason}` : entry.description,
+            preset: entry.preset, unavailable,
+        };
     });
-    if (!chosen) {
+    const picked = await vscode.window.showQuickPick(items, {
+        title: 'XODK profile: choose a preset',
+        placeHolder: 'Presets pick the right options and length; Custom chooses them yourself',
+    });
+    if (!picked) {
         return;
     }
-    const detail = { options: chosen.flatMap((entry) => entry.options) };
+    if (picked.unavailable) {
+        void vscode.window.showErrorMessage(`XODK: ${picked.label.replace('$(circle-slash) ', '')} is unavailable here: ${picked.description.replace('Unavailable: ', '')}`);
+        return;
+    }
+    let detailOptions: string[] = [];
+    let seconds: string | undefined;
+    if (picked.preset) {
+        detailOptions = ['--for', picked.preset];
+    } else {
+        const length = await vscode.window.showQuickPick(['5 seconds', '10 seconds', '3 seconds', '30 seconds'], { title: 'XODK: record for' });
+        if (!length) {
+            return;
+        }
+        seconds = length.split(' ')[0];
+        const details = [
+            { label: 'CPU samples', description: 'sampled call stacks: call tree, flame graph, source lines', options: ['--samples'],
+              unavailable: supports.sample === false },
+            { label: 'Draw calls', description: 'per-draw CPU cost, state groups sent, call site', options: ['--draws'], unavailable: false },
+            { label: 'GPU frame capture', description: 'per-draw GPU time and pixels written for one frame, overdraw', options: ['--frame'], unavailable: false },
+            { label: 'Frame replay', description: 'the render target after each draw of one frame', options: ['--pictures'], unavailable: false },
+            { label: 'Allocations', description: 'outstanding heap allocations by call site', options: ['--allocations'], unavailable: false },
+        ].map((entry) => ({ label: entry.unavailable ? `$(circle-slash) ${entry.label}` : entry.label,
+            description: entry.unavailable ? 'Unavailable: needs a current OXOS debugger with CPU samples' : entry.description,
+            options: entry.options, unavailable: entry.unavailable }));
+        const chosen = await vscode.window.showQuickPick(details, {
+            title: 'XODK profile: frames, spans, GPU waits, memory and file I/O are always recorded. Add:', canPickMany: true,
+        });
+        if (!chosen) {
+            return;
+        }
+        detailOptions = chosen.filter((entry) => !entry.unavailable).flatMap((entry) => entry.options);
+    }
     const symbols = await profileSymbols();
     if (!symbols) {
         return;
@@ -415,10 +466,11 @@ async function captureProfile(target: Console): Promise<void> {
     const out = profilePath(target);
     const kernelSymbols = settings().get<string>('kernelSymbols', '');
     let failure: string | undefined;
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `XODK: profiling ${target.name} for ${length}` }, () =>
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `XODK: profiling ${target.name}` }, () =>
         exclusive(target, async () => {
-            const result = await tool(['profile', 'capture', target.debuggerAddress!, '--seconds', length.split(' ')[0], '--symbols', symbols, '--out', out,
-                ...(kernelSymbols ? ['--kernel-symbols', kernelSymbols] : []), ...detail.options], false, target);
+            const result = await tool(['profile', 'capture', target.debuggerAddress!, ...detailOptions,
+                ...(seconds ? ['--seconds', seconds] : []), '--symbols', symbols, '--out', out,
+                ...(kernelSymbols ? ['--kernel-symbols', kernelSymbols] : [])], false, target);
             if (result.code !== 0) {
                 failure = result.output.split('\n').reverse().find((line) => line.startsWith('xodk: error: '))?.slice('xodk: error: '.length)
                     ?? 'see the XODK output';
@@ -452,6 +504,29 @@ async function liveProfile(target: Console): Promise<void> {
         environment.XODK_XEMU = xemu;
     }
     openLiveProfile({ debuggerAddress: target.debuggerAddress, symbols, out: profilePath(target), tool: helpers().tool,
+        cwd: context.globalStorageUri.fsPath, env: environment, title: target.name });
+}
+
+// Opened from the What-if command: a panel that runs `xodk profile whatif --json` on target and shows the table.
+async function whatIfProfile(target: Console): Promise<void> {
+    if (!target.debuggerAddress) {
+        void vscode.window.showErrorMessage(`XODK: the what-if switches need ${target.name}'s debugger on the network`);
+        return;
+    }
+    if (sessionOn(target)) {
+        void vscode.window.showErrorMessage('XODK: end the debug session first: the what-if switches run through the same debugger');
+        return;
+    }
+    const symbols = await profileSymbols();
+    if (!symbols) {
+        return;
+    }
+    const environment: Record<string, string> = { ...debuggerNaming(target) };
+    const xemu = settings().get<string>('xemuPath', '');
+    if (xemu) {
+        environment.XODK_XEMU = xemu;
+    }
+    openWhatIfProfile({ debuggerAddress: target.debuggerAddress, symbols, tool: helpers().tool,
         cwd: context.globalStorageUri.fsPath, env: environment, title: target.name });
 }
 
@@ -1444,6 +1519,10 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     register('xodk.profileLive', (given?: ConsoleItem) => {
         const target = chosen(given, ConsoleItem)?.entry ?? selectedConsole();
         return target ? liveProfile(target) : vscode.window.showErrorMessage('XODK: pick a console first');
+    });
+    register('xodk.profileWhatIf', (given?: ConsoleItem) => {
+        const target = chosen(given, ConsoleItem)?.entry ?? selectedConsole();
+        return target ? whatIfProfile(target) : vscode.window.showErrorMessage('XODK: pick a console first');
     });
     context.subscriptions.push(vscode.window.registerCustomEditorProvider(PROFILE_VIEW_TYPE, new ProfileEditorProvider(helpers().tool),
         { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: true }));

@@ -1,0 +1,129 @@
+# The optimization playbook
+
+Use this when a title misses its frame budget or has a measured bottleneck. It is the loop an agent runs from a
+capture to a kept, verified fix. The human guide is `docs/profiler/README.md`; the readings of every finding are in
+`findings.md`; the method behind the steps is `docs/profiler/workflow.md`.
+
+## Guard rails
+
+- **Agree the target once, in writing.** Ask the person: which scene, which resolution, 60 or 30 fps, and what may
+  not change visually. Write it in `build/profiles/target.md` and in `profile_limits.json` (the limits `profile check`
+  reads: frame time, p99, over-budget frames, span limits).
+- **The picture stays the same unless the person agrees.** Take a screenshot of the settled scene before changing
+  anything; after each change, take the same screenshot and compare. A visible trade-off (fewer particles, lower
+  resolution, no reflection, no shadows) is the person's decision, not yours: describe what is lost and the measured
+  gain on a console, then ask.
+- **Never claim a gain from xemu.** xemu runs on the host PC's CPU and GPU and reports no usable GPU times. It is
+  for finding counts and static facts, not speed.
+- **One change at a time.** Rebuild only after the root cause is confirmed at a source line; if you cannot say why
+  the line has this cost, take the capture the finding asks for before changing code.
+- **Measure on a console, compare like with like.** Same options, same scene, same preset before and after. Take
+  two more captures when a difference is near the noise floor (5%). Code layout alone shifts copy-bound timings
+  between builds: compare interleaved runs (A, B, A, B) and judge the parts the change touches.
+- **Stop when done.** Stop when `profile check` passes with the agreed headroom, the first finding costs less than
+  about 0.3 ms a frame, or three attempts in a row were reverted. Report the log, captures, what is left and what it
+  would take to finish.
+
+## What xemu can and cannot tell you
+
+| Trustworthy in xemu | Not trustworthy in xemu |
+|---|---|
+| Frame count and structure; spans as names and callers | Frame, CPU, span and swap timings (the host PC's) |
+| Draws per frame, state groups sent, parts by name, staged bytes | Per-draw CPU microseconds |
+| Pixels written, overdraw, captured frame topology (no GPU time) | GPU time per frame, pass or draw; what-if GPU conclusions |
+| Allocation counts, churn, outstanding bytes, memory map blocks and fragmentation | Hardware counters (none in xemu) |
+| File call counts, bytes, paths, call sites, seeks | File call milliseconds and hitches |
+| Texture formats, sizes, mip levels, creation sites; static pipeline facts | Sampler and audio timing differences |
+
+The tool marks an xemu capture `counts_only` and never raises a timing finding from it. Use xemu to prepare a title
+and find structural problems, then verify on a console.
+
+## The loop
+
+1. **Agree the target.** Write `build/profiles/target.md` and `profile_limits.json` as above. If there is no console
+   this session, say that findings are structural or count-only and stop before claiming speed.
+2. **Make it measurable** (`measurable_title.md`): ready line, fixed scene, runtime switch, pad script, screenshot,
+   budget. Keep the title running for the session; a rebuild needs a fresh capture.
+3. **Baseline.** Take three captures with the same preset:
+   `bin/xodk profile capture HOST --for quick --out build/profiles/base1.xprof` (and `base2`, `base3`). Run
+   `profile report --json --summary` on each. If the frame averages differ by more than 5%, fix repeatability first:
+   frozen scene, no screenshots during the capture, no debugger stops. Keep a screenshot of the scene.
+4. **Diagnose.** Take a preset capture, or let the tool pick its follow-up:
+   `bin/xodk profile auto HOST --symbols build/bin/main.exe --json --summary`. Read in this order: capture quality
+   (lost events, cut stacks, omitted features, xemu), the verdict and bottleneck, then the findings. Take the first
+   performance finding. If the data it needs is missing, take the capture in its `captureMore` field before going on.
+5. **Confirm at the line.** Open the file and line named in `where`. Say in one sentence why this line costs this
+   time (for example: "one libm call per vertex fills the CPU", "state is rebound for every crate"). If you cannot,
+   read the feature page in `findings.md` and take the confirming capture (`--draws`, `--frame`, `--for counters`,
+   `--for memory`, `whatif`) before changing anything.
+6. **Choose the fix** from `findings.md`, cheapest first: a constant or a loop bound, a cached value, a buffer
+   object, a state sort, a texture format, a shorter program, a narrower lock, a preload. Prefer the measured
+   recipes in `PERFORMANCE.md`. If the fix changes what the player sees, ask the person first.
+7. **Change one thing.** Rebuild, start the same scene, capture `after.xprof` with the same preset and options.
+   Keep the screenshot comparison.
+8. **Judge.** Run `profile compare before.xprof after.xprof --expect <rule> --fail-on-regression` (the targeted
+   metric must improve beyond noise and no frame or pass may regress), and `profile check after.xprof` against the
+   agreed limits. If it improved beyond noise and the picture matches: keep, commit the title change, and record
+   the row. Otherwise revert and record why.
+9. **Log.** Add one row to `build/profiles/optimization_log.md`: finding id, file:line, change, before, after,
+   kept or reverted, capture names. Keep the capture files beside it.
+10. **Repeat** from step 4 until the stop condition holds, then report: the log, the before/after captures, the
+    remaining findings ranked by cost, and what each would cost to fix. Never report a gain without a console
+    comparison.
+
+## Choosing the next capture
+
+| Question | Command |
+|---|---|
+| Is the frame over budget, and which thread or GPU? | `--for quick` or `profile auto` |
+| Which span or function, which line? | `--for cpu` (or `--for draws` if draw submission is suspected) |
+| Cache misses, branches, stalls, float assists? | `--for counters` (other presets: `--counters branches|stalls|float`) |
+| Which draw or state group? | `--for draws` |
+| Which GPU draw, overdraw or pass? | `--for gpu`, then `profile whatif` for the cost of one part |
+| Leak, churn, fragmentation, textures? | `--for memory` |
+| A rare hitch or long run? | `--for hitch` or `--stream`; `profile live` to watch |
+| Another tool's view of the CPU samples? | `profile export FILE --format chrome|speedscope|folded` |
+
+## Traps
+
+- **Noise:** differences under 5% are run-to-run noise; take two more captures. Different options have different
+  overheads; never compare a `quick` capture with a `draws` capture.
+- **Ring overflow:** a finding `ring_overflowed` prints first and `verdict.trust` is `reduced`. Shorten, use
+  `--stream`, or raise `--ring-bytes`; do not rank findings from an incomplete capture.
+- **Truncated stacks:** `stacks_truncated` undercounts inclusive time above the cut. Take the capture with the depth
+  it asks for; rank by self time and draw records for draw costs.
+- **Replay frames:** `--pictures` makes one frame very slow on purpose; ignore its duration when reading frames.
+- **The capture's end:** a long frame at the very end belongs to reading the capture, not the title.
+- **Different consoles or modes:** GPU times depend on the console and display mode; compare on one console.
+- **Copy-bound code:** layout changes move timings between builds by up to 20%; compare interleaved runs and judge
+  the parts the change touches.
+- **False root cause:** an SDK line in `where` means the title calls that SDK function; find the title caller in
+  the stack and fix the call, not the SDK.
+
+## Finding ids at a glance
+
+`findings.md` has every id with its meaning, confirmation, fixes in order, metric and sample. The groups are:
+capture quality (`ring_overflowed`, `stacks_truncated`, `timings_from_xemu`, `symbols_mismatch`, `feature_missing`);
+frame and bottleneck (`over_budget`, `hitches`, `headroom`, `cpu_bound`, `gpu_bound`, `push_buffer_waits`,
+`staging_waits`); CPU and threads (`span_dominates`, `hot_function`, `hot_line`, `kernel_time`,
+`worker_thread_load`, `lock_contention`, `preempted_span`, `sleep_in_frame`); draw submission
+(`immediate_mode_draws`, `state_resent_per_draw`, `combiner_setups_built`, `client_arrays_staged`); GPU
+(`overdraw`, `costly_draw_few_pixels`, `full_screen_passes`, and the `nv2a_*` pipeline findings); memory (`leak`,
+`allocation_churn`, `fragmentation`, `uncompressed_textures`, `textures_without_mipmaps`); file I/O
+(`file_io_in_frame`, `small_reads`, `long_seeks`); audio (`software_mixing_cost`, `stream_underruns`); hardware
+counters (`cache_misses`, `branch_mispredictions`, `float_assists`, `partial_register_stalls`).
+
+## Fixes by symptom
+
+| Symptom | First place to look in PERFORMANCE.md | Samples |
+|---|---|---|
+| CPU-bound frame, one span or function | sections 5 to 7 | `perf_profiler/cpu_hot_function`, `draw_calls` |
+| Too many draws or state changes | sections 5 to 7 | `perf_profiler/draw_calls` |
+| GPU-bound frame, fill or overdraw | sections 2 and 4 | `perf_profiler/gpu_overdraw` |
+| GPU cost from combiners, program or filtering | sections 2, 4 and 5 | `perf_profiler/nv2a_pipeline` |
+| Worker thread starving the title or audio | sections 7 and 10 | `perf_profiler/audio_thread` |
+| Stutter from file reads | sections 3 and 7 | `perf_profiler/file_stalls` |
+| Memory growth, fragmentation or texture memory | sections 6 and 11 | `perf_profiler/memory` |
+| Cache misses in a hot loop | sections 7 and 8 | `perf_profiler/cache_misses` |
+
+Read `PERFORMANCE.md` section 1 first for measurement rules; sections 9 hardware rules apply to every title.
