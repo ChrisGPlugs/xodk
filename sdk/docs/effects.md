@@ -629,7 +629,8 @@ scene, and 14 in its busiest fights (with see-through walls and grading), its wo
 | the SDK's untimed rest | | 1 to 2 ms |
 
 Start a 3D title from this stack and build the whole look first, even if the frame runs over. Trim it ("Quality tiers"
-below) only once the look and the play are done, and ask the person before each cut ([`../CLAUDE.md`](../CLAUDE.md), rule 14).
+below) only once the look and the play are done, and ask the person before each cut ([`../AGENTS.md`](../AGENTS.md),
+"How to work").
 What that title cut first to hold 60 fps, each with no visible loss:
 
 1. The shadow map at 256 x 256 instead of 512 x 512: 2 to 0.8 ms.
@@ -704,4 +705,7 @@ What to offer first when a finished title's frame runs over, cheapest picture lo
 5. Specular power stages and the second light: fewer combiner stages.
 6. The planar reflection: a cube map instead.
 
-Keep 16-bit colour and the 24-bit depth buffer (Z-cull) in every tier; at 1080i plan the effects apart.
+Keep the 24-bit depth buffer (Z-cull) in every tier. Colour depth is the person's choice like any other trade: 16-bit
+colour gave `neon_alley` 4.3 ms a frame and half its framebuffer memory, and with the GPU's dithering and the glows
+gathered in a 32-bit target it looks like 32-bit on a TV ("Bloom and glow in 16-bit colour"). At 1080i plan the effects apart: 32-bit
+framebuffers take 25 MB of the 64.

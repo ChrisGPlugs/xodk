@@ -1443,6 +1443,33 @@ check(not link_problems, f"profiler docs: every relative link and guide section 
 t13_problems = [text for text, bad in (("1 023rd", "1 023rd"), ("eight lessons", "eight lessons")) if bad in "".join(p.read_text() for p in profiler_docs.rglob("*.md"))]
 check(not t13_problems, f"profiler docs: corrected numbers stay corrected ({t13_problems})")
 
+# The pages for coding agents: every page in sdk/agents/ ships, is checked by check_agent_guide, is routed to from the core
+# guide, and links only to files that exist; the core guide keeps the order of work and the report's reading order.
+agent_pages = sorted((sdk_root / "agents").glob("*.md"))
+core_guide = (sdk_root / "AGENTS.md").read_text()
+sdk_make = (sdk_root.parent / "make" / "sdk.mk").read_text()
+agent_problems = []
+for path in agent_pages:
+    if f"$(XODK_SDK)/agents/{path.name}" not in sdk_make:
+        agent_problems.append(f"{path.name} is not in make/sdk.mk's XODK_SDK_AGENT_DOCS")
+    if path.name != "findings.md" and f"sdk/agents/{path.name} $(XODK_SDK)" not in sdk_make:
+        agent_problems.append(f"{path.name} is not checked by check_agent_guide")
+    if f"agents/{path.name}" not in core_guide:
+        agent_problems.append(f"{path.name} is not named in sdk/AGENTS.md")
+for path in agent_pages + [sdk_root / "AGENTS.md", sdk_root / "README.md", sdk_root / "PERFORMANCE.md"]:
+    for target in re.findall(r"\]\(([^)#\s]+)", path.read_text()):
+        # THIRD_PARTY.md and docs/cpp_style.md come from the repository's root and docs/ when the SDK is staged.
+        staged_from = {"THIRD_PARTY.md": sdk_root.parent / "THIRD_PARTY.md", "cpp_style.md": sdk_root.parent / "docs" / "cpp_style.md"}
+        if target.startswith(("http:", "https:", "mailto:")) or (path.parent / target).exists():
+            continue
+        if not staged_from.get(pathlib.PurePosixPath(target).name, sdk_root / "missing").exists():
+            agent_problems.append(f"{path.relative_to(sdk_root)} -> {target}")
+check(not agent_problems, f"agent pages: each one ships, is checked, is routed to and links to files that exist ({agent_problems[:6]})")
+check((sdk_root / "CLAUDE.md").read_text().strip() == "@AGENTS.md", "agent pages: sdk/CLAUDE.md imports AGENTS.md")
+check(all(text in core_guide for text in ("the best picture first", "the person decides", "`captureQuality`", "`frames.measured`",
+                                           "`typicalGpuMilliseconds`", "`sites[]`", "When something goes wrong")),
+      "agent pages: the core guide keeps the order of work, the trade-offs, the report's reading order and the troubleshooting table")
+
 # T7: per-frame values and the short report.
 check(abs(report["spans"]["outer"]["msPerFrame"] - 6.0) < 1e-9 and abs(report["spans"]["outer"]["selfMsPerFrame"] - 3.0) < 1e-9
       and abs(report["waits"]["swap"]["msPerFrame"] - 2.0) < 1e-9

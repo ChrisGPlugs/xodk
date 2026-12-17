@@ -5,6 +5,13 @@ port, the video player) taught about speed and memory on the original Xbox: a 73
 64 MB. The APIs are in [`README.md`](README.md); this is what to do with them. Every number here was measured on a console
 (a 1.6 unless another is named), at the resolution given.
 
+**The order of work.** Speed serves the picture. Build the title's whole look first, with every effect the person wants
+([`docs/effects.md`](docs/effects.md)), and keep from the first line the rules here that cost nothing on screen: draw
+order, how draws are sent, texture formats, the hardware's own features. Then measure on a console (section 1), fix what
+changes no pixel, and put what is left to the person as measured trade-offs. Where a rule here trades picture for time
+(colour depth, target sizes, multisampling, anisotropy, the number of lights), it gives the measured cost so that the
+choice is made with numbers. It is not a default, and the choice is the person's.
+
 ## 1. Measure on a console
 
 - **xemu is not a speed reference.** It draws on the PC's GPU and is mostly bound by its own vertical blank: a scene locked
@@ -66,11 +73,13 @@ port, the video player) taught about speed and memory on the original Xbox: a 73
   waiting for the GPU, its largest free block) and the system's free memory (`gpu::GetMemoryStatistics` gives the same
   figures at any time).
 
-## 2. Memory bandwidth: 16-bit colour first
+## 2. Memory bandwidth: what colour depth costs
 
 Colour, depth, textures, vertices and the CPU share one 64 MB bus. Blending and overdraw (particles, fog layers, glows,
 reflections, multisampling) wait on it more than on anything else.
 
+- **Start in 32-bit colour and measure.** When blending and fill bound the frame, 16-bit colour is the first trade to
+  offer the person: it gives the most time for the least change on screen.
 - **R5G6B5 with Z16** moves half the bytes per pixel written, blended or tested, and halves framebuffer memory. `neon_alley`,
   1.6, 720p, full effects: 21.3 ms a frame in 32-bit (Z24S8), 17.0 ms in 16-bit (Z16). Blended passes gained most (haze
   1.1 to 0.6 ms, additive neon 1.6 to 0.8 ms, puddle reflections 4.2 to 3.3 ms), texture-bound walls only 9.8 to 9.2 ms.

@@ -24,7 +24,7 @@ screen, a save manager, a file browser and more to start from.
 look with the theme only, lay out from areas (`ui::Stack`, `ui::SplitColumns`, `ui::CentreIn`), fit every label with
 `ui::FitText`, use the widget made for the job (forms for settings, lists, focus for grids, scroll views for long
 pages), name every button in a hints row, and screenshot each screen at 480p and 720p with `samples/ui/ui_stress`'s
-hard cases in mind. The SDK's agent guide (`CLAUDE.md`, "Building solid UIs with `xodk::ui`") has the whole list.
+hard cases in mind. The agents' page [`agents/ui.md`](../agents/ui.md) has the whole list.
 
 ## A tool in ten lines
 

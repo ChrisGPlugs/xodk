@@ -10,6 +10,8 @@ Add these once, before optimising.
    repeatable. State the scene in `build/profiles/target.md`.
 3. **A switch the agent controls.** A runtime fix switch (a `ui::Field` switch or an environment/debug flag) lets one
    build show before and after; log each change as `NAME: <switch> on` or `off`. No rebuild between captures.
+   Give each costly effect (shadows, reflections, bloom, multisampling, each blended layer) its own switch too: that
+   is how a trade-off is measured and shown to the person before anything is cut.
 4. **Pad scripts.** Drive menus and switches with `bin/xodk pad` (on a console `--console HOST`): plug waits for the
    title to find the pad, `wait SECONDS` lines pace presses, and the log's state lines say each press landed. Keep a
    `fix.pad` beside the title for unattended runs.

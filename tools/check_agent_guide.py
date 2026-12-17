@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 XODK contributors
 
-"""Checks the SDK's guide for coding agents (sdk/CLAUDE.md, shipped as xodk/CLAUDE.md) against the SDK it describes, so a
+"""Checks the SDK's guide for coding agents (sdk/AGENTS.md and the pages in sdk/agents/, shipped as xodk/AGENTS.md and xodk/agents/; xodk/CLAUDE.md imports AGENTS.md) against the SDK it describes, so a
 release never ships a guide that points at things that are gone: every file and folder it names exists in the staged SDK,
 every sample it names is one, every XODK_ setting is one xodk.mk or the docs define, every xodk:: namespace is declared in
 the shipped headers, and every `xodk` command and `make` target it names exists. Prints each problem and exits 1 if
@@ -23,14 +23,17 @@ def main():
     guide = guide_path.read_text(encoding="utf-8")
     problems = []
 
-    # Files and folders: markdown links and backticked paths relative to the SDK folder (or to its parent, for ../).
+    # Files and folders: markdown links and backticked paths relative to the SDK folder (or to its parent, for ../), or
+    # to the guide's own folder in the SDK (a page in agents/ links ../docs/ui.md).
+    parts = guide_path.resolve().parts
+    guide_folder = sdk.joinpath(*parts[len(parts) - parts[::-1].index("sdk"):-1]) if "sdk" in parts else sdk
     names = set(re.findall(r"\]\(([^)#\s]+)", guide))
     names |= {name for name in re.findall(r"`((?:\.\./)?(?:docs|samples|bin|tools|include|lib|share|vscode)/[^`\s]*)`", guide)}
     names |= {name for name in re.findall(r"`([A-Z_]+\.md)`", guide)}
     for name in sorted(names):
         if name.startswith(("http://", "https://")):
             continue
-        if not (sdk / name).exists():
+        if not (sdk / name).exists() and not (guide_folder / name).exists():
             problems.append(f"names {name}, which is not in the SDK")
 
     # Samples named in the table: `section/name` or a bare name in the same cell as one.

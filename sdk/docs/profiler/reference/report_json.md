@@ -3,7 +3,7 @@
 `bin/xodk profile report FILE --json` prints one JSON object; `--json --summary` prints the short form
 (`reportVersion`, title, console, seconds, `verdict`, `captureQuality`, `findings` (the top five and `totalFindings`),
 `frames`, `topSpans`, `topFunctions` and `topLines`). Times are milliseconds unless a key says otherwise. `profile_report_data` in
-`tools/xodk/xodk.py` builds it; the capture file's own format is in [capture_format](capture_format.md).
+`bin/xodk` (`tools/xodk/xodk.py` in XODK's source) builds it; the capture file's own format is in [capture_format](capture_format.md).
 
 ## Top level
 

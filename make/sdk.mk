@@ -12,7 +12,7 @@
 # headers before compiling anything, so its libraries are built against the very headers that ship.
 #
 #     build/sdk/xodk/
-#         xodk.mk  README.md  PERFORMANCE.md  CLAUDE.md (the guide for coding agents)  LICENSE  THIRD_PARTY.md  docs/ (the topic pages, cpp_style.md)
+#         xodk.mk  README.md  PERFORMANCE.md  AGENTS.md (the guide for coding agents; CLAUDE.md imports it)  agents/  LICENSE  THIRD_PARTY.md  docs/ (the topic pages, cpp_style.md)
 #         LICENSES/  the licence texts; third_party/ each component's own licence and copyright notice
 #         source/    cxbe's source (GPL-2.0-or-later), which ships beside its binary in bin/
 #         make/      toolchain.mk, rules.mk (included by xodk.mk), print_flags.mk (for bin/xodk-cc and friends)
@@ -119,7 +119,8 @@ $(XODK_SDK)/lib/%.a: $(LIBRARIES)/%.a
 XODK_SDK_DOCS := $(patsubst $(XODK)/sdk/%,$(XODK_SDK)/%,$(wildcard $(XODK)/sdk/docs/*.md $(XODK)/sdk/docs/profiler/*.md $(XODK)/sdk/docs/profiler/reference/*.md))
 # XODK's code style (docs/cpp_style.md), which the SDK's code and samples follow and the agent guide asks titles to follow.
 XODK_SDK_STYLE_GUIDE := $(XODK_SDK)/docs/cpp_style.md
-XODK_SDK_AGENT_DOCS := $(XODK_SDK)/AGENTS.md $(XODK_SDK)/agents/optimize.md $(XODK_SDK)/agents/findings.md $(XODK_SDK)/agents/measurable_title.md
+XODK_SDK_AGENT_DOCS := $(XODK_SDK)/AGENTS.md $(XODK_SDK)/agents/optimize.md $(XODK_SDK)/agents/findings.md $(XODK_SDK)/agents/measurable_title.md \
+    $(XODK_SDK)/agents/build_a_title.md $(XODK_SDK)/agents/drive_a_console.md $(XODK_SDK)/agents/ui.md
 XODK_SDK_FILES := \
     $(XODK_SDK)/xodk.mk \
     $(XODK_SDK)/README.md \
@@ -230,6 +231,9 @@ check_agent_guide: sdk
 	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/AGENTS.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
 	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/optimize.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
 	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/measurable_title.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/build_a_title.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/drive_a_console.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/ui.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
 	$(QUIET)python3 -I $(XODK)/tools/generate_agent_findings.py --check
 
 .PHONY: package

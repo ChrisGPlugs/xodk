@@ -1,6 +1,6 @@
 # Profiler findings for coding agents
 
-Generated from the profiler's rules table (`PROFILE_FINDING_RULES` in `tools/xodk/xodk.py`); do not edit by
+Generated from the profiler's rules table (`PROFILE_FINDING_RULES` in `bin/xodk`); do not edit by
 hand. Each entry gives what it means, how to confirm it, fixes in order of effort, the metric that must move,
 the guide section and the sample. Capture quality findings print before performance findings; a finding never
 fires on xemu timings. Work through the loop in `optimize.md`.

@@ -37,7 +37,7 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 - **Disc images:** `make iso` builds a disc image of the title that xemu or an ISO launcher can mount.
 - **Performance guide:** real-console timings, plus the GPU traps xemu misses ([`PERFORMANCE.md`](sdk/PERFORMANCE.md), with an
   [effects cookbook](sdk/docs/effects.md)).
-- **Built for AI agents:** steering docs ([`CLAUDE.md`](sdk/CLAUDE.md)) to build, run, play and debug performant titles on their own.
+- **Built for AI agents:** steering docs ([`AGENTS.md`](sdk/AGENTS.md), [`agents/`](sdk/agents/)) to build the best-looking title, run, play, debug and profile it on their own, and bring visual trade-offs to you with measured costs.
 - **Free to ship:** MIT licence.
 
 ## Debugging

@@ -84,7 +84,9 @@ xodk/
   source/         cxbe's source (GPL-2.0-or-later), shipped beside its binary
   LICENSE         XODK's licence (MIT) and its copyright holders
   LICENSES/       the licence texts; third_party/ holds each bundled component's own licence and notice
-  README.md  PERFORMANCE.md  CLAUDE.md (for coding agents)  THIRD_PARTY.md
+  agents/         the pages for coding agents: build_a_title.md, ui.md, drive_a_console.md, optimize.md, findings.md,
+                  measurable_title.md
+  README.md  PERFORMANCE.md  AGENTS.md (the guide for coding agents; CLAUDE.md imports it)  THIRD_PARTY.md
 ```
 
 ## The API at a glance
@@ -101,7 +103,7 @@ Every area follows one pattern:
 
 | Area | Headers (all in `<xodk.hpp>`) | What it does |
 |---|---|---|
-| system | `xodk/console/`: `storage`, `saves`, `system`, `front_panel`, `settings`; `xodk/title/title.hpp`; `xodk/runtime/`: `memory`, `threads`; `xodk/debug/`: `screen`, `output`; `xodk/profile/profile.hpp`; `xodk/version.h` | the profiler's recorder: spans with values, counter scopes, marks, counters, thread names, snapshots and allocation sites ([profiling](docs/profiler/README.md)); the SDK's version the title was built with (`xodk::GetVersion()`, `XODK_SDK_VERSION`), drives and free space, dashboard saves, kernel version, CPU and board temperatures, CPU use, the running title and launching others (with a way back to the caller), the disc in the drive, rebooting and switching off, contiguous memory, thread priorities, LED, language, region, TV standard, locale, time zone, text on screen, debug output |
+| system | `xodk/console/`: `storage`, `saves`, `system`, `front_panel`, `settings`; `xodk/title/title.hpp`; `xodk/runtime/`: `memory`, `threads`; `xodk/debug/`: `screen`, `output`; `xodk/profile/profile.hpp`; `xodk/version.h` | the profiler's recorder: spans with values, counter scopes, marks, counters, thread names, snapshots and allocation sites ([profiling](docs/profiler.md)); the SDK's version the title was built with (`xodk::GetVersion()`, `XODK_SDK_VERSION`), drives and free space, dashboard saves, kernel version, CPU and board temperatures, CPU use, the running title and launching others (with a way back to the caller), the disc in the drive, rebooting and switching off, contiguous memory, thread priorities, LED, language, region, TV standard, locale, time zone, text on screen, debug output |
 | graphics | `xodk/graphics/`: `video`, `gpu`, `gpu/push_buffer`, `canvas`, `image`, `swizzle` | video modes, the NV2A (push buffer, framebuffers, vertical blank, GPU memory, its timer and report time stamps), 2D drawing on the GPU with the Modern DOS fonts (the canvas, [ui](docs/ui.md)), PNG/JPEG/BMP/TGA into textures, DXT compression and DDS files ([OpenGL](docs/opengl.md#dds-files)) |
 | math | `xodk/math/math.hpp` | vectors, matrices, quaternions in the GPU's layout; perspective, look-at, viewport |
 | audio | `xodk/audio/`: `apu`, `effects`, `voice_pool` | hardware voices (static, streamed, envelopes, 3D HRTF); voice pools with voice stealing and per-voice gain, pan and pitch updates; DSP effects ([audio](docs/audio.md)) |
@@ -145,9 +147,11 @@ and exceptions when the Makefile sets `XODK_EXCEPTIONS := yes` ([porting](docs/p
 | [`docs/profiler/reference/capture_format.md`](docs/profiler/reference/capture_format.md) | the `.xprof` capture file: every top-level key, the event tuple and every event type, stacks, CPU samples, pictures, allocations, memory snapshots, threads, logs and switches |
 | [`docs/debugging.md`](docs/debugging.md) | gdb and VS Code on a console and in xemu, deploying, debug builds, logs and screenshots, driving a controller from the PC (`xodk pad`, VS Code's Virtual Controller) |
 | [`docs/porting.md`](docs/porting.md) | building libraries, what ported code sees, bundled libraries, the main thread's stack, title size |
-| [`PERFORMANCE.md`](PERFORMANCE.md) | making titles fast: measuring, 16-bit colour, the combiners, draw costs, the NV2A's rules |
+| [`PERFORMANCE.md`](PERFORMANCE.md) | making a rich picture fit the frame: measuring, colour depth and memory bandwidth, the combiners, draw costs, the NV2A's rules |
 | [`docs/cpp_style.md`](docs/cpp_style.md) | the C++ style XODK's code and the samples are written in, recommended for titles |
-| [`CLAUDE.md`](CLAUDE.md) | the guide for AI coding agents: the console, the performance rules, and building, deploying, playing, screenshotting and debugging titles from a terminal, lights-off |
+| [`AGENTS.md`](AGENTS.md) | the guide for AI coding agents (`CLAUDE.md` imports it): build the best-looking title first, then measure and trade; the console, the rules, building, deploying, playing, screenshotting, debugging and profiling from a terminal, lights-off |
+| [`agents/build_a_title.md`](agents/build_a_title.md), [`agents/ui.md`](agents/ui.md), [`agents/drive_a_console.md`](agents/drive_a_console.md) | for agents: making a title look its best and drawing it the cheap way, building menus and HUDs, and running, playing, debugging and recovering a console with nobody there |
+| [`agents/optimize.md`](agents/optimize.md), [`agents/findings.md`](agents/findings.md), [`agents/measurable_title.md`](agents/measurable_title.md) | for agents: the optimisation loop, every profiler finding with its fixes, and making a title repeatable to profile |
 | [`samples/README.md`](samples/README.md) | every sample with its screenshot; each sample's own README says what it shows |
 | `tools/xodk_dash/README.md` | XODK Dash, the debug dashboard |
 | `tools/isonator/README.md` | disc images and their launcher: `make iso`, `xodk isonator` |

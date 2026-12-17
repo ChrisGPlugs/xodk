@@ -2,7 +2,11 @@
 
 Use this when a title misses its frame budget or has a measured bottleneck. It is the loop an agent runs from a
 capture to a kept, verified fix. The human guide is `docs/profiler.md`; the readings of every finding are in
-`findings.md`.
+`findings.md`; how to read a report is in `../AGENTS.md`, "Profiling an agent can drive itself".
+
+The title's look comes first: it was built with every effect the person wanted. This loop makes that picture fit
+the frame. Fixes that change no pixel come first and need no permission. What is left after them goes to the person
+as a trade-off they decide ([below](#putting-a-trade-off-to-the-person)).
 
 ## Guard rails
 
@@ -71,6 +75,23 @@ and find structural problems, then verify on a console.
     remaining findings ranked by cost, and what each would cost to fix. Never report a gain without a console
     comparison.
 
+## Putting a trade-off to the person
+
+When the fixes that change no pixel are done and the frame still runs over, do not cut anything. Bring the person
+a short list, the smallest picture loss first (`docs/effects.md`, "Quality tiers at 720p", and the table in
+`../AGENTS.md`, "Choices that change the picture"). For each option:
+
+1. **Measure it first** on a console: a run-time switch in the title and one capture each way, or `profile whatif`
+   for a part of the draw state. A figure from another title is a guide, never the gain to quote.
+2. **Show it:** two console screenshots of the same scene, with and without.
+3. **Say it in one line:** what changes on screen, the measured gain in ms a frame, and what the frame still
+   misses after it. For example: "Shadow map at 256 x 256: edges a little softer up close (shadow_512.png,
+   shadow_256.png), 1.2 ms saved, frame at 17.4 of 16.7 ms."
+4. **Offer the other ways out too:** a steady 30 fps with everything kept, or a lower resolution.
+
+Apply only what they pick, keep each option on its switch until they have seen it on their TV, and write the
+choices in `build/profiles/target.md`.
+
 ## Choosing the next capture
 
 | Question | Command |
@@ -92,7 +113,14 @@ and find structural problems, then verify on a console.
   `--stream`, or raise `--ring-bytes`; do not rank findings from an incomplete capture.
 - **Truncated stacks:** `stacks_truncated` undercounts inclusive time above the cut. Take the capture with the depth
   it asks for; rank by self time and draw records for draw costs.
-- **Replay frames:** `--pictures` makes one frame very slow on purpose; ignore its duration when reading frames.
+- **The measured frame:** `--for gpu` (or `--frame`) measures one frame draw by draw and paces it, so that frame
+  is long and some of its draws run slower than usual. The report names it in `frames.measured`, leaves it out of
+  the average and the over-budget count, and gives a draw its `typicalGpuMilliseconds` where the two differ: quote
+  the typical time. `--pictures` alone also makes one frame long; ignore its duration.
+- **A per-pixel NV2A finding on a small draw:** combiner, texture and filter findings are paid per pixel. A call
+  site in `sites[]` with the note `not counted` is bound by its vertex work: fix `nv2a_heavy_vertex_load` there.
+- **A what-if is a measurement, not a fix:** `profile whatif` shows what a part of the draw state costs (one
+  combiner stage, tiny textures, anisotropy off). What it switched off is the picture; cutting it is a trade-off.
 - **The capture's end:** a long frame at the very end belongs to reading the capture, not the title.
 - **Different consoles or modes:** GPU times depend on the console and display mode; compare on one console.
 - **Copy-bound code:** layout changes move timings between builds by up to 20%; compare interleaved runs and judge
@@ -117,13 +145,14 @@ counters (`cache_misses`, `branch_mispredictions`, `float_assists`, `partial_reg
 
 | Symptom | First place to look in PERFORMANCE.md | Samples |
 |---|---|---|
-| CPU-bound frame, one span or function | sections 5 to 7 | `perf_profiler/cpu_hot_function`, `draw_calls` |
-| Too many draws or state changes | sections 5 to 7 | `perf_profiler/draw_calls` |
+| CPU-bound frame, one span or function | section 8; section 5 when the time is in sending draws | `perf_profiler/cpu_hot_function`, `draw_calls` |
+| Too many draws or state changes | sections 5 and 6 | `perf_profiler/draw_calls` |
 | GPU-bound frame, fill or overdraw | sections 2 and 4 | `perf_profiler/gpu_overdraw` |
-| GPU cost from combiners, program or filtering | sections 2, 4 and 5 | `perf_profiler/nv2a_pipeline` |
-| Worker thread starving the title or audio | sections 7 and 10 | `perf_profiler/audio_thread` |
-| Stutter from file reads | sections 3 and 7 | `perf_profiler/file_stalls` |
-| Memory growth, fragmentation or texture memory | sections 6 and 11 | `perf_profiler/memory` |
-| Cache misses in a hot loop | sections 7 and 8 | `perf_profiler/cache_misses` |
+| GPU cost from combiners, vertex program or filtering | sections 4 and 7 | `perf_profiler/nv2a_pipeline` |
+| Worker thread starving the title or audio | sections 8 and 10 | `perf_profiler/audio_thread` |
+| Stutter from file reads or loading | sections 3 and 8 | `perf_profiler/file_stalls` |
+| Memory growth, fragmentation or texture memory | sections 7 and 11 | `perf_profiler/memory` |
+| Cache misses in a hot loop | sections 1 and 8 | `perf_profiler/cache_misses` |
 
-Read `PERFORMANCE.md` section 1 first for measurement rules; sections 9 hardware rules apply to every title.
+Read `PERFORMANCE.md` section 1 first for the measurement rules; section 9, the NV2A's hardware rules, applies to
+every title.

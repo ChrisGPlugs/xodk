@@ -18,7 +18,7 @@ and ES 1.1, one `libxodk.a`, the standard libraries in `include/stdlib/` and `li
 5. `CLAUDE.local.md`, if there is one: the maintainer's local setup (Claude Code loads it too; it is never committed).
 
 **Never start writing code before reading these guides**, and for SDK code also [`sdk/PERFORMANCE.md`](sdk/PERFORMANCE.md)
-and [`sdk/CLAUDE.md`](sdk/CLAUDE.md). Code that was written without following them is hard to change later. Follow them every
+and [`sdk/AGENTS.md`](sdk/AGENTS.md). Code that was written without following them is hard to change later. Follow them every
 time, unless the user explicitly says otherwise. When the user asks for something that breaks them,
 warn them first: say that it goes against XODK's best practices and why doing it their way would be worse. If they still
 want it their way, that is fine: do it their way.
@@ -60,7 +60,7 @@ want it their way, that is fine: do it their way.
 - **Never hand-roll what the SDK provides.** Samples, titles' code and XODK's own code use the SDK's libraries and APIs (cglm for 3D math, the
   C and C++ libraries, XODK's system/graphics/audio/input/network APIs, the bundled third-party libraries) instead of writing their own copies.
 - **XODK's own code obeys the guides it ships.** Before writing SDK code (helpers, engines, samples), read `sdk/PERFORMANCE.md` and
-  `sdk/CLAUDE.md` and check every per-frame call against them, including how XODK implements it (a GL call may take a CPU path). Measure
+  `sdk/AGENTS.md` and check every per-frame call against them, including how XODK implements it (a GL call may take a CPU path). Measure
   the frame rate before showing anything that moves. A transitions helper that called `glCopyTexSubImage2D` each frame (a CPU read-back
   the guide forbids) ran at 4 fps.
 - **C++23 for everything XODK owns**, imported code and samples included; only unchanged upstream code in `third_party/` stays C. Code that
@@ -185,8 +185,8 @@ seconds after it settles.
 - XODK publishes its own releases (github.com/kooscode/xodk/releases): the SDK zip, tagged `vX.Y.Z`, with the OXOS it was tested
   with in the notes. Titles (and OXOS's own apps) pin an XODK release rather than building XODK from source.
 - Before tagging a release, look through the repository's open issues and pull requests and fix what belongs in it.
-- **Every release updates the agent steering docs.** `sdk/CLAUDE.md` ships in the SDK as the guide for coding agents building titles
-  (with `package/hello_world/CLAUDE.md` importing it). Before a release, read it and `sdk/PERFORMANCE.md` against everything the
+- **Every release updates the agent steering docs.** `sdk/AGENTS.md` and the pages in `sdk/agents/` ship in the SDK as the guide for coding agents building titles
+  (`sdk/CLAUDE.md` and `package/hello_world/` import it). Before a release, read them and `sdk/PERFORMANCE.md` against everything the
   release changes (APIs, settings, tools, samples, debugger features, hardware rules, measured costs) and bring both up to date;
   a change that adds one of those updates the guide as it updates the README. `make package` runs `make check_agent_guide`,
   which fails when the guide names a file, sample, setting, namespace, `xodk` command or make target that does not exist, but
