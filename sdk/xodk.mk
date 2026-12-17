@@ -134,6 +134,10 @@ endif
 # --- The title
 
 TITLE_OBJECTS := $(call xodk_objects,$(XODK_SOURCES))
+# Each object's dependency file is beside it, so a source outside the title's folder (../shared/thing.cpp) has its own
+# outside build/bin/objects/, where rules.mk does not look: without it, a change to a header that source includes left
+# its object compiled against the old header (a class with a new virtual function then called the wrong one).
+-include $(filter-out $(XODK_DEPENDENCY_FILES),$(TITLE_OBJECTS:.o=.d))
 
 $(TITLE_OBJECTS): EXTRA_CFLAGS := $(XODK_CFLAGS_EXTRA)
 # Without exceptions the title's code still gets unwind tables: the linker keeps one copy of each inline template
