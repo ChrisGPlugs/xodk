@@ -1761,5 +1761,33 @@ check(apart_ids[:1] == ["events_out_of_time"] and abs(xodk.profile_events_apart_
       and xodk.profile_events_apart_ms(capture) == 0,
       f"profile report: events from another recording than the samples are flagged ({apart_ids[:3]})")
 
+# A deploy to a named console takes only that console's launcher: its debugger's address, or the debugger's MAC address
+# with bit 0 of the last byte clear. With two consoles on, the other one's launcher is never taken.
+saved_neighbour, saved_status, saved_fail = xodk.neighbour_mac, xodk.quiet_status, xodk.fail
+own_server, other_server = ("192.0.2.10", "00:50:F2:00:00:10"), ("192.0.2.20", "00:50:f2:00:00:20")
+try:
+    xodk.neighbour_mac = lambda address: "00:50:f2:00:00:11" if address == "192.0.2.11" else None
+    xodk.quiet_status = lambda host, port: None
+    check(xodk.servers_on_console([other_server, own_server], "192.0.2.11") == [own_server]
+          and xodk.servers_on_console([other_server], "192.0.2.11") == []
+          and xodk.servers_on_console([other_server], None) == [other_server]
+          and xodk.servers_on_console([other_server], "127.0.0.1") == [other_server],
+          "deploy: only the named console's launcher is taken")
+    xodk.neighbour_mac = lambda address: None
+    xodk.quiet_status = lambda host, port: {"mac": "00:50:F2:00:00:11"}
+    check(xodk.servers_on_console([other_server, own_server], "192.0.2.11") == [own_server],
+          "deploy: the debugger's own answer gives its MAC address when the ARP table has none")
+
+    def refuse(message):
+        raise RuntimeError(message)
+    xodk.fail = refuse
+    try:
+        picked = xodk.pick_ftp_server([other_server], "192.0.2.11")
+    except RuntimeError as error:
+        picked = str(error)
+    check("other consoles" in picked, f"deploy: another console's launcher alone is refused ({picked!r})")
+finally:
+    xodk.neighbour_mac, xodk.quiet_status, xodk.fail = saved_neighbour, saved_status, saved_fail
+
 print(f"xodk_tool_host: done, {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

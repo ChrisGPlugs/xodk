@@ -553,22 +553,35 @@ def neighbour_mac(address):
     return None
 
 
-def pick_ftp_server(servers, debugger_host):
-    """One server: the only one, or the one on the debugger's console (its MAC address the debugger's with bit 0 of the
-    last byte clear)."""
-    if len(servers) == 1:
-        return servers[0][0]
+def servers_on_console(servers, debugger_host, debugger_port=DEBUGGER_PORT):
+    """The servers on the debugger's console: at the debugger's address (xemu), or at its MAC address with bit 0 of the
+    last byte clear (a console's debugger has an address of its own). All of them when the console cannot be told:
+    no debugger named, a serial bridge on this PC, or a debugger whose MAC address is not known."""
+    if not debugger_host:
+        return servers
     try:
-        debugger_mac = neighbour_mac(socket.gethostbyname(debugger_host)) if debugger_host else None
+        address = socket.gethostbyname(debugger_host)
     except OSError:
-        debugger_mac = None
-    if debugger_mac:
-        last = int(debugger_mac[-2:], 16) & ~1
-        title_mac = debugger_mac[:-2] + f"{last:02x}"
-        for ip, mac in servers:
-            if mac.lower().replace("-", ":") == title_mac:
-                return ip
-    fail("several FTP servers answered (" + ", ".join(f"{ip} {mac}" for ip, mac in servers) + "); name one with --ftp")
+        return servers
+    if address.startswith("127."):
+        return servers
+    debugger_mac = neighbour_mac(address) or ((quiet_status(debugger_host, debugger_port) or {}).get("mac") or "").lower().replace("-", ":")
+    if not debugger_mac:
+        return [server for server in servers if server[0] == address] or servers
+    title_mac = debugger_mac[:-2] + f"{int(debugger_mac[-2:], 16) & ~1:02x}"
+    return [(ip, mac) for ip, mac in servers if ip == address or mac.lower().replace("-", ":") == title_mac]
+
+
+def pick_ftp_server(servers, debugger_host):
+    """One server: the one on the debugger's console, or the only one when no debugger was named. Another console's
+    server is never taken for a named console: with several consoles on, a deploy would start the title on the wrong one."""
+    own = servers_on_console(servers, debugger_host)
+    if len(own) == 1:
+        return own[0][0]
+    if not own:
+        fail(f"no launcher's FTP server answered on {debugger_host}'s console (" + ", ".join(f"{ip} {mac}" for ip, mac in servers)
+             + " are other consoles); name it with --ftp")
+    fail("several FTP servers answered (" + ", ".join(f"{ip} {mac}" for ip, mac in own) + "); name one with --ftp")
 
 
 class ConsoleFtp(ftplib.FTP):
@@ -780,7 +793,7 @@ def deploy(arguments):
                 if ftp_answers(ftp_host, ftp_port, arguments.active_address, arguments.timeout / len(launchers)):
                     break
     else:
-        servers = discover_ftp_servers(2)
+        servers = servers_on_console(discover_ftp_servers(2), debugger_host, debugger_port)
         if not servers:
             if not debugger_host:
                 fail("no FTP server answered and no debugger was named (--console)")
@@ -788,7 +801,7 @@ def deploy(arguments):
             for launcher in launchers:
                 ask_debugger_for_launcher(debugger_host, debugger_port, arguments.name, launcher, arguments.folder or DEFAULT_DEPLOY_FOLDER,
                                           not arguments.no_wait)
-                servers = discover_ftp_servers(arguments.timeout / len(launchers))
+                servers = servers_on_console(discover_ftp_servers(arguments.timeout / len(launchers)), debugger_host, debugger_port)
                 if servers:
                     break
             if not servers:
