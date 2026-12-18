@@ -68,7 +68,8 @@ def main():
         done = log.wait_for("memory_units: done", 120)
         check(done, "the title's checks ended" + (f" ({log.dropped} bytes of the log lost)" if log.dropped and not done else ""))
         print("\n".join("    " + line for line in log.lines("memory_units: ")), flush=True)
-        check(done and not log.lines("memory_units: FAIL") and bool(log.lines("memory_units: PASS")), "the title's checks passed")
+        check(done and not log.lines("memory_units: FAIL") and not log.lines("memory_units: SKIP") and bool(log.lines("memory_units: PASS")),
+              "the title's checks passed, none skipped")
     finally:
         if log:
             log.stop()

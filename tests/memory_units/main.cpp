@@ -4,8 +4,9 @@
 // The memory unit API (src/console/memory_units) against a unit made by tests/memory_units/make_unit_image.py: the
 // unit is found and its size read, its FATX volume's folders list and a 1 MB file in scattered clusters reads back
 // byte for byte, sectors written at the end of the unit read back and are put back as they were, and reads past the
-// end, of missing files and above a size limit are refused. Prints "memory_units: PASS/FAIL ..." per check and
-// "memory_units: done, N passed, M failed".
+// end, of missing files and above a size limit are refused. On a console, a unit that is not the test image skips the
+// checks of its files. Prints "memory_units: PASS/FAIL/SKIP ..." per check and "memory_units: done, N passed, M failed,
+// K skipped".
 
 #include "test_status.hpp"
 
@@ -32,6 +33,7 @@ constexpr std::chrono::seconds WAIT_FOR_UNIT{20};
 
 int passed = 0;
 int failed = 0;
+int skipped = 0;
 
 void Check(bool condition, const char *what, const std::string &detail = "")
 {
@@ -41,6 +43,18 @@ void Check(bool condition, const char *what, const std::string &detail = "")
         failed++;
     status::Report(condition ? status::Verdict::PASS : status::Verdict::FAIL, "memory_units: %s %s (%s)\n", condition ? "PASS" : "FAIL", what,
                    detail.c_str());
+}
+
+// A check of the test image's files, skipped on a unit that does not hold it (a player's unit on a console). In xemu the
+// unit is the image, and the runner fails a SKIP.
+void CheckImage(bool holdsImage, bool condition, const char *what, const std::string &detail = "")
+{
+    if (holdsImage) {
+        Check(condition, what, detail);
+        return;
+    }
+    skipped++;
+    status::Report(status::Verdict::SKIP, "memory_units: SKIP %s (not the test image: %s)\n", what, detail.c_str());
 }
 
 // The pattern make_unit_image.py fills the test file with.
@@ -105,14 +119,20 @@ void CheckUnit(memory_units::MemoryUnit unit)
     Check(capacity == memory_units::AccessResult::SUCCESS, "the unit's size is read", memory_units::DescribeAccessResult(capacity));
     std::snprintf(detail, sizeof(detail), "port %d slot %c, %lu sectors, %04x:%04x", unit.port, unit.slot ? unit.slot : '-',
                   static_cast<unsigned long>(unit.sectorCount), unit.vendorId, unit.productId);
-    Check(unit.sectorCount == UNIT_SECTORS && unit.port >= 1, "the unit and its size", detail);
+    Check(unit.port >= 1, "the unit's port", detail);
 
+    // The test image: make_unit_image.py's 8 MB unit with a readme.txt in its top folder.
     std::vector<storage::DirectoryEntry> entries;
     storage::ListResult listed = memory_units::ListDirectory(unit.id, "\\", &entries);
-    Check(listed == storage::ListResult::SUCCESS && Names(entries) == "OMOS/,readme.txt", "the top folder", Names(entries));
+    Check(listed == storage::ListResult::SUCCESS, "the top folder lists", std::to_string(entries.size()) + " entries: " + Names(entries));
+    bool holdsImage = unit.sectorCount == UNIT_SECTORS && std::any_of(entries.begin(), entries.end(), [](const storage::DirectoryEntry &entry) {
+        return entry.name == "readme.txt";
+    });
+    CheckImage(holdsImage, unit.sectorCount == UNIT_SECTORS, "the unit's size", detail);
+    CheckImage(holdsImage, Names(entries) == "OMOS/,readme.txt", "the top folder", Names(entries));
     listed = memory_units::ListDirectory(unit.id, "\\OMOS\\BIOS", &entries);
     bool sized = entries.size() == 1 && entries[0].size == BIOS_BYTES;
-    Check(listed == storage::ListResult::SUCCESS && Names(entries) == "test 1m.bin" && sized, "a nested folder", Names(entries));
+    CheckImage(holdsImage, listed == storage::ListResult::SUCCESS && Names(entries) == "test 1m.bin" && sized, "a nested folder", Names(entries));
 
     std::vector<uint8_t> contents;
     auto start = std::chrono::steady_clock::now();
@@ -125,10 +145,10 @@ void CheckUnit(memory_units::MemoryUnit unit)
     }
     std::snprintf(detail, sizeof(detail), "%s, %zu bytes in %lu ms", memory_units::DescribeReadFileResult(read), contents.size(),
                   static_cast<unsigned long>(took));
-    Check(read == memory_units::ReadFileResult::SUCCESS && wrong == 0, "a 1 MB file in scattered clusters reads back", detail);
+    CheckImage(holdsImage, read == memory_units::ReadFileResult::SUCCESS && wrong == 0, "a 1 MB file in scattered clusters reads back", detail);
     size_t fileSize = 0;
     read = memory_units::ReadFile(unit.id, "\\OMOS\\BIOS\\test 1m.bin", BIOS_BYTES - 1, &contents, &fileSize);
-    Check(read == memory_units::ReadFileResult::TOO_LARGE && fileSize == BIOS_BYTES, "a file above the limit gives its size",
+    CheckImage(holdsImage, read == memory_units::ReadFileResult::TOO_LARGE && fileSize == BIOS_BYTES, "a file above the limit gives its size",
           std::string(memory_units::DescribeReadFileResult(read)) + ", " + std::to_string(fileSize) + " bytes");
     read = memory_units::ReadFile(unit.id, "\\OMOS\\missing.bin", BIOS_BYTES, &contents);
     Check(read == memory_units::ReadFileResult::NOT_FOUND, "a missing file", memory_units::DescribeReadFileResult(read));
@@ -201,7 +221,7 @@ int main(int, char **)
         status::Begin("reading and writing it");
         CheckUnit(units[0]);
     }
-    std::printf("memory_units: done, %d passed, %d failed\n", passed, failed);
+    std::printf("memory_units: done, %d passed, %d failed, %d skipped\n", passed, failed, skipped);
     status::Finish();
     for (;;)
         std::this_thread::sleep_for(std::chrono::seconds(1));
