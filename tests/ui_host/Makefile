@@ -27,12 +27,13 @@ all: run
 # The public headers where the SDK puts them (<xodk/ui/ui.hpp>, <xodk/graphics/canvas.hpp>, ...).
 $(BUILD)/include.stamp: $(lastword $(MAKEFILE_LIST))
 	@mkdir -p $(BUILD)/include/xodk/ui $(BUILD)/include/xodk/graphics $(BUILD)/include/xodk/input $(BUILD)/include/xodk/runtime/files \
-	    $(BUILD)/include/xodk/debug
+	    $(BUILD)/include/xodk/debug $(BUILD)/include/xodk/profile
 	ln -sf $(XODK)/src/ui/ui.hpp $(BUILD)/include/xodk/ui/
 	ln -sf $(XODK)/src/graphics/canvas/canvas.hpp $(XODK)/src/graphics/video/video.hpp $(BUILD)/include/xodk/graphics/
 	ln -sf $(XODK)/src/input/gamepad/gamepad.hpp $(BUILD)/include/xodk/input/
 	ln -sf $(XODK)/src/runtime/files/ini/ini.hpp $(XODK)/src/runtime/files/safe_save/safe_save.hpp $(BUILD)/include/xodk/runtime/files/
 	ln -sf $(XODK)/src/debug/output/output.hpp $(BUILD)/include/xodk/debug/
+	ln -sf $(XODK)/src/profile/profile.hpp $(BUILD)/include/xodk/profile/
 	touch $@
 
 $(BUILD)/ui_host: $(SOURCES) $(HEADERS) $(BUILD)/include.stamp $(lastword $(MAKEFILE_LIST))

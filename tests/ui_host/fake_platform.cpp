@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// What XODK UI calls outside itself (the canvas, the gamepad events, the video encoder, debug output), faked for
-// tests/ui_host on the build machine: nothing is drawn, text is 8 units a character and 8 tall, the logical screen is
-// 854 x 480, and no controller is plugged in.
+// What XODK UI calls outside itself (the canvas, the gamepad events, the video encoder, debug output, the profiler),
+// faked for tests/ui_host on the build machine: nothing is drawn, text is 8 units a character and 8 tall, the logical
+// screen is 854 x 480, no controller is plugged in, and nothing is recording.
 
 #include <cstdarg>
 #include <cstdio>
@@ -11,6 +11,7 @@
 #include <xodk/graphics/canvas.hpp>
 #include <xodk/graphics/video.hpp>
 #include <xodk/input/gamepad.hpp>
+#include <xodk/profile/profile.hpp>
 #include "ui/utf8.h"
 
 namespace xodk::graphics::canvas {
@@ -191,3 +192,13 @@ void Print(const char *format, ...)
 }
 
 }  // namespace xodk::debug::output
+
+namespace xodk::profile::detail {
+
+std::atomic<bool> recording{false};
+
+void Write(EventType, const char *, int64_t, uint16_t)
+{
+}
+
+}  // namespace xodk::profile::detail
