@@ -297,7 +297,7 @@ check(resources["count"] == 1 and resources["byKind"] == {"texture": {"count": 1
 frame = report["capturedFrame"]
 check(frame["draws"] == 1 and abs(frame["gpuMilliseconds"] - 0.25) < 1e-9 and frame["pixels"] == 1234 and list(frame["bySpan"]) == ["inner"],
       f"profile report: a captured frame's GPU time and pixels by draw ({frame})")
-# Unmeasured draws in a captured frame (XN0.2): a draw in the title's pixel query between two measured draws is counted
+# Unmeasured draws in a captured frame: a draw in the title's pixel query between two measured draws is counted
 # and the second measured draw's GPU time (since the report before) includes it.
 unmeasured = json.loads(json.dumps(capture))
 un_names = unmeasured["names"]
@@ -1016,7 +1016,7 @@ check(oxos_blocks == {"free": 4096, "kernel": 4096, "extensions": 4096, "GPU mem
       and oxos_map["kernelAndExtensionsBytes"] == 8192 and oxos_map["oxos"]["total"] == 4,
       f"profile memory map: OXOS-MEMORY? blocks and the kernel and extensions share ({oxos_map})")
 
-# Audio hardware counts and stream marks (X6.5), and allocation churn counts and call sites (X6.1).
+# Audio hardware counts and stream marks, and allocation churn counts and call sites.
 audio_capture = json.loads(json.dumps(capture))
 for name, value, time_, kind in (("audio voices in use", 3, 5.2 * million, 5), ("audio voices total", 256, 5.2 * million, 5),
                                  ("audio stream buffered ms", 40, 5.2 * million, 5), ("audio dsp load", 120, 5.2 * million, 5),
@@ -1042,7 +1042,7 @@ check(churn["frames"] == 2 and churn["allocations"] == 5 and churn["frees"] == 3
       and churn["bySite"][0]["bytes"] == 160 and churn["bySite"][0]["frees"] == 3,
       f"profile allocations: churn counts and call sites ({churn})")
 
-# File calls' positions (FILE_OFFSET), seek distances within a file, throughput and device split (X6.6).
+# File calls' positions (FILE_OFFSET), seek distances within a file, throughput and device split.
 file_capture = json.loads(json.dumps(capture))
 for text in ("D:\\open", "D:\\read", "D:\\seek"):
     pass
@@ -1103,7 +1103,7 @@ check(log_marks is not None and len(log_marks) == 10 and log_marks[0] == {"posit
       and log_marks[1] == {"position": 47, "time": 0x13749180E} and log_marks[-1] == {"position": 356, "time": 0x2CDDF12C4}
       and console_lines == [[0x133557854, "kernel: first line"], [0x13749180E, "kernel: second line"]],
       f"profile log times: OXOS-LOGTIMES marks and the text at their positions ({log_marks}, {console_lines})")
-# Pass/fail limits (X1.9): max frame, p99, frames over budget, span average inclusive ms/frame, counter last value.
+# Pass/fail limits: max frame, p99, frames over budget, span average inclusive ms/frame, counter last value.
 class CheckLimits:
     def __init__(self, max_frame_ms=None, p99_ms=None, max_over_budget=None, span=None, counter=None):
         self.max_frame_ms, self.p99_ms, self.max_over_budget = max_frame_ms, p99_ms, max_over_budget
@@ -1125,7 +1125,7 @@ check(check_result.returncode == 1 and json.loads(check_result.stdout)[0]["limit
       and subprocess.run([sys.executable, "-I", str(TOOL), "profile", "check", str(check_file), "--max-frame-ms", "10"],
                          capture_output=True, text=True, timeout=60).returncode == 0,
       f"profile check: exit status and JSON on standard output ({check_result.returncode}, {check_result.stdout.strip()})")
-# Exports (X1.10): Chrome trace events, speedscope sampled profiles and folded stacks.
+# Exports: Chrome trace events, speedscope sampled profiles and folded stacks.
 chrome_export = json.loads(xodk.profile_export_chrome(capture))["traceEvents"]
 chrome_meta = {entry["args"]["name"] for entry in chrome_export if entry.get("ph") == "M" and entry.get("name") == "thread_name"}
 outer_begin = [entry for entry in chrome_export if entry.get("ph") == "B" and entry.get("name") == "outer" and entry["ts"] == 1000]
@@ -1148,7 +1148,7 @@ check(len(profiles) == 1 and profiles[0]["type"] == "sampled" and profiles[0]["n
       f"profile export: speedscope sampled profiles, root-to-leaf stacks and source lines ({frames_labels}, {profiles})")
 folded = xodk.profile_export_folded(lined)
 check(folded == "main (main.cpp:200);Work (main.cpp:30) 2\n", f"profile export: folded stacks ({folded!r})")
-# Automatic sample depth (X7.5): after the first second, more than 5% scan-cut samples raise depth= to 32 or 64 KB.
+# Automatic sample depth: after the first second, more than 5% scan-cut samples raise depth= to 32 or 64 KB.
 depth_sampler = xodk.CpuSampler("127.0.0.1", 1, 1000, 16, scan=8, depth=0, auto_depth=True)
 depth_sampler.tsc_khz = 1000  # 1,000 cycles a millisecond: the second is 1,000,000 cycles
 depth_sampler.samples = [xodk.SAMPLE.pack(index * 10000, 0x1000, 0, 0, 7, 0, 0, 0, 0x01 if index < 6 else 0) for index in range(101)]

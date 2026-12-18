@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// The free-block size buckets of the profiler's memory snapshots (X6.3): the heap's free blocks and the GPU heap's use
+// The free-block size buckets of the profiler's memory snapshots: the heap's free blocks and the GPU heap's use
 // the same eight buckets. Bounds in bytes; the last bucket holds everything above the seventh bound.
 #pragma once
 

@@ -26,7 +26,7 @@ export interface Capture {
     // frameStacks: the same stacks as codeFrames indexes, with their lines (captures since lines were recorded).
     cpuSamples?: { hz: number; words: number; scan?: number; mode?: string; dropped: number; stacks: number[][]; frameStacks?: number[][];
         samples: number[][]; levels?: number[]; counters?: { events: [string, string]; deltas: number[][] };
-        gpu?: ([number, number, number] | null)[] };  // [GpuGet, GpuPut, busy] per sample (contract CN2)
+        gpu?: ([number, number, number] | null)[] };  // [GpuGet, GpuPut, busy] per sample
     // The push buffer ring (state block version 12): physical base address and size in bytes.
     pushBuffer?: { base: number; size: number };
     // Counter totals without CPU samples (capture --counters without --samples): two OXOS-PMC info reads.
@@ -580,7 +580,7 @@ export interface Frame {
     gpu?: number;  // the GPU's time for the frame, when read
     passes: { name: string; milliseconds: number }[];
     counters?: [number, number];  // the frame's FRAME_COUNTERS deltas
-    // From the GPU sampler's get/put fields (contract CN2): time the main thread waited for the GPU, and the GPU's busy
+    // From the GPU sampler's get/put fields: time the main thread waited for the GPU, and the GPU's busy
     // and idle time in the frame at the sampling resolution.
     cpuWaitMilliseconds?: number;
     gpuBusyMilliseconds?: number;
@@ -1334,7 +1334,7 @@ function summarizeNv2a(draws: Draw[], combinerSetups: Map<number, Nv2aCombinerSe
     return { combinerSetups: setupRows, programs: programRows, drawPipeline, sampling, targets: targetRows, findings: finishedFindings };
 }
 
-// The GPU lane from the sampler's get/put fields (contract CN2): each sample's busy flag and the backlog between get
+// The GPU lane from the sampler's get/put fields: each sample's busy flag and the backlog between get
 // and put, unwrapped with the push buffer ring's size.
 function summarizeGpuLane(capture: Capture, at: (time: number) => number): GpuLane | null {
     const cpu = capture.cpuSamples;
@@ -2614,7 +2614,7 @@ export function summarizeRange(model: ProfileModel, start: number, end: number):
     };
 }
 
-// The duration histogram of a span name (X7.2): its spans' durations within a range (the whole capture when omitted),
+// The duration histogram of a span name: its spans' durations within a range (the whole capture when omitted),
 // in equal buckets, with p50, p99 and max, and each bucket's first span instance for jumping to it.
 export interface SpanDurationStats {
     name: string;
@@ -2761,7 +2761,7 @@ export function compareModels(first: ProfileModel, second: ProfileModel): Compar
     return rows;
 }
 
-// A differential flame graph's colouring (X7.3): each function's self samples a frame in second minus first (positive:
+// A differential flame graph's colouring: each function's self samples a frame in second minus first (positive:
 // the second capture spends more samples there). Feedback from compareModels' CPU self rows.
 export function compareFlameSelf(first: ProfileModel, second: ProfileModel): Record<string, number> {
     const counts = (model: ProfileModel) => {

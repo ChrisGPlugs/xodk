@@ -167,7 +167,7 @@ def main():
             check(frame.get("draws") == 10 and frame.get("pixels", 0) > 0 and "scene" in frame.get("bySpan", {}),
                   f"a frame captured draw by draw: {frame.get('draws')} draws, {frame.get('pixels')} pixels, "
                   f"{frame.get('overdraw', 0):.2f} times the screen, in {list(frame.get('bySpan', {}))} {frame.get('failure', '')}")
-            # A chosen frame and draw limit (X5.1): the second frame from now, at most 5 of its draws measured.
+            # A chosen frame and draw limit: the second frame from now, at most 5 of its draws measured.
             limited = work / "frame_limited.xprof"
             code, output = tool("profile", "capture", status["xodk.consoleAddress"], "--seconds", "1", "--symbols", str(symbols),
                                 "--out", str(limited), "--frame", "2", "--frame-draws", "5")

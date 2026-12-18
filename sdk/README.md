@@ -50,6 +50,7 @@ int main()
 | | `build/bin/`: the objects and `main.exe` (the same image with DWARF debug information) |
 | `make iso` | a disc image of `build/xbox/` that xemu or an ISO launcher can mount: `build/My_Title/` holds `My_Title.iso` and XODK's ISO launcher as `default.xbe` (`tools/isonator/README.md`) |
 | `make XODK_DEBUG=yes` | the debug build in `build/debug/` ([debugging](docs/debugging.md)) |
+| `make profile` | a capture of the running title in `build/profiles/` and its report; `FOR=` sets the preset, `LABEL=` the file name; `make profile-compare` compares `before` and `after` ([profiler](docs/profiler.md)) |
 
 - Assets: copy or symlink them into `build/xbox/`, or list them in `XODK_DISC_FILES`.
 - Textures: list pictures in `XODK_TEXTURES` and the build compresses them into DDS files ([OpenGL](docs/opengl.md#dds-files)).
@@ -143,15 +144,15 @@ and exceptions when the Makefile sets `XODK_EXCEPTIONS := yes` ([porting](docs/p
 | [`docs/networking.md`](docs/networking.md) | POSIX and Winsock sockets, `xodk::network`, limits, TLS and HTTPS |
 | [`docs/system.md`](docs/system.md) | drives, D:, saves the dashboard lists |
 | [`docs/media.md`](docs/media.md) | video files: formats, playback, seeking |
-| [`docs/profiler.md`](docs/profiler.md) | the profiler guide on one page: what a profiler is, how to use it, each feature with its picture and sample, and links to the findings table and the reference pages (capture options, report JSON, capture format, messages, overhead, internals) |
+| [`docs/profiler.md`](docs/profiler.md) | the profiler guide: the workflow, each feature with its sample, the findings table and the reference pages (capture options, report JSON, capture format, messages, overhead, internals) |
 | [`docs/profiler/reference/capture_format.md`](docs/profiler/reference/capture_format.md) | the `.xprof` capture file: every top-level key, the event tuple and every event type, stacks, CPU samples, pictures, allocations, memory snapshots, threads, logs and switches |
 | [`docs/debugging.md`](docs/debugging.md) | gdb and VS Code on a console and in xemu, deploying, debug builds, logs and screenshots, driving a controller from the PC (`xodk pad`, VS Code's Virtual Controller) |
 | [`docs/porting.md`](docs/porting.md) | building libraries, what ported code sees, bundled libraries, the main thread's stack, title size |
-| [`PERFORMANCE.md`](PERFORMANCE.md) | making a rich picture fit the frame: measuring, colour depth and memory bandwidth, the combiners, draw costs, the NV2A's rules |
+| [`PERFORMANCE.md`](PERFORMANCE.md) | costs measured on consoles: colour depth and memory bandwidth, the combiners, draw cost, audio, memory, and the NV2A's hardware rules |
 | [`docs/cpp_style.md`](docs/cpp_style.md) | the C++ style XODK's code and the samples are written in, recommended for titles |
-| [`AGENTS.md`](AGENTS.md) | the guide for AI coding agents (`CLAUDE.md` imports it): build the best-looking title first, then measure and trade; the console, the rules, building, deploying, playing, screenshotting, debugging and profiling from a terminal, lights-off |
-| [`agents/build_a_title.md`](agents/build_a_title.md), [`agents/ui.md`](agents/ui.md), [`agents/drive_a_console.md`](agents/drive_a_console.md) | for agents: making a title look its best and drawing it the cheap way, building menus and HUDs, and running, playing, debugging and recovering a console with nobody there |
-| [`agents/optimize.md`](agents/optimize.md), [`agents/findings.md`](agents/findings.md), [`agents/measurable_title.md`](agents/measurable_title.md) | for agents: the optimisation loop, every profiler finding with its fixes, and making a title repeatable to profile |
+| [`AGENTS.md`](AGENTS.md) | the guide for AI coding agents (`CLAUDE.md` imports it): the hardware, the rules, and building, deploying, screenshotting, debugging and profiling from a terminal |
+| [`agents/build_a_title.md`](agents/build_a_title.md), [`agents/ui.md`](agents/ui.md), [`agents/drive_a_console.md`](agents/drive_a_console.md) | for agents: rendering and effects, menus and HUDs, console set-up, unattended play-testing, debugging and recovery |
+| [`agents/optimize.md`](agents/optimize.md), [`agents/findings.md`](agents/findings.md), [`agents/measurable_title.md`](agents/measurable_title.md) | for agents: the optimisation loop, every profiler finding with its fixes, and repeatable captures |
 | [`samples/README.md`](samples/README.md) | every sample with its screenshot; each sample's own README says what it shows |
 | `tools/xodk_dash/README.md` | XODK Dash, the debug dashboard |
 | `tools/isonator/README.md` | disc images and their launcher: `make iso`, `xodk isonator` |

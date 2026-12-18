@@ -138,6 +138,21 @@ seconds after it settles.
   the hubs on a thread of its own would end that, but the USB library and the XID driver's device list have no locks
   yet.
 
+## The profiler
+The profiler has three parts, and a change to one is checked against the others:
+- **In the title:** `src/profile` (the event ring, spans, counters, memory snapshots) and OpenGL's per-draw records in
+  `src/engines/opengl/statistics`. The ring's layout and every event type are in `sdk/docs/profiler/reference/capture_format.md`.
+- **On the PC:** `xodk profile` in `tools/xodk/xodk.py` (capture, report, compare, check, whatif, auto) reads the ring through
+  `oxos_gdb` and writes the `.xprof` capture and the report; the findings it ranks are listed in `sdk/docs/profiler/findings.md`
+  and `sdk/agents/findings.md`.
+- **In VS Code:** the Profiler form and the profile view (`tools/vscode_extension/src/profile_*.ts`).
+
+A new event, report key or finding updates the format page, the report page, both findings pages and the view in the
+same change. Tests: `tests/xodk_tool_host` (reports from recorded captures), `tests/profile/run_capture.py` (a capture in
+xemu) and `make vscode_extension_test`. Timings come only from a console: xemu gives counts. The doc pictures are drawn
+from captures by `tools/profile_view_pictures`. The debugger reports which features it has (`OXOS-FEATURES?`); the tool
+gates on those keys, never on a version number.
+
 ## Testing
 - Each change comes with the tests that cover it: host tests in `tests/*_host`, and titles in `tests/` that run in xemu or on a console.
 - **xemu runs offscreen** in automated tests (`SDL_VIDEODRIVER=offscreen`), so no window pops up on the developer's desktop. Offscreen xemu

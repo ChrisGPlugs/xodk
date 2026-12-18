@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// Automatic passes (X5.7): when frame statistics are active and the title did not call BeginPass, a pass starts at each
+// Automatic passes: when frame statistics are active and the title did not call BeginPass, a pass starts at each
 // render target change, named by the target's size and format.
 #pragma once
 

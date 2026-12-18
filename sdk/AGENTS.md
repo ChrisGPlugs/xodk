@@ -162,7 +162,7 @@ extensions.
 | see the screen | `bin/xodk screenshot HOST[:PORT] OUT.png`; `--wait-for-title NAME` |
 | title output | `bin/xodk log HOST [--until TEXT --seconds N] [--grep TEXT] [--all]` |
 | console facts/files | `bin/xodk console info`, `console list PATH`, `console launch NAME`, `console dash` |
-| profile | `make profile FOR=cpu LABEL=before`, then see below |
+| profile | `make profile FOR=cpu LABEL=before`, then see below; `make profile-compare` compares `before` and `after` |
 
 A title that reports on itself logs once a second: frame time, CPU time, GPU time (`GL_TIME_ELAPSED` queries),
 draws, push buffer waits, free memory. `<xodk/graphics/gl/frame_statistics.hpp>` (`gl::CreateFrameStatistics`,

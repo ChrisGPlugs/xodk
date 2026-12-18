@@ -85,7 +85,7 @@ struct xodk_profile_state_block {
     uint32_t requestedFrameCaptureSkip = 0;  // with a start request: frames to skip before the captured frame
     uint32_t captureFrameTrigger = 0;     // 1: the captured frame follows the rolling-buffer trigger's slow frame
     uint32_t requestedCaptureFrameTrigger = 0;  // with a start request: 1 to capture the frame after the trigger
-    // What-if switches (CN3): whatIf and whatIfSite are written by the host (or RequestWhatIf); whatIfActive is the frame
+    // What-if switches: whatIf and whatIfSite are written by the host (or RequestWhatIf); whatIfActive is the frame
     // number once the switches are in force (0: none yet).
     uint32_t whatIf = 0;
     uint32_t whatIfSite = 0;
@@ -317,7 +317,7 @@ static_assert(sizeof(AllocationSlot) == 524);
 AllocationSlot *allocationSlots = nullptr;
 uint32_t *allocationBuckets = nullptr;
 uint32_t allocationBucketMask = 0;
-// The allocation call sites (X6.1, Settings::allocations): one entry per call site, keyed by a hash of the return
+// The allocation call sites (Settings::allocations): one entry per call site, keyed by a hash of the return
 // addresses near the top of the stack copy, with the allocations and frees made there and its first stack copy.
 constexpr size_t ALLOCATION_SITE_BYTES = 528;
 constexpr uint32_t ALLOCATION_SITE_SLOTS = 512;
@@ -333,12 +333,12 @@ struct AllocationSite {
 static_assert(sizeof(AllocationSite) == ALLOCATION_SITE_BYTES);
 AllocationSite *allocationSites = nullptr;
 uint32_t allocationImageEnd = 0;  // the end of the title's image (its return addresses lie in [0x10000, end))
-// Per-frame heap churn counts (X6.1): COUNT events at each EndFrame.
+// Per-frame heap churn counts: COUNT events at each EndFrame.
 std::atomic<uint32_t> frameAllocations{0};
 std::atomic<uint32_t> frameFrees{0};
 std::atomic<uint64_t> frameAllocatedBytes{0};
 std::atomic<uint64_t> frameFreedBytes{0};
-// The memory snapshots (X6.2, X6.3): a ring of the last MEMORY_SNAPSHOT_SLOTS snapshots, the first frame of a recording
+// The memory snapshots: a ring of the last MEMORY_SNAPSHOT_SLOTS snapshots, the first frame of a recording
 // and each Snapshot request.
 constexpr size_t MEMORY_SNAPSHOT_BYTES = 136;
 constexpr uint32_t MEMORY_SNAPSHOT_SLOTS = 16;
@@ -579,7 +579,7 @@ uint32_t ProfilerMemoryBytes()
     return static_cast<uint32_t>(std::min<uint64_t>(bytes, 0xFFFFFFFF));
 }
 
-// Records a snapshot of the memory's use (X6.2, X6.3): the system's image, heap and GPU heap, the heap's and GPU heap's
+// Records a snapshot of the memory's use: the system's image, heap and GPU heap, the heap's and GPU heap's
 // largest free blocks and free-block histograms, and the profiler's own memory.
 void RecordMemorySnapshot(uint32_t snapshot)
 {

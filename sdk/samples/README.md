@@ -16,7 +16,7 @@ them with `make samples` at the top of XODK's source tree. The XBE lands in `bui
 
 ## Profiling
 
-Eight titles, each with one common performance problem and a switch that fixes it. Each README walks the same six steps with pictures of the title and of the profile view: see the problem, capture it, read the verdict, find the cause, fix it and prove the fix ([`docs/profiler.md`](../docs/profiler.md)).
+Eight titles, each with one performance defect and a run-time switch that fixes it. Each README covers the capture, the diagnosis down to the source line, the fix and the before/after comparison. Guide: [`docs/profiler.md`](../docs/profiler.md).
 
 <table>
 <tr>

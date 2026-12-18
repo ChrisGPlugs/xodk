@@ -36,14 +36,19 @@ Consoles need OXOS with its debugger (`oxos_gdb`); set-up for consoles and xemu:
 
 ## Coding agents
 
-`AGENTS.md` at the root of the zip points at `xodk/AGENTS.md`, the core guide for AI coding agents (`xodk/CLAUDE.md`
-imports it for Claude Code): the console, the build, run, debug and measure loop, the rules that keep titles fast
-(`xodk/PERFORMANCE.md`), the code style (`xodk/docs/cpp_style.md`) and a routing table to the rest of the docs. For
-building a title that looks its best an agent reads `xodk/agents/build_a_title.md` and `xodk/agents/ui.md`; for
-running, playing and debugging it with nobody at the console, `xodk/agents/drive_a_console.md`; for optimizing it,
-`xodk/agents/optimize.md`; `xodk/agents/measurable_title.md` makes a title repeatable to profile;
-`xodk/agents/findings.md` lists every profiler finding. Titles started from `hello_world/`
-include the guide automatically through `hello_world/AGENTS.md` and `hello_world/CLAUDE.md`.
+`AGENTS.md` at the root of the zip points at `xodk/AGENTS.md`, the guide for AI coding agents (`xodk/CLAUDE.md` imports
+it for Claude Code). Titles started from `hello_world/` include it through `hello_world/AGENTS.md` and
+`hello_world/CLAUDE.md`.
+
+| Page | Covers |
+|---|---|
+| `xodk/AGENTS.md` | the hardware, the rules, the build, deploy, debug and profile commands, and which page to read for a task |
+| `xodk/PERFORMANCE.md` | costs measured on consoles |
+| `xodk/docs/cpp_style.md` | the code style |
+| `xodk/agents/build_a_title.md`, `xodk/agents/ui.md` | rendering, effects, menus and HUDs |
+| `xodk/agents/drive_a_console.md` | console set-up, unattended play-testing, debugging and recovery |
+| `xodk/agents/optimize.md`, `xodk/agents/findings.md` | the optimisation loop and every profiler finding with its fixes |
+| `xodk/agents/measurable_title.md` | repeatable captures |
 
 ## Licences
 

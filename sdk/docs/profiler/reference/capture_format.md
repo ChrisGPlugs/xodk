@@ -170,7 +170,7 @@ record a stack copy, and CPU samples and allocations do when they were captured.
 | `words` | stack words the sampler read per sample |
 | `scan` | maximum scan entries kept up the stack; 0 without a scan |
 | `dropped` | samples the sampler lost |
-| `gpu` | with the sampler's `gpu` option (`gpusample=1`): per sample, `[GpuGet, GpuPut, busy]` (contract CN2; `busy` is 1 when the GPU was not idle), or null for a record without the fields |
+| `gpu` | with the sampler's `gpu` option (`gpusample=1`): per sample, `[GpuGet, GpuPut, busy]` (`busy` is 1 when the GPU was not idle), or null for a record without the fields |
 | `stacks` | stacks of `names` indices, innermost first |
 | `frameStacks` | the same stacks as `codeFrames` indices, innermost first; absent in captures from before lines were resolved |
 | `samples` | `[time, thread, stackIndex]`: the time-stamp counter, the kernel thread object address, and the index into `stacks` and `frameStacks` |

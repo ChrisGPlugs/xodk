@@ -1761,7 +1761,7 @@ def debugger_udp_address(host, port):
     return address, xemu_debugger_discovery_port(f"{host}:{port}") or DISCOVERY_PORT
 
 
-# --- The NV2A's registers over UDP (OXOS-NV2A?, contract CN1)
+# --- The NV2A's registers over UDP (OXOS-NV2A?)
 
 def profile_nv2a_query(address, port, question=b"OXOS-NV2A? tiles", timeout=0.5):
     """Asks the debugger's OXOS-NV2A? query on UDP (address, port) for the GPU's tile and compression registers: the
@@ -3661,7 +3661,7 @@ class CpuSampler:
         self.address, self.port, self.hz, self.words = address, port, hz, words
         # title: samples only threads in the title's code (OXOS skips idle); all: every tick, idle included (--sample-idle).
         self.mode = mode
-        # Automatic sample depth (X7.5): watch the first second's scan-cut flags and raise depth= when over 5% are cut.
+        # Automatic sample depth: watch the first second's scan-cut flags and raise depth= when over 5% are cut.
         self.auto_depth = auto_depth
         self.auto_checked = False
         self.depth_pending = None
@@ -3672,7 +3672,7 @@ class CpuSampler:
         # 28-byte header.
         self.pmc = pmc
         self.pmc_header = False
-        # GPU get/put fields on every sample (contract CN2, OXOS-FEATURES gpusample=1): 8 bytes after the counters.
+        # GPU get/put fields on every sample (OXOS-FEATURES gpusample=1): 8 bytes after the counters.
         self.gpu = gpu
         self.gpu_header = False
         # While waiting for a trigger a long time, only the last keep_seconds of samples are kept (0: all of them).
@@ -4444,7 +4444,7 @@ def profile_frame_choice(arguments):
 
 
 def service_sampler_depth(sampler):
-    """Raises the sampler's scan depth after its first second when more than 5% of samples were cut (X7.5)."""
+    """Raises the sampler's scan depth after its first second when more than 5% of samples were cut."""
     if sampler is None:
         return
     depth = sampler.deeper_depth_needed()
@@ -7235,7 +7235,7 @@ def profile_stack_labels(frames, limit=12):
 
 
 def profile_audio_summary(count_series, marks):
-    """The audio hardware's figures from the per-frame COUNT events (X6.5): hardware voices in use out of the total,
+    """The audio hardware's figures from the per-frame COUNT events: hardware voices in use out of the total,
     streams' buffered milliseconds, the DSP's load when the hardware exposed it, and the marks of streams running dry."""
     voices = count_series.get("audio voices in use", [])
     totals = count_series.get("audio voices total", [])
@@ -7254,7 +7254,7 @@ def profile_audio_summary(count_series, marks):
 
 
 def profile_memory_map(capture, snapshots, cycles, first_time):
-    """The memory map at the latest memory snapshot (X6.2, X6.3): the title's image, C heap, profiler and GPU heap, the
+    """The memory map at the latest memory snapshot: the title's image, C heap, profiler and GPU heap, the
     free-block histograms, and from OXOS-MEMORY? the kernel, extensions and the rest of the 64 MB (or, without memory=1,
     one computed 'kernel and extensions' block). With two or more snapshots, change holds the first to last deltas."""
     memory_snapshots = capture.get("memorySnapshots") or []
@@ -8212,7 +8212,7 @@ def profile_nv2a_summary(draws, combiner_setups, programs, captured_unmeasured, 
 
 
 def profile_gpu_sampling_summary(capture, draws, nv2a_summary, frame_positions, cycles):
-    """GPU time over the whole capture from the sampler's GPU get/put fields (contract CN2, XN5.2): each kept sample
+    """GPU time over the whole capture from the sampler's GPU get/put fields: each kept sample
     weights the interval (1 / hz) and is attributed to the draw whose push buffer block holds its GpuGet, by call site,
     combiner set-up, vertex program and pass (draw span). Positions are unwrapped with the push buffer ring's size and
     the sample times pick the lap. None without GPU fields or the push buffer's region."""
@@ -8699,7 +8699,7 @@ def profile_compare(arguments):
 
 
 def profile_check_failures(report, arguments):
-    """The limits a capture fails (X1.9): --max-frame-ms on frames.longestMilliseconds, --p99-ms on
+    """The limits a capture fails: --max-frame-ms on frames.longestMilliseconds, --p99-ms on
     frames.p99Milliseconds, --max-over-budget on frames.overBudget, --span NAME=MS on a span's inclusive milliseconds a
     frame, and --counter NAME=VALUE on a counter's last value. Each failure is a dict for the JSON output."""
     failures = []
@@ -9012,7 +9012,7 @@ def profile_export(arguments):
 
 def profile_disassemble_data(capture, function_name, symbols=None):
     """A function disassembled from main.exe with llvm-objdump, with the CPU samples and counter deltas that landed
-    on each instruction and source line (X7.4). At 1 ms sampling the per-instruction figures are statistical."""
+    on each instruction and source line. At 1 ms sampling the per-instruction figures are statistical."""
     cpu = capture.get("cpuSamples") or {}
     if not cpu.get("samples"):
         fail("the capture has no CPU samples: capture with --samples")

@@ -25,6 +25,7 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 - **One-click xemu:** a full emulated console with the debugger, no Xbox needed.
 - **Virtual Controller:** play any console or xemu over the LAN.
 - **Screenshots:** any running title as a PNG over the LAN, in under 2 s.
+- **Profiler:** frame time, CPU samples, per-draw GPU time, memory and file I/O, with findings ranked by ms/frame.
 - **User interface:** XODK UI's themed menus, settings, dialogs, lists and on-screen keyboard, on their own or over a 3D scene.
 - **3D:** OpenGL 1.5 with shaders, DXT textures, Z-cull and GPU timers on the NV2A.
 - **Audio:** APU voices, 3D HRTF and DSP effects.
@@ -37,7 +38,7 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 - **Disc images:** `make iso` builds a disc image of the title that xemu or an ISO launcher can mount.
 - **Performance guide:** real-console timings, plus the GPU traps xemu misses ([`PERFORMANCE.md`](sdk/PERFORMANCE.md), with an
   [effects cookbook](sdk/docs/effects.md)).
-- **Built for AI agents:** steering docs ([`AGENTS.md`](sdk/AGENTS.md), [`agents/`](sdk/agents/)) to build the best-looking title, run, play, debug and profile it on their own, and bring visual trade-offs to you with measured costs.
+- **Built for AI agents:** steering docs ([`AGENTS.md`](sdk/AGENTS.md), [`agents/`](sdk/agents/)) for building, deploying, debugging and profiling a title unattended.
 - **Free to ship:** MIT licence.
 
 ## Debugging
@@ -52,6 +53,7 @@ Debugging over the network or serial needs the **[OXOS](https://github.com/koosc
 - **Screenshots:** VS Code or `xodk screenshot` (OXOS 0.6.8 or later)
 - **Virtual Controller:** VS Code or `xodk pad`, any port, buttons held for chords (a console needs OXOS 0.6.10's remote pad)
 - **Logs and status without stopping the title:** `xodk log`, `xodk status` (OXOS 0.6.9)
+- **Profiler:** VS Code or `xodk profile` (OXOS 0.6.11-BETA or later); guide: [`sdk/docs/profiler.md`](sdk/docs/profiler.md)
 - **Console set-up from the PC:** `xodk doctor` says what is missing, `xodk console setup` installs the dash, and the
   debugger is turned on through XODK Dash
 
@@ -90,6 +92,9 @@ Debugging over the network or serial needs the **[OXOS](https://github.com/koosc
 <td><img src="docs/images/virtual_controller_gamepad.png" alt="The console's screen: XODK's gamepad sample shows a Controller S on port 1 with A and WHITE pressed, the left stick up and left and the right trigger at 79%" width="450"></td>
 </tr>
 </table>
+
+<p><b>VS Code: the profile view of a capture</b><br>
+<img src="sdk/docs/images/profiler_view.png" alt="VS Code with the XODK extension: the profile view of a capture, with timeline rows for frames, GPU, spans, CPU threads, interrupts, memory and counters" width="900"></p>
 
 Set-up: [`sdk/docs/debugging.md`](sdk/docs/debugging.md)
 
@@ -144,7 +149,7 @@ Each is a complete title with its own README, in [`sdk/samples/`](sdk/samples/).
 
 ### Profiling
 
-Eight titles, each with one common performance problem and a switch that fixes it. Each README is a profiler tutorial: diagnosis, root cause to the source line, fix and verification ([`docs/profiler.md`](sdk/docs/profiler.md)). `bin/xodk profile capture HOST` records a running title through the debugger; captures open in the VS Code extension's profile view (timeline, flame graph, disassembly, memory map, hardware counters, before/after comparisons, live profile), and `profile report`, `check`, `compare`, `export`, `disassemble` and `pictures` serve scripts.
+Eight titles, each with one performance defect and a run-time switch that fixes it. Each README covers the capture, the diagnosis down to the source line, the fix and the before/after comparison. Guide: [`docs/profiler.md`](sdk/docs/profiler.md).
 
 <table>
 <tr>
@@ -337,7 +342,7 @@ make package VERSION=0.1.0    # the SDK zip
 | `sdk/` | what ships as is: `xodk.mk`, the umbrella headers, the samples, XODK Dash, the SDK's README |
 | `package/` | the zip's top level: its README and the `hello_world` title |
 | `make/` | the build and the third-party libraries' make fragments |
-| `tools/` | host tools: cxbe, shader tools, the `xodk` deploy and debug tool, the VS Code extension |
+| `tools/` | host tools: cxbe, shader tools, the `xodk` deploy, debug and profile tool, the VS Code extension |
 | `tests/` | host tests and test titles for xemu and consoles |
 | `third_party/` | upstream code as pinned submodules |
 | `docs/` | the code style and the shader assemblers |

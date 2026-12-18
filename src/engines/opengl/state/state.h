@@ -602,7 +602,7 @@ struct ProfilePipeline {
     uint64_t fallbackValue = 0;
     uint8_t fallbackStageCount = 0;
     bool fallbackValid = false;
-    // The captured frame's vertex cache model (X4.5): the indices last drawn, in first-in first-out order, keeping the
+    // The captured frame's vertex cache model: the indices last drawn, in first-in first-out order, keeping the
     // newest vertexCacheCount of vertexCacheLimit.
     std::array<uint32_t, PROFILE_VERTEX_CACHE_MAX> vertexCache{};
     uint32_t vertexCacheCount = 0;
