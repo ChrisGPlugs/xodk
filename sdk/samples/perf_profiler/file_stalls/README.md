@@ -14,7 +14,7 @@ A still picture looks fine. On the console the dot jerks every two seconds, and 
 
 ```sh
 make run
-bin/xodk profile capture HOST --for quick --symbols build/bin/main.exe --out build/profiles/before.xprof
+../../../bin/xodk profile capture HOST --for quick --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
 No console? Open the shipped `captures/before.xprof` in VS Code instead.
@@ -70,7 +70,7 @@ for (size_t piece = 0; piece < LEVEL_BYTES / PIECE_BYTES; piece++) {
 
 ## 5. Fix it
 
-Turn on **Preload** (press A, or `bin/xodk pad --console HOST play fix.pad`). The whole 256 KB file is read once at
+Turn on **Preload** (press A, or `../../../bin/xodk pad --console HOST play fix.pad`). The whole 256 KB file is read once at
 start-up, before any capture, and each part is copied from memory.
 
 ![The same scene with the fix on](screenshot_fixed.png)
@@ -99,7 +99,7 @@ the level" mark (2122 ms before, 2881 ms after: each capture starts at its own m
 | `level data` span | 29.0 ms | 0.75 to 0.79 ms |
 
 ```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "frame:longest<20ms"
+../../../bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "frame:longest<20ms"
 ```
 
 ```text

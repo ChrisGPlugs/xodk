@@ -4468,12 +4468,19 @@ PROFILE_PRESETS = {
 }
 
 
+# Findings that need a fix on a capture that holds its frame budget: memory that never comes back and broken sound.
+PROFILE_OFF_FRAME_FINDINGS = ("leak", "software_mixing_cost", "stream_underruns")
+
+
 def profile_apply_preset(arguments):
     """Fills a capture command's unset options from --for (quick when absent); explicit options win."""
     preset_name = getattr(arguments, "capture_for", None) or "quick"
     preset = PROFILE_PRESETS.get(preset_name)
     if preset is None:
         fail(f"--for {preset_name!r}: give one of {', '.join(PROFILE_PRESETS)}")
+    if preset_name == "hitch" and getattr(arguments, "trigger_frame_ms", None) is None and getattr(arguments, "budget_ms", None):
+        # A hitch is a frame of one and a half budgets: 25 ms at 60 fps, 50 ms for a 30 fps title.
+        arguments.trigger_frame_ms = round(float(arguments.budget_ms) * 1.5)
     for key, value in preset.items():
         if getattr(arguments, key, None) is None:
             setattr(arguments, key, value)
@@ -6428,7 +6435,12 @@ def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=
         bottleneck = "none"
         summary = (f"ON BUDGET. {average:.1f} ms average against {budget:g} ms, "
                    f"{over_budget} of {counted} frames over.{measured_note}")
-    if performance and status == "within_budget":
+    # A leak or an audio stream that runs dry is a defect whatever the frame time is.
+    off_frame = next((item for item in performance if item["id"] in PROFILE_OFF_FRAME_FINDINGS), None)
+    if off_frame is not None and status == "within_budget":
+        next_step = (f"fix {findings.index(off_frame) + 1} ({off_frame['id']}), which the frame budget does not cover; capture again, "
+                     "then `xodk profile compare before.xprof after.xprof`")
+    elif performance and status == "within_budget":
         # Nothing to fix on a capture that holds its budget: the findings then only say where the time that is left goes.
         next_step = "no action needed; the frame is within budget, and the findings show where the rest of its time goes"
     elif performance:
@@ -8601,6 +8613,25 @@ def profile_expect_holds(actual, op, expected):
             "==": actual == expected}[op]
 
 
+# A frame or GPU time that moved by less than this many milliseconds is not a regression, whatever its share.
+PROFILE_REGRESSION_FLOOR_MS = 0.5
+
+
+def profile_key_regression(row):
+    """Whether a regressed compare row fails --fail-on-regression and check --baseline: the frame average, the longest
+    frame, the GPU average, a GPU pass more than 1 ms slower, and the lowest free memory. A row that is in one capture
+    only (a pass the fix added, removed or renamed) is not judged, and neither is a time that moved by less than
+    PROFILE_REGRESSION_FLOOR_MS."""
+    a, b = row.get("a"), row.get("b")
+    if a in (None, 0) or b is None:
+        return False
+    if row["section"] == "frames" and row["name"] in ("average", "longest", "GPU average"):
+        return b - a >= PROFILE_REGRESSION_FLOOR_MS
+    if row["section"] == "GPU passes":
+        return b - a > 1.0
+    return row["section"] == "memory" and row["name"] == "min free memory"
+
+
 def profile_compare(arguments):
     """Prints two captures' measures side by side with a verdict, optional --expect checks and --fail-on-regression;
     text or --json rows. Multiple captures on a side are averaged."""
@@ -8659,10 +8690,7 @@ def profile_compare(arguments):
             failures.append(item)
     if getattr(arguments, "fail_on_regression", False):
         for row in rows:
-            key_performance = ((row["section"] == "frames" and row["name"] in ("average", "longest", "GPU average"))
-                               or (row["section"] == "GPU passes" and row.get("b", 0) - row.get("a", 0) > 1.0)
-                               or (row["section"] == "memory" and row["name"] == "min free memory"))
-            if key_performance and row.get("status") == "regressed" and row.get("a") not in (None, 0):
+            if row.get("status") == "regressed" and profile_key_regression(row):
                 percent = (row["b"] - row["a"]) / abs(row["a"]) * 100.0
                 failures.append({"regression": f"{row['section']}:{row['name']}", "a": row["a"], "b": row["b"],
                                  "percent": percent, "unit": row.get("unit", "")})
@@ -8760,14 +8788,18 @@ def has_check_limits(arguments):
 
 
 def profile_check_regressions(report, baseline, maximum_percent):
-    """Rows that regressed from the baseline beyond maximum_percent of the baseline value."""
+    """The key rows (profile_key_regression) that regressed from the baseline beyond maximum_percent of its value."""
     failures = []
     noise = maximum_percent / 100.0
     for row in profile_compare_rows(baseline, report):
-        if profile_row_change(row, noise) == "regressed" and row.get("a") not in (None, 0):
+        if profile_row_change(row, noise) == "regressed" and profile_key_regression(row):
             failures.append({"limit": "max-regression", "section": row["section"], "name": row["name"],
                              "actual": row["b"], "baseline": row["a"], "maximum": maximum_percent, "unit": "%"})
     return failures
+
+
+# The keys of profile_limits.json (sdk/docs/profiler/reference/capture_options.md, "The limits file").
+PROFILE_LIMITS_KEYS = ("budgetMs", "maxFrameMs", "p99Ms", "maxOverBudget", "span", "counter", "baseline", "maxRegressionPercent")
 
 
 def profile_resolve_check_limits(arguments, capture):
@@ -8793,6 +8825,9 @@ def profile_resolve_check_limits(arguments, capture):
             fail(f"{limits_path}: {error}")
         if not isinstance(limits, dict):
             fail(f"{limits_path}: the limits file is a JSON object")
+        unknown = sorted(set(limits) - set(PROFILE_LIMITS_KEYS))
+        if unknown:
+            fail(f"{limits_path}: unknown key {', '.join(unknown)}; the keys are {', '.join(PROFILE_LIMITS_KEYS)}")
     def pick(cli_key, file_key, default=None):
         value = getattr(arguments, cli_key, None)
         if value is None:
@@ -8812,7 +8847,7 @@ def profile_resolve_check_limits(arguments, capture):
         counters += [str(item) for item in file_counters]
     max_regression = getattr(arguments, "max_regression", None)
     if max_regression is None:
-        max_regression = limits.get("maxRegressionPercent", limits.get("maxRegression", 5.0))
+        max_regression = limits.get("maxRegressionPercent", 5.0)
     if isinstance(max_regression, str):
         max_regression = float(max_regression.rstrip("%"))
     resolved = argparse.Namespace(
@@ -9244,7 +9279,9 @@ def profile_report(arguments):
           f"p99 {frames['p99Milliseconds']:.2f} ms")
     for row in report.get("threadsTable", []):
         if row.get("kernelMilliseconds") is not None:
-            print(f"  thread {row['name']} (0x{row['thread']:08x}): state {row['state']}, priority {row['priority']}, "
+            # An unnamed thread's name is already "thread" and its address.
+            label = row["name"] if row["name"] == f"thread {row['thread']:08x}" else f"thread {row['name']} (0x{row['thread']:08x})"
+            print(f"  {label}: state {row['state']}, priority {row['priority']}, "
                   f"{row['switches']} switches, {row['kernelMilliseconds']} ms in the kernel during the capture")
     switches = report.get("switches")
     if switches:
@@ -9383,12 +9420,13 @@ def profile_report(arguments):
         check = nv2a["hardwareCheck"]
         if check.get("available"):
             if check.get("mismatches"):
-                print(f"hardware target check: {len(check['mismatches'])} mismatch(es) between TARGET records and OXOS-NV2A? tiles")
+                print(f"hardware target check: {len(check['mismatches'])} mismatch(es) between the render target records and the "
+                      "GPU's tile registers (OXOS-NV2A?)")
                 for mismatch in check["mismatches"]:
                     print(f"  target {mismatch['target']} tile {mismatch['tile']}: {mismatch['what']}"
                           + (f" — target {mismatch['targetValue']}, hardware {mismatch['hardwareValue']}" if "targetValue" in mismatch else ""))
-            else:
-                print(f"hardware target check: {check.get('targetsChecked', 0)} target(s) match OXOS-NV2A? tiles")
+            elif check.get("targetsChecked", 0):
+                print(f"hardware target check: {check['targetsChecked']} render target(s) match the GPU's tile registers (OXOS-NV2A?)")
     gpu_sampling = report.get("gpuSampling")
     if gpu_sampling:
         print(f"GPU samples ({gpu_sampling['gpuSamples']} of {gpu_sampling['samples']} samples with GPU fields, "
@@ -9528,7 +9566,8 @@ def profile_report(arguments):
         for entry in frame["bySite"][:8]:
             print(f"    {entry['gpuMilliseconds']:6.2f} ms, {entry['draws']} draws, {entry['pixels']} pixels: {entry['site']}")
     if nv2a:
-        setups = nv2a.get("combinerSetups", [])
+        # A set-up whose draws wrote no pixel in the measured frame cost no fill, so the text report leaves it out.
+        setups = [row for row in nv2a.get("combinerSetups", []) if row.get("pixels")]
         if setups:
             print("combiner set-ups (setup, stages, dead/copy-only, textures read/enabled, draws, GPU ms, pixels, where):")
             for row in setups[:12]:
@@ -11332,7 +11371,8 @@ def main():
     capture_common.add_argument("debugger", nargs="?", help="the debugger's HOST[:PORT] (default: XODK_CONSOLE from the environment or local.mk)")
     capture_common.add_argument("--for", dest="capture_for", choices=sorted(PROFILE_PRESETS),
                                 help="preset options and length: quick (5 s), cpu (5 s, samples), draws (2 s, draws and samples), gpu (3 s, one frame), "
-                                     "memory (8 s, allocations), hitch (rolling trigger, 25 ms, samples), counters (5 s, cache counters and samples); default quick")
+                                     "memory (8 s, allocations), hitch (rolling trigger at 25 ms or 1.5 budgets with --budget, samples), "
+                                     "counters (5 s, cache counters and samples); default quick")
     capture_common.add_argument("--seconds", type=float, default=None,
                                 help="how long to record (default from --for, else 5; with --trigger-frame-ms, seconds of CPU samples kept while waiting)")
     capture_common.add_argument("--symbols", metavar="MAIN_EXE", help="the running title's build/bin/main.exe (default: ./build/bin/main.exe)")

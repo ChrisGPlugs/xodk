@@ -9,7 +9,7 @@ the console did in those milliseconds on a timeline, so you see where the time w
 For every recording, which it calls a capture, the XODK profiler gives you:
 
 - **A verdict:** is the frame on budget, and if not, is the CPU or the GPU the limit.
-- **Findings:** what costs the time, ranked by milliseconds a frame, each with a source line and a fix.
+- **Findings:** what costs the time, by severity and then milliseconds a frame, each with a source line and a fix.
 - **A view:** the capture drawn on a timeline in VS Code, so you can confirm the finding with your own eyes.
 
 ![The profile view](images/profiler_view.png)
@@ -27,6 +27,14 @@ Time runs left to right. Each row is one kind of record:
 
 Zoom with the wheel or W and S, pan with A and D, press 0 for the whole capture and N for the slowest frame.
 Hover anything for its numbers. Click a span, file call, flame bar, card or call site to open its source line.
+
+## Before you start
+
+- **A console** running OXOS 0.6.11-BETA or later with its debugger on. [Debugging](debugging.md) sets up both it
+  and the VS Code extension.
+- **`HOST`** is the console's name or IP address. `make profile` uses `oxos-gdb.local` unless `XODK_CONSOLE` names
+  another.
+- **`bin/xodk`** is the SDK's tool. From a sample's folder its path is `../../../bin/xodk`.
 
 ## How you use it
 
@@ -97,7 +105,9 @@ Measure speed on a console. xemu's timings are your PC's, so its captures give c
 ### Verdict and findings
 
 Every report, and every capture opened in VS Code, starts with the verdict, a trust line that says whether the
-capture is complete, and the findings ranked by cost. Each names a call site and a fix; click the site to open it.
+capture is complete, and the findings: the most severe first, then by cost. Each names a call site and a fix; click
+the site to open it. A title within budget can still leak memory or break up its sound: the next step then names
+that finding.
 [The findings table](profiler/findings.md) explains each one.
 
 ### Frame timeline
@@ -215,7 +225,7 @@ Capture with `--for memory`. Sample: [memory](../samples/perf_profiler/memory/RE
 
 Every file call is recorded with its path, size, time and call site, and drawn as a stripe under the span that made
 it. A long frame full of stripes is a load running inside the game loop. For a stutter that is hard to catch,
-`--for hitch` waits for a frame over 25 ms and records it.
+`--for hitch` waits for a frame over 25 ms, or over one and a half budgets with `--budget`, and records it.
 
 ![One long frame with 256 file calls in it](../samples/perf_profiler/file_stalls/view_before.png)
 
@@ -232,8 +242,8 @@ Capture with `--for quick`. Sample: [audio_thread](../samples/perf_profiler/audi
 ### Compare and check
 
 `profile compare` puts two captures side by side and says what improved and what got worse. `--expect` turns the
-goal into a test, and `--fail-on-regression` fails when anything else got slower. In VS Code, **Compare with…** does
-the same in the view.
+goal into a test, and `--fail-on-regression` fails when frame time, GPU time or free memory got worse. In VS Code,
+**Compare with…** does the same in the view.
 
 ![The same title after the fix](../samples/perf_profiler/cpu_hot_function/view_after.png)
 
@@ -243,7 +253,8 @@ spans  waves:   27.45 ms ->  5.22 ms  (-81%)  improved
 ```
 
 `bin/xodk profile check after.xprof` fails a build when a frame is over budget, or breaks a limit such as
-`--max-frame-ms`. Limits can also live in a `profile_limits.json` file beside the title.
+`--max-frame-ms`. Limits can also live in a `profile_limits.json` file beside the title; its keys are in
+[capture options](profiler/reference/capture_options.md#the-limits-file).
 
 ### Live view and export
 

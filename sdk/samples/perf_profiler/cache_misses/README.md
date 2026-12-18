@@ -13,7 +13,7 @@ The meter reads OVER BUDGET at about 31 fps. The work is one pass over 8,192 ite
 
 ```sh
 make run
-bin/xodk profile capture HOST --for counters --symbols build/bin/main.exe --out build/profiles/before.xprof
+../../../bin/xodk profile capture HOST --for counters --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
 No console? Open the shipped `captures/before.xprof` in VS Code instead.
@@ -60,7 +60,7 @@ total += record.value * (1.0f + 0.001f * static_cast<float>(tag)) + time;
 
 ## 5. Fix it
 
-Turn on **Packed layout** (press A, or `bin/xodk pad --console HOST play fix.pad`). The same values are read from
+Turn on **Packed layout** (press A, or `../../../bin/xodk pad --console HOST play fix.pad`). The same values are read from
 two tight arrays, 64 KB in place of 512 KB.
 
 ![The same scene at 60 fps, meter reading ON BUDGET](screenshot_fixed.png)
@@ -85,7 +85,7 @@ Capture again with the fix on, as `after.xprof`. Open it beside the first, and l
 | L2 lines fetched a frame | 371,005 | 4,210 |
 
 ```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:layout<15ms"
+../../../bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:layout<15ms"
 ```
 
 ```text

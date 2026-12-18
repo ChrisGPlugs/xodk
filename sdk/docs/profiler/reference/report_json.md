@@ -16,7 +16,7 @@
 | `capturedWith` | list | Options inferred or recorded: draws, samples, frame, pictures, allocations, counters, trigger, stream. |
 | `verdict` | object | Status, bottleneck, trust and next step; see Verdict. |
 | `captureQuality` | object | Trust level, problems, lost events, stack cuts, xemu flag and omitted features. |
-| `findings` | list | Capture-quality findings first, then performance findings ranked by cost; see Findings. |
+| `findings` | list | Capture-quality findings first, then performance findings by severity and, within one severity, by cost; see Findings. |
 | `frames` | object | Frame timing; see Frames. |
 | `spans`, `waits` | object | Named span and wait totals by name; see Spans and waits. |
 | `gpu` | object | GPU frames and passes; see GPU. |
@@ -46,7 +46,7 @@
 |---|---|---|
 | `verdict.status` | word | `over_budget`, `within_budget`, `counts_only` or `unknown`. |
 | `verdict.bottleneck` | word | `cpu`, `gpu`, `none`, `unknown`. |
-| `verdict.summary`, `verdict.next` | string | Verdict sentence and next command. |
+| `verdict.summary`, `verdict.next` | string | Verdict sentence and next step. `within_budget` judges frame time only: with a `leak`, `software_mixing_cost` or `stream_underruns` finding, `next` names that finding to fix. |
 | `verdict.trust`, `verdict.trustSummary` | word, string | `good`, `reduced` or `counts`, and the reason. |
 | `verdict.capturedWith` | list | Options as in the header. |
 | `captureQuality.trust`, `summary`, `problems`, `overwritten`, `gaps`, `stacksCutShare`, `xemu`, `omittedFeatures` | mixed | Capture trust and its causes. |
@@ -59,7 +59,7 @@
 | `frames.count`, `counted` | count | Ended frames, and the frames the statistics below count. |
 | `frames.measured[]` | object | Frames measured draw by draw (`frame`, `milliseconds`, `at`). The profiler paces them, so they are not in `counted`, the distribution, `overBudget` or `slowest`. |
 | `frames.averageMilliseconds`, `longestMilliseconds`, `budgetMs`, `p50Milliseconds`, `p90Milliseconds`, `p95Milliseconds`, `p99Milliseconds` | ms | Distribution and budget. |
-| `frames.budgetSource` | text | Where `budgetMs` came from: `--budget`, `set by the title`, the display's rate (`the display's 60 Hz`), the video mode, or `assumed: the capture holds no refresh rate`. |
+| `frames.budgetSource` | text | Where `budgetMs` came from: `--budget`, `set by the title`, `recorded with the capture`, the display's rate (`the display's 60 Hz`), the video mode, or `assumed: the capture holds no refresh rate`. |
 | `frames.overBudget`, `longestOverBudgetRun` | count | Frames over budget and longest run. |
 | `frames.slowest[]` | object | `frame`, `milliseconds`, `at` (ms into capture). |
 | `frames.blanks` | list | Frames by vertical blanks spanned. |

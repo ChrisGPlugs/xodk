@@ -21,7 +21,7 @@ Add these once, before optimising.
    before optimising; the same angle after each kept change must match it.
 7. **A budget.** The title's own target, not always 60 fps: `xodk::profile::SetFrameBudget(33.3f)` in the title
    (recorded in each capture), or `--budget 33.3`, `30fps` or `50hz` on a command. Write it in
-   `build/profiles/target.md` and the limits file; the verdict and `profile check` use it.
+   `build/profiles/target.md` and `profile_limits.json` (`optimize.md`); the verdict and `profile check` use it.
 8. **No debugger stops during a capture.** Screenshots and gdb pause the title; space them out and keep captures
    between them. A capture's last long frame belongs to reading the capture.
 

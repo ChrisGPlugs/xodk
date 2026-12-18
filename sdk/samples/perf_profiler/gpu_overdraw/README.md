@@ -13,7 +13,7 @@ The meter reads OVER BUDGET. The scene is a few boxes behind haze.
 
 ```sh
 make run
-bin/xodk profile capture HOST --for gpu --symbols build/bin/main.exe --out build/profiles/before.xprof
+../../../bin/xodk profile capture HOST --for gpu --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
 No console? Open the shipped `captures/before.xprof` in VS Code instead.
@@ -48,7 +48,7 @@ GPU-bound: more CPU work would not make this frame slower, and less would not ma
 
 ## 5. Fix it
 
-Turn on **Merge layers** (press A, or `bin/xodk pad --console HOST play fix.pad`). The haze becomes one layer with
+Turn on **Merge layers** (press A, or `../../../bin/xodk pad --console HOST play fix.pad`). The haze becomes one layer with
 the combined opacity of the 38.
 
 ![The same scene at 60 fps, meter reading ON BUDGET](screenshot_fixed.png)
@@ -74,7 +74,7 @@ same 110 ms at the same zoom is the same place in both captures.
 | pixels written by `DrawHazeLayer` | 11,673,600 | 307,200 |
 
 ```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "overdraw<3"
+../../../bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "overdraw<3"
 ```
 
 ```text

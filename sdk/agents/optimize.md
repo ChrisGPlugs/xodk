@@ -11,8 +11,15 @@ as a trade-off they decide ([below](#putting-a-trade-off-to-the-person)).
 ## Guard rails
 
 - **Agree the target once, in writing.** Ask the person: which scene, which resolution, 60 or 30 fps, and what may
-  not change visually. Write it in `build/profiles/target.md` and in `profile_limits.json` (the limits `profile check`
-  reads: frame time, p99, over-budget frames, span limits).
+  not change visually. Write it in `build/profiles/target.md` and in `profile_limits.json` in the title's folder, the
+  limits `profile check` reads. Every key is optional and an unknown key is an error:
+
+  ```json
+  {"budgetMs": 33.3, "maxFrameMs": 40, "p99Ms": 34, "maxOverBudget": 1, "span": {"waves": 6.0}, "counter": {"enemies": 64}}
+  ```
+
+  `span` limits a span's inclusive ms a frame and `counter` a counter's last value; `baseline` (a capture's path) and
+  `maxRegressionPercent` add a regression check (`docs/profiler/reference/capture_options.md`, "The limits file").
 - **The picture stays the same unless the person agrees.** Take a screenshot of the settled scene before changing
   anything; after each change, take the same screenshot and compare. A visible trade-off (fewer particles, lower
   resolution, no reflection, no shadows) is the person's decision, not yours: describe what is lost and the measured
@@ -71,9 +78,10 @@ and find structural problems, then verify on a console.
 7. **Change one thing.** Rebuild, start the same scene, capture `after.xprof` with the same preset and options.
    Keep the screenshot comparison.
 8. **Judge.** Run `profile compare before.xprof after.xprof --expect <rule> --fail-on-regression` (the targeted
-   metric must improve beyond noise and no frame or pass may regress), and `profile check after.xprof` against the
-   agreed limits. If it improved beyond noise and the picture matches: keep, commit the title change, and record
-   the row. Otherwise revert and record why.
+   metric must improve beyond noise; the flag fails when the frame average, the longest frame, the GPU average, a
+   GPU pass or the lowest free memory regresses), and `profile check after.xprof` against the agreed limits. If it
+   improved beyond noise and the picture matches: keep, commit the title change, and record the row. Otherwise
+   revert and record why.
 9. **Log.** Add one row to `build/profiles/optimization_log.md`: finding id, file:line, change, before, after,
    kept or reverted, capture names. Keep the capture files beside it.
 10. **Repeat** from step 4 until the stop condition holds, then report: the log, the before/after captures, the

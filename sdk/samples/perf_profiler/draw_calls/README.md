@@ -13,7 +13,7 @@ The meter reads OVER BUDGET. The scene is only a field of textured crates.
 
 ```sh
 make run
-bin/xodk profile capture HOST --for draws --symbols build/bin/main.exe --out build/profiles/before.xprof
+../../../bin/xodk profile capture HOST --for draws --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
 No console? Open the shipped `captures/before.xprof` in VS Code instead.
@@ -54,7 +54,7 @@ glPopMatrix();
 
 ## 5. Fix it
 
-Turn on **Static VBO** and **Sort by texture** (`bin/xodk pad --console HOST play fix.pad`). All crates go into one
+Turn on **Static VBO** and **Sort by texture** (`../../../bin/xodk pad --console HOST play fix.pad`). All crates go into one
 vertex buffer at start-up and are drawn with one call for each texture.
 
 ![The same crates at 60 fps, meter reading ON BUDGET](screenshot_fixed.png)
@@ -80,7 +80,7 @@ same 110 ms at the same zoom is the same place in both captures.
 | draws a frame (with the SDK's own) | 491 | 3 |
 
 ```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:crates<2ms"
+../../../bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:crates<2ms"
 ```
 
 ```text

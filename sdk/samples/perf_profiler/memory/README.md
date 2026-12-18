@@ -14,7 +14,7 @@ The meter reads ON BUDGET. Its second bar, memory used, grows every second: 18.1
 
 ```sh
 make run
-bin/xodk profile capture HOST --for memory --symbols build/bin/main.exe --out build/profiles/before.xprof
+../../../bin/xodk profile capture HOST --for memory --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
 No console? Open the shipped `captures/before.xprof` in VS Code instead.
@@ -56,7 +56,7 @@ pictures uploaded as RGBA8 with no mipmaps, 1 MB each.
 
 ## 5. Fix it
 
-Turn on **Free buffers** and **DXT1** (`bin/xodk pad --console HOST play fix.pad`). The buffers are released, and the
+Turn on **Free buffers** and **DXT1** (`../../../bin/xodk pad --console HOST play fix.pad`). The buffers are released, and the
 pictures are compressed with mipmaps.
 
 ![The same scene with a flat memory bar](screenshot_fixed.png)
@@ -80,7 +80,7 @@ Capture again with the fixes on, as `after.xprof`, and compare the same rows ove
 | Peak GPU heap | 4,846 KB | 3,140 KB |
 
 ```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "allocations:outstanding<64kb"
+../../../bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "allocations:outstanding<64kb"
 ```
 
 ```text

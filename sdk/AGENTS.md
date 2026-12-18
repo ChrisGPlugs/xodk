@@ -188,7 +188,7 @@ tool pick the follow-up capture: `bin/xodk profile auto HOST --symbols build/bin
 | `draws` | a record for each draw call | the CPU is busy feeding the GPU |
 | `gpu` | one frame measured draw by draw | the GPU is the limit |
 | `memory` | allocation call sites | memory shrinks or runs out |
-| `hitch` | waits for a frame over 25 ms, then records it | a stutter that comes and goes |
+| `hitch` | waits for a frame over 25 ms (one and a half budgets with `--budget`), then records it | a stutter that comes and goes |
 | `counters` | Pentium III hardware counters | code is slow with no slow call in it |
 
 **Read** `bin/xodk profile report FILE --json --summary` in this order:
@@ -196,10 +196,12 @@ tool pick the follow-up capture: `bin/xodk profile auto HOST --symbols build/bin
 1. `captureQuality`: `trust` must be `good`. With `problems`, `omittedFeatures` or `xemu` set, take the capture
    again as the first finding says before ranking anything.
 2. `verdict`: `status` (`within_budget`, `over_budget`, or `counts_only` from xemu), `bottleneck` (`cpu`, `gpu`,
-   `none` or `unknown`) and `next`, the step the tool suggests.
-3. `findings[]`, costliest first. Each has `id`, `severity`, `costMsPerFrame`, `summary`, `where[]` (call sites as
-   `function (file:line)`, costliest first), `fix[]` (cheapest fix first), `confidence` (`measured` or `inferred`)
-   and, when the capture lacks the data to be sure, `captureMore`: the capture to take before changing code.
+   `none` or `unknown`) and `next`, the step the tool suggests. `within_budget` is about frame time only: a leak or
+   an audio stream that runs dry still needs its fix, and `next` then names that finding.
+3. `findings[]`, the most severe first and then the costliest. Each has `id`, `severity`, `costMsPerFrame`,
+   `summary`, `where[]` (call sites as `function (file:line)`, costliest first), `fix[]` (cheapest fix first),
+   `confidence` (`measured` or `inferred`) and, when the capture lacks the data to be sure, `captureMore`: the
+   capture to take before changing code.
    `agents/findings.md` has every id with how to confirm it.
 4. `frames`, `topSpans`, `topFunctions`, `topLines` for the numbers behind them.
 
@@ -228,7 +230,9 @@ change no pixel; ask before any that does.
 title's own budget in place of 16.7 ms. The budget is the title's target, not always 60 fps: set it in the title with
 `xodk::profile::SetFrameBudget(33.3f)`, or pass `--budget 30fps` (or `50hz`, `20`) to any profile command. Use
 `profile check FILE --max-frame-ms MS --p99-ms MS --max-over-budget N --span NAME=MS --counter NAME=VALUE` in a
-script. Differences under 5% are noise; code layout moves copy-bound timings; compare only same-option captures.
+script, or keep the limits in `profile_limits.json` (`agents/optimize.md` shows one). `--fail-on-regression` judges
+the frame average, the longest frame, the GPU average, each GPU pass and the lowest free memory. Differences under
+5% are noise; code layout moves copy-bound timings; compare only same-option captures.
 
 **Console vs xemu.** Take timing captures on a console. xemu reports counts, bytes, pixels and static facts only;
 its verdict says `counts_only`.

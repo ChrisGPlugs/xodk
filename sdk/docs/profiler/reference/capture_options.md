@@ -79,7 +79,7 @@ and shows the command its choices make.
 | `draws` | 2 | `--draws --samples 1000` |
 | `gpu` | 3 | `--frame 1` |
 | `memory` | 8 | `--allocations` |
-| `hitch` | 3 | `--frame after-trigger --trigger-frame-ms 25 --samples 1000` |
+| `hitch` | 3 | `--frame after-trigger --trigger-frame-ms 25 --samples 1000`; with `--budget`, the trigger is one and a half budgets |
 | `counters` | 5 | `--counters cache --samples 1000` |
 
 ## Other profile commands
@@ -89,14 +89,39 @@ and shows the command its choices make.
 | `profile report FILE [--json] [--summary]` | Text report, full JSON, or short JSON summary. |
 | `profile auto HOST [--for PRESET] [--symbols FILE] [--json] [--summary]` | Quick capture, classify, follow-up capture, one report. |
 | `profile features HOST` | The debugger's feature list as JSON. |
-| `profile compare BEFORE AFTER [--json] [--expect RULE] [--fail-on-regression]` | Side-by-side measures with a verdict and optional checks; multiple captures with `--`. |
-| `profile check FILE [limits] [--limits FILE] [--baseline BEFORE] [--max-regression PERCENT]` | Pass or fail against limits (default: one frame over budget); exit 1 on failure. |
+| `profile compare BEFORE AFTER [--json] [--expect RULE] [--fail-on-regression]` | Side-by-side measures with a verdict and optional checks; multiple captures with `--`. `--fail-on-regression` exits 1 when a key measure regressed beyond noise. |
+| `profile check FILE [limits] [--limits FILE] [--baseline BEFORE] [--max-regression PERCENT]` | Pass or fail against limits (default: one frame over budget); `--baseline` fails when a key measure regressed beyond `--max-regression`; exit 1 on failure. |
 | `profile export FILE --format chrome|speedscope|folded [--out FILE]` | Export trace or stacks. |
 | `profile disassemble FILE --function NAME [--symbols FILE] [--json]` | Disassemble a function with samples and counter deltas. |
 | `profile pictures FILE FOLDER` | Write frame replay pictures as PNG. |
 | `profile live HOST --symbols FILE [--json-lines]` | Follow a running title's frames and spans. |
 | `profile whatif HOST --symbols FILE [--frames N] [--site FILE:LINE] [--json] [SWITCHES]` | Measure what-if switches on the GPU. |
 | `profile counters` | List hardware counter events and presets. |
+
+The key measures of `--fail-on-regression` and `--baseline` are the frame average, the longest frame and the GPU
+average (each by 0.5 ms or more), a GPU pass more than 1 ms slower, and the lowest free memory. A row that is in one
+capture only, such as a GPU pass the fix removed or renamed, is not judged.
+
+## The limits file
+
+`profile check` reads `profile_limits.json` from the title's folder, else from the current folder, or the file
+`--limits` names. An option on the command line overrides the same limit in the file; `--span` and `--counter` add to
+the file's. Every key is optional, and an unknown key is an error.
+
+| Key | Value | Same as |
+|---|---|---|
+| `budgetMs` | Frame budget in milliseconds. | `--budget` |
+| `maxFrameMs` | Longest frame allowed, in milliseconds. | `--max-frame-ms` |
+| `p99Ms` | 99th-percentile frame allowed, in milliseconds. | `--p99-ms` |
+| `maxOverBudget` | Frames allowed over budget. | `--max-over-budget` |
+| `span` | Object of span name to inclusive milliseconds a frame, or a list of `NAME=MS`. | `--span` |
+| `counter` | Object of counter name to its highest last value, or a list of `NAME=VALUE`. | `--counter` |
+| `baseline` | Path of a before capture, absolute or relative to the limits file. | `--baseline` |
+| `maxRegressionPercent` | Regression allowed against the baseline; 5 without it. | `--max-regression` |
+
+```json
+{"budgetMs": 33.3, "maxFrameMs": 40, "p99Ms": 34, "maxOverBudget": 1, "span": {"waves": 6.0}, "counter": {"enemies": 64}}
+```
 
 ## What each option needs
 

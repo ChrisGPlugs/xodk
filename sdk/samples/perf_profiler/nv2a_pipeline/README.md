@@ -14,7 +14,7 @@ The meter reads OVER BUDGET at 30 fps, for one small mound and a floor.
 
 ```sh
 make run
-bin/xodk profile capture HOST --for gpu --symbols build/bin/main.exe --out build/profiles/before.xprof
+../../../bin/xodk profile capture HOST --for gpu --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
 No console? Open the shipped `captures/before.xprof` in VS Code instead.
@@ -61,7 +61,7 @@ Pixel work is cheap here, so the terrain's 32 ms are its long vertex program.
 
 ## 5. Fix it
 
-Turn the switches on in the order the panel gives (`bin/xodk pad --console HOST play fix.pad` turns on all three):
+Turn the switches on in the order the panel gives (`../../../bin/xodk pad --console HOST play fix.pad` turns on all three):
 
 - **Short program** cuts the vertex program from 105 slots to 8. This fix matters most.
 - **Minimal combiner** enables one stage in place of eight.
@@ -91,7 +91,7 @@ Capture again with the fix on, as `after.xprof`. Open it beside the first, and l
 | Floor pass | 1.24 ms | 0.48 ms |
 
 ```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:terrain<10ms"
+../../../bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:terrain<10ms"
 ```
 
 ```text
@@ -106,6 +106,6 @@ The floor row is the combiner and filter fixes alone. A card's time is a typical
 by draw is slower, so its time is in brackets.
 
 To measure each setting before changing code, choose **What-if** in VS Code's Profiler form, or run
-`bin/xodk profile whatif`.
+`../../../bin/xodk profile whatif`.
 
 `make verify` runs the same compare on the shipped captures.

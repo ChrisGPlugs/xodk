@@ -15,7 +15,7 @@ The frame bar is fine at 62 fps. The meter still reads OVER BUDGET because of it
 
 ```sh
 make run
-bin/xodk profile capture HOST --for cpu --symbols build/bin/main.exe --out build/profiles/before.xprof
+../../../bin/xodk profile capture HOST --for cpu --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
 No console? Open the shipped `captures/before.xprof` in VS Code instead.
@@ -59,7 +59,7 @@ The functions table agrees: `fmodf`, `sinf` and the helpers under them have abou
 
 ## 5. Fix it
 
-Turn on **Wavetable** (press A, or `bin/xodk pad --console HOST play fix.pad`). Each partial then reads a table with
+Turn on **Wavetable** (press A, or `../../../bin/xodk pad --console HOST play fix.pad`). Each partial then reads a table with
 an integer phase.
 
 ![The same bars with the audio thread bar within budget](screenshot_fixed.png)
@@ -86,7 +86,7 @@ Capture again with the fix on, as `after.xprof`. Open it beside the first, and l
 | Least sound queued | 0 ms | 39 ms |
 
 ```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:audio: SDL mix<4ms"
+../../../bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:audio: SDL mix<4ms"
 ```
 
 ```text

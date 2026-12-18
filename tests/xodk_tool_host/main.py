@@ -1339,6 +1339,11 @@ memory = xodk.profile_apply_preset(preset_namespace("memory"))
 hitch = xodk.profile_apply_preset(preset_namespace("hitch"))
 check(memory.allocations and memory.seconds == 8.0 and hitch.frame == "after-trigger" and hitch.trigger_frame_ms == 25,
       "profile presets: memory and hitch defaults")
+# A hitch is a frame of one and a half budgets, so a 30 fps title's ordinary frames do not trigger the capture.
+hitch_at_30 = xodk.profile_apply_preset(preset_namespace("hitch", budget_ms=33.3))
+hitch_explicit = xodk.profile_apply_preset(preset_namespace("hitch", budget_ms=33.3, trigger_frame_ms=40))
+check(hitch_at_30.trigger_frame_ms == 50 and hitch_explicit.trigger_frame_ms == 40,
+      f"profile presets: the hitch trigger follows --budget ({hitch_at_30.trigger_frame_ms}, {hitch_explicit.trigger_frame_ms})")
 auto_reports = [
     {"verdict": {"status": "over_budget", "bottleneck": "gpu"}, "findings": [], "draws": {"count": 0}, "cpu": {"samples": 0}},
     {"verdict": {"status": "over_budget", "bottleneck": "cpu"}, "findings": [], "draws": {"count": 0}, "cpu": {"samples": 0}},
@@ -1419,7 +1424,7 @@ for name in guide_features:
         guide_problems.append(f"#{name}: no sample link")
     if len(body.split()) > 170:
         guide_problems.append(f"#{name}: {len(body.split())} words")
-if len(guide_doc.split()) > 2200:
+if len(guide_doc.split()) > 2300:
     guide_problems.append(f"{len(guide_doc.split())} words")
 guide_pictures = re.findall(r"!\[[^\]]+\]\(([^)]+\.png)\)", guide_doc)
 if len(guide_pictures) < 9 or "images/profiler_view.png" not in guide_pictures:
@@ -1589,6 +1594,66 @@ for sample, (expected_id, expected_line) in reference_expectations.items():
             if sample == "nv2a_pipeline" and any(finding["category"] == "nv2a" for finding in performance):
                 reference_problems.append(f"{sample}/after: an NV2A finding remains")
 check(not reference_problems, f"reference captures: planted finding and line come first, and are gone after the fix ({reference_problems[:4]})")
+
+# A title that holds its frame budget can still leak or break up its sound: the next step names that finding, and a
+# fixed capture's says there is nothing to do.
+def sample_capture(sample, side):
+    return sdk_root / "samples" / "perf_profiler" / sample / "captures" / f"{side}.xprof"
+
+
+next_steps = {(sample, side): xodk.profile_report_data(xodk.read_profile_capture(sample_capture(sample, side)))["verdict"]
+              for sample in ("memory", "audio_thread") for side in ("before", "after")}
+check(all(verdict["status"] == "within_budget" for verdict in next_steps.values())
+      and next_steps[("memory", "before")]["next"].startswith("fix 1 (leak)")
+      and next_steps[("audio_thread", "before")]["next"].startswith("fix 1 (software_mixing_cost)")
+      and next_steps[("memory", "after")]["next"].startswith("no action needed")
+      and next_steps[("audio_thread", "after")]["next"].startswith("no action needed"),
+      f"profile report: a leak or broken audio on a frame within budget is the next step ({[v['next'][:28] for v in next_steps.values()]})")
+
+# --fail-on-regression and check --baseline judge the same key rows. A GPU pass that only one capture has (the fix
+# removed or renamed it) is not judged, and every shipped fix passes both against its own before capture.
+one_sided = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "compare", str(sample_capture("cpu_hot_function", "before")),
+                            str(sample_capture("gpu_overdraw", "after")), "--fail-on-regression", "--quiet", "--json"],
+                           capture_output=True, text=True, timeout=120)
+one_sided_rows = json.loads(one_sided.stdout) if one_sided.stdout.startswith("[") else []
+check("Traceback" not in one_sided.stderr and any(row["section"] == "GPU passes" and (row["a"] is None) != (row["b"] is None)
+                                                  for row in one_sided_rows),
+      f"profile compare: --fail-on-regression with a GPU pass in one capture only ({one_sided.returncode}, {one_sided.stderr[-80:]!r})")
+baseline_problems = []
+for sample in reference_expectations:
+    fixed = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "check", str(sample_capture(sample, "after")),
+                            "--baseline", str(sample_capture(sample, "before"))], capture_output=True, text=True, timeout=120)
+    broken = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "compare", str(sample_capture(sample, "after")),
+                             str(sample_capture(sample, "before")), "--fail-on-regression", "--quiet"],
+                            capture_output=True, text=True, timeout=120)
+    if fixed.returncode != 0:
+        baseline_problems.append(f"{sample}: the fix fails its baseline ({fixed.stdout[:120]})")
+    if "Traceback" in broken.stderr:
+        baseline_problems.append(f"{sample}: compare raised")
+check(not baseline_problems, f"profile check: every shipped fix passes --baseline against its before capture ({baseline_problems[:3]})")
+slower = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "check", str(sample_capture("cpu_hot_function", "before")),
+                         "--baseline", str(sample_capture("cpu_hot_function", "after")), "--max-over-budget", "100000"],
+                        capture_output=True, text=True, timeout=120)
+check(slower.returncode == 1 and any(item["limit"] == "max-regression" and item["name"] == "average" for item in json.loads(slower.stdout)),
+      f"profile check: a slower frame average fails --baseline ({slower.returncode})")
+
+# The limits file: an unknown key is an error that names the keys, so a mistyped limit never passes unseen.
+unknown_limits = check_dir / "unknown_limits.json"
+unknown_limits.write_text(json.dumps({"max-frame-ms": 5, "maxFrameMs": 5}))
+unknown_check = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "check", str(sample_capture("gpu_overdraw", "after")),
+                                "--limits", str(unknown_limits)], capture_output=True, text=True, timeout=60)
+known_limits = check_dir / "known_limits.json"
+known_limits.write_text(json.dumps({key: {"budgetMs": 16.7, "maxFrameMs": 5, "p99Ms": 5, "maxOverBudget": 0, "span": {},
+                                          "counter": {}, "baseline": str(sample_capture("gpu_overdraw", "before")),
+                                          "maxRegressionPercent": 5}[key] for key in xodk.PROFILE_LIMITS_KEYS}))
+known_check = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "check", str(sample_capture("gpu_overdraw", "after")),
+                              "--limits", str(known_limits)], capture_output=True, text=True, timeout=60)
+limits_page = (profiler_docs / "reference" / "capture_options.md").read_text()
+unknown_message = unknown_check.stdout + unknown_check.stderr
+check(unknown_check.returncode != 0 and "unknown key max-frame-ms" in unknown_message and "maxFrameMs, p99Ms" in unknown_message
+      and known_check.returncode == 1 and {"max-frame-ms", "p99-ms"} == {item["limit"] for item in json.loads(known_check.stdout)}
+      and all(f"| `{key}` |" in limits_page for key in xodk.PROFILE_LIMITS_KEYS),
+      f"profile check: the limits file's keys are documented and an unknown key is refused ({unknown_check.returncode}, {known_check.returncode})")
 
 # The frame measured draw by draw is paced by the profiler: it is listed, and left out of the frame statistics and the
 # verdict. The NV2A sample's fixed capture has one such frame of 27.5 ms and no other frame over budget.

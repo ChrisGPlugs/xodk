@@ -13,14 +13,14 @@ The meter at the top left reads OVER BUDGET: the title runs at about 30 fps and 
 
 ```sh
 make run
-bin/xodk profile capture HOST --for cpu --symbols build/bin/main.exe --out build/profiles/before.xprof
+../../../bin/xodk profile capture HOST --for cpu --symbols build/bin/main.exe --out build/profiles/before.xprof
 ```
 
 No console? Open the shipped `captures/before.xprof` in VS Code instead.
 
 ## 3. Read the verdict
 
-The first lines of the view, and of `bin/xodk profile report`, answer "is it slow, and where do I look" (call sites
+The first lines of the view, and of `../../../bin/xodk profile report`, answer "is it slow, and where do I look" (call sites
 shortened here):
 
 ```text
@@ -53,7 +53,7 @@ Three library calls for each of 40,000 vertices is 120,000 calls a frame.
 
 ## 5. Fix it
 
-Turn on **Sine table** (press A, or `bin/xodk pad --console HOST play fix.pad`). The same line then reads a
+Turn on **Sine table** (press A, or `../../../bin/xodk pad --console HOST play fix.pad`). The same line then reads a
 1,024-entry table built at start-up.
 
 ![The same scene at 60 fps, meter reading ON BUDGET](screenshot_fixed.png)
@@ -78,7 +78,7 @@ Capture again with the fix on, as `after.xprof`. Open it beside the first, and l
 | `waves` span, average | 27.45 ms | 5.22 ms |
 
 ```sh
-bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:waves<15ms"
+../../../bin/xodk profile compare build/profiles/before.xprof build/profiles/after.xprof --expect "span:waves<15ms"
 ```
 
 ```text
