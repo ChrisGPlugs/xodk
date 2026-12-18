@@ -681,14 +681,15 @@ void CheckFramePasses(gl::TextFont *font)
         Skip("pass times from the time stamps", "xemu writes no GPU times");
     }
 
-    // MAX_FRAME_PASSES names in MAX_FRAME_PASSES + 1 calls (one name twice): every name is timed, the last one too.
+    // Eight names in nine calls (one name twice): the repeated name takes one entry, and every name is timed, the last one too.
     if (gpuTimes) {
         gl::FrameStatistics *names = gl::CreateFrameStatistics({.reportSeconds = 0.5f, .printToDebugOutput = false, .name = "title_helpers names"});
-        static constexpr const char *NAMES[gl::MAX_FRAME_PASSES] = {"one", "two", "three", "four", "five", "six", "seven", "eight"};
+        static constexpr int NAME_COUNT = 8;
+        static constexpr const char *NAMES[NAME_COUNT] = {"one", "two", "three", "four", "five", "six", "seven", "eight"};
         Clock::time_point began = Clock::now();
         while (gl::GetLastFrameReport(names).frames == 0 && Clock::now() - began < std::chrono::seconds(3)) {
             gl::BeginFrame(names);
-            for (int pass = 0; pass < gl::MAX_FRAME_PASSES; pass++) {
+            for (int pass = 0; pass < NAME_COUNT; pass++) {
                 gl::BeginPass(names, NAMES[pass]);
                 glClear(GL_COLOR_BUFFER_BIT);
                 if (pass == 1) {
@@ -700,9 +701,9 @@ void CheckFramePasses(gl::TextFont *font)
             gl::SwapBuffers();
         }
         gl::FrameReport named8 = gl::GetLastFrameReport(names);
-        bool last = named8.passCount == static_cast<uint32_t>(gl::MAX_FRAME_PASSES) && named8.passes[gl::MAX_FRAME_PASSES - 1].frames > 0;
-        Report(last, "a name used twice takes one of the MAX_FRAME_PASSES names: the eighth name is timed",
-               Format("%u names, the last measured in %u frames", named8.passCount, named8.passes[gl::MAX_FRAME_PASSES - 1].frames));
+        bool last = named8.passCount == static_cast<uint32_t>(NAME_COUNT) && named8.passes[NAME_COUNT - 1].frames > 0;
+        Report(last, "a name used twice takes one pass entry: the eighth name is timed",
+               Format("%u names, the last measured in %u frames", named8.passCount, named8.passes[NAME_COUNT - 1].frames));
         gl::DestroyFrameStatistics(names);
     }
 
