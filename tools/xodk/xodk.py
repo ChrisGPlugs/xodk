@@ -11333,6 +11333,29 @@ def add_check_limits(parser):
                         help="fail when counter NAME's last value is over VALUE (repeatable)")
 
 
+def whatif_positionals_first(arguments, whatif_parser):
+    """`profile whatif`'s arguments with its positionals (the debugger, the switches) ahead of its options: argparse takes
+    both positionals at the first one it meets, so switches named after an option were refused."""
+    if arguments[:2] != ["profile", "whatif"]:
+        return arguments
+    positionals = []
+    options = []
+    rest = arguments[2:]
+    index = 0
+    while index < len(rest):
+        argument = rest[index]
+        index += 1
+        if not argument.startswith("-") or argument == "-":
+            positionals.append(argument)
+            continue
+        options.append(argument)
+        action = whatif_parser._option_string_actions.get(argument)
+        if action is not None and action.nargs != 0 and index < len(rest):
+            options.append(rest[index])
+            index += 1
+    return arguments[:2] + positionals + options
+
+
 def main():
     parser = argparse.ArgumentParser(prog="xodk", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -11661,7 +11684,7 @@ def main():
     vscode_parser.add_argument("--sdk", required=True)
     vscode_parser.add_argument("--debug-build", required=True)
     vscode_parser.set_defaults(run=vscode)
-    arguments = parser.parse_args()
+    arguments = parser.parse_args(whatif_positionals_first(sys.argv[1:], whatif_parser))
     if arguments.command not in ("xemu", "vscode", "serial-bridge") and (local_setting("XODK_TARGET") or "console") == "xemu":
         folder = local_setting("XODK_XEMU_FOLDER") or DEFAULT_XEMU_FOLDER
         if not xemu_address(folder, "console"):
