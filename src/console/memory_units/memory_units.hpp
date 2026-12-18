@@ -80,6 +80,8 @@ void Start();
 
 // Writes sectorCount sectors from buffer at firstSector, as ReadSectors reads them. These are raw writes: nothing checks
 // them against the unit's FATX volume, so keeping the volume whole (or formatting it) is the caller's responsibility.
+// Memory units are flash and erase whole blocks, so each command writes a whole 16 KiB group (32 sectors aligned to
+// 32): a write that covers part of a group reads the group's other sectors first. Writing whole aligned groups is faster.
 [[nodiscard]] AccessResult WriteSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorCount, const void *buffer);
 
 // The entries of the folder at path on the unit's FATX volume ("\" for its top, "\Saves"; "/" also separates), as

@@ -57,6 +57,46 @@ std::string Names(const std::vector<storage::DirectoryEntry> &entries)
     return names;
 }
 
+// What each sector of got holds, in runs: "0-31 as wanted, 32-39 as before" (or "neither": not as wanted nor as before),
+// and the first differing byte of the first sector that is not as wanted.
+std::string DescribeSectors(const std::vector<uint8_t> &got, const std::vector<uint8_t> &wanted, const std::vector<uint8_t> &old)
+{
+    constexpr size_t SECTOR = memory_units::SECTOR_BYTES;
+    std::string runs;
+    std::string firstDifference;
+    const char *runKind = nullptr;
+    size_t runStart = 0;
+    size_t sectors = got.size() / SECTOR;
+    for (size_t sector = 0; sector <= sectors; sector++) {
+        const char *kind = nullptr;
+        if (sector < sectors) {
+            auto at = [&](const std::vector<uint8_t> &data) {
+                return data.begin() + static_cast<std::ptrdiff_t>(sector * SECTOR);
+            };
+            kind = std::equal(at(got), at(got) + SECTOR, at(wanted)) ? "as wanted" : std::equal(at(got), at(got) + SECTOR, at(old)) ? "as before" : "neither";
+            if (kind != std::string("as wanted") && firstDifference.empty()) {
+                for (size_t index = sector * SECTOR; index < (sector + 1) * SECTOR; index++) {
+                    if (got[index] != wanted[index]) {
+                        char text[96];
+                        std::snprintf(text, sizeof(text), "; first difference at byte %zu: %02x, wanted %02x, before %02x", index, got[index], wanted[index],
+                                      old[index]);
+                        firstDifference = text;
+                        break;
+                    }
+                }
+            }
+        }
+        if (runKind != nullptr && (kind == nullptr || std::string(kind) != runKind)) {
+            runs += (runs.empty() ? "" : ", ") + std::to_string(runStart) + (sector - 1 > runStart ? "-" + std::to_string(sector - 1) : "") + " " + runKind;
+            runStart = sector;
+        }
+        if (runKind == nullptr || (kind != nullptr && std::string(kind) != runKind))
+            runStart = sector;
+        runKind = kind;
+    }
+    return "sectors " + runs + firstDifference;
+}
+
 void CheckUnit(memory_units::MemoryUnit unit)
 {
     char detail[96];
@@ -107,9 +147,30 @@ void CheckUnit(memory_units::MemoryUnit unit)
     result = memory_units::WriteSectors(unit.id, first, COUNT, written.data());
     Check(result == memory_units::AccessResult::SUCCESS, "writing them", memory_units::DescribeAccessResult(result));
     result = memory_units::ReadSectors(unit.id, first, COUNT, back.data());
-    Check(result == memory_units::AccessResult::SUCCESS && back == written, "they read back as written", memory_units::DescribeAccessResult(result));
+    Check(result == memory_units::AccessResult::SUCCESS && back == written, "they read back as written",
+          std::string(memory_units::DescribeAccessResult(result)) + ", " + DescribeSectors(back, written, original));
+    if (back != written) {
+        // A unit that stores its writes late reads them back after a pause.
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        result = memory_units::ReadSectors(unit.id, first, COUNT, back.data());
+        std::printf("memory_units: read again after 1 s: %s, %s\n", memory_units::DescribeAccessResult(result),
+                    DescribeSectors(back, written, original).c_str());
+    }
+    // One sector inside them: memory units erase whole blocks, so the sectors around it must survive the write.
+    constexpr uint32_t ONE = 30;
+    std::vector<uint8_t> expected = written;
+    for (size_t index = 0; index < memory_units::SECTOR_BYTES; index++)
+        expected[ONE * memory_units::SECTOR_BYTES + index] = static_cast<uint8_t>(index ^ 0xC3);
+    result = memory_units::WriteSectors(unit.id, first + ONE, 1, expected.data() + ONE * memory_units::SECTOR_BYTES);
+    if (result == memory_units::AccessResult::SUCCESS)
+        result = memory_units::ReadSectors(unit.id, first, COUNT, back.data());
+    Check(result == memory_units::AccessResult::SUCCESS && back == expected, "one sector written among them leaves the others",
+          std::string(memory_units::DescribeAccessResult(result)) + ", " + DescribeSectors(back, expected, written));
     result = memory_units::WriteSectors(unit.id, first, COUNT, original.data());
     Check(result == memory_units::AccessResult::SUCCESS, "putting them back", memory_units::DescribeAccessResult(result));
+    result = memory_units::ReadSectors(unit.id, first, COUNT, back.data());
+    Check(result == memory_units::AccessResult::SUCCESS && back == original, "they are as they were",
+          std::string(memory_units::DescribeAccessResult(result)) + ", " + DescribeSectors(back, original, original));
     result = memory_units::ReadSectors(unit.id, unit.sectorCount - 1, 2, back.data());
     Check(result == memory_units::AccessResult::OUT_OF_RANGE, "a read past the end", memory_units::DescribeAccessResult(result));
 }

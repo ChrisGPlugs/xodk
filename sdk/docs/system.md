@@ -124,6 +124,8 @@ xodk::console::memory_units::ReadFile(units[0].id, "\\Profile\\save.bin", 64 * 1
 - Every call but `ListMemoryUnits`, `LastFailure`, `LastNote` and `IsLayoutFoundBySearch` sends commands and waits for
   the answers; a transfer that gets none is given up after 5 seconds. Call them when the title can wait (a menu, a
   loading screen), from the title's thread, never from a callback of the USB host.
+- Memory units are flash and erase whole blocks (8 KiB on Microsoft's unit): `WriteSectors` writes whole 16 KiB groups (32
+  sectors aligned to 32), reading the sectors of a group the caller does not write first, so align large writes to 32.
 - Writes are raw: nothing checks them against the FATX volume, so keeping it whole is the caller's job. A volume another
   formatter laid out (`IsLayoutFoundBySearch`) has an inferred cluster table and cluster size: do not write to it by them.
 - A unit pulled out and plugged in again gets a new `id`; a call with the old one gives NOT_CONNECTED (NOT_FOUND for

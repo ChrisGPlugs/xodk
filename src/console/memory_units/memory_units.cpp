@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 #include <windows.h>
 
 namespace xodk::console::memory_units {
@@ -452,8 +453,43 @@ AccessResult ReadSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorC
 
 AccessResult WriteSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorCount, const void *buffer)
 {
+    // Memory units are flash: a write erases every erase block it touches, and the sectors of a block that the command does
+    // not carry read back erased (0xFF); Microsoft's 8 MB unit erases 8 KiB blocks (measured on a 1.6). So every command
+    // writes a whole group of MAX_COMMAND_SECTORS aligned to its size (16 KiB, a memory unit's FATX cluster), with the
+    // group's sectors the caller does not write read from the unit first.
+    AccessResult ready;
+    Unit *unit = ReadyUnit(unitId, &ready);
+    if (unit == nullptr)
+        return ready;
+    if (firstSector > unit->sectorCount || sectorCount > unit->sectorCount - firstSector)
+        return AccessResult::OUT_OF_RANGE;
+    uint32_t unitSectors = unit->sectorCount;
     // The data is only read: it is copied into DMA memory before it is sent.
-    return AccessSectors(unitId, false, firstSector, sectorCount, static_cast<uint8_t *>(const_cast<void *>(buffer)));
+    uint8_t *source = static_cast<uint8_t *>(const_cast<void *>(buffer));
+    std::vector<uint8_t> group;
+    while (sectorCount > 0) {
+        uint32_t groupFirst = firstSector - firstSector % MAX_COMMAND_SECTORS;
+        uint32_t groupCount = std::min(MAX_COMMAND_SECTORS, unitSectors - groupFirst);
+        uint32_t offset = firstSector - groupFirst;
+        uint32_t count = std::min(sectorCount, groupCount - offset);
+        AccessResult result = AccessResult::SUCCESS;
+        if (offset == 0 && count == groupCount) {
+            result = AccessSectors(unitId, false, groupFirst, groupCount, source);
+        } else {
+            group.resize(groupCount * SECTOR_BYTES);
+            result = AccessSectors(unitId, true, groupFirst, groupCount, group.data());
+            if (result == AccessResult::SUCCESS) {
+                std::memcpy(group.data() + offset * SECTOR_BYTES, source, count * SECTOR_BYTES);
+                result = AccessSectors(unitId, false, groupFirst, groupCount, group.data());
+            }
+        }
+        if (result != AccessResult::SUCCESS)
+            return result;
+        firstSector += count;
+        sectorCount -= count;
+        source += count * SECTOR_BYTES;
+    }
+    return AccessResult::SUCCESS;
 }
 
 storage::ListResult ListDirectory(uint32_t unitId, const char *path, std::vector<storage::DirectoryEntry> *entries)
