@@ -4480,7 +4480,7 @@ def profile_apply_preset(arguments):
         fail(f"--for {preset_name!r}: give one of {', '.join(PROFILE_PRESETS)}")
     if preset_name == "hitch" and getattr(arguments, "trigger_frame_ms", None) is None and getattr(arguments, "budget_ms", None):
         # A hitch is a frame of one and a half budgets: 25 ms at 60 fps, 50 ms for a 30 fps title.
-        arguments.trigger_frame_ms = round(float(arguments.budget_ms) * 1.5)
+        arguments.trigger_frame_ms = int(float(arguments.budget_ms) * 1.5 + 0.5)
     for key, value in preset.items():
         if getattr(arguments, key, None) is None:
             setattr(arguments, key, value)

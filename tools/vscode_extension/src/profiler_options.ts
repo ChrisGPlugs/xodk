@@ -33,7 +33,7 @@ export interface ProfilerSettings {
     stream: boolean;
     fromRing: boolean;
     trigger: boolean;
-    triggerFrameMs: string;
+    triggerFrameMs: string;   // empty: hitchTriggerMs of the budget
     afterFrames: string;
     timeout: string;
     keepRecording: boolean;
@@ -95,7 +95,7 @@ export function defaultProfilerSettings(): ProfilerSettings {
         mode: 'capture', console: '', symbols: '', kernelSymbols: '', budget: '',
         preset: 'quick', autoPreset: 'quick', seconds: '', out: '',
         samples: false, sampleHz: '', draws: false, frame: false, frameWhich: '', pictures: false, allocations: false, counters: '',
-        stream: false, fromRing: false, trigger: false, triggerFrameMs: '25', afterFrames: '', timeout: '', keepRecording: false,
+        stream: false, fromRing: false, trigger: false, triggerFrameMs: '', afterFrames: '', timeout: '', keepRecording: false,
         maxFrameMs: '', p99Ms: '', maxOverBudget: '', spanLimits: '', counterLimits: '',
         walkReport: '', rawSamples: '', sampleIdle: false, sampleDepth: '', sampleWords: '', sampleScan: '', frameDraws: '',
         ringBytes: '',
@@ -142,6 +142,13 @@ export function parseBudget(text: string): number | undefined {
     }
     const value = Number(match[1]);
     return (match[2] ?? 'ms').toLowerCase() === 'ms' ? value : Math.round(100000 / value) / 100;
+}
+
+// The frame time a capture waits for when the field is empty: one and a half budgets, or the hitch preset's 25 ms with
+// no budget given (profile_apply_preset in tools/xodk/xodk.py), so a 30 fps title's ordinary frames do not trigger it.
+export function hitchTriggerMs(budget: string): number {
+    const milliseconds = parseBudget(budget);
+    return milliseconds === undefined ? PROFILER_PRESETS.hitch.triggerFrameMs ?? 25 : Math.floor(milliseconds * 1.5 + 0.5);
 }
 
 // What the chosen preset records, for the form to show ticked and locked.
@@ -273,10 +280,12 @@ export function profilerCommand(settings: ProfilerSettings, host: string, symbol
         args.push('--from-ring');
     }
     if (settings.trigger && !settings.fromRing) {
-        const value = settings.triggerFrameMs.trim();
+        // The hitch preset waits for the usual time by itself; any other time, or any other preset, names it.
+        const usual = hitchTriggerMs(budget);
+        const value = settings.triggerFrameMs.trim() || String(usual);
         if (!NUMBER.test(value) || Number(value) <= 0) {
             problems.push('Wait for a frame longer than: give milliseconds');
-        } else if (!implied.trigger || Number(value) !== preset?.triggerFrameMs) {
+        } else if (!implied.trigger || Number(value) !== usual) {
             args.push('--trigger-frame-ms', value);
         }
         number(settings.afterFrames, '--after-frames', 'Frames after the slow one', true);

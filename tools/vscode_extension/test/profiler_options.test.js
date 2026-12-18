@@ -10,7 +10,8 @@ const test = require('node:test');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const out = process.env.XODK_EXTENSION_OUT;
-const { commandLine, defaultProfilerSettings, parseBudget, presetRecords, profilerCommand, withDefaults, WHATIF_SWITCHES } =
+const { commandLine, defaultProfilerSettings, hitchTriggerMs, parseBudget, presetRecords, profilerCommand, withDefaults,
+    WHATIF_SWITCHES } =
     require(out + '/profiler_options.js');
 
 const TOOL = path.join(__dirname, '..', '..', 'xodk', 'xodk.py');
@@ -71,6 +72,42 @@ test('a preset\'s own options are not repeated, and what is added to it is', () 
     }
     made = command({ preset: 'hitch', trigger: true, triggerFrameMs: '40', afterFrames: '4', timeout: '60' });
     assert.deepEqual(made.args.slice(-6), ['--trigger-frame-ms', '40', '--after-frames', '4', '--timeout', '60']);
+});
+
+test('a hitch waits for one and a half budgets, as the tool\'s own preset does', () => {
+    // With the field empty the hitch preset names no time: the tool works out the same one from --budget.
+    for (const budget of ['', '30fps']) {
+        const made = command({ preset: 'hitch', trigger: true, budget });
+        assert.ok(!made.args.includes('--trigger-frame-ms'), budget);
+        assert.deepEqual(made.problems, []);
+    }
+    // A time typed in the field is the person's, also the 25 ms a 30 fps title's every frame is over.
+    let made = command({ preset: 'hitch', trigger: true, triggerFrameMs: '25', budget: '30fps' });
+    assert.deepEqual(made.args.slice(-2), ['--trigger-frame-ms', '25']);
+    made = command({ preset: 'hitch', trigger: true, triggerFrameMs: '50', budget: '30fps' });
+    assert.ok(!made.args.includes('--trigger-frame-ms'));
+    // Another kind of capture that waits for a slow frame names the time, since only the hitch preset has one.
+    made = command({ preset: 'cpu', trigger: true, budget: '30fps' });
+    assert.deepEqual(made.args.slice(-2), ['--trigger-frame-ms', '50']);
+    made = command({ preset: 'cpu', trigger: true });
+    assert.deepEqual(made.args.slice(-2), ['--trigger-frame-ms', '25']);
+    const budgets = ['', '60fps', '50fps', '30fps', '25fps', '15', '17', '33.3', '40ms', '50hz'];
+    const script = [
+        'import argparse, json, sys, importlib.util',
+        'spec = importlib.util.spec_from_file_location("xodk", sys.argv[1])',
+        'xodk = importlib.util.module_from_spec(spec)',
+        'spec.loader.exec_module(xodk)',
+        'def trigger(budget):',
+        '    space = argparse.Namespace(capture_for="hitch", trigger_frame_ms=None, budget_ms=xodk.profile_parse_budget(budget) if budget else None)',
+        '    for name in ("seconds", "samples", "draws", "frame", "allocations", "counters"):',
+        '        setattr(space, name, None)',
+        '    return xodk.profile_apply_preset(space).trigger_frame_ms',
+        'print(json.dumps([trigger(budget) for budget in json.loads(sys.argv[2])]))',
+    ].join('\n');
+    const run = spawnSync('python3', ['-I', '-c', script, TOOL, JSON.stringify(budgets)], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(budgets.map(hitchTriggerMs), JSON.parse(run.stdout));
+    assert.deepEqual(budgets.map(hitchTriggerMs), [25, 25, 30, 50, 60, 23, 26, 50, 60, 30]);
 });
 
 test('a custom capture has every option it ticks, the budget and the kernel symbols', () => {

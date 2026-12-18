@@ -358,6 +358,15 @@ function presetRecords(name) {
         allocations: !!(entry && entry.allocations), counters: !!(entry && entry.counters), trigger: !!(entry && entry.triggerFrameMs) };
 }
 
+// The frame time a capture waits for with the field empty (hitchTriggerMs in profiler_options.ts).
+function hitchTriggerMs(budget) {
+    const match = /^\s*(\d+(?:\.\d+)?)\s*(ms|fps|hz)?\s*$/i.exec(budget || '');
+    if (!match || Number(match[1]) <= 0)
+        return 25;
+    const milliseconds = (match[2] || 'ms').toLowerCase() === 'ms' ? Number(match[1]) : Math.round(100000 / Number(match[1])) / 100;
+    return Math.floor(milliseconds * 1.5 + 0.5);
+}
+
 // The settings as the fields show them.
 function read() {
     const next = Object.assign({}, settings);
@@ -472,6 +481,7 @@ function shape() {
         byId('countersOn').checked = true;
     byId('check-counters').classList.toggle('locked', implied.counters);
     byId('frameWhich').placeholder = preset && preset.frame ? preset.frame : '1';
+    byId('triggerFrameMs').placeholder = String(hitchTriggerMs(settings.budget));
     byId('countersEvents').classList.toggle('hidden', byId('countersPreset').value !== 'events');
     // What this console's debugger cannot do.
     const noSamples = supports && supports.sample === false;
