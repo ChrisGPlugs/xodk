@@ -1,7 +1,7 @@
 > [!IMPORTANT]
 > This repository contains the SDK's source code - Get the pre-built SDK from [XODK releases](https://github.com/kooscode/xodk/releases).
 
-<p align="center"><img src="docs/images/xodk_lineage.svg" alt="nxdk, nxdk-pdclib, xgu, nxdk-sdl3, nxdk-gles11, nxdk-audio, LLVM 21, picolibc, SDL 3.4, lwIP, Mbed TLS, FreeType, Modern DOS, XODK's own OpenGL, video, audio, shaders, UI and debugging, and OXOS flowing into XODK" width="100%"></p>
+<p align="center"><img src="docs/images/xodk_lineage.svg" alt="nxdk, nxdk-pdclib, xgu, nxdk-sdl3, nxdk-gles11, nxdk-audio, LLVM 21, picolibc, SDL 3.4, lwIP, Mbed TLS, FreeType, Modern DOS, XODK's own OpenGL, video, audio, shaders, UI, debugging and Performance Profiler, and OXOS flowing into XODK" width="100%"></p>
 
 <h1 align="center">XODK</h1>
 <p align="center"><b>The Xbox Open Development Kit</b> &nbsp;·&nbsp; pronounced <i>“exotic”</i>: /ɪɡˈzɒtɪk/, <b>ig-ZOT-ik</b></p>
@@ -25,7 +25,7 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 - **One-click xemu:** a full emulated console with the debugger, no Xbox needed.
 - **Virtual Controller:** play any console or xemu over the LAN.
 - **Screenshots:** any running title as a PNG over the LAN, in under 2 s.
-- **Profiler:** frame time, CPU samples, per-draw GPU time, memory and file I/O, with findings ranked by ms/frame.
+- **Performance Profiler:** frame time, CPU samples, per-draw GPU time, memory and file I/O, with findings ranked by severity and ms/frame.
 - **User interface:** XODK UI's themed menus, settings, dialogs, lists and on-screen keyboard, on their own or over a 3D scene.
 - **3D:** OpenGL 1.5 with shaders, DXT textures, Z-cull and GPU timers on the NV2A.
 - **Audio:** APU voices, 3D HRTF and DSP effects.
@@ -53,7 +53,7 @@ Debugging over the network or serial needs the **[OXOS](https://github.com/koosc
 - **Screenshots:** VS Code or `xodk screenshot` (OXOS 0.6.8 or later)
 - **Virtual Controller:** VS Code or `xodk pad`, any port, buttons held for chords (a console needs OXOS 0.6.10's remote pad)
 - **Logs and status without stopping the title:** `xodk log`, `xodk status` (OXOS 0.6.9)
-- **Profiler:** VS Code or `xodk profile` (OXOS 0.6.11-BETA or later); guide: [`sdk/docs/profiler.md`](sdk/docs/profiler.md)
+- **Performance Profiler:** VS Code or `xodk profile` (OXOS 0.6.11-BETA or later); [below](#xodk-performance-profiler)
 - **Console set-up from the PC:** `xodk doctor` says what is missing, `xodk console setup` installs the dash, and the
   debugger is turned on through XODK Dash
 
@@ -93,10 +93,47 @@ Debugging over the network or serial needs the **[OXOS](https://github.com/koosc
 </tr>
 </table>
 
-<p><b>VS Code: the profile view of a capture</b><br>
-<img src="sdk/docs/images/profiler_view.png" alt="VS Code with the XODK extension: the profile view of a capture, with timeline rows for frames, GPU, spans, CPU threads, interrupts, memory and counters" width="900"></p>
-
 Set-up: [`sdk/docs/debugging.md`](sdk/docs/debugging.md)
+
+### XODK Performance Profiler
+
+Captures a running title through the console's debugger and reports where the frame time goes. Timings need a console; xemu gives counts only.
+
+- **Verdict:** on or over the frame budget, CPU-bound or GPU-bound.
+- **Findings:** ranked by severity, then ms/frame, each with its call site and a fix.
+- **Records:** frames, spans, CPU samples, Pentium III hardware counters, per-draw CPU and GPU time, overdraw, NV2A pipeline state, memory, allocations, file I/O and audio.
+- **Profile view:** timeline, flame graph and NV2A pipeline panel in VS Code, linked to the source line.
+- **What-if:** the GPU cost of one part of a draw's state, measured before the fix is written.
+- **Compare and check:** before/after captures side by side, and limits that fail a build.
+- **For agents:** JSON reports with stable finding ids ([`sdk/agents/optimize.md`](sdk/agents/optimize.md)).
+
+```sh
+make profile FOR=cpu    # capture the running title for five seconds and print the report
+```
+
+The report opens with the verdict and the findings (the `cpu_hot_function` sample, call site shortened):
+
+```text
+Verdict: OVER BUDGET, CPU-bound. 34.4 ms average against 16.7 ms, 175 of 175 frames over.
+Findings (ms a frame they cost):
+  1. 23.23 ms  MEDIUM  UpdateWaves (main.cpp:99) carries 67% of the thread's samples
+```
+
+<p><b>The profile view's timeline</b>, each numbered row explained in the <a href="sdk/docs/profiler.md">guide</a><br>
+<img src="sdk/docs/images/profiler_view.png" alt="The profile view of a capture: timeline rows for frames, GPU, spans, CPU threads, interrupts, memory and counters" width="900"></p>
+
+<table>
+<tr>
+<th width="50%"><a href="sdk/samples/perf_profiler/cpu_hot_function/">Flame graph: a hot function, down to its source line</a></th>
+<th width="50%"><a href="sdk/samples/perf_profiler/nv2a_pipeline/">NV2A pipeline panel: one card per call site, findings in red</a></th>
+</tr>
+<tr>
+<td valign="top"><img src="sdk/samples/perf_profiler/cpu_hot_function/view_before.png" alt="The profile view of the cpu_hot_function sample: three late frames on the timeline, and a flame graph whose widest bar, UpdateWaves, holds 78.8% of the CPU samples" width="450"></td>
+<td valign="top"><img src="sdk/samples/perf_profiler/nv2a_pipeline/view_before.png" alt="The profile view of the nv2a_pipeline sample: a GPU-bound frame on the timeline, and the NV2A pipeline panel with dead combiner stages, anisotropic filtering and a long vertex program marked red" width="450"></td>
+</tr>
+</table>
+
+Guide: [`sdk/docs/profiler.md`](sdk/docs/profiler.md) &nbsp;·&nbsp; Worked examples: [eight profiling samples](#profiling)
 
 ## Getting started
 
