@@ -2426,8 +2426,8 @@ def ask_log(probe, address, position, port=DISCOVERY_PORT):
     try:
         while True:
             probe.recvfrom(2048)
-    except (BlockingIOError, InterruptedError):
-        pass
+    except OSError:
+        pass  # nothing waits (Windows reports an error of its own for a socket that has not sent yet)
     finally:
         probe.settimeout(0.5)
     question = b"OXOS-LOG?" + (f" {position}".encode() if position is not None else b"")

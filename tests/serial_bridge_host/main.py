@@ -85,13 +85,16 @@ try:
             answer += gdb.recv(64)
         check(answer == b"+" + packet(b"S05"), "the console's ack and packet reach gdb, without the log line")
     check(bridge.stdout.readline().strip() == "console: booting", "the console's log line is printed")
-    # The keepalive: a NUL every few seconds, nothing else of the bridge's own.
-    time.sleep(tool.KEEPALIVE_SECONDS * 2 + 0.5)
+    # The keepalive: a NUL every few seconds, nothing else of the bridge's own. Two of them, with 3 s to spare: a loaded
+    # machine wakes the bridge late.
     os.set_blocking(console, False)
-    try:
-        extra = os.read(console, 64)
-    except BlockingIOError:
-        extra = b""
+    extra = b""
+    deadline = time.monotonic() + tool.KEEPALIVE_SECONDS * 2 + 3
+    while len(extra) < 2 and time.monotonic() < deadline:
+        try:
+            extra += os.read(console, 64)
+        except BlockingIOError:
+            time.sleep(0.05)
     check(len(extra) >= 2 and extra == tool.KEEPALIVE * len(extra), f"the bridge sends the console only its keepalive ({extra!r})")
 finally:
     bridge.terminate()
