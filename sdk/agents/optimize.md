@@ -111,12 +111,12 @@ choices in `build/profiles/target.md`.
 |---|---|
 | Is the frame over budget, and which thread or GPU? | `--for quick` or `profile auto` |
 | Which span or function, which line? | `--for cpu` (or `--for draws` if draw submission is suspected) |
-| Cache misses, branches, stalls, float assists? | `--for counters` (other presets: `--counters branches|stalls|float`) |
+| Cache misses, branches, stalls, float assists? | `--for counters` (other presets: `--counters branches`, `stalls` or `float`) |
 | Which draw or state group? | `--for draws` |
 | Which GPU draw, overdraw or pass? | `--for gpu`, then `profile whatif` for the cost of one part |
 | Leak, churn, fragmentation, textures? | `--for memory` |
 | A rare hitch or long run? | `--for hitch` or `--stream`; `profile live` to watch |
-| Another tool's view of the CPU samples? | `profile export FILE --format chrome|speedscope|folded` |
+| Another tool's view of the CPU samples? | `profile export FILE --format FORMAT`: `chrome`, `speedscope` or `folded` |
 
 ## Traps
 

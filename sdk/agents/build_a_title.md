@@ -271,5 +271,5 @@ Each sample in [`samples/`](../samples/README.md) is a complete title with a REA
 ## Licences
 
 XODK's code is MIT, so a title may use any licence, closed included. Bundled components keep their own licences
-([`THIRD_PARTY.md`](../THIRD_PARTY.md)); ship their notices (`LICENSES/third_party/`) with a released title. Use only code and
+(`THIRD_PARTY.md`); ship their notices (`LICENSES/third_party/`) with a released title. Use only code and
 assets the user may use.

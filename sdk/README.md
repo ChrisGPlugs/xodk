@@ -149,7 +149,7 @@ and exceptions when the Makefile sets `XODK_EXCEPTIONS := yes` ([porting](docs/p
 | [`docs/debugging.md`](docs/debugging.md) | gdb and VS Code on a console and in xemu, deploying, debug builds, logs and screenshots, driving a controller from the PC (`xodk pad`, VS Code's Virtual Controller) |
 | [`docs/porting.md`](docs/porting.md) | building libraries, what ported code sees, bundled libraries, the main thread's stack, title size |
 | [`PERFORMANCE.md`](PERFORMANCE.md) | costs measured on consoles: colour depth and memory bandwidth, the combiners, draw cost, audio, memory, and the NV2A's hardware rules |
-| [`docs/cpp_style.md`](docs/cpp_style.md) | the C++ style XODK's code and the samples are written in, recommended for titles |
+| `docs/cpp_style.md` | the C++ style XODK's code and the samples are written in, recommended for titles |
 | [`AGENTS.md`](AGENTS.md) | the guide for AI coding agents (`CLAUDE.md` imports it): the hardware, the rules, and building, deploying, screenshotting, debugging and profiling from a terminal |
 | [`agents/build_a_title.md`](agents/build_a_title.md), [`agents/ui.md`](agents/ui.md), [`agents/drive_a_console.md`](agents/drive_a_console.md) | for agents: rendering and effects, menus and HUDs, console set-up, unattended play-testing, debugging and recovery |
 | [`agents/optimize.md`](agents/optimize.md), [`agents/findings.md`](agents/findings.md), [`agents/measurable_title.md`](agents/measurable_title.md) | for agents: the optimisation loop, every profiler finding with its fixes, and repeatable captures |

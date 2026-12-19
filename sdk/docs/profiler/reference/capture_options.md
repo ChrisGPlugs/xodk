@@ -27,8 +27,8 @@ and shows the command its choices make.
 | `--draws` | Record each OpenGL draw's CPU parts, state sent, staging bytes, call site and NV2A pipeline facts. Costs about 1.7 µs a draw on a 1.4. | OpenGL title; debugger memory reads for the capture. |
 | `--samples [HZ]` | Sample stacks at HZ a second (1000 by default); adds call tree, flame graph, source lines and, where supported, GPU fields. Costs about 2% of CPU. | Current OXOS debugger; `main.exe` unwind and line tables. |
 | `--allocations` | Record heap allocation call sites and outstanding blocks; 512-byte stack slot per allocation and free, 4 MB of heap. | Recorder with allocation records; rebuild the title if older. |
-| `--counters PRESET|EVENT,EVENT` | Two Pentium III hardware counters on frames, counter scopes and samples; presets `cache`, `branches`, `ipc`, `stalls`, `float`, `bus`. | Console with counters and current OXOS debugger; `xodk doctor` shows support. |
-| `--frame [N|after-trigger]` | Capture one frame draw by draw: per-draw GPU time and pixels, overdraw; N is the Nth frame or the frame after the trigger's slow frame. Default 1. | A console for GPU time and current OXOS debugger; turns draw records on. |
+| `--counters PRESET\|EVENT,EVENT` | Two Pentium III hardware counters on frames, counter scopes and samples; presets `cache`, `branches`, `ipc`, `stalls`, `float`, `bus`. | Console with counters and current OXOS debugger; `xodk doctor` shows support. |
+| `--frame [N\|after-trigger]` | Capture one frame draw by draw: per-draw GPU time and pixels, overdraw; N is the Nth frame or the frame after the trigger's slow frame. Default 1. | A console for GPU time and current OXOS debugger; turns draw records on. |
 | `--pictures` | Small picture after each draw of one captured frame for frame replay. Slow by design. | Current OXOS debugger; recorder state block version 2 or later. |
 
 ## Long captures and hitches
@@ -91,7 +91,7 @@ and shows the command its choices make.
 | `profile features HOST` | The debugger's feature list as JSON. |
 | `profile compare BEFORE AFTER [--json] [--expect RULE] [--fail-on-regression]` | Side-by-side measures with a verdict and optional checks; multiple captures with `--`. `--fail-on-regression` exits 1 when a key measure regressed beyond noise. |
 | `profile check FILE [limits] [--limits FILE] [--baseline BEFORE] [--max-regression PERCENT]` | Pass or fail against limits (default: one frame over budget); `--baseline` fails when a key measure regressed beyond `--max-regression`; exit 1 on failure. |
-| `profile export FILE --format chrome|speedscope|folded [--out FILE]` | Export trace or stacks. |
+| `profile export FILE --format chrome\|speedscope\|folded [--out FILE]` | Export trace or stacks. |
 | `profile disassemble FILE --function NAME [--symbols FILE] [--json]` | Disassemble a function with samples and counter deltas. |
 | `profile pictures FILE FOLDER` | Write frame replay pictures as PNG. |
 | `profile live HOST --symbols FILE [--json-lines]` | Follow a running title's frames and spans. |
