@@ -21,6 +21,7 @@ import { DISPLAY_LINE, DisplayQuestion, readDisplayAnswer } from './display_answ
 import { Helpers, planSession, SessionSettings, TitlePaths } from './session';
 import { openLiveProfile, openWhatIfProfile, PROFILE_VIEW_TYPE, ProfileEditorProvider } from './profile_view';
 import { lastJson, run } from './tool';
+import { OxosRelease, releaseArguments, releaseChoices } from './oxos_releases';
 import { openProfilerForm, ProfilerFormHost } from './profiler_form';
 import { commandLine, profilerCommand, ProfilerSettings } from './profiler_options';
 import { ControllerAction, ControllerTarget, controllerFollows, showController } from './virtual_pad';
@@ -1557,14 +1558,32 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
         ...(settings().get<boolean>('xemuWindow', true) ? ['--window'] : []),
         // The virtual pad for the Virtual Controller panel and `xodk pad`, where Linux lets this user make one.
         ...(settings().get<boolean>('xemuVirtualPad', true) && uinputWritable() ? ['--pad'] : [])], view);
-    // A new xemu instance in folder: OXOS's latest release (its BIOS, and its xemu disk with OXOS installed) with its
+    // The OXOS release a new xemu instance is made from: picked from the tool's list (newest first, pre-releases
+    // included, the newest selected). undefined: cancelled. An empty tag: the list could not be read, and the tool
+    // takes its newest (and reports why it cannot).
+    const pickOxosRelease = async (): Promise<string | undefined> => {
+        const listed = await tool(['xemu', 'releases', '--json'], true);
+        const choices = releaseChoices(lastJson<{ releases: OxosRelease[] }>(listed.output)?.releases ?? []);
+        if (choices.length === 0) {
+            return '';
+        }
+        const picked = await vscode.window.showQuickPick(choices, { title: 'XODK: the OXOS release for the new xemu instance',
+            placeHolder: 'Enter takes the newest' });
+        return picked?.tag;
+    };
+    // A new xemu instance in folder: an OXOS release (its BIOS, and its xemu disk with OXOS installed) with its
     // debugger turned on and the SDK's own XODK Dash, made without a window. Whether it was made.
     const createXemu = async (folder: string): Promise<boolean> => {
+        const release = await pickOxosRelease();
+        if (release === undefined) {
+            return false;
+        }
         // The tool inside this extension has no SDK beside it: the SDK's dash is named.
         const sdk = await sdkFolder().catch(() => undefined);
         const dash = sdk ? path.join(sdk, 'tools', 'xodk_dash', 'xodk_dash.xbe') : undefined;
-        return toolAction('creating a new xemu instance (downloads OXOS\'s latest release, then boots it once without a window)',
-            ['xemu', 'setup', folder, ...(dash && fs.existsSync(dash) ? ['--launcher-xbe', dash] : [])], view);
+        return toolAction(`creating a new xemu instance (downloads OXOS ${release || 'newest release'}, then boots it once without a window)`,
+            ['xemu', 'setup', folder, ...releaseArguments(release || undefined), ...(dash && fs.existsSync(dash) ? ['--launcher-xbe', dash] : [])],
+            view);
     };
     const defaultXemuFolder = () => settings().get<string[]>('xemuFolders', ['~/.xodk/xemu'])[0] ?? '~/.xodk/xemu';
     // Start Xemu: an instance's own, or (from the view's title, the welcome or the palette) the first folder's, created
@@ -1579,7 +1598,7 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     register('xodk.setupXemu', async (item?: ConsoleItem) => {
         const folder = item?.entry.xemuFolder ?? defaultXemuFolder();
         if (readXemuFolder(folder) !== undefined && !await confirm(`Create a new xemu instance in ${folder}?`,
-            'It replaces the one there: its disk becomes the latest OXOS release\'s xemu disk, and what was on it is lost.', 'Create New')) {
+            'It replaces the one there: its disk becomes the xemu disk of the OXOS release picked next, and what was on it is lost.', 'Create New')) {
             return;
         }
         if (!await createXemu(folder)) {

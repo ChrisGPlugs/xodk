@@ -1824,5 +1824,16 @@ check(xodk.ini_section_values(launcher_disc, "dashboard") == {"dashboard_1": "C:
       and xodk.ini_section_values(launcher_disc, "compatibility").get("launch_dvd_at_boot") == "yes",
       "xemu: with the launcher as the disc the dashboard list stays and the disc starts at power-on")
 
+# xemu setup's OXOS releases: published ones with an xemu disk, newest first, pre-releases included.
+listing = [{"tag_name": "v9.9.9", "draft": True, "assets": [{"name": "oxos_v9.9.9_xemu_disk.zip"}]},
+           {"tag_name": "v0.6.11-BETA", "prerelease": True, "published_at": "2026-12-19T08:00:00Z",
+            "assets": [{"name": "oxos_v0.6.11-BETA.zip"}, {"name": "oxos_v0.6.11-BETA_xemu_disk.zip"}]},
+           {"tag_name": "v0.6.10", "prerelease": False, "published_at": "2026-12-13T08:00:00Z", "assets": [{"name": "oxos_v0.6.10_xemu_disk.zip"}]},
+           {"tag_name": "v0.6.5", "prerelease": False, "published_at": "2026-12-01T08:00:00Z", "assets": [{"name": "oxos_v0.6.5.zip"}]}]
+usable = xodk.oxos_releases_with_xemu_disk(listing)
+check(usable == [{"tag": "v0.6.11-BETA", "prerelease": True, "published": "2026-12-19"},
+                 {"tag": "v0.6.10", "prerelease": False, "published": "2026-12-13"}],
+      f"xemu: the releases to set up from are the published ones with an xemu disk, a pre-release first when it is the newest ({usable!r})")
+
 print(f"xodk_tool_host: done, {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

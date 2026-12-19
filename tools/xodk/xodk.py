@@ -25,6 +25,7 @@ usage:
   xodk console setup [--ftp HOST[:PORT]] [--dry-run] [--no-boot-video] [--debugger OXOS_GDB_XOS]
   xodk console dash [--ftp HOST[:PORT]] [--console HOST[:PORT]] [--active-address ADDRESS] [--timeout SECONDS]
   xodk serial-bridge DEVICE [--port PORT] [--baud BAUD]
+  xodk xemu releases [--json]
   xodk xemu setup [FOLDER] [--oxos-release latest|vX.Y.Z] [--bios BIOS] [--base-disk QCOW2|ZIP] [--debugger OXOS_GDB_XOS]
                   [--launcher-xbe XBE] [--launcher-iso ISO] [--wait-in DRIVE_PATH] [--window]
   xodk xemu start FOLDER [--iso ISO] [--emulator-gdb PORT] [--ftp-port PORT] [--gdb-port PORT] [--http-port PORT]
@@ -117,6 +118,7 @@ import bisect
 import collections
 import fcntl
 import ftplib
+import functools
 import io
 import json
 import math
@@ -10474,15 +10476,66 @@ def set_ini_values(text, values):
     return "\r\n".join(lines) + "\r\n"
 
 
+OXOS_XEMU_DISK = r"oxos_v[0-9.]+[a-z]?(-[A-Za-z0-9]+)?_xemu_disk\.zip"
+OXOS_RELEASES_LISTED = 8
+
+
+def oxos_releases_with_xemu_disk(listing):
+    """The releases of GitHub's listing (newest first) that `xodk xemu setup` can use: published ones with an xemu disk,
+    pre-releases included, as tag, prerelease and published (the date)."""
+    usable = []
+    for release in listing:
+        if release.get("draft") or not any(re.fullmatch(OXOS_XEMU_DISK, asset.get("name", "")) for asset in release.get("assets", [])):
+            continue
+        usable.append({"tag": release.get("tag_name", ""), "prerelease": bool(release.get("prerelease")),
+                       "published": (release.get("published_at") or "")[:10]})
+    return usable
+
+
+@functools.lru_cache(maxsize=None)
+def oxos_releases():
+    """OXOS's newest releases with an xemu disk, newest first (GitHub's /releases/latest leaves pre-releases out, so the
+    listing is read instead)."""
+    import urllib.request
+    address = f"{OXOS_RELEASES}?per_page=30"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": "xodk"}), timeout=30) as answer:
+            listing = json.load(answer)
+    except OSError as error:
+        fail(f"OXOS's releases could not be listed at {address} ({error}); download a release's files and name them (--help)")
+    return oxos_releases_with_xemu_disk(listing)[:OXOS_RELEASES_LISTED]
+
+
+def newest_oxos_release():
+    """The tag of OXOS's newest release with an xemu disk, a pre-release or not."""
+    releases = oxos_releases()
+    if not releases:
+        fail("none of OXOS's releases has an xemu disk; name a release (--oxos-release vX.Y.Z) or its files (--help)")
+    return releases[0]["tag"]
+
+
+def xemu_releases(arguments):
+    """Prints the OXOS releases `xodk xemu setup` can take, newest first; the first is its default."""
+    releases = oxos_releases()
+    if arguments.json:
+        print(json.dumps({"releases": releases}), flush=True)
+        return
+    for index, release in enumerate(releases):
+        kind = "pre-release" if release["prerelease"] else "release"
+        print(f"{release['tag']:<16} {kind:<12} {release['published']}{'  (default)' if index == 0 else ''}", flush=True)
+
+
 def oxos_release_asset(choice, pattern, folder, missing=""):
-    """A file of an OXOS release: choice is a file on this PC (returned as it is), or the release named (latest, vX.Y.Z),
-    whose asset matching pattern is downloaded from GitHub into folder once and checked against the SHA-256 GitHub
-    lists for it."""
+    """A file of an OXOS release: choice is a file on this PC (returned as it is), or the release named (vX.Y.Z, or
+    latest: the newest one, a pre-release or not), whose asset matching pattern is downloaded from GitHub into folder
+    once and checked against the SHA-256 GitHub lists for it."""
     import hashlib
     import urllib.request
     if pathlib.Path(choice).expanduser().is_file():
         return pathlib.Path(choice).expanduser()
-    address = f"{OXOS_RELEASES}/latest" if choice == "latest" else f"{OXOS_RELEASES}/tags/{choice}"
+    if choice == "latest":
+        choice = newest_oxos_release()
+    address = f"{OXOS_RELEASES}/tags/{choice}"
     try:
         with urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": "xodk"}), timeout=30) as answer:
             release = json.load(answer)
@@ -10517,7 +10570,7 @@ def oxos_release_asset(choice, pattern, folder, missing=""):
 
 def xemu_setup(arguments):
     """A folder for debugging in xemu: OXOS's kernel and a copy of a disk with a dashboard, with oxos_gdb turned on
-    through the dashboard's FTP server. By default both come from OXOS's latest release (its BIOS from oxos_vX.Y.Z.zip,
+    through the dashboard's FTP server. By default both come from OXOS's newest release, a pre-release or not (its BIOS from oxos_vX.Y.Z.zip,
     and its xemu disk, which has OXOS installed and starts XODK Dash); --bios, --base-disk and --debugger name files on
     this PC instead, and --launcher-xbe installs another dashboard as C:\\OXOS\\apps\\xodk_dash.xbe. With --launcher-iso
     (a disk whose own dashboard has no FTP server), the launcher is the disc and goes on as C:\\OXOS\\apps\\oxos_ftp.xbe."""
@@ -10527,6 +10580,9 @@ def xemu_setup(arguments):
     folder.mkdir(parents=True, exist_ok=True)
     if running_pid(pid_file) is not None:
         xemu_stop(arguments)
+    if arguments.oxos_release == "latest" and not (arguments.bios and arguments.base_disk):
+        arguments.oxos_release = newest_oxos_release()
+        say(f"OXOS's newest release is {arguments.oxos_release} (`xodk xemu releases` lists the others, --oxos-release takes one)")
     if arguments.bios:
         shutil.copyfile(arguments.bios, folder / "bios.bin")
     else:
@@ -10536,7 +10592,7 @@ def xemu_setup(arguments):
             fail("the OXOS release has no OXOS/bios/bios_vX.Y.Z.bin")
         (folder / "bios.bin").write_bytes(release.read(bioses[0]))
     disk = pathlib.Path(arguments.base_disk) if arguments.base_disk else \
-        oxos_release_asset(arguments.oxos_release, r"oxos_v[0-9.]+[a-z]?(-[A-Za-z0-9]+)?_xemu_disk\.zip", folder,
+        oxos_release_asset(arguments.oxos_release, OXOS_XEMU_DISK, folder,
                            " (OXOS's xemu disk comes with its releases after v0.6.6; until then name a disk with a dashboard: --base-disk)")
     if zipfile.is_zipfile(disk):
         with zipfile.ZipFile(disk) as archive:
@@ -11669,6 +11725,9 @@ def main():
     address_parser.add_argument("folder", nargs="?", default=DEFAULT_XEMU_FOLDER)
     address_parser.add_argument("which", nargs="?", choices=("console", "ftp"), default="console")
     address_parser.set_defaults(run=xemu_print_address)
+    releases_parser = xemu_commands.add_parser("releases", help="list the OXOS releases `xodk xemu setup` can take, newest first")
+    releases_parser.add_argument("--json", action="store_true", help="one line of JSON")
+    releases_parser.set_defaults(run=xemu_releases)
     for name, run in (("setup", xemu_setup), ("start", xemu_start), ("stop", xemu_stop), ("settings", xemu_write_settings)):
         sub = xemu_commands.add_parser(name)
         if name == "settings":
@@ -11692,7 +11751,8 @@ def main():
         sub.set_defaults(run=run)
         if name == "setup":
             sub.add_argument("--oxos-release", default="latest",
-                             help="the OXOS release the BIOS and the disk come from: latest (default) or a tag (v0.6.6), downloaded from GitHub")
+                             help="the OXOS release the BIOS and the disk come from: latest (default: the newest, a pre-release or not) or a tag "
+                                  "(v0.6.6; `xodk xemu releases` lists them), downloaded from GitHub")
             sub.add_argument("--bios", help="OXOS's kernel (bios.bin) on this PC, instead of the release's")
             sub.add_argument("--base-disk", help="a disk with a dashboard on this PC (a .qcow2, or a zip holding one), instead of the release's")
             sub.add_argument("--debugger", help="an oxos_gdb.xos to install over the disk's")

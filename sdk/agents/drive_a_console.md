@@ -32,7 +32,7 @@ With no console, use xemu. Offer to show it: xemu in a window they can watch (`m
   than the SDK's. [`docs/debugging.md`](../docs/debugging.md) has the details.
 - **Or xemu as a console**, all from a terminal (VS Code's extension runs these same commands):
   1. `bin/xodk xemu install` once: xemu for this user (Linux: the release's AppImage in `~/.local/bin`; macOS: Homebrew).
-  2. `make xemu_setup` once: OXOS's latest release and its xemu disk (about 16 MB), the debugger on, XODK Dash. No MCPX
+  2. `make xemu_setup` once: OXOS's newest release (a pre-release or not) and its xemu disk (about 16 MB), the debugger on, XODK Dash. No MCPX
      ROM or other file is needed.
   3. `make xemu` (a window) or `XODK_XEMU_WINDOW=no make xemu` (headless). It returns once the console's debugger and
      dash answer (about 20 s).
@@ -137,7 +137,7 @@ one title into the next.
 
 - **Its screen:** `bin/xodk screenshot`, then open the PNG. Do this after every visual change, a few seconds into the run, and
   compare it with what was intended. Black or half-drawn pictures are bugs. It works in xemu too; an xemu folder set up with an
-  OXOS older than 0.6.8 answers "no `monitor display`": run `make xemu_setup` again for the latest release.
+  OXOS older than 0.6.8 answers "no `monitor display`": run `make xemu_setup` again for the newest release.
 - **Its output:** OpenGL errors appear there too (the first from each place, naming the function), so read it when
   something is not drawn. `xodk::debug::output::Print` (and `printf`) reach gdb's console, the serial port and the debugger's log
   (`bin/xodk log HOST`); `Print` uses the kernel's formatter, which has no floating point (`printf` and `snprintf` have

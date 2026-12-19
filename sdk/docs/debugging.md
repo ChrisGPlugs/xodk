@@ -163,7 +163,7 @@ frame interface), so the title stays online while gdb is attached, with its own 
 
 ## xemu as a console
 
-An emulated console for developing titles, made once: xemu with OXOS's latest release, its debugger turned on and XODK
+An emulated console for developing titles, made once: xemu with OXOS's newest release, its debugger turned on and XODK
 Dash. xemu itself comes from [xemu.app](https://xemu.app) (Linux: the AppImage, made executable, as `xemu` on the PATH;
 macOS: `brew install --cask xemu`); without it the tool and VS Code say so and where to get it. `XODK_XEMU`, `--xemu` or
 VS Code's `xodk.xemuPath` name another place.
@@ -172,13 +172,15 @@ VS Code's `xodk.xemuPath` name another place.
 xodk xemu setup      # or make xemu_setup in a title's folder, or Create New Xemu Instance in VS Code's XODK Consoles view
 ```
 
-- It downloads OXOS's latest release from GitHub once (its BIOS, and its xemu disk with OXOS installed, which starts XODK
-  Dash), checks them against the SHA-256 GitHub lists, and keeps them in `~/.xodk/xemu/downloads`.
+- It downloads OXOS's newest release, a pre-release or not, from GitHub once (its BIOS, and its xemu disk with OXOS
+  installed, which starts XODK Dash), checks them against the SHA-256 GitHub lists, and keeps them in
+  `~/.xodk/xemu/downloads`.
 - It boots xemu once and turns the debugger on through XODK Dash's FTP server. The debugger gets the fixed address
   10.0.2.100, which xemu's port forward reaches.
 - A new EEPROM gets the HD modes (480p, 720p, 1080i) and xemu an HDTV cable: XODK Dash starts at 720p.
-- `--oxos-release vX.Y.Z` takes another release; `--bios`, `--base-disk` and `--debugger` take files on this PC instead,
-  and `--launcher-xbe` installs another dash. Setting up again replaces the disk.
+- `--oxos-release vX.Y.Z` takes another release (`xodk xemu releases` lists them; VS Code asks which). `--bios`,
+  `--base-disk` and `--debugger` take files on this PC instead, and `--launcher-xbe` installs another dash. Setting up
+  again replaces the disk.
 - No title waits for gdb unless F5 asks; `--wait-in E:\FOLDER` makes every title there wait.
 
 ```

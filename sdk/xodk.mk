@@ -52,7 +52,7 @@
 #     make debug           a debug build, deployed, then gdb in this terminal attached to the console
 #     make vscode          .vscode/ beside the Makefile for XODK's VS Code extension: F5 (files already there stay);
 #                          make vscode_manual writes the C/C++ extension's configurations instead
-#     make xemu_setup      makes an emulated console once: xemu with OXOS's latest release, its debugger on, XODK Dash
+#     make xemu_setup      makes an emulated console once: xemu with OXOS's newest release, its debugger on, XODK Dash
 #     make xemu            starts xemu as a console (the folder `xodk xemu setup` made), printing its settings
 #     make xemu_settings   writes those settings into .vscode/settings.json; make xemu_stop stops xemu
 #     make xemu_gdb_server an extra: the title's disc under xemu's own GDB server at localhost:XODK_XEMU_GDB_SERVER
@@ -343,7 +343,7 @@ profile-compare:
 wait_for_console:
 	$(XODK_TOOL) wait $(XODK_CONSOLE_GDB)
 
-# xemu as a console: made once (xemu_setup, without a window: OXOS's latest release downloaded, its xemu disk with the
+# xemu as a console: made once (xemu_setup, without a window: OXOS's newest release downloaded, its xemu disk with the
 # debugger turned on and this SDK's dash), started with its window and the settings that reach it printed; xemu_settings
 # writes them into .vscode/settings.json.
 xemu_setup:

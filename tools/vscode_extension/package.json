@@ -34,7 +34,7 @@
         "viewsWelcome": [
             {
                 "view": "xodkConsoles",
-                "contents": "No console found yet.\n[Start Xemu](command:xodk.startXemu)\nAn emulated console: OXOS's latest release in xemu, with its debugger and XODK Dash, created the first time. It needs xemu.\n[Add Console](command:xodk.addConsole)\nA console on the network or a serial port."
+                "contents": "No console found yet.\n[Start Xemu](command:xodk.startXemu)\nAn emulated console: OXOS's newest release in xemu, with its debugger and XODK Dash, created the first time. It needs xemu.\n[Add Console](command:xodk.addConsole)\nA console on the network or a serial port."
             }
         ],
         "commands": [
