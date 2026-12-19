@@ -61,13 +61,12 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
-          brew install llvm@21 lld@21 binutils i386-elf-gdb make coreutils ffmpeg
+          brew install llvm@21 lld@21 python binutils i386-elf-gdb make coreutils ffmpeg
           # GNU make 4 as make (the SDK's own build needs it; a title builds with macOS's make too, checked below).
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
 
       - name: Restore the tools (Windows)
         if: runner.os == 'Windows'
-        id: windows-tools
         uses: actions/cache@v5
         with:
           path: C:\xodk-ci
@@ -135,7 +134,7 @@ jobs:
 
       - name: Build Hello World with macOS's own make (3.81)
         if: runner.os == 'macOS'
-        run: /usr/bin/make -C build/sdk/hello_world XODK_BUILD_DIR=build_apple_make all iso
+        run: /usr/bin/make -C build/sdk/hello_world XODK_BUILD_DIR=build/apple_make all iso
 
       - name: Build every sample
         if: ${{ !cancelled() }}
