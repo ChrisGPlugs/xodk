@@ -10438,6 +10438,16 @@ def with_debugger_section(text):
     return "\r\n".join(kept) + ("\r\n" if kept else "") + EXTENSION_SECTION
 
 
+def with_xemu_boot_settings(text, dashboard=DASH_PATH):
+    """OXOS's oxos_settings.ini for xemu's disk: dashboard is the first one the kernel starts (None: the list as it is),
+    and a disc in the tray starts at power-on, as XODK Dash starts no disc by itself. Left to itself the kernel starts
+    the disk's own dashboard first, which a base disk's may be one that neither shares the card with the debugger nor
+    has an FTP server."""
+    if dashboard:
+        text = ini_with_section_values(text, "dashboard", {"dashboard_1": dashboard})
+    return ini_with_section_values(text, "compatibility", {"launch_dvd_at_boot": "yes"})
+
+
 def find_sdk_dash():
     """This SDK's XODK Dash: tools/xodk_dash/xodk_dash.xbe above bin/ in an SDK, else in the source tree's build/sdk/xodk;
     None when neither has it."""
@@ -10597,6 +10607,10 @@ def xemu_setup(arguments):
                 pass
             ini = with_debugger_section(b"".join(existing).decode(errors="replace"))
             ftp.storbinary("STOR /C/OXOS/oxos_extensions.ini", io.BytesIO(ini.encode()))
+            # XODK Dash first at power-on (with --launcher-iso the launcher is the disc, which starts by itself).
+            settings = with_xemu_boot_settings(read_console_file(ftp, "/C/OXOS/oxos_settings.ini") or "",
+                                               None if arguments.launcher_iso else DASH_PATH)
+            ftp.storbinary("STOR /C/OXOS/oxos_settings.ini", io.BytesIO(settings.encode()))
     finally:
         xemu_stop(arguments)
     say(f"set up {folder}: start it with `xodk xemu start {folder}`")

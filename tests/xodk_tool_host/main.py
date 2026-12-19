@@ -1809,5 +1809,20 @@ with tempfile.TemporaryDirectory() as eeprom_folder:
     check(not xodk.give_card_even_mac_address(eeprom_folder) and (eeprom_folder / "eeprom.bin").read_bytes() == bytes(written),
           "xemu: an even card MAC address is left as it is")
 
+# xemu's disk: XODK Dash is the dashboard the kernel starts and a disc starts at power-on, with the file's other lines kept.
+fresh = xodk.with_xemu_boot_settings("")
+merged = xodk.with_xemu_boot_settings("[dashboard]\r\ndashboard_1 = C:\\other.xbe\r\ndashboard_2 = C:\\second.xbe\r\n"
+                                      "[compatibility]\r\nlaunch_dvd_at_boot = no\r\nskip_disk_check = yes\r\n")
+check(xodk.ini_section_values(fresh, "dashboard").get("dashboard_1") == xodk.DASH_PATH
+      and xodk.ini_section_values(fresh, "compatibility").get("launch_dvd_at_boot") == "yes",
+      "xemu: a disk without settings gets XODK Dash as its dashboard and starts a disc at power-on")
+check(xodk.ini_section_values(merged, "dashboard") == {"dashboard_1": xodk.DASH_PATH, "dashboard_2": "C:\\second.xbe"}
+      and xodk.ini_section_values(merged, "compatibility") == {"launch_dvd_at_boot": "yes", "skip_disk_check": "yes"},
+      f"xemu: a disk's own settings keep their other lines ({merged!r})")
+launcher_disc = xodk.with_xemu_boot_settings("[dashboard]\r\ndashboard_1 = C:\\other.xbe\r\n", None)
+check(xodk.ini_section_values(launcher_disc, "dashboard") == {"dashboard_1": "C:\\other.xbe"}
+      and xodk.ini_section_values(launcher_disc, "compatibility").get("launch_dvd_at_boot") == "yes",
+      "xemu: with the launcher as the disc the dashboard list stays and the disc starts at power-on")
+
 print(f"xodk_tool_host: done, {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

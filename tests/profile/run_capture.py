@@ -57,7 +57,7 @@ def main():
     work = pathlib.Path(tempfile.mkdtemp(prefix="xodk_profile_"))
     log = None
     try:
-        xemu_console.prepare(work, arguments.bios, arguments.debugger, arguments.launcher_iso, arguments.launcher_xbe, arguments.base_disk)
+        xemu_console.prepare(work, arguments.bios, arguments.debugger, arguments.launcher_xbe, arguments.base_disk)
         status = xemu_console.start(work, iso=iso)
         log = DebuggerLog(status["discoveryAddresses"][1])
         ready = log.wait_for("profile: ready", 180)
