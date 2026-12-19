@@ -19,6 +19,7 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 ## Getting started
 
 1. **Get it:** download `xodk_vX.Y.Z_linux_x86_64.zip` from the [XODK releases](https://github.com/kooscode/xodk/releases) and unzip it.
+   On macOS, [build the SDK from source](#building-the-sdk-from-source): the releases carry the Linux zip only.
 2. **Set up:** follow the install steps in the zip's [`README.md`](package/README.md).
 3. **Build Hello World:** `cd hello_world && make`, then run `build/xbox/default.xbe` on a console, or `make iso` for xemu.
 4. **Go further:** [`sdk/README.md`](sdk/README.md) (`xodk/README.md` in the zip) has the API and the details.
@@ -358,12 +359,19 @@ Eight titles, each with one performance defect and a run-time switch that fixes 
 
 ## Building the SDK from source
 
-Needs Linux x86-64 (or WSL), LLVM 21, GNU make, Python 3, rsync, and a host C/C++ compiler.
+Builds on Linux x86-64 (or WSL), macOS on Apple Silicon and Windows x64. Needs LLVM 21, GNU make 4, Python 3.10 or later
+and a host C/C++ compiler.
+
+- **macOS:** `brew install llvm@21 lld@21 make python binutils i386-elf-gdb`; Homebrew's GNU make is `gmake`.
+- **Windows:** native GNU make with a busybox shell and tools on the PATH (w64devkit 2.9.0 has both), LLVM's 21.1.8
+  release with `XODK_LLVM` naming its folder, and a MinGW host compiler in `HOST_CXX` and `HOST_CC`.
+  [`.github/workflows/build.yml`](.github/workflows/build.yml) has the exact set-up.
 
 ```
 git clone --recursive <this repository> xodk && cd xodk
 make -j16                     # the SDK, in build/sdk/xodk
 make samples                  # every sample
+make host_tests               # the tests that run on this machine (tests/*_host)
 make sample_screenshots       # before a release: every sample in xemu on OXOS, photographed (a black screen fails)
 make package VERSION=0.1.0    # the SDK zip
 ```

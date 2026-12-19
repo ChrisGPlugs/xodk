@@ -116,6 +116,7 @@ import atexit
 import base64
 import bisect
 import collections
+import ctypes
 import ftplib
 import functools
 import io
@@ -247,13 +248,35 @@ def local_setting(name):
     return value
 
 
+def process_runs(pid):
+    """Whether a process with this PID runs. On POSIX os.kill(pid, 0) asks without signalling; on Windows signal 0 is
+    CTRL_C_EVENT, which would interrupt every process of this console, so the process is opened instead."""
+    if sys.platform == "win32":
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        process = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not process:
+            return False
+        exit_code = ctypes.c_ulong()
+        running = bool(kernel32.GetExitCodeProcess(process, ctypes.byref(exit_code))) and exit_code.value == 259  # STILL_ACTIVE
+        kernel32.CloseHandle(process)
+        return running
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
 def xemu_address(folder, which):
     """The running xemu's address in folder (its run/status.json): the debugger (console) or the FTP server (ftp)."""
     try:
         status = json.loads((pathlib.Path(folder).expanduser() / "run" / "status.json").read_text())
         pid = status.get("pid")
-        if pid:
-            os.kill(int(pid), 0)
+        if pid and not process_runs(int(pid)):
+            return None
     except (OSError, ValueError):
         return None
     return status.get("xodk.consoleAddress" if which == "console" else "xodk.ftpAddress")
@@ -10050,9 +10073,7 @@ def running_pid(pid_file):
         command = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes() if pathlib.Path("/proc").exists() else b"xemu"
     except (OSError, ValueError):
         return None
-    try:
-        os.kill(pid, 0)
-    except OSError:
+    if not process_runs(pid):
         return None
     return pid if b"xemu" in command else None
 
@@ -11329,9 +11350,10 @@ def relay_pid(pid_file):
     """The PID in pid_file when it is a running pad relay, else None."""
     try:
         pid = int(pid_file.read_text())
-        os.kill(pid, 0)
         command = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes() if pathlib.Path("/proc").exists() else b"pad-relay"
     except (OSError, ValueError):
+        return None
+    if not process_runs(pid):
         return None
     return pid if b"pad-relay" in command else None
 

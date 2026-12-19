@@ -6,15 +6,25 @@
 | `vscode_extension/` | **VS Code extension:** `xodk.vsix`, for debugging on consoles and in xemu. |
 | `hello_world/` | **Hello World:** the smallest title, ready to build. |
 
-## Install (Ubuntu 26.04)
+## Install
+
+The zip's name says which system its host tools (`xodk/bin/`) run on: `linux_x86_64` or `darwin_arm64`.
+
+Ubuntu 26.04:
 
 ```
 sudo apt install clang-21 lld-21 llvm-21 make python3 binutils gdb-multiarch
 ```
 
+macOS on Apple Silicon, with Homebrew:
+
+```
+brew install llvm@21 lld@21 python binutils i386-elf-gdb
+```
+
 - **clang, lld, llvm:** the compiler (LLVM 21)
-- **make, python3:** the build
-- **binutils, gdb-multiarch:** debugging (`main.elf` and gdb)
+- **make, python3:** the build (Python 3.10 or later)
+- **binutils, gdb-multiarch or i386-elf-gdb:** debugging (`main.elf` and gdb)
 
 Other Linux: unpack LLVM 21.1.8 to `/opt/llvm-21.1.8`, or set `XODK_LLVM` to the folder holding `bin/clang`.
 

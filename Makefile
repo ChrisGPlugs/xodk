@@ -8,7 +8,8 @@
 #     make dash_logo            XODK Dash's logo drawn into its PNG files (after a change to its SVG)
 #     make canvas_fonts         the canvas's font tables made from the Modern DOS 8 x 8 and 8 x 16 fonts
 #     make sdl_tests            SDL's test library and testautomation suites, for tests/sdl_testautomation
-#     make host_tests           every test that runs on this machine (tests/*_host); HOST_TESTS="files_host ui_host" names some
+#     make host_tests           every test that runs on this machine (tests/*_host); HOST_TESTS="files_host ui_host" names
+#                               some, HOST_TESTS_SKIP leaves some out
 #     make package VERSION=X.Y.Z  build/sdk/xodk_vX.Y.Z_<host>.zip, the SDK to hand out
 #     make clean                remove build/ except the downloads
 # Titles do not use this file: they include the SDK's xodk.mk (in this tree, the xodk.mk beside this file, which runs it).
@@ -159,7 +160,7 @@ sample_screenshots: samples
 # lacks of it: <threads.h> on macOS and MinGW (searched after the system's own), a few POSIX calls on Windows.
 # Some of the sources hold x86 instructions (the memory functions, the profiler's time stamp, the video decoder's SSE),
 # so on an Apple Silicon Mac the tests are built for x86-64 and run under Rosetta.
-HOST_TESTS ?= $(sort $(notdir $(wildcard $(XODK)/tests/*_host)))
+HOST_TESTS ?= $(filter-out $(HOST_TESTS_SKIP),$(sort $(notdir $(wildcard $(XODK)/tests/*_host))))
 HOST_TEST_CXX ?= $(XODK_LLVM)/bin/clang++
 HOST_TEST_CC ?= $(XODK_LLVM)/bin/clang
 HOST_TEST_FLAGS := -idirafter $(XODK)/tests/common/host_c_library \

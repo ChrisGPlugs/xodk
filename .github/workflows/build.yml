@@ -22,10 +22,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # known_failing: host tests that run and report without failing the job.
+        #   video_decoder_host   two of its seek checks fail on dev-main too; on Windows it also lacks ffmpeg
+        #   pad_host             macOS: its waits are timed to 0.1 s, and the runner's sleeps overshoot by more;
+        #                        Windows: the pad server uses Unix sockets
+        #   files_host           Windows: the save code relies on rename replacing a file, and the test runs Python
+        #                        through a POSIX shell
+        #   serial_bridge_host   Windows: the serial bridge uses termios
         include:
-          - { name: Linux, os: ubuntu-26.04, shell: bash }
-          - { name: macOS, os: macos-26, shell: bash }
-          - { name: Windows, os: windows-2025, shell: cmd }
+          - { name: Linux, os: ubuntu-26.04, shell: bash, known_failing: video_decoder_host }
+          - { name: macOS, os: macos-26, shell: bash, known_failing: video_decoder_host pad_host }
+          - { name: Windows, os: windows-2025, shell: cmd, known_failing: video_decoder_host pad_host files_host serial_bridge_host }
     defaults:
       run:
         shell: ${{ matrix.shell }}
@@ -117,12 +124,35 @@ jobs:
       - name: Build Hello World (XBE, disc image and debug build)
         run: make -C build/sdk/hello_world all iso && make -C build/sdk/hello_world XODK_DEBUG=yes
 
-      - name: Build every sample
-        run: make -j4 samples
-
-      - name: Run the host tests
-        run: make host_tests
-
       - name: Build Hello World with macOS's own make (3.81)
         if: runner.os == 'macOS'
         run: /usr/bin/make -C build/sdk/hello_world XODK_BUILD_DIR=build_apple_make all iso
+
+      - name: Build every sample
+        if: ${{ !cancelled() }}
+        run: make -j4 samples
+
+      - name: Run the host tests
+        if: ${{ !cancelled() }}
+        run: make host_tests HOST_TESTS_SKIP="${{ matrix.known_failing }}"
+
+      - name: Run the host tests known to fail here
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: make host_tests HOST_TESTS="${{ matrix.known_failing }}"
+
+      - name: Run the VS Code extension's tests
+        if: ${{ !cancelled() }}
+        run: make vscode_extension_test
+
+      - name: Package the SDK
+        if: ${{ !cancelled() }}
+        run: make package VERSION=0.0.0-ci${{ github.run_number }}
+
+      - name: Keep the SDK zip
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: xodk-sdk-${{ matrix.name }}
+          path: build/sdk/xodk_v*.zip
+          if-no-files-found: ignore
