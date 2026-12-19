@@ -33,7 +33,8 @@ def main():
     for name in sorted(names):
         if name.startswith(("http://", "https://")):
             continue
-        if not (sdk / name).exists() and not (guide_folder / name).exists():
+        # A host tool in bin/ is NAME.exe in an SDK built on Windows.
+        if not any((folder / (name + suffix)).exists() for folder in (sdk, guide_folder) for suffix in ("", ".exe")):
             problems.append(f"names {name}, which is not in the SDK")
 
     # Samples named in the table: `section/name` or a bare name in the same cell as one.

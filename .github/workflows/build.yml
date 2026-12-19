@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     # A pull request from a branch of this repository is already built by its push.
@@ -30,8 +34,8 @@ jobs:
         #                        through a POSIX shell
         #   serial_bridge_host   Windows: the serial bridge uses termios
         include:
-          - { name: Linux, os: ubuntu-26.04, shell: bash, known_failing: video_decoder_host }
-          - { name: macOS, os: macos-26, shell: bash, known_failing: video_decoder_host pad_host }
+          - { name: Linux, os: ubuntu-26.04, shell: bash, gdb: gdb-multiarch, known_failing: video_decoder_host }
+          - { name: macOS, os: macos-26, shell: bash, gdb: i386-elf-gdb, known_failing: video_decoder_host pad_host }
           - { name: Windows, os: windows-2025, shell: cmd, known_failing: video_decoder_host pad_host files_host serial_bridge_host }
     defaults:
       run:
@@ -124,6 +128,11 @@ jobs:
       - name: Build Hello World (XBE, disc image and debug build)
         run: make -C build/sdk/hello_world all iso && make -C build/sdk/hello_world XODK_DEBUG=yes
 
+      # No console here: gdb only has to find main's line in main.elf. Windows has no gdb for it yet.
+      - name: Read the debug build's symbols with gdb
+        if: runner.os != 'Windows'
+        run: ${{ matrix.gdb }} -batch -ex "info line main" build/sdk/hello_world/build/debug/bin/main.elf
+
       - name: Build Hello World with macOS's own make (3.81)
         if: runner.os == 'macOS'
         run: /usr/bin/make -C build/sdk/hello_world XODK_BUILD_DIR=build_apple_make all iso
@@ -132,14 +141,20 @@ jobs:
         if: ${{ !cancelled() }}
         run: make -j4 samples
 
+      # (The lists reach make through the environment: on Windows it does not pass a variable with spaces on to
+      # the makes it starts.)
       - name: Run the host tests
         if: ${{ !cancelled() }}
-        run: make host_tests HOST_TESTS_SKIP="${{ matrix.known_failing }}"
+        env:
+          HOST_TESTS_SKIP: ${{ matrix.known_failing }}
+        run: make host_tests
 
       - name: Run the host tests known to fail here
         if: ${{ !cancelled() }}
         continue-on-error: true
-        run: make host_tests HOST_TESTS="${{ matrix.known_failing }}"
+        env:
+          HOST_TESTS: ${{ matrix.known_failing }}
+        run: make host_tests
 
       - name: Run the VS Code extension's tests
         if: ${{ !cancelled() }}
