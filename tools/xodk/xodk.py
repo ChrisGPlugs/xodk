@@ -1433,10 +1433,13 @@ def doctor(arguments):
     """Checks everything a title's build-run-debug loop needs, on this PC and on the consoles it finds, and says what to fix."""
     good = True
     good &= check_line(find_llvm_21() is not None, "LLVM 21 (clang, lld)",
+                       "brew install llvm@21 lld@21, or set XODK_LLVM" if sys.platform == "darwin" else
                        "unpack LLVM 21.1.8's release to /opt/llvm-21.1.8, install clang-21 lld-21 llvm-21, or set XODK_LLVM")
     good &= check_line(sys.version_info >= (3, 10), f"Python {sys.version.split()[0]}", "Python 3.10 or later")
-    check_line(bool(shutil.which(os.environ.get("XODK_GDB", "gdb-multiarch"))), "gdb-multiarch (for debugging from a terminal)",
-               "install gdb-multiarch (macOS: brew install gdb, then XODK_GDB=gdb)")
+    # The same default as xodk.mk's XODK_GDB.
+    gdb = "i386-elf-gdb" if sys.platform == "darwin" else "gdb-multiarch"
+    check_line(bool(shutil.which(os.environ.get("XODK_GDB", gdb))), f"{gdb} (for debugging from a terminal)",
+               "brew install i386-elf-gdb" if sys.platform == "darwin" else "install gdb-multiarch")
     xemu = next((str(pathlib.Path(place).expanduser()) for place in (os.environ.get("XODK_XEMU", ""), *XEMU_PLACES)
                  if place and pathlib.Path(place).expanduser().is_file()), None) or shutil.which("xemu")
     check_line(bool(xemu), f"xemu{' at ' + xemu if xemu else ''} (an emulated console)", "`xodk xemu install`")

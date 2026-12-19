@@ -69,15 +69,16 @@ $(XBOX_DIR)/clips/mpeg2_ac3_sound.mpg: Makefile
 # MPEG-2: interlaced colour bars (field DCT and field prediction, a 4:3 display), 720p with bidirectional pictures,
 # and a minute of interlaced flashes and beeps; MP2 sound, MPEG-2 packs.
 MPEG2_VIDEO := -pix_fmt yuv420p -c:v mpeg2video
-INTERLACED := -flags +ilme+ildct -top 1
+# Top field first: the setfield filter says so (ffmpeg 8 dropped the encoder's -top option).
+INTERLACED := -flags +ilme+ildct
 $(XBOX_DIR)/clips/mpeg2_bars_720x480.mpg: Makefile
 	$(MAKE_CLIP) -f lavfi -i smptebars=size=720x480:rate=30000/1001 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 10 \
-	    $(MPEG2_VIDEO) $(INTERLACED) -aspect 4:3 -bf 2 -b:v 5M $(MP2_SOUND) -f vob $@
+	    -vf setfield=tff $(MPEG2_VIDEO) $(INTERLACED) -aspect 4:3 -bf 2 -b:v 5M $(MP2_SOUND) -f vob $@
 $(XBOX_DIR)/clips/mpeg2_pattern_1280x720.mpg: Makefile
 	$(MAKE_CLIP) -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=550:sample_rate=48000 -t 10 \
 	    $(MPEG2_VIDEO) -bf 2 -g 15 -b:v 8M $(MP2_SOUND) -f vob $@
 $(XBOX_DIR)/clips/mpeg2_sync_720x480_1min.mpg: Makefile
-	$(MAKE_CLIP) -f lavfi -i testsrc=size=720x480:rate=60 -f lavfi -i "$(BEEP)" -t 60 -vf "$(FLASH),tinterlace=mode=interleave_top" \
+	$(MAKE_CLIP) -f lavfi -i testsrc=size=720x480:rate=60 -f lavfi -i "$(BEEP)" -t 60 -vf "$(FLASH),tinterlace=mode=interleave_top,setfield=tff" \
 	    $(MPEG2_VIDEO) $(INTERLACED) -bf 2 -b:v 3M -c:a mp2 -b:a 128k -ac 2 -f vob $@
 $(XBOX_DIR)/clips/oxos_boot_video.mpg: $(OXOS_BOOT_VIDEO)
 	@mkdir -p $(@D) && echo "[ CLIP ] $(@F) (OXOS's)"

@@ -97,14 +97,14 @@ void TestFile()
     std::filesystem::create_directories(folder);
     std::filesystem::path path = folder / "data.bin";
     std::vector<std::byte> data = MakeData(3 * 1024 * 1024 + 17);
-    std::FILE *file = std::fopen(path.c_str(), "wb");
+    std::FILE *file = std::fopen(path.string().c_str(), "wb");
     bool written = file != nullptr && std::fwrite(data.data(), 1, data.size(), file) == data.size();
     if (file != nullptr)
         std::fclose(file);
     Check("the test file is written", written);
 
     hash::SHA256Digest digest;
-    hash::Result result = hash::HashFileSHA256(path.c_str(), &digest);
+    hash::Result result = hash::HashFileSHA256(path.string().c_str(), &digest);
     Check("HashFileSHA256 reads the file", hash::DescribeResult(result), "success");
     Check("a file's digest is its bytes' digest", digest == hash::HashBytesSHA256(data));
     std::string command = "python3 -I -c \"import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())\" " + path.string();
@@ -116,7 +116,7 @@ void TestFile()
         pclose(pipe);
     }
     Check("a file's digest is Python hashlib's", hash::FormatDigestHex(digest), python);
-    result = hash::HashFileSHA256((folder / "missing.bin").c_str(), &digest);
+    result = hash::HashFileSHA256((folder / "missing.bin").string().c_str(), &digest);
     Check("a missing file", hash::DescribeResult(result), hash::DescribeResult(hash::Result::FILE_NOT_FOUND));
     Check("a missing file's digest is zeros", digest == hash::SHA256Digest{});
     std::filesystem::remove_all(folder);

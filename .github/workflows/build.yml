@@ -64,7 +64,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: C:\xodk-ci
-          key: windows-tools-llvm-21.1.8-w64devkit-2.12.1-llvm-mingw-20251216
+          key: windows-tools-llvm-21.1.8-w64devkit-2.9.0-llvm-mingw-20251216
 
       - name: Install the tools (Windows)
         if: runner.os == 'Windows'
@@ -90,8 +90,9 @@ jobs:
               if ($LASTEXITCODE) { throw 'LLVM: unpacking failed' }
           }
           if (-not (Test-Path "$root\w64devkit\bin\make.exe")) {
-              Get-Pinned 'https://github.com/skeeto/w64devkit/releases/download/v2.12.1/w64devkit-x64-2.12.1.7z.exe' `
-                  '4B83A2D99084CD47A63D7845CFCF6CB21423A2B941EF59F7B17D152D82E3333A' "$env:RUNNER_TEMP\w64devkit.7z.exe"
+              # 2.9.0: the last release whose sh.exe is busybox's.
+              Get-Pinned 'https://github.com/skeeto/w64devkit/releases/download/v2.9.0/w64devkit-x64-2.9.0.7z.exe' `
+                  'BFF1D13FC2718EEBD93548CF37F8D0332D925458D5E99506CFF8F46EB5A9DE5A' "$env:RUNNER_TEMP\w64devkit.7z.exe"
               7z x -y "-o$root" "$env:RUNNER_TEMP\w64devkit.7z.exe" | Out-Null
               if ($LASTEXITCODE) { throw 'w64devkit: unpacking failed' }
           }
@@ -102,11 +103,8 @@ jobs:
               if ($LASTEXITCODE) { throw 'llvm-mingw: unpacking failed' }
               Rename-Item "$root\llvm-mingw-20251216-ucrt-x86_64" 'llvm-mingw'
           }
-          # make's shell is busybox: sh.exe is found on the PATH ahead of w64devkit's own.
-          New-Item -ItemType Directory -Force "$root\bin" | Out-Null
-          Copy-Item "$root\w64devkit\bin\busybox.exe" "$root\bin\sh.exe" -Force
+          # make.exe, and busybox as sh.exe and the Unix tools the makefiles run, ahead of everything else on the PATH.
           Add-Content $env:GITHUB_PATH "$root\w64devkit\bin"
-          Add-Content $env:GITHUB_PATH "$root\bin"
           # The host tools and host tests compile with llvm-mingw's clang 21 into programs that need no DLL of its own.
           Add-Content $env:GITHUB_ENV 'XODK_LLVM=C:/xodk-ci/llvm'
           Add-Content $env:GITHUB_ENV 'HOST_CXX=C:/xodk-ci/llvm-mingw/bin/x86_64-w64-mingw32-clang++ -static'

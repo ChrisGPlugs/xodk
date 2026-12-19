@@ -155,15 +155,20 @@ sample_screenshots: samples
 # The host tests (tests/*_host): each builds and runs on this machine and fails when one of its checks fails. The C++
 # ones compile with LLVM 21's clang as make/toolchain.mk found it (HOST_TEST_CXX and HOST_TEST_CC name another compiler).
 # Every test runs; the ones that failed are named at the end. tests/isonator is the title isonator_host reads.
+# The SDK's sources lean on picolibc on the console; tests/common/host_c_library stands in for what a host's C library
+# lacks of it: <threads.h> on macOS and MinGW (searched after the system's own), a few POSIX calls on Windows.
 HOST_TESTS ?= $(sort $(notdir $(wildcard $(XODK)/tests/*_host)))
 HOST_TEST_CXX ?= $(XODK_LLVM)/bin/clang++
 HOST_TEST_CC ?= $(XODK_LLVM)/bin/clang
+HOST_TEST_FLAGS := -idirafter $(XODK)/tests/common/host_c_library \
+    $(if $(filter windows,$(XODK_HOST)),-include $(XODK)/tests/common/host_c_library/posix_on_windows.h)
 .PHONY: host_tests
 host_tests: isonator
 	$(QUIET)$(MAKE) --no-print-directory -C $(XODK)/tests/isonator
 	$(QUIET)failed=; for test in $(HOST_TESTS); do \
 	    echo "[ TEST ] $$test"; \
-	    $(MAKE) --no-print-directory -C $(XODK)/tests/$$test XODK_LLVM='$(XODK_LLVM)' HOST_CXX='$(HOST_TEST_CXX)' HOST_CC='$(HOST_TEST_CC)' \
+	    $(MAKE) --no-print-directory -C $(XODK)/tests/$$test XODK_LLVM='$(XODK_LLVM)' HOST_CXX='$(HOST_TEST_CXX) $(HOST_TEST_FLAGS)' \
+	        HOST_CC='$(HOST_TEST_CC) $(HOST_TEST_FLAGS)' \
 	        || failed="$$failed $$test"; \
 	done; \
 	if [ -n "$$failed" ]; then echo "host_tests: failed:$$failed" >&2; exit 1; fi; \
