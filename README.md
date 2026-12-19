@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> This repository contains the SDK's source code - Get the pre-built SDK from [XODK releases](https://github.com/kooscode/xodk/releases).
+> This repository contains the SDK's source code - Get the pre-built SDK from [XODK releases](https://github.com/kooscode/xodk/releases), then follow [Getting started](#getting-started).
 
 <p align="center"><img src="docs/images/xodk_lineage.svg" alt="nxdk, nxdk-pdclib, xgu, nxdk-sdl3, nxdk-gles11, nxdk-audio, LLVM 21, picolibc, SDL 3.4, lwIP, Mbed TLS, FreeType, Modern DOS, XODK's own OpenGL, video, audio, shaders, UI, debugging and Performance Profiler, and OXOS flowing into XODK" width="100%"></p>
 
@@ -15,6 +15,14 @@
 XODK owes its start to **[nxdk](https://github.com/XboxDev/nxdk)** and everyone who built it: years of work that made open
 development on the original Xbox possible. XODK began as a fork of nxdk, merged with **Ryzee119**'s nxdk-sdl3, nxdk-gles11 and
 nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
+
+## Getting started
+
+1. **Get it:** download `xodk_vX.Y.Z_linux_x86_64.zip` from the [XODK releases](https://github.com/kooscode/xodk/releases) and unzip it (Linux x86-64 or WSL).
+2. **Set up:** install LLVM 21, make and Python 3, as the zip's [`README.md`](package/README.md) lists.
+3. **Build:** `cd hello_world && make`, then run `build/xbox/default.xbe` on a console, or `make iso` for xemu.
+
+Next: [`sdk/README.md`](sdk/README.md) for the API, [`sdk/docs/debugging.md`](sdk/docs/debugging.md) for VS Code and gdb, [`sdk/PERFORMANCE.md`](sdk/PERFORMANCE.md) for speed.
 
 ## What's in it
 
@@ -134,19 +142,6 @@ Findings (ms a frame they cost):
 </table>
 
 Guide: [`sdk/docs/profiler.md`](sdk/docs/profiler.md) &nbsp;·&nbsp; Worked examples: [eight profiling samples](#profiling)
-
-## Getting started
-
-1. Download `xodk_vX.Y.Z_linux_x86_64.zip` from the [XODK releases](https://github.com/kooscode/xodk/releases) and unzip it. It holds `xodk/` (the SDK), `vscode_extension/` and `hello_world/`.
-2. Install the tools (Ubuntu 26.04): `sudo apt install clang-21 lld-21 llvm-21 make python3 binutils gdb-multiarch`
-3. Build `hello_world/` with `make`, or write your own `Makefile`:
-   ```make
-   XODK_TITLE := My Title
-   XODK_SOURCES := main.cpp
-   include /path/to/xodk/xodk.mk
-   ```
-4. `make` builds `build/xbox/default.xbe`; `make iso` builds a disc image (`build/My_Title/`).
-5. Read [`sdk/README.md`](sdk/README.md) for the API and debugging, [`sdk/PERFORMANCE.md`](sdk/PERFORMANCE.md) for speed.
 
 ## On a real Xbox
 
