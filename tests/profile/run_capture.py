@@ -240,10 +240,11 @@ def main():
                   f"reading the frozen ring with --from-ring: {len(ring_data.get('events', []))} events, "
                   f"{ring_report.get('frames', {}).get('count')} frames {'' if code == 0 else output.strip().splitlines()[-1:]}")
             # The rolling-buffer trigger: the title injects a 100 ms frame every five seconds; the capture arms the trigger,
-            # waits for it, and recording freezes after --after-frames frames.
+            # waits for it, and recording freezes after --after-frames frames. The trigger is at the 80 ms the check asks
+            # of the slow frame: on a loaded PC xemu's ordinary frames reach 50 to 70 ms.
             triggered = work / "trigger.xprof"
             code, output = tool("profile", "capture", status["xodk.consoleAddress"], "--symbols", str(symbols),
-                                "--out", str(triggered), "--trigger-frame-ms", "50", "--after-frames", "2", "--timeout", "15",
+                                "--out", str(triggered), "--trigger-frame-ms", "80", "--after-frames", "2", "--timeout", "15",
                                 "--samples", "--seconds", "1", env={**os.environ, "XODK_XEMU_FOLDER": str(work)})
             capture_data = json.loads(triggered.read_text()) if triggered.is_file() else {}
             frame_events = [event[1] for event in capture_data.get("events", []) if event[3] == 6]
