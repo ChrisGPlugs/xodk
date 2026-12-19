@@ -1,6 +1,6 @@
 # Debugging
 
-gdb (`gdb-multiarch`) and VS Code's C/C++ extension (`ms-vscode.cpptools`), on a console through OXOS's debugger, or in xemu.
+gdb (`gdb-multiarch`; `i386-elf-gdb` on macOS) and VS Code's C/C++ extension (`ms-vscode.cpptools`), on a console through OXOS's debugger, or in xemu.
 OXOS's side: [kernel/README.md "Debugging with gdb or VS Code"](https://github.com/kooscode/oxos/blob/main/kernel/README.md#debugging-with-gdb-or-vs-code)
 and DEBUGGING in its release zip's README.txt.
 
@@ -143,7 +143,7 @@ For a title:
 - The title's own code is at -O0; the SDK's libraries stay optimised, with their debug information.
 - `build/debug/bin/main.elf` holds `main.exe`'s symbols as gdb reads them.
 - The image is not relocated: the XBE runs at `main.exe`'s own addresses (0x10000).
-- `main.elf` needs GNU objcopy with PE support (binutils); `XODK_GNU_OBJCOPY` names another.
+- `main.elf` needs GNU objcopy with PE support (binutils; Homebrew's on macOS, found where it installs); `XODK_GNU_OBJCOPY` names another.
 
 ## Where titles go
 

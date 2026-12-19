@@ -250,13 +250,14 @@ $(foreach extension,png PNG jpg JPG jpeg JPEG bmp BMP tga TGA,$(eval $(call XODK
 
 # extract-xiso loses its way in symlinked folders, so the image is made from a copy of build/xbox/ with the links
 # followed (hard links where the files allow it). It is made again at every `make iso`: files put into build/xbox/ by
-# hand are not known to make.
+# hand are not known to make. extract-xiso runs in the image's folder and takes its bare name: on Windows it does not
+# take a path with a drive letter.
 .PHONY: $(ISO)
 $(ISO): $(XBOX_DIR)/default.xbe $(DISC_FILES) $(TEXTURES) $(EXTRACT_XISO)
 	@echo '[ ISO  ] $(ISO_NAME).iso'
 	$(QUIET)rm -rf '$(BUILD)/iso' && { cp -RlL '$(XBOX_DIR)' '$(BUILD)/iso' 2>/dev/null || { rm -rf '$(BUILD)/iso' && cp -RL '$(XBOX_DIR)' '$(BUILD)/iso'; }; }
 	$(QUIET)rm -rf '$(@D)' && mkdir -p '$(@D)'
-	$(QUIET)'$(EXTRACT_XISO)' -c '$(BUILD)/iso' '$@' >/dev/null && rm -rf '$(BUILD)/iso'
+	$(QUIET)cd '$(@D)' && '$(EXTRACT_XISO)' -c '$(BUILD)/iso' '$(@F)' >/dev/null && rm -rf '$(BUILD)/iso'
 	$(QUIET)$(XODK_PYTHON) -I '$(XODK_HOST_TOOLS)/xodk' isonator '$@' >/dev/null
 
 clean:

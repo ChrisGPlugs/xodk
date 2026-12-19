@@ -35,7 +35,7 @@ $(RUNNER): $(XODK)/tools/dsp_frame_runner/Cargo.toml $(XODK)/tools/dsp_frame_run
 	cd $(XODK)/tools/dsp_frame_runner && CARGO_TARGET_DIR=$(TOOLS)/dsp_frame_runner cargo build --release --locked
 
 $(SYMBOLS): $(PROGRAM) $(XODK)/tools/generate_dsp_symbols.py
-	python3 -I $(XODK)/tools/generate_dsp_symbols.py $< $@ xodk::audio::apu::gp
+	$(or $(XODK_PYTHON),python3) -I $(XODK)/tools/generate_dsp_symbols.py $< $@ xodk::audio::apu::gp
 
 $(BUILD)/passthrough.out: $(XODK)/tests/apu_effects_host/passthrough.a56 $(ASSEMBLER)
 	@mkdir -p $(@D)

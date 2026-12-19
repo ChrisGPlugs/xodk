@@ -157,17 +157,20 @@ sample_screenshots: samples
 # Every test runs; the ones that failed are named at the end. tests/isonator is the title isonator_host reads.
 # The SDK's sources lean on picolibc on the console; tests/common/host_c_library stands in for what a host's C library
 # lacks of it: <threads.h> on macOS and MinGW (searched after the system's own), a few POSIX calls on Windows.
+# Some of the sources hold x86 instructions (the memory functions, the profiler's time stamp, the video decoder's SSE),
+# so on an Apple Silicon Mac the tests are built for x86-64 and run under Rosetta.
 HOST_TESTS ?= $(sort $(notdir $(wildcard $(XODK)/tests/*_host)))
 HOST_TEST_CXX ?= $(XODK_LLVM)/bin/clang++
 HOST_TEST_CC ?= $(XODK_LLVM)/bin/clang
 HOST_TEST_FLAGS := -idirafter $(XODK)/tests/common/host_c_library \
-    $(if $(filter windows,$(XODK_HOST)),-include $(XODK)/tests/common/host_c_library/posix_on_windows.h)
+    $(if $(filter windows,$(XODK_HOST)),-include $(XODK)/tests/common/host_c_library/posix_on_windows.h) \
+    $(if $(filter darwin_arm64,$(XODK_HOST)_$(shell uname -m)),-arch x86_64)
 .PHONY: host_tests
 host_tests: isonator
 	$(QUIET)$(MAKE) --no-print-directory -C $(XODK)/tests/isonator
 	$(QUIET)failed=; for test in $(HOST_TESTS); do \
 	    echo "[ TEST ] $$test"; \
-	    $(MAKE) --no-print-directory -C $(XODK)/tests/$$test XODK_LLVM='$(XODK_LLVM)' HOST_CXX='$(HOST_TEST_CXX) $(HOST_TEST_FLAGS)' \
+	    $(MAKE) --no-print-directory -C $(XODK)/tests/$$test XODK_LLVM='$(XODK_LLVM)' XODK_PYTHON='$(XODK_PYTHON)' HOST_CXX='$(HOST_TEST_CXX) $(HOST_TEST_FLAGS)' \
 	        HOST_CC='$(HOST_TEST_CC) $(HOST_TEST_FLAGS)' \
 	        || failed="$$failed $$test"; \
 	done; \
