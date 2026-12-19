@@ -2,7 +2,8 @@
 #     make                      the SDK: headers, libraries, host tools, the fragment and the samples
 #     make fetch                download the pinned LLVM runtime sources (done by `make` when they are missing)
 #     make samples              build every sample inside the SDK, exactly as a user would (and XODK Dash)
-#     make dash                 XODK Dash, the console-side debug dashboard, built inside the SDK: tools/xodk_dash/xodk_dash.xbe
+#     make dash                 XODK Dash, the console-side debug dashboard, built inside the SDK: tools/xodk_dash/xodk_dash.xbe,
+#                               and its disc image, which the xemu tests boot from
 #     make isonator             XODK isonator's launcher, built inside the SDK: tools/isonator/isonator_launcher.xbe
 #     make dash_logo            XODK Dash's logo drawn into its PNG files (after a change to its SVG)
 #     make canvas_fonts         the canvas's font tables made from the Modern DOS 8 x 8 and 8 x 16 fonts
@@ -99,8 +100,9 @@ version_header: $(XODK_STAGED_HEADERS)
 	    > $(XODK_VERSION_HEADER).new
 	$(QUIET)cmp -s $(XODK_VERSION_HEADER).new $(XODK_VERSION_HEADER) && rm $(XODK_VERSION_HEADER).new || mv $(XODK_VERSION_HEADER).new $(XODK_VERSION_HEADER)
 
+# With its disc image: the xemu tests boot the dash from it, and one left from an earlier build would be the dash they test.
 dash: sdk
-	$(QUIET)$(MAKE) --no-print-directory -C $(XODK_SDK)/tools/xodk_dash XODK_DASH_VERSION=$(XODK_VERSION)
+	$(QUIET)$(MAKE) --no-print-directory -C $(XODK_SDK)/tools/xodk_dash XODK_DASH_VERSION=$(XODK_VERSION) all iso
 	$(QUIET)cp -p $(XODK_SDK)/tools/xodk_dash/build/xbox/default.xbe $(XODK_SDK)/tools/xodk_dash/xodk_dash.xbe
 	$(QUIET)printf '%s\n' '$(XODK_VERSION)' > $(XODK_SDK)/tools/xodk_dash/xodk_dash.version
 
