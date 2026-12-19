@@ -539,6 +539,11 @@ must too. Each was found on a console; xemu checks none.
   about 19 on a 22 050 Hz sound did it on a 1.6). `CreateVoice`, `SetFormat`, `SetPitch` and `PlaySound` return
   `INVALID_PARAMETER` outside `MIN_PLAYBACK_RATE` (187.5 Hz) to `MAX_PLAYBACK_RATE` and write nothing: check their
   results, and clamp computed pitches such as Doppler.
+- **The APU's DSPs go into reset last.** A stop turns voice processing off, clears the global interrupt enable, halts the
+  front end and turns the setup engine off before it resets the GP DSP, as the stock audio library does. With the front
+  end left free-running, a stop while delay-line effects ran locked the console up at the next start in the same title:
+  a read of the GP DSP's memory never returned, which stops the processor with no bug check (46 of 168 runs of a test
+  that restarts the APU five times, on a 1.6, a 1.4 and a debug kit; 0 of 108 with this order).
 - **Per-voice update cost** (1.4, `tests/apu_voice_updates`): `SetPoolSoundGainAndPan` 1.8 µs per call, 0.17 to 0.22
   ms/frame for 96 voices (separate `SetChannelGains` and `SetMasterGain` calls: 0.34 ms/frame); `SetPitch` 1.3 to 1.8
   µs; `PlaySound` on a free voice 22 µs.

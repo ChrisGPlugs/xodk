@@ -60,10 +60,10 @@ HAL_SHUTDOWN_REGISTRATION shutdownRegistration;
 bool shutdownRegistered = false;
 // The callers holding the APU (Acquire, Initialize); it runs while there is one.
 uint32_t users = 0;
-// The PCM and S/PDIF outputs' descriptor lists, every entry the output buffer; 256 bytes aligned to 256, so a list never
-// crosses a page (the bus masters read it by physical address).
-alignas(256) std::array<Ac97Descriptor, AC97_DESCRIPTORS> pcmOutDescriptorList;
-alignas(256) std::array<Ac97Descriptor, AC97_DESCRIPTORS> spdifDescriptorList;
+// The PCM and S/PDIF outputs' descriptor lists, one after the other in a page of contiguous memory, every entry the
+// output buffer. The bus masters read them by physical address, and the kernel may move a page of the title's image
+// (a static array's) when it makes a contiguous allocation; contiguous memory never moves.
+Ac97Descriptor *descriptorLists = nullptr;
 
 // The voices gone idle, from the service routine to the DPC, in interlocked lists of preallocated entries.
 struct IdleVoice {
@@ -334,23 +334,67 @@ bool AllocateApuMemory()
            && Allocate(bufferEntries, MAX_BUFFER_ENTRIES * sizeof(PrdEntry), 0x4000) && Allocate(gpFifoEntries, OUTPUT_BYTES, 0x4000)
            && Allocate(outputBuffer, OUTPUT_BYTES, 0x4000)
            && Allocate(hrtfTargets, MAX_3D_VOICES * HRTF_TARGETS_PER_VOICE * HRTF_TARGET_BYTES, 0x4000)
-           && Allocate(hrtfCurrents, MAX_3D_VOICES * HRTF_CURRENT_BYTES, 0x4000);
+           && Allocate(hrtfCurrents, MAX_3D_VOICES * HRTF_CURRENT_BYTES, 0x4000) && Allocate(descriptorLists, PAGE_SIZE, PAGE_SIZE);
 }
 
-// The global registers the voice processor needs before it runs: engine off, empty voice lists, the idle-voice trap,
-// the sample counters, and the memory addresses.
-void SetUpVoiceProcessor()
+// Waits until done() holds, checking every step microseconds for at most timeout; returns whether it held.
+template <typename Condition>
+bool WaitFor(Condition done, uint32_t timeout, uint32_t step)
 {
-    WriteRegister(INTERRUPT_ENABLE, 0);
-    WriteRegister(FRONT_END_CONTROL, 0);
-    WriteRegister(SOUND_ENGINE_CONTROL, 0);
-    // Writing the registers below needs this; it traps otherwise.
-    WriteRegister(0x1510, 0x00000001);
-    WriteRegister(GLOBAL_PROCESSOR + DSP_RESET, 0);
-    WriteRegister(ENCODE_PROCESSOR + DSP_RESET, 0);
+    for (uint32_t waited = 0; waited < timeout; waited += step) {
+        if (done())
+            return true;
+        KeStallExecutionProcessor(step);
+    }
+    return done();
+}
+
+// The interrupts the driver takes, without the global enable.
+constexpr uint32_t INTERRUPT_SOURCES = INTERRUPT_FRONT_END_TRAP | INTERRUPT_FRONT_END_NOTIFY | INTERRUPT_FRONT_END_VOICE;
+// How long the voice processor gets to finish the frame it is in once its processing is turned off.
+constexpr uint32_t VOICE_PROCESSOR_IDLE_MICROSECONDS = 667;
+// How long the GP DSP gets after its release before anything reads its memory.
+constexpr uint32_t DSP_SETTLE_MICROSECONDS = 10'000;
+constexpr uint32_t PIO_ROOM_TIMEOUT = 10'000;
+
+// Takes the voice processor, the front end and both DSPs to the state every start begins from, in the order the stock
+// audio library stops them: voice processing off while the front end still runs, then the global interrupt enable, the
+// front end halted, the setup engine off, the voice lists empty, and only then the DSPs into reset. A front end left
+// free-running while the GP DSP went into reset with delay-line effects running locked consoles up at the next start: a
+// read of the GP's memory never returned, which stops the processor with no bug check (sdk/PERFORMANCE.md, section 10).
+// The interrupt's status is left alone: the handler is still connected and acknowledges what it reads.
+void ResetProcessors()
+{
+    bool frontEndRunning = (ReadRegister(FRONT_END_CONTROL) & FRONT_END_METHOD_MODE) == FRONT_END_METHOD_MODE_FREE_RUNNING;
+    if (frontEndRunning && (ReadRegister(SOUND_ENGINE_CONTROL) & SOUND_ENGINE_MODE) != 0) {
+        auto room = [] {
+            return ReadRegister(VOICE_PROCESSOR + PIO_FREE) >= 4;
+        };
+        static_cast<void>(WaitFor(room, PIO_ROOM_TIMEOUT, 1));
+        WriteMethod(PIO_SET_PROCESSING, 0);
+        WriteMethod(PIO_SYNCHRONISE, PIO_SYNCHRONISE_REQUEST);
+        KeStallExecutionProcessor(VOICE_PROCESSOR_IDLE_MICROSECONDS);
+    }
+    WriteRegister(INTERRUPT_ENABLE, ReadRegister(INTERRUPT_ENABLE) & ~INTERRUPT_GLOBAL);
+    // Writing the front end's registers needs this; it traps otherwise.
+    WriteRegister(0x1510, ReadRegister(0x1510) | 1);
+    WriteRegister(FRONT_END_CONTROL, (ReadRegister(FRONT_END_CONTROL) & ~FRONT_END_METHOD_MODE) | FRONT_END_METHOD_MODE_HALTED);
+    WriteRegister(SOUND_ENGINE_CONTROL, ReadRegister(SOUND_ENGINE_CONTROL) & ~SOUND_ENGINE_MODE);
     for (uint32_t list : {TOP_VOICE_2D, TOP_VOICE_3D, TOP_VOICE_MULTIPASS, CURRENT_VOICE_2D, CURRENT_VOICE_3D, CURRENT_VOICE_MULTIPASS,
                           NEXT_VOICE_2D, NEXT_VOICE_3D, NEXT_VOICE_MULTIPASS})
         WriteRegister(list, NO_VOICE);
+    WriteRegister(GLOBAL_PROCESSOR + DSP_RESET, 0);
+    // The encode DSP stays out of use: held in reset.
+    WriteRegister(ENCODE_PROCESSOR + DSP_RESET, DSP_RESET_RELEASE);
+}
+
+// The global registers the voice processor needs before it runs: the idle-voice trap, the sample counters and the
+// memory addresses, written with the front end halted; it runs from the end of this on, with the setup engine off.
+void SetUpVoiceProcessor()
+{
+    WriteRegister(INTERRUPT_ENABLE, INTERRUPT_SOURCES);
+    WriteRegister(FRONT_END_CONTROL, FRONT_END_SET_UP);
+    WriteRegister(SOUND_ENGINE_CONTROL, 0);
     WriteRegister(FRONT_END_TRAP_FORCE0, 0);
     WriteRegister(FRONT_END_TRAP_FORCE1, FRONT_END_TRAP_IDLE_VOICE);
     WriteRegister(0x1508, 0x00800040);
@@ -372,6 +416,8 @@ void SetUpVoiceProcessor()
     for (const RegisterValue &setting : SETTINGS)
         WriteRegister(setting.offset, setting.value);
     WriteRegister(0x1510, 0x00000000);
+    WriteRegister(FRONT_END_CONTROL, ReadRegister(FRONT_END_CONTROL) & ~FRONT_END_METHOD_MODE);
+    WriteRegister(FRONT_END_CONTROL, ReadRegister(FRONT_END_CONTROL) | FRONT_END_TRAP_ENABLES);
 
     // The voice processor on, not processing yet.
     WriteRegister(SOUND_ENGINE_CONTROL, 0x00000007);
@@ -417,18 +463,6 @@ struct CodecReport {
 };
 
 CodecReport codecReport;
-
-// Waits until done() holds, checking every step microseconds for at most timeout; returns whether it held.
-template <typename Condition>
-bool WaitFor(Condition done, uint32_t timeout, uint32_t step)
-{
-    for (uint32_t waited = 0; waited < timeout; waited += step) {
-        if (done())
-            return true;
-        KeStallExecutionProcessor(step);
-    }
-    return done();
-}
 
 bool CodecReady()
 {
@@ -513,12 +547,10 @@ bool ResetBusMaster(volatile uint8_t &control)
 void SetUpAc97()
 {
     Ac97BusMaster &busMaster = BusMaster();
-    for (auto *list : {&pcmOutDescriptorList, &spdifDescriptorList}) {
-        for (Ac97Descriptor &descriptor : *list) {
-            descriptor.physicalAddress = PhysicalAddressOf(outputBuffer);
-            descriptor.sampleCount = OUTPUT_BYTES / 2;
-            descriptor.control = 0;
-        }
+    for (uint32_t entry = 0; entry < 2 * AC97_DESCRIPTORS; entry++) {
+        descriptorLists[entry].physicalAddress = PhysicalAddressOf(outputBuffer);
+        descriptorLists[entry].sampleCount = OUTPUT_BYTES / 2;
+        descriptorLists[entry].control = 0;
     }
     codecReport = CodecReport{};
     if (BringUpCodec(codecReport)) {
@@ -529,10 +561,10 @@ void SetUpAc97()
     }
     if (!ResetBusMaster(busMaster.pcmOutControl) || !ResetBusMaster(busMaster.spdifControl))
         debug::output::Print("APU: an AC97 bus master reset did not finish\n");
-    busMaster.pcmOutDescriptors = PhysicalAddressOf(pcmOutDescriptorList.data());
+    busMaster.pcmOutDescriptors = PhysicalAddressOf(descriptorLists);
     busMaster.pcmOutCurrentIndex = 0;
     busMaster.pcmOutLastValidIndex = 0;
-    busMaster.spdifDescriptors = PhysicalAddressOf(spdifDescriptorList.data());
+    busMaster.spdifDescriptors = PhysicalAddressOf(descriptorLists + AC97_DESCRIPTORS);
     busMaster.spdifCurrentIndex = 0;
     busMaster.spdifLastValidIndex = 0;
     busMaster.mcpxControl = AC97_MCPX_OUTPUT;
@@ -639,6 +671,9 @@ bool StartGp()
     if (!StartScratch())
         return false;
     WriteScratch(0, opcodes, sizeof(opcodes));
+    // The stock audio library zeroes these two GP registers before each release (their meaning is not known).
+    WriteRegister(GLOBAL_PROCESSOR + 0xFF00, 0);
+    WriteRegister(GLOBAL_PROCESSOR + 0xFF04, 0);
     WriteRegister(GLOBAL_PROCESSOR + DSP_RESET, DSP_RESET_RELEASE);
     WriteRegister(GLOBAL_PROCESSOR + 0xFF10, 0x01);
     WriteRegister(GLOBAL_PROCESSOR + 0xFF14, 0xFF);
@@ -647,6 +682,7 @@ bool StartGp()
         WriteRegister(GP_OUTPUT_FIFO0_CURRENT + fifo * GP_OUTPUT_FIFO_STRIDE, base);
     }
     WriteRegister(GLOBAL_PROCESSOR + DSP_RESET, DSP_RESET_RELEASE | DSP_RESET_RUN);
+    KeStallExecutionProcessor(DSP_SETTLE_MICROSECONDS);
     return true;
 }
 
@@ -656,12 +692,7 @@ bool StartGp()
 // their descriptor bases zeroed, and the interrupt and DPC go. Returns whether both bus masters finished their reset.
 bool StopHardware()
 {
-    WriteRegister(INTERRUPT_ENABLE, 0);
-    WriteRegister(0x1510, 0x00000001);
-    WriteRegister(FRONT_END_CONTROL, 0);
-    WriteRegister(SOUND_ENGINE_CONTROL, 0);
-    WriteRegister(GLOBAL_PROCESSOR + DSP_RESET, 0);
-    WriteRegister(ENCODE_PROCESSOR + DSP_RESET, 0);
+    ResetProcessors();
 
     Ac97BusMaster &busMaster = BusMaster();
     bool pcmOutReset = ResetBusMaster(busMaster.pcmOutControl);
@@ -674,7 +705,6 @@ bool StopHardware()
     busMaster.pcmOutDescriptors = 0;
     busMaster.spdifDescriptors = 0;
 
-    WriteRegister(INTERRUPT_STATUS, 0xFFFFFFFF);
     if (interruptConnected) {
         KeDisconnectInterrupt(&interrupt);
         KeRemoveQueueDpc(&dpc);
@@ -718,6 +748,7 @@ void ProvideProfileAudioStatistics(xodk::profile::AudioStatistics *statistics)
     }
 }
 
+// Stops the APU and frees its memory.
 void Stop()
 {
     xodk::profile::SetAudioStatisticsProvider(nullptr);
@@ -725,6 +756,7 @@ void Stop()
     if (!StopHardware())
         debug::output::Print("APU: an AC97 bus master reset did not finish at stop\n");
     StopScratch();
+    Free(descriptorLists);
     Free(outputBuffer);
     Free(hardwareVoices);
     Free(streamSegments);
@@ -754,6 +786,8 @@ Result Start()
     for (uint32_t voice = 0; voice < MAX_VOICES; voice++)
         hardwareVoices[voice].pitch = voice;
 
+    // Whatever state the kernel or the title before left the APU in.
+    ResetProcessors();
     SetUpVoiceProcessor();
     SetUpAc97();
     SetUpGpOutput();
@@ -763,23 +797,21 @@ Result Start()
         return Result::OUT_OF_MEMORY;
     }
 
-    // Interrupts on, the front end running in step with the GP.
-    WriteRegister(INTERRUPT_STATUS, 0xFFFFFFFF);
-    WriteRegister(INTERRUPT_ENABLE, INTERRUPT_GLOBAL | INTERRUPT_FRONT_END_TRAP | INTERRUPT_FRONT_END_NOTIFY | INTERRUPT_FRONT_END_VOICE);
-    WriteRegister(FRONT_END_CONTROL, FRONT_END_RUNNING);
+    // The setup engine and the bus masters run first; the handler is connected before the interrupt is enabled, last.
+    WriteRegister(SOUND_ENGINE_CONTROL, 0x0000000F);
+    BusMaster().spdifControl = AC97_BUS_MASTER_RUN;
+    BusMaster().pcmOutControl = AC97_BUS_MASTER_RUN;
     KIRQL irql;
     ULONG vector = HalGetInterruptVector(APU_INTERRUPT_LINE, &irql);
     KeInitializeDpc(&dpc, RunDeferredWork, nullptr);
     KeInitializeInterrupt(&interrupt, ServiceInterrupt, nullptr, vector, irql, LevelSensitive, TRUE);
     interruptConnected = KeConnectInterrupt(&interrupt) != FALSE;
+    WriteRegister(INTERRUPT_STATUS, 0xFFFFFFFF);
+    WriteRegister(INTERRUPT_ENABLE, INTERRUPT_SOURCES | INTERRUPT_GLOBAL);
     shutdownRegistration.NotificationRoutine = StopAtShutdown;
     shutdownRegistration.Priority = 0;
     HalRegisterShutdownNotification(&shutdownRegistration, TRUE);
     shutdownRegistered = true;
-
-    WriteRegister(SOUND_ENGINE_CONTROL, 0x0000000F);
-    BusMaster().spdifControl = AC97_BUS_MASTER_RUN;
-    BusMaster().pcmOutControl = AC97_BUS_MASTER_RUN;
     ConfirmOutput();
     if (!StartEffects())
         debug::output::Print("APU: the GP DSP's program did not start; no effects\n");
