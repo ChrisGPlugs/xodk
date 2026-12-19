@@ -18,11 +18,11 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 
 ## Getting started
 
-1. **Get it:** download `xodk_vX.Y.Z_linux_x86_64.zip` from the [XODK releases](https://github.com/kooscode/xodk/releases) and unzip it (Linux x86-64 or WSL).
-2. **Set up:** install LLVM 21, make and Python 3, as the zip's [`README.md`](package/README.md) lists.
-3. **Build:** `cd hello_world && make`, then run `build/xbox/default.xbe` on a console, or `make iso` for xemu.
-
-Next: [`sdk/README.md`](sdk/README.md) for the API, [`sdk/docs/debugging.md`](sdk/docs/debugging.md) for VS Code and gdb, [`sdk/PERFORMANCE.md`](sdk/PERFORMANCE.md) for speed.
+1. **Get it:** download `xodk_vX.Y.Z_linux_x86_64.zip` from the [XODK releases](https://github.com/kooscode/xodk/releases) and unzip it.
+2. **Set up:** follow the install steps in the zip's [`README.md`](package/README.md).
+3. **Build Hello World:** `cd hello_world && make`, then run `build/xbox/default.xbe` on a console, or `make iso` for xemu.
+4. **Go further:** [`sdk/README.md`](sdk/README.md) (`xodk/README.md` in the zip) has the API and the details.
+5. **With a coding agent:** point it at [`sdk/AGENTS.md`](sdk/AGENTS.md) (`xodk/AGENTS.md` in the zip).
 
 ## What's in it
 
