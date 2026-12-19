@@ -1789,5 +1789,25 @@ try:
 finally:
     xodk.neighbour_mac, xodk.quiet_status, xodk.fail = saved_neighbour, saved_status, saved_fail
 
+# xemu's emulated card gets an even MAC address (a title sharing the card with the debugger uses the card's with bit 0
+# clear, and only the first DHCP client's address has the forwarded ports), under a valid factory checksum.
+with tempfile.TemporaryDirectory() as eeprom_folder:
+    eeprom_folder = pathlib.Path(eeprom_folder)
+    image = bytearray(range(256))
+    image[xodk.EEPROM_MAC_ADDRESS:xodk.EEPROM_MAC_ADDRESS + 6] = bytes.fromhex("0050f231fda9")
+    xodk.write_eeprom_checksum(image, xodk.EEPROM_FACTORY_SECTION)
+    (eeprom_folder / "eeprom.bin").write_bytes(image)
+    changed = xodk.give_card_even_mac_address(eeprom_folder)
+    written = bytearray((eeprom_folder / "eeprom.bin").read_bytes())
+    stored = written[xodk.EEPROM_FACTORY_SECTION[0]:xodk.EEPROM_FACTORY_SECTION[0] + 4]
+    expected = bytearray(written)
+    xodk.write_eeprom_checksum(expected, xodk.EEPROM_FACTORY_SECTION)
+    outside = written[:0x30] + written[0x60:] == image[:0x30] + image[0x60:]
+    check(changed and written[xodk.EEPROM_MAC_ADDRESS:xodk.EEPROM_MAC_ADDRESS + 6].hex() == "0050f231fda8" and expected == written
+          and stored != image[0x30:0x34] and outside,
+          f"xemu: an odd card MAC address is made even under a new factory checksum ({written[0x40:0x46].hex()})")
+    check(not xodk.give_card_even_mac_address(eeprom_folder) and (eeprom_folder / "eeprom.bin").read_bytes() == bytes(written),
+          "xemu: an even card MAC address is left as it is")
+
 print(f"xodk_tool_host: done, {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

@@ -178,6 +178,9 @@ DEFAULT_XEMU_FOLDER = "~/.xodk/xemu"
 # flags for the HD modes a component (HDTV) cable offers: 480p, 720p and 1080i.
 EEPROM_USER_SECTION = (0x60, 0xC0)
 EEPROM_VIDEO_FLAGS = 0x94
+# The factory section, under a checksum of the same kind, and the network card's MAC address in it.
+EEPROM_FACTORY_SECTION = (0x30, 0x60)
+EEPROM_MAC_ADDRESS = 0x40
 VIDEO_480P = 0x00080000
 VIDEO_720P = 0x00020000
 VIDEO_1080I = 0x00040000
@@ -10190,14 +10193,37 @@ def make_eeprom(xemu, folder):
     data = bytearray(eeprom.read_bytes())
     flags = struct.unpack_from("<I", data, EEPROM_VIDEO_FLAGS)[0] | VIDEO_480P | VIDEO_720P | VIDEO_1080I
     struct.pack_into("<I", data, EEPROM_VIDEO_FLAGS, flags)
-    start, end = EEPROM_USER_SECTION
+    write_eeprom_checksum(data, EEPROM_USER_SECTION)
+    eeprom.write_bytes(data)
+
+
+def write_eeprom_checksum(data, section):
+    """Writes a section's checksum into its first word: the sum of the section's 32-bit words, the carries added back
+    in, inverted; the checksum word counted as 0."""
+    start, end = section
     struct.pack_into("<I", data, start, 0)
     total = 0
     for offset in range(start, end, 4):
         total += struct.unpack_from("<I", data, offset)[0]
         total = (total & 0xFFFFFFFF) + (total >> 32)
     struct.pack_into("<I", data, start, ~total & 0xFFFFFFFF)
+
+
+def give_card_even_mac_address(folder):
+    """Clears bit 0 of the last byte of the card's MAC address in folder's eeprom.bin (xemu writes a random one); returns
+    whether it changed. A title that shares the card with the debugger uses the card's address with that bit clear, and
+    xemu's DHCP server hands out its addresses in turn, one for each MAC address that asks. The card's own address asks
+    first at boot and gets 10.0.2.15, where the forwarded ports lead; with an odd address the launcher and the titles
+    are another client and get 10.0.2.16, where nothing leads: no FTP, HTTP or discovery answer."""
+    eeprom = folder / "eeprom.bin"
+    data = bytearray(eeprom.read_bytes())
+    last = EEPROM_MAC_ADDRESS + 5
+    if len(data) != 256 or data[last] & 1 == 0:
+        return False
+    data[last] &= 0xFE
+    write_eeprom_checksum(data, EEPROM_FACTORY_SECTION)
     eeprom.write_bytes(data)
+    return True
 
 
 def passive_ports(text):
@@ -10271,6 +10297,8 @@ def xemu_start(arguments):
     else:
         config = run / "xemu.toml"
         make_eeprom(arguments.xemu, folder)
+        if give_card_even_mac_address(folder):
+            say("the emulated card's MAC address was odd: made even, so the launcher and the titles get the address the ports are forwarded to")
         pad_guid = start_pad_server(folder, run) if wants_pad(arguments) else None
         write_xemu_config(config, folder, iso, None if arguments.emulator_gdb else arguments.ftp_port,
                           None if arguments.emulator_gdb else arguments.http_port,
