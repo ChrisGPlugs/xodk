@@ -24,6 +24,8 @@ specification = importlib.util.spec_from_file_location("xodk_tool", TOOL)
 xodk = importlib.util.module_from_spec(specification)
 specification.loader.exec_module(xodk)
 failures = 0
+# The checks' lines hold characters (±, Δ) that a Windows code page lacks.
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def check(condition, what):
