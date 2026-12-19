@@ -24,7 +24,7 @@ AUDIO_DSP_PROGRAM := $(XODK)/src/audio/dsp/effects.out
 AUDIO_DSP_SYMBOLS := $(XODK)/build/generated/src/audio/dsp/effects_symbols.h
 $(AUDIO_DSP_SYMBOLS): $(AUDIO_DSP_PROGRAM) $(XODK)/tools/generate_dsp_symbols.py
 	@echo "[ GEN  ] build/generated/src/audio/dsp/effects_symbols.h"
-	$(QUIET)python3 -I $(XODK)/tools/generate_dsp_symbols.py $< $@ xodk::audio::apu::gp
+	$(QUIET)$(XODK_PYTHON) -I $(XODK)/tools/generate_dsp_symbols.py $< $@ xodk::audio::apu::gp
 # Rebuilt when this file's flags change, and when the DSP program does.
 $(AUDIO_OBJECTS): $(XODK)/src/audio/audio.mk $(AUDIO_DSP_PROGRAM) $(AUDIO_DSP_SYMBOLS)
 # Private headers are named from src ("audio/apu/driver.h") and the generated ones from build/generated/src

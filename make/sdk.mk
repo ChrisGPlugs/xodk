@@ -55,8 +55,10 @@ XODK_PRIVATE_INCLUDES := \
     -isystem $(XODK)/third_party/libjpeg-turbo \
     -isystem $(XODK)/make/libjpeg
 
-# rsync copies only what changed and keeps the sources' times, so staging again rebuilds nothing.
-STAGE := rsync -a --exclude CMakeLists.txt --exclude meson.build --exclude '*.in' --exclude module.modulemap
+# tools/stage_files.py merges folders into the SDK: it copies only what changed and keeps the sources' times, so staging
+# again rebuilds nothing, and SYNC also removes what the source no longer has. (XODK_PYTHON: make/toolchain.mk.)
+SYNC = $(XODK_PYTHON) -I $(XODK)/tools/stage_files.py --delete
+STAGE = $(XODK_PYTHON) -I $(XODK)/tools/stage_files.py --exclude CMakeLists.txt --exclude meson.build --exclude '*.in' --exclude module.modulemap
 
 # --- Headers
 
@@ -86,13 +88,15 @@ $(XODK_STAGED_HEADERS): $(XODK_HEADER_SOURCES) $(XODK)/make/sdk.mk
 	$(QUIET)$(foreach header,$(XODK_PUBLIC_HEADERS),mkdir -p $(dir $(XODK_INCLUDE)/$(lastword $(subst :, ,$(header)))) \
 	    && cp -p $(XODK)/$(firstword $(subst :, ,$(header))) $(XODK_INCLUDE)/$(lastword $(subst :, ,$(header))) &&) true
 	$(QUIET)rm -rf $(XODK_INCLUDE)/SDL3_image $(XODK_INCLUDE)/SDL3_ttf $(XODK_INCLUDE)/SDL3_mixer $(XODK_INCLUDE)/SDL3_net
-	$(QUIET)$(STAGE) --exclude SDL_platform_defines.h --exclude SDL_opengl.h $(XODK)/third_party/SDL/include/SDL3 $(XODK_INCLUDE)/
-	$(QUIET)$(STAGE) $(XODK)/src/engines/sdl3/include/SDL3 $(XODK_INCLUDE)/
+	$(QUIET)$(STAGE) --exclude SDL_platform_defines.h --exclude SDL_opengl.h $(XODK)/third_party/SDL/include/SDL3 $(XODK_INCLUDE)/SDL3
+	$(QUIET)$(STAGE) $(XODK)/src/engines/sdl3/include/SDL3 $(XODK_INCLUDE)/SDL3
 	$(QUIET)$(STAGE) $(XODK)/third_party/SDL_image/include/SDL3_image/ $(XODK)/third_party/SDL_ttf/include/SDL3_ttf/ \
 	    $(XODK)/third_party/SDL_mixer/include/SDL3_mixer/ $(XODK)/third_party/SDL_net/include/SDL3_net/ $(XODK_INCLUDE)/SDL3/
-	$(QUIET)sed -i 's|<SDL3_image/|<SDL3/|g; s|<SDL3_ttf/|<SDL3/|g; s|<SDL3_mixer/|<SDL3/|g; s|<SDL3_net/|<SDL3/|g' \
-	    $(XODK_INCLUDE)/SDL3/SDL_image.h $(XODK_INCLUDE)/SDL3/SDL_ttf.h $(XODK_INCLUDE)/SDL3/SDL_textengine.h \
-	    $(XODK_INCLUDE)/SDL3/SDL_mixer.h $(XODK_INCLUDE)/SDL3/SDL_net.h
+	$(QUIET)for header in SDL_image.h SDL_ttf.h SDL_textengine.h SDL_mixer.h SDL_net.h; do \
+	    sed 's|<SDL3_image/|<SDL3/|g; s|<SDL3_ttf/|<SDL3/|g; s|<SDL3_mixer/|<SDL3/|g; s|<SDL3_net/|<SDL3/|g' \
+	        $(XODK_INCLUDE)/SDL3/$$header > $(XODK_INCLUDE)/SDL3/$$header.new \
+	        && mv -f $(XODK_INCLUDE)/SDL3/$$header.new $(XODK_INCLUDE)/SDL3/$$header || exit 1; \
+	done
 	$(QUIET)$(STAGE) $(XODK)/src/runtime/c/include/ $(XODK)/src/network/include/ $(XODK_STDLIB_INCLUDE)/
 	$(QUIET)$(STAGE) $(XODK)/make/picolibc/picolibc.h $(XODK)/third_party/picolibc/libc/include/ $(XODK_STDLIB_INCLUDE)/c/
 	$(QUIET)cp -p $(XODK_FENV_HEADER) $(XODK_STDLIB_INCLUDE)/c/machine/fenv.h
@@ -191,12 +195,12 @@ XODK_THIRD_PARTY_NOTICES := \
     third_party/yyjson/LICENSE=yyjson.txt \
     third_party/extract-xiso/LICENSE.TXT=extract-xiso.txt
 
-# The licences, the data files and the samples are whole folders; rsync keeps them in step (a sample's own build/ stays out).
+# The licences, the data files and the samples are whole folders, kept in step (a sample's own build/ stays out).
 # cxbe (GPL-2.0-or-later) ships its source beside its binary, in source/cxbe.
 .PHONY: sdk_folders
 sdk_folders:
 	$(QUIET)mkdir -p $(XODK_SDK)
-	$(QUIET)rsync -a --delete $(XODK)/LICENSES/ $(XODK_SDK)/LICENSES/
+	$(QUIET)$(SYNC) $(XODK)/LICENSES/ $(XODK_SDK)/LICENSES/
 	$(QUIET)cp -p $(XODK)/LICENSE $(XODK_SDK)/LICENSE
 	$(QUIET)cp -p $(XODK)/LICENSE $(XODK_PACKAGE)/LICENSE
 	$(QUIET)mkdir -p $(XODK_SDK)/LICENSES/third_party
@@ -204,37 +208,37 @@ sdk_folders:
 	    cp -p $(XODK)/$${notice%%=*} $(XODK_SDK)/LICENSES/third_party/$${notice##*=} || exit 1; \
 	done
 	$(QUIET)mkdir -p $(XODK_SDK)/source
-	$(QUIET)rsync -a --delete $(XODK)/tools/cxbe/ $(XODK_SDK)/source/cxbe/
+	$(QUIET)$(SYNC) $(XODK)/tools/cxbe/ $(XODK_SDK)/source/cxbe/
 	$(QUIET)mkdir -p $(XODK_SDK)/share/certificates
 	$(QUIET)cp -p $(XODK)/third_party/ca_certificates/cacert.pem $(XODK_SDK)/share/certificates/mozilla_ca_bundle.pem
-	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ $(XODK)/sdk/samples/ $(XODK_SDK)/samples/
-	$(QUIET)rsync -a --delete $(XODK)/sdk/vscode/ $(XODK_SDK)/vscode/
+	$(QUIET)$(SYNC) --exclude build/ --exclude .vscode/ $(XODK)/sdk/samples/ $(XODK_SDK)/samples/
+	$(QUIET)$(SYNC) $(XODK)/sdk/vscode/ $(XODK_SDK)/vscode/
 	$(QUIET)mkdir -p $(XODK_SDK)/docs/images
-	$(QUIET)rsync -a --delete $(XODK)/sdk/docs/images/ $(XODK_SDK)/docs/images/
-	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ --exclude xodk_dash.xbe --exclude xodk_dash.version --exclude isonator_launcher.xbe $(XODK)/sdk/tools/ $(XODK_SDK)/tools/
+	$(QUIET)$(SYNC) $(XODK)/sdk/docs/images/ $(XODK_SDK)/docs/images/
+	$(QUIET)$(SYNC) --exclude build/ --exclude .vscode/ --exclude xodk_dash.xbe --exclude xodk_dash.version --exclude isonator_launcher.xbe $(XODK)/sdk/tools/ $(XODK_SDK)/tools/
 	$(QUIET)rm -rf $(XODK_SDK)/vscode_extension
 	$(QUIET)cp -p $(XODK)/package/README.md $(XODK_PACKAGE)/README.md
 	$(QUIET)cp -p $(XODK)/package/AGENTS.md $(XODK_PACKAGE)/AGENTS.md
-	$(QUIET)rsync -a --delete --exclude build/ --exclude .vscode/ $(XODK)/package/hello_world/ $(XODK_PACKAGE)/hello_world/
+	$(QUIET)$(SYNC) --exclude build/ --exclude .vscode/ $(XODK)/package/hello_world/ $(XODK_PACKAGE)/hello_world/
 
 # --- The package
 
 # make package VERSION=X.Y.Z writes build/sdk/xodk_vX.Y.Z_<host>.zip: README.md, LICENSE, xodk/, vscode_extension/ and hello_world/
 # in one folder of the zip's name, without any build output.
 # The host tools are built for this machine, so a package is for one host system.
-XODK_HOST_SYSTEM := $(shell uname -s | tr A-Z a-z)_$(shell uname -m)
+XODK_HOST_SYSTEM = $(XODK_HOST)_$(shell uname -m)
 
 # The guides for coding agents (sdk/AGENTS.md and agents/) must name only what the SDK has: every package checks them.
 .PHONY: check_agent_guide
 check_agent_guide: sdk
 	@echo "[ CHECK] AGENTS.md"
-	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/AGENTS.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
-	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/optimize.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
-	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/measurable_title.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
-	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/build_a_title.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
-	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/drive_a_console.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
-	$(QUIET)python3 -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/ui.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
-	$(QUIET)python3 -I $(XODK)/tools/generate_agent_findings.py --check
+	$(QUIET)$(XODK_PYTHON) -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/AGENTS.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	$(QUIET)$(XODK_PYTHON) -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/optimize.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	$(QUIET)$(XODK_PYTHON) -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/measurable_title.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	$(QUIET)$(XODK_PYTHON) -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/build_a_title.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	$(QUIET)$(XODK_PYTHON) -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/drive_a_console.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	$(QUIET)$(XODK_PYTHON) -I $(XODK)/tools/check_agent_guide.py $(XODK)/sdk/agents/ui.md $(XODK_SDK) $(XODK)/tools/xodk/xodk.py
+	$(QUIET)$(XODK_PYTHON) -I $(XODK)/tools/generate_agent_findings.py --check
 
 .PHONY: package
 package: sdk dash isonator vscode_extension
@@ -243,4 +247,4 @@ ifeq ($(VERSION),)
 endif
 	$(QUIET)$(MAKE) --no-print-directory check_agent_guide
 	@echo "[ ZIP  ] xodk_v$(VERSION)_$(XODK_HOST_SYSTEM).zip"
-	$(QUIET)python3 -I $(XODK)/tools/make_sdk_package.py $(XODK_PACKAGE) $(XODK_PACKAGE)/xodk_v$(VERSION)_$(XODK_HOST_SYSTEM).zip
+	$(QUIET)$(XODK_PYTHON) -I $(XODK)/tools/make_sdk_package.py $(XODK_PACKAGE) $(XODK_PACKAGE)/xodk_v$(VERSION)_$(XODK_HOST_SYSTEM).zip

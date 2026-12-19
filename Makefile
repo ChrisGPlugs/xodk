@@ -8,6 +8,7 @@
 #     make dash_logo            XODK Dash's logo drawn into its PNG files (after a change to its SVG)
 #     make canvas_fonts         the canvas's font tables made from the Modern DOS 8 x 8 and 8 x 16 fonts
 #     make sdl_tests            SDL's test library and testautomation suites, for tests/sdl_testautomation
+#     make host_tests           every test that runs on this machine (tests/*_host); HOST_TESTS="files_host ui_host" names some
 #     make package VERSION=X.Y.Z  build/sdk/xodk_vX.Y.Z_<host>.zip, the SDK to hand out
 #     make clean                remove build/ except the downloads
 # Titles do not use this file: they include the SDK's xodk.mk (in this tree, the xodk.mk beside this file, which runs it).
@@ -149,7 +150,24 @@ samples: sdk dash isonator
 # a black screen fails. Needs OXOS beside XODK (or XODK_TEST_OXOS) and ffmpeg.
 .PHONY: sample_screenshots
 sample_screenshots: samples
-	$(QUIET)python3 -I $(XODK)/tools/sample_screenshots.py
+	$(QUIET)$(XODK_PYTHON) -I $(XODK)/tools/sample_screenshots.py
+
+# The host tests (tests/*_host): each builds and runs on this machine and fails when one of its checks fails. The C++
+# ones compile with LLVM 21's clang as make/toolchain.mk found it (HOST_TEST_CXX and HOST_TEST_CC name another compiler).
+# Every test runs; the ones that failed are named at the end. tests/isonator is the title isonator_host reads.
+HOST_TESTS ?= $(sort $(notdir $(wildcard $(XODK)/tests/*_host)))
+HOST_TEST_CXX ?= $(XODK_LLVM)/bin/clang++
+HOST_TEST_CC ?= $(XODK_LLVM)/bin/clang
+.PHONY: host_tests
+host_tests: isonator
+	$(QUIET)$(MAKE) --no-print-directory -C $(XODK)/tests/isonator
+	$(QUIET)failed=; for test in $(HOST_TESTS); do \
+	    echo "[ TEST ] $$test"; \
+	    $(MAKE) --no-print-directory -C $(XODK)/tests/$$test XODK_LLVM='$(XODK_LLVM)' HOST_CXX='$(HOST_TEST_CXX)' HOST_CC='$(HOST_TEST_CC)' \
+	        || failed="$$failed $$test"; \
+	done; \
+	if [ -n "$$failed" ]; then echo "host_tests: failed:$$failed" >&2; exit 1; fi; \
+	echo "host_tests: all passed"
 
 clean:
 	rm -rf $(XODK_BUILD)/objects $(XODK_BUILD)/generated $(XODK_BUILD)/sdk $(XODK_BUILD)/libraries $(XODK_BUILD)/tools $(XODK_BUILD)/bin $(XODK_BUILD)/llvm/include

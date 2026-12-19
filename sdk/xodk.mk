@@ -62,9 +62,9 @@
 # address changes; `xodk discover --save` writes it and XODK_CONSOLE), XODK_FTP (the FTP server, HOST[:PORT];
 # empty: found by broadcast), XODK_FTP_ACTIVE (active-mode FTP back to this address; xemu: 10.0.2.2), XODK_DEPLOY_NAME
 # (the folder name), XODK_DEPLOY_FOLDER (the console's folder for titles: else the one the console names, else
-# E:\XODK-DEV), XODK_GDB (gdb-multiarch), XODK_XEMU (xemu), XODK_XEMU_FOLDER (~/.xodk/xemu), XODK_XEMU_LOCK (a lock
-# file xemu holds while it runs), XODK_XEMU_WINDOW (no: xemu runs without its window; by default it shows),
-# XODK_GNU_OBJCOPY (GNU objcopy with pe-i386, for main.elf).
+# E:\XODK-DEV), XODK_GDB (gdb-multiarch; i386-elf-gdb on macOS), XODK_XEMU (xemu), XODK_XEMU_FOLDER (~/.xodk/xemu),
+# XODK_XEMU_LOCK (a lock file xemu holds while it runs), XODK_XEMU_WINDOW (no: xemu runs without its window; by default
+# it shows), XODK_GNU_OBJCOPY (GNU objcopy with pe-i386, for main.elf; on macOS Homebrew's binutils is found).
 # A local.mk beside the Makefile, if there is one, is read first: the place for this machine's settings.
 
 # In XODK's source tree this file is sdk/xodk.mk, beside the samples (sdk/samples): there a sample goes through the
@@ -79,7 +79,8 @@ XODK_HOST_TOOLS := $(XODK)/bin
 # The title's build output: its own build/ folder, or XODK_BUILD_DIR (XODK's source tree puts it under the tree's build/
 # instead).
 XODK_BUILD_DIR ?= build
-BUILD ?= $(abspath $(if $(filter /%,$(XODK_BUILD_DIR)),$(XODK_BUILD_DIR),$(CURDIR)/$(XODK_BUILD_DIR)))
+# (An absolute folder starts with / or, on Windows, with a drive: C:/build.)
+BUILD ?= $(abspath $(if $(filter /%,$(XODK_BUILD_DIR))$(findstring :/,$(XODK_BUILD_DIR)),$(XODK_BUILD_DIR),$(CURDIR)/$(XODK_BUILD_DIR)))
 SOURCE_ROOT := $(CURDIR)
 # A debug build has a folder of its own, so that its objects never mix with the others.
 XODK_BUILD_ROOT := $(BUILD)
@@ -122,9 +123,9 @@ ifneq ($(XODK_SOURCES),)
 $(filter $(XODK)/lib/%,$(XODK_LINKED)):
 	@test -s $@ || { echo "XODK: $@ is missing or empty: reinstall the SDK" >&2; exit 1; }
 endif
-CXBE := $(XODK_HOST_TOOLS)/cxbe
-EXTRACT_XISO := $(XODK_HOST_TOOLS)/extract-xiso
-TEXTURE_COMPRESSOR := $(XODK_HOST_TOOLS)/texture_compressor
+CXBE := $(XODK_HOST_TOOLS)/cxbe$(XODK_EXE)
+EXTRACT_XISO := $(XODK_HOST_TOOLS)/extract-xiso$(XODK_EXE)
+TEXTURE_COMPRESSOR := $(XODK_HOST_TOOLS)/texture_compressor$(XODK_EXE)
 
 XODK_MISSING := $(filter-out $(wildcard $(XODK_LINKED) $(CXBE) $(XODK)/include/xodk),$(XODK_LINKED) $(CXBE) $(XODK)/include/xodk)
 ifneq ($(XODK_MISSING),)
@@ -198,9 +199,9 @@ endif
 $(BUILD)/main.exe: $(TITLE_OBJECTS) $(XODK_LINKED) $(XODK_LIBRARIES_EXTRA) $(XODK_HOST_TOOLS)/compact_unwind_tables.py
 	@echo "[ LINK ] main.exe"
 	$(QUIET)$(LINKER) $(XODK_LINKFLAGS) -stack:$(XODK_THREAD_STACK_SIZE) $(XODK_SDL_OPENGL_FLAG) -out:$@ $(TITLE_OBJECTS) $(XODK_LIBRARIES_EXTRA) $(XODK_LINKED)
-	$(QUIET)python3 -I $(XODK_HOST_TOOLS)/check_kernel_imports.py $(READOBJ) $@ $(if $(filter yes,$(XODK_DEBUG_KERNEL)),--debug-kernel) \
+	$(QUIET)$(XODK_PYTHON) -I $(XODK_HOST_TOOLS)/check_kernel_imports.py $(READOBJ) $@ $(if $(filter yes,$(XODK_DEBUG_KERNEL)),--debug-kernel) \
 	    || { rm -f $@; exit 1; }
-	$(QUIET)python3 -I $(XODK_HOST_TOOLS)/compact_unwind_tables.py $@ || { rm -f $@; exit 1; }
+	$(QUIET)$(XODK_PYTHON) -I $(XODK_HOST_TOOLS)/compact_unwind_tables.py $@ || { rm -f $@; exit 1; }
 
 # What cxbe writes into the XBE besides the image (the title, its ID, the memory limit), kept in a file rewritten only
 # when one of them changes, so that changing XODK_TITLE_ID alone builds the XBE again.
@@ -256,14 +257,14 @@ $(ISO): $(XBOX_DIR)/default.xbe $(DISC_FILES) $(TEXTURES) $(EXTRACT_XISO)
 	$(QUIET)rm -rf '$(BUILD)/iso' && { cp -RlL '$(XBOX_DIR)' '$(BUILD)/iso' 2>/dev/null || { rm -rf '$(BUILD)/iso' && cp -RL '$(XBOX_DIR)' '$(BUILD)/iso'; }; }
 	$(QUIET)rm -rf '$(@D)' && mkdir -p '$(@D)'
 	$(QUIET)'$(EXTRACT_XISO)' -c '$(BUILD)/iso' '$@' >/dev/null && rm -rf '$(BUILD)/iso'
-	$(QUIET)python3 -I '$(XODK_HOST_TOOLS)/xodk' isonator '$@' >/dev/null
+	$(QUIET)$(XODK_PYTHON) -I '$(XODK_HOST_TOOLS)/xodk' isonator '$@' >/dev/null
 
 clean:
 	rm -rf $(XODK_BUILD_ROOT)
 
 # --- Debugging
 
-XODK_TOOL := python3 -I $(XODK_HOST_TOOLS)/xodk
+XODK_TOOL := $(XODK_PYTHON) -I $(XODK_HOST_TOOLS)/xodk
 # The console, as VS Code's settings name it (its tasks pass them, empty when not set: an empty one takes the default):
 # the debugger HOST[:PORT] (2159 by default), the FTP server HOST[:PORT] (empty: found by broadcast) and the address the
 # console connects back to for active-mode FTP (empty: passive). xemu is a console at the addresses `make xemu` prints.
@@ -276,9 +277,10 @@ XODK_DEPLOY_FOLDER ?=
 XODK_DEPLOY_OPTIONS = --name $(XODK_DEPLOY_NAME) $(if $(strip $(XODK_DEPLOY_FOLDER)),--folder '$(strip $(XODK_DEPLOY_FOLDER))') \
     --console $(XODK_CONSOLE) $(if $(strip $(XODK_FTP)),--ftp $(strip $(XODK_FTP))) \
     $(if $(strip $(XODK_FTP_ACTIVE)),--active-address $(strip $(XODK_FTP_ACTIVE)))
-XODK_GDB := $(or $(strip $(XODK_GDB)),gdb-multiarch)
+# gdb for 32-bit x86: gdb-multiarch on Linux, Homebrew's i386-elf-gdb on macOS.
+XODK_GDB := $(or $(strip $(XODK_GDB)),$(if $(filter darwin,$(XODK_HOST)),i386-elf-gdb,gdb-multiarch))
 XODK_XEMU := $(or $(strip $(XODK_XEMU)),xemu)
-XODK_XEMU_FOLDER := $(or $(strip $(XODK_XEMU_FOLDER)),$(HOME)/.xodk/xemu)
+XODK_XEMU_FOLDER := $(or $(strip $(XODK_XEMU_FOLDER)),$(or $(HOME),$(subst \,/,$(USERPROFILE)))/.xodk/xemu)
 # XODK_TARGET=xemu sends the title to the running xemu of XODK_XEMU_FOLDER instead of the console: its addresses replace
 # XODK_CONSOLE and XODK_FTP, whatever local.mk says, so one word chooses where a build goes.
 XODK_TARGET ?= console
@@ -295,7 +297,9 @@ else ifneq ($(XODK_TARGET),console)
 $(error XODK_TARGET is console or xemu, not $(XODK_TARGET))
 endif
 XODK_XEMU_LOCK ?=
-XODK_GNU_OBJCOPY ?= objcopy
+# GNU objcopy: on the PATH on Linux; on macOS in Homebrew's binutils, which is installed outside the PATH.
+XODK_GNU_OBJCOPY ?= $(or $(if $(filter darwin,$(XODK_HOST)),$(firstword $(wildcard /opt/homebrew/opt/binutils/bin/objcopy \
+    /usr/local/opt/binutils/bin/objcopy))),objcopy)
 # The PC's ports xemu forwards to its FTP server and debugger (not 2159, which a serial bridge takes), and xemu's own
 # GDB server's.
 XODK_XEMU_FTP_PORT ?= 12121
@@ -312,7 +316,8 @@ $(BUILD)/main.elf: $(BUILD)/main.exe
 	@echo "[ ELF  ] main.elf"
 	$(QUIET)$(NM) $< | awk '$$3 ~ /^_/ { print $$3, substr($$3, 2) }' | sort -u > $(BUILD)/main.elf.names
 	$(QUIET)$(XODK_GNU_OBJCOPY) --redefine-syms=$(BUILD)/main.elf.names -O elf32-i386 $< $@ \
-	    || { echo "XODK: main.elf needs GNU objcopy with pe-i386 and elf32-i386 (binutils); set XODK_GNU_OBJCOPY" >&2; rm -f $@; exit 1; }
+	    || { echo "XODK: main.elf needs GNU objcopy with pe-i386 and elf32-i386 (binutils; macOS: brew install binutils); set XODK_GNU_OBJCOPY" >&2; \
+	        rm -f $@; exit 1; }
 
 .PHONY: symbols deploy run debug wait_for_console vscode_manual print-sdk xemu_setup xemu xemu_settings xemu_gdb_server xemu_stop vscode print-xbox-dir print-symbols print-iso
 symbols: $(BUILD)/main.elf

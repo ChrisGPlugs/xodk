@@ -1,0 +1,134 @@
+# Builds the SDK from source, Hello World and every sample, and runs the host tests, on Linux, macOS and Windows.
+#
+# Linux installs the packages package/README.md names. macOS installs Homebrew's llvm@21 and lld@21. Windows unpacks
+# LLVM's own release, and takes GNU make, a busybox shell and GNU objcopy from w64devkit and the host compiler from
+# llvm-mingw; every download is pinned by its SHA-256.
+name: Build and test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # A pull request from a branch of this repository is already built by its push.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-26.04, shell: bash }
+          - { name: macOS, os: macos-26, shell: bash }
+          - { name: Windows, os: windows-2025, shell: cmd }
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - name: Keep line endings as committed
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      - name: Install the tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-21 lld-21 llvm-21 make python3 binutils gdb-multiarch ffmpeg
+
+      - name: Install the tools (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: |
+          brew install llvm@21 lld@21 binutils i386-elf-gdb make coreutils ffmpeg
+          # GNU make 4 as make (the SDK's own build needs it; a title builds with macOS's make too, checked below).
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Restore the tools (Windows)
+        if: runner.os == 'Windows'
+        id: windows-tools
+        uses: actions/cache@v5
+        with:
+          path: C:\xodk-ci
+          key: windows-tools-llvm-21.1.8-w64devkit-2.12.1-llvm-mingw-20251216
+
+      - name: Install the tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'C:\xodk-ci'
+          function Get-Pinned($url, $sha256, $file) {
+              curl.exe --silent --show-error --fail --location --retry 3 --output $file $url
+              if ($LASTEXITCODE) { throw "${url}: download failed" }
+              if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $sha256) { throw "$url does not match its SHA-256" }
+          }
+          if (-not (Test-Path "$root\llvm\bin\clang.exe")) {
+              # LLVM's release for Windows: the programs XODK runs and clang's own headers, out of 11 GB.
+              $name = 'clang+llvm-21.1.8-x86_64-pc-windows-msvc'
+              Get-Pinned "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$name.tar.xz" `
+                  '749D22F565FCD5718DBED06512572D0E5353B502C03FE1F7F17EE8B8ACA21A47' "$env:RUNNER_TEMP\llvm.tar.xz"
+              $programs = 'clang', 'clang++', 'lld-link', 'llvm-ar', 'llvm-objcopy', 'llvm-nm', 'llvm-dlltool', 'llvm-readobj',
+                  'llvm-symbolizer', 'llvm-cxxfilt', 'llvm-undname', 'llvm-dwarfdump', 'llvm-objdump'
+              New-Item -ItemType Directory -Force "$root\llvm" | Out-Null
+              & "$env:SystemRoot\System32\tar.exe" -xf "$env:RUNNER_TEMP\llvm.tar.xz" -C "$root\llvm" --strip-components=1 `
+                  @($programs | ForEach-Object { "$name/bin/$_.exe" }) "$name/lib/clang/21/include"
+              if ($LASTEXITCODE) { throw 'LLVM: unpacking failed' }
+          }
+          if (-not (Test-Path "$root\w64devkit\bin\make.exe")) {
+              Get-Pinned 'https://github.com/skeeto/w64devkit/releases/download/v2.12.1/w64devkit-x64-2.12.1.7z.exe' `
+                  '4B83A2D99084CD47A63D7845CFCF6CB21423A2B941EF59F7B17D152D82E3333A' "$env:RUNNER_TEMP\w64devkit.7z.exe"
+              7z x -y "-o$root" "$env:RUNNER_TEMP\w64devkit.7z.exe" | Out-Null
+              if ($LASTEXITCODE) { throw 'w64devkit: unpacking failed' }
+          }
+          if (-not (Test-Path "$root\llvm-mingw\bin\clang++.exe")) {
+              Get-Pinned 'https://github.com/mstorsjo/llvm-mingw/releases/download/20251216/llvm-mingw-20251216-ucrt-x86_64.zip' `
+                  '2D96A4B758F7F8DEAEC5065833FE025AA53CFC5F704D0524002510984DA0CCF4' "$env:RUNNER_TEMP\llvm-mingw.zip"
+              7z x -y "-o$root" "$env:RUNNER_TEMP\llvm-mingw.zip" | Out-Null
+              if ($LASTEXITCODE) { throw 'llvm-mingw: unpacking failed' }
+              Rename-Item "$root\llvm-mingw-20251216-ucrt-x86_64" 'llvm-mingw'
+          }
+          # make's shell is busybox: sh.exe is found on the PATH ahead of w64devkit's own.
+          New-Item -ItemType Directory -Force "$root\bin" | Out-Null
+          Copy-Item "$root\w64devkit\bin\busybox.exe" "$root\bin\sh.exe" -Force
+          Add-Content $env:GITHUB_PATH "$root\w64devkit\bin"
+          Add-Content $env:GITHUB_PATH "$root\bin"
+          # The host tools and host tests compile with llvm-mingw's clang 21 into programs that need no DLL of its own.
+          Add-Content $env:GITHUB_ENV 'XODK_LLVM=C:/xodk-ci/llvm'
+          Add-Content $env:GITHUB_ENV 'HOST_CXX=C:/xodk-ci/llvm-mingw/bin/x86_64-w64-mingw32-clang++ -static'
+          Add-Content $env:GITHUB_ENV 'HOST_CC=C:/xodk-ci/llvm-mingw/bin/x86_64-w64-mingw32-clang -static'
+          Add-Content $env:GITHUB_ENV 'HOST_TEST_CXX=C:/xodk-ci/llvm-mingw/bin/x86_64-w64-mingw32-clang++ -static'
+          Add-Content $env:GITHUB_ENV 'HOST_TEST_CC=C:/xodk-ci/llvm-mingw/bin/x86_64-w64-mingw32-clang -static'
+
+      - name: Show the tools
+        run: make --version
+
+      - name: Build the SDK
+        run: make -j4
+
+      - name: Build Hello World (XBE, disc image and debug build)
+        run: make -C build/sdk/hello_world all iso && make -C build/sdk/hello_world XODK_DEBUG=yes
+
+      - name: Build every sample
+        run: make -j4 samples
+
+      - name: Run the host tests
+        run: make host_tests
+
+      - name: Build Hello World with macOS's own make (3.81)
+        if: runner.os == 'macOS'
+        run: /usr/bin/make -C build/sdk/hello_world XODK_BUILD_DIR=build_apple_make all iso

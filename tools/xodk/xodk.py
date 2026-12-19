@@ -116,7 +116,6 @@ import atexit
 import base64
 import bisect
 import collections
-import fcntl
 import ftplib
 import functools
 import io
@@ -133,10 +132,18 @@ import struct
 import zlib
 import subprocess
 import sys
-import termios
 import threading
 import time
 import urllib.parse
+
+# POSIX only. On Windows the tool runs without them: the commands that use them (the serial bridge, xemu's start
+# locks, the uinput pad) are not ported there.
+try:
+    import fcntl
+    import termios
+except ImportError:
+    fcntl = None
+    termios = None
 
 DEBUGGER_PORT = 2159
 DISCOVERY_PORT = 2161
@@ -9777,7 +9784,7 @@ class SerialSplitter:
         self.text.clear()
 
 
-BAUD_RATES = {9600: termios.B9600, 19200: termios.B19200, 38400: termios.B38400, 57600: termios.B57600, 115200: termios.B115200}
+BAUD_RATES = {rate: getattr(termios, f"B{rate}") for rate in (9600, 19200, 38400, 57600, 115200)} if termios else {}
 
 
 def port_users(device):
