@@ -4,6 +4,7 @@
 """The xodk tool's pieces that need no console (tools/xodk/xodk.py): settings from local.mk and XODK_TARGET=xemu, the INI
 edits `console setup` makes, the log's --grep filter and late answers, and the status line's parsing."""
 import argparse
+import hashlib
 import importlib.util
 import io
 import json
@@ -18,6 +19,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
+import zipfile
 
 TOOL = pathlib.Path(__file__).resolve().parents[2] / "tools" / "xodk" / "xodk.py"
 specification = importlib.util.spec_from_file_location("xodk_tool", TOOL)
@@ -1878,6 +1881,18 @@ time.sleep(60)
                 outcome = f"{type(error).__name__}: {error}"
             check(outcome.startswith("RuntimeError: xemu did not write") and not (missing_folder / "run" / "eeprom.toml").exists(),
                   f"xemu: an xemu that exits without writing the EEPROM is reported as that ({outcome})")
+            # A folder whose setup stopped part-way has a BIOS and a disk but no debugger: it is not started as a console.
+            unfinished = eeprom_folder / "unfinished"
+            unfinished.mkdir()
+            for name in ("bios.bin", "hdd.qcow2", xodk.SETUP_UNFINISHED):
+                (unfinished / name).write_bytes(b"")
+            try:
+                xodk.xemu_start(argparse.Namespace(xemu=str(stand_in), folder=str(unfinished)))
+                outcome = "no error"
+            except Exception as error:
+                outcome = f"{type(error).__name__}: {error}"
+            check(outcome.startswith("RuntimeError: `xodk xemu setup` did not finish") and not (unfinished / "run" / "xemu.pid").exists(),
+                  f"xemu: a folder whose setup did not finish is not started ({outcome})")
             reaped = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
             reaped.wait(30)
             try:
@@ -1890,6 +1905,70 @@ time.sleep(60)
             xodk.fail = saved_fail
             if saved_driver is not None:
                 os.environ["SDL_VIDEODRIVER"] = saved_driver
+
+# xemu setup unpacks what gdb loads for the kernel and the extensions, under the names the debugger's library list gives.
+with tempfile.TemporaryDirectory() as symbols_folder:
+    symbols_folder = pathlib.Path(symbols_folder)
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as release:
+        for name in ("OXOS/bios/bios_v1.2.3-BETA.bin", "OXOS/bios/bios_v1.2.3-BETA_256k.bin", "OXOS/bios/debugger_symbols/oxoskrnl_v1.2.3-BETA.elf",
+                     "OXOS/bios/debugger_symbols/oxoskrnl_v1.2.2.elf", "OXOS/extensions/oxos_gdb.xos", "OXOS/extensions/oxos_usb.xos",
+                     "OXOS/extensions/oxos_gdb.ini", "OXOS/apps/xodk_dash.xbe"):
+            release.writestr(name, name)
+    with zipfile.ZipFile(packed) as release:
+        xodk.unpack_debugger_symbols(release, "OXOS/bios/bios_v1.2.3-BETA.bin", symbols_folder)
+    unpacked = {file.relative_to(symbols_folder).as_posix(): file.read_text() for file in symbols_folder.rglob("*") if file.is_file()}
+    check(unpacked == {"symbols/oxoskrnl.elf": "OXOS/bios/debugger_symbols/oxoskrnl_v1.2.3-BETA.elf",
+                       "symbols/extensions/oxos_gdb.xos": "OXOS/extensions/oxos_gdb.xos",
+                       "symbols/extensions/oxos_usb.xos": "OXOS/extensions/oxos_usb.xos"},
+          f"xemu: setup unpacks the BIOS's kernel symbols as oxoskrnl.elf and the extensions' .xos files beside them ({sorted(unpacked)})")
+
+# xemu install (Linux x86-64): the release's AppImage, checked against the SHA-256 GitHub lists for it.
+if sys.platform.startswith("linux") and os.uname().machine == "x86_64":
+    with tempfile.TemporaryDirectory() as install_folder:
+        image = b"an AppImage"
+        listed = {"tag_name": "v9.9.9", "assets": [
+            {"name": "xemu-9.9.9-x86_64.AppImage", "size": len(image), "browser_download_url": "https://xemu.invalid/xemu.AppImage",
+             "digest": "sha256:" + hashlib.sha256(image).hexdigest()}]}
+        saved_urlopen, saved_fail = urllib.request.urlopen, xodk.fail
+
+        def refuse(message):
+            raise RuntimeError(message)
+        urllib.request.urlopen = lambda request, timeout=None: io.BytesIO(
+            json.dumps(listed).encode() if request.full_url.startswith(xodk.XEMU_RELEASES) else image)
+        xodk.fail = refuse
+        try:
+            target = pathlib.Path(install_folder) / "bin" / "xemu"
+            try:
+                xodk.xemu_install(argparse.Namespace(version="latest", to=str(target)))
+                outcome = "no error"
+            except Exception as error:
+                outcome = f"{type(error).__name__}: {error}"
+            check(outcome == "no error" and target.read_bytes() == image and os.access(target, os.X_OK),
+                  f"xemu: install saves the release's AppImage as an executable ({outcome})")
+            listed["assets"][0]["digest"] = "sha256:" + "0" * 64
+            try:
+                xodk.xemu_install(argparse.Namespace(version="latest", to=str(target.with_name("other"))))
+                outcome = "no error"
+            except Exception as error:
+                outcome = f"{type(error).__name__}: {error}"
+            check("is not the" in outcome and not target.with_name("other").exists() and not target.with_name("other.part").exists(),
+                  f"xemu: install refuses an AppImage whose SHA-256 is not the one GitHub lists ({outcome[:60]})")
+        finally:
+            urllib.request.urlopen, xodk.fail = saved_urlopen, saved_fail
+
+# xemu's disk: the debugger is turned on, and oxos_usb too where the PC drives the controller through OXOS's remote pad.
+shipped = ("; which extensions load\r\n[oxos_igs]\r\nextension = oxos_igs.xos\r\nenabled = yes\r\n\r\n[oxos_gdb]\r\nextension = oxos_gdb.xos\r\n"
+           "enabled = no\r\n\r\n[oxos_usb]\r\nextension = oxos_usb.xos\r\nenabled = no\r\nlogging_enabled = no\r\n")
+uinput_pad = xodk.xemu_extensions_ini(shipped, remote_pad=False)
+remote_pad = xodk.xemu_extensions_ini(shipped, remote_pad=True)
+check(xodk.ini_section_values(uinput_pad, "oxos_gdb").get("enabled") == "yes" and xodk.ini_section_values(uinput_pad, "oxos_usb").get("enabled") == "no"
+      and xodk.ini_section_values(uinput_pad, "oxos_igs").get("enabled") == "yes",
+      "xemu: setup turns the debugger on and leaves the other extensions as the disk has them")
+check(xodk.ini_section_values(remote_pad, "oxos_gdb").get("enabled") == "yes"
+      and xodk.ini_section_values(remote_pad, "oxos_usb") == {"extension": "oxos_usb.xos", "enabled": "yes", "logging_enabled": "no"}
+      and xodk.ini_section_values(xodk.xemu_extensions_ini("", remote_pad=True), "oxos_usb") == {"extension": "oxos_usb.xos", "enabled": "yes"},
+      "xemu: for the remote pad setup turns oxos_usb on as well, in a disk's own file or a new one")
 
 # xemu's disk: XODK Dash is the dashboard the kernel starts and a disc starts at power-on, with the file's other lines kept.
 fresh = xodk.with_xemu_boot_settings("")

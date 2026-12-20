@@ -86,7 +86,9 @@ For a title:
 - `make vscode` writes `.vscode/launch.json` with two configurations of type `xodk` and recommends the extension.
 - F5 builds the debug version, sends it to the active console, starts it waiting for gdb, and attaches with its symbols.
 - "XODK: attach to the console" attaches to what runs.
-- `xodk.oxosSymbols` (folders with OXOS's `oxoskrnl.elf` and `oxos_gdb.xos`) names kernel frames, in every mode.
+- `xodk.oxosSymbols` (folders with OXOS's `oxoskrnl.elf` and `oxos_gdb.xos`) names kernel frames, in every mode. An xemu
+  instance needs none: its setup unpacks them from its OXOS release, and the extension gives gdb that folder.
+- `xodk.gdbPath` names gdb; empty, it is `gdb-multiarch` on Linux and Homebrew's `i386-elf-gdb` on macOS.
 
 ## VS Code without the extension
 
@@ -100,7 +102,7 @@ For a title:
 | `xodk.deployFolder` | the console's folder for titles (below) |
 | `xodk.serialBridge` | the serial bridge, `localhost:2159` |
 | `xodk.oxosSymbols` | optional: folders with OXOS's `oxoskrnl.elf` and `oxos_gdb.xos`, for kernel names in backtraces |
-| `xodk.gdbPath` | `/usr/bin/gdb-multiarch` |
+| `xodk.gdbPath` | `/usr/bin/gdb-multiarch` (macOS: where Homebrew put `i386-elf-gdb`, `/opt/homebrew/bin/i386-elf-gdb`) |
 
 | Configuration | Does |
 |---|---|
@@ -180,6 +182,12 @@ xodk xemu setup      # or make xemu_setup in a title's folder, or Create New Xem
 - It boots xemu once and turns the debugger on through XODK Dash's FTP server. The debugger gets the fixed address
   10.0.2.100, which xemu's port forward reaches.
 - A new EEPROM gets the HD modes (480p, 720p, 1080i) and xemu an HDTV cable: XODK Dash starts at 720p.
+- It unpacks the release's kernel symbols and extension files into `FOLDER/symbols` (`oxoskrnl.elf`, and the `.xos` files in
+  `extensions/`), the names the debugger gives gdb. F5 and `make debug XODK_TARGET=xemu` put them in gdb's
+  `solib-search-path`, so kernel frames have names. Homebrew's `i386-elf-gdb` reads ELF only: it gets the kernel's, not
+  the extensions' PE files.
+- Until it has finished, the folder holds `setup.unfinished` and `xodk xemu start` refuses it: a setup that stopped
+  part-way leaves a BIOS and a disk whose debugger is still off. Run setup again.
 - `--oxos-release vX.Y.Z` takes another release (`xodk xemu releases` lists them; VS Code asks which). `--bios`,
   `--base-disk` and `--debugger` take files on this PC instead, and `--launcher-xbe` installs another dash. Setting up
   again replaces the disk.
@@ -266,8 +274,11 @@ bin/xodk pad play walk_and_jump.pad       # a script
   ```
   Over SSH, without a seat, use `GROUP="input", MODE="0660"` in place of `TAG+="uaccess"` and add the user to the group
   `input` (then log in again). `xodk pad` prints these steps when it cannot make the pad.
-- macOS and Windows have no uinput: there the pad cannot be driven from a terminal; a person plays with a controller or
-  xemu's keyboard binding.
+- Where the PC cannot make the virtual pad (macOS has no uinput; on Linux, no write access to `/dev/uinput`), xemu's
+  controller is driven through OXOS's remote pad, as a real console's is (below): `xodk xemu setup` turns `oxos_usb` on in
+  the disk there, and `bin/xodk pad` and VS Code's Virtual Controller go through the debugger of the running xemu. An
+  instance set up before has `oxos_usb` off: set it up again, or `bin/xodk console extension oxos_usb on --reboot --ftp
+  localhost:12121`. A person can also play with a real controller or xemu's keyboard binding.
 
 ## xemu's own GDB server
 

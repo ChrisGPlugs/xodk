@@ -365,10 +365,13 @@ xemu_stop:
 xemu_gdb_server: $(ISO) $(if $(filter yes,$(XODK_DEBUG)),$(BUILD)/main.elf)
 	$(XODK_TOOL) xemu start $(XODK_XEMU_FOLDER) $(XODK_XEMU_OPTIONS) --iso $(ISO) --emulator-gdb $(XODK_XEMU_GDB_SERVER)
 
-# The terminal's debugger: always a debug build.
+# The terminal's debugger: always a debug build. For xemu, gdb names the kernel and the extensions from the files
+# `xodk xemu setup` unpacked; the extensions are PE files, which a gdb built for ELF alone (i386-elf-gdb) cannot read.
+XODK_XEMU_SYMBOLS = $(XODK_XEMU_FOLDER)/symbols$(if $(findstring -elf-gdb,$(XODK_GDB)),,:$(XODK_XEMU_FOLDER)/symbols/extensions)
 ifeq ($(XODK_DEBUG),yes)
 debug: deploy
-	$(XODK_GDB) -q -ex 'set confirm off' -ex 'target extended-remote $(XODK_CONSOLE_GDB)' $(BUILD)/main.elf
+	$(XODK_GDB) -q -ex 'set confirm off' $(if $(filter xemu,$(XODK_TARGET)),-ex 'set solib-search-path $(XODK_XEMU_SYMBOLS)') \
+	    -ex 'target extended-remote $(XODK_CONSOLE_GDB)' $(BUILD)/main.elf
 else
 debug:
 	$(QUIET)$(MAKE) --no-print-directory XODK_DEBUG=yes $@

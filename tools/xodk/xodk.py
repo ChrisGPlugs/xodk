@@ -10165,6 +10165,7 @@ XEMU_RELEASES = "https://api.github.com/repos/xemu-project/xemu/releases"
 def xemu_install(arguments):
     """Installs xemu for this user: on Linux x86-64 the release's AppImage as ~/.local/bin/xemu, checked against the SHA-256
     GitHub lists for it; on macOS through Homebrew; elsewhere it says where xemu comes from."""
+    import hashlib
     import urllib.request
     if sys.platform == "darwin":
         if not shutil.which("brew"):
@@ -10336,6 +10337,8 @@ def xemu_start(arguments):
         say(f"{folder} is not set up: xemu runs with its own settings (its BIOS and disk)")
     elif own_config:
         fail(f"{folder} is not set up; run `xodk xemu setup {folder} ...` first (docs/debugging.md in the SDK)")
+    if (folder / SETUP_UNFINISHED).exists() and not getattr(arguments, "setting_up", False):
+        fail(f"`xodk xemu setup` did not finish for {folder}, so its disk's debugger is not turned on: run it again")
     run.mkdir(parents=True, exist_ok=True)
     # One start at a time per folder (a double click starts two at once): held until the new xemu's PID is written.
     starting = open(run / "start.lock", "a")
@@ -10435,7 +10438,8 @@ def xemu_start(arguments):
         # The emulated console boots for about 30 s: "ready" means its debugger and its dashboard's FTP server answer.
         if not getattr(arguments, "no_wait", False):
             if not wait_for_debugger("localhost", arguments.gdb_port, 120):
-                say(f"warning: xemu runs, but its debugger did not answer within 120 s (see {run / 'xemu.log'})")
+                say(f"warning: xemu runs, but its debugger did not answer within 120 s (see {run / 'xemu.log'}); a folder whose "
+                    f"`xodk xemu setup` stopped before it finished has no debugger: run `xodk xemu setup {folder}` again")
             elif not launcher_discovered(arguments.launcher_discovery_port, 120):
                 say(f"warning: xemu runs, but its dashboard did not answer within 120 s (see {run / 'xemu.log'})")
         say(f"ready: xemu (pid {process.pid}). It is a console at these addresses (`xodk xemu settings` writes them into a "
@@ -10625,6 +10629,39 @@ def oxos_release_asset(choice, pattern, folder, missing=""):
     return target
 
 
+# In an xemu folder: what gdb loads for the kernel and the extensions (the debugger's library list names oxoskrnl.elf and
+# each NAME.xos, which gdb looks for in its solib-search-path), and the mark of a setup that has not finished. The
+# extensions have a folder of their own: they are PE files, which a gdb built for ELF alone (Homebrew's i386-elf-gdb)
+# reports an error for at every attach, so that gdb is given the kernel's folder only.
+XEMU_SYMBOLS = "symbols"
+XEMU_EXTENSION_SYMBOLS = "symbols/extensions"
+SETUP_UNFINISHED = "setup.unfinished"
+
+
+def unpack_debugger_symbols(release, bios, folder):
+    """Unpacks from an OXOS release (a ZipFile) what gdb loads for the kernel of its BIOS image bios
+    (OXOS/bios/bios_vX.Y.Z.bin) and for its extensions, into the xemu folder under the names the debugger's library list
+    gives them: OXOS/bios/debugger_symbols/oxoskrnl_vX.Y.Z.elf as symbols/oxoskrnl.elf, and each OXOS/extensions/NAME.xos
+    in symbols/extensions."""
+    version = bios.rpartition("/bios_")[2].removesuffix(".bin")
+    kernel = f"OXOS/bios/debugger_symbols/oxoskrnl_{version}.elf"
+    (folder / XEMU_EXTENSION_SYMBOLS).mkdir(parents=True, exist_ok=True)
+    for name in release.namelist():
+        if name == kernel:
+            (folder / XEMU_SYMBOLS / "oxoskrnl.elf").write_bytes(release.read(name))
+        elif re.fullmatch(r"OXOS/extensions/[A-Za-z0-9_.-]+\.xos", name):
+            (folder / XEMU_EXTENSION_SYMBOLS / name.rpartition("/")[2]).write_bytes(release.read(name))
+
+
+def xemu_extensions_ini(text, remote_pad):
+    """oxos_extensions.ini's text for xemu's disk: the debugger on, and with remote_pad oxos_usb too, which plays the pad
+    the debugger takes from the PC (OXOS's remote pad) as a controller."""
+    text = with_debugger_section(text)
+    if remote_pad:
+        text = ini_with_section_values(text, "oxos_usb", {"extension": "oxos_usb.xos", "enabled": "yes"})
+    return text
+
+
 def xemu_setup(arguments):
     """A folder for debugging in xemu: OXOS's kernel and a copy of a disk with a dashboard, with oxos_gdb turned on
     through the dashboard's FTP server. By default both come from OXOS's newest release, a pre-release or not (its BIOS from oxos_vX.Y.Z.zip,
@@ -10637,6 +10674,10 @@ def xemu_setup(arguments):
     folder.mkdir(parents=True, exist_ok=True)
     if running_pid(pid_file) is not None:
         xemu_stop(arguments)
+    # Until the debugger is on: a folder left by a setup that stopped part-way has a BIOS and a disk, and would start
+    # as a console whose debugger never answers.
+    (folder / SETUP_UNFINISHED).write_text("`xodk xemu setup` writes this file and removes it when it has finished.\n")
+    shutil.rmtree(folder / XEMU_SYMBOLS, ignore_errors=True)
     if arguments.oxos_release == "latest" and not (arguments.bios and arguments.base_disk):
         arguments.oxos_release = newest_oxos_release()
         say(f"OXOS's newest release is {arguments.oxos_release} (`xodk xemu releases` lists the others, --oxos-release takes one)")
@@ -10648,6 +10689,11 @@ def xemu_setup(arguments):
         if not bioses:
             fail("the OXOS release has no OXOS/bios/bios_vX.Y.Z.bin")
         (folder / "bios.bin").write_bytes(release.read(bioses[0]))
+        unpack_debugger_symbols(release, bioses[0], folder)
+    if arguments.debugger:
+        # The debugger installed below is the one gdb reads names from.
+        (folder / XEMU_EXTENSION_SYMBOLS).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(arguments.debugger, folder / XEMU_EXTENSION_SYMBOLS / "oxos_gdb.xos")
     disk = pathlib.Path(arguments.base_disk) if arguments.base_disk else \
         oxos_release_asset(arguments.oxos_release, OXOS_XEMU_DISK, folder,
                            " (OXOS's xemu disk comes with its releases after v0.6.6; until then name a disk with a dashboard: --base-disk)")
@@ -10670,6 +10716,7 @@ def xemu_setup(arguments):
     arguments.iso = None
     arguments.emulator_gdb = None
     arguments.no_wait = True  # the debugger is turned on below
+    arguments.setting_up = True
     xemu_start(arguments)
     try:
         say("turning oxos_gdb on through the dashboard's FTP server")
@@ -10718,7 +10765,9 @@ def xemu_setup(arguments):
                 ftp.retrbinary("RETR /C/OXOS/oxos_extensions.ini", existing.append)
             except ftplib.error_perm:
                 pass
-            ini = with_debugger_section(b"".join(existing).decode(errors="replace"))
+            # Where this PC cannot make the virtual pad (no uinput, or no access to it), xemu's controller is driven through
+            # OXOS's remote pad.
+            ini = xemu_extensions_ini(b"".join(existing).decode(errors="replace"), remote_pad=uinput_problem() is not None)
             ftp.storbinary("STOR /C/OXOS/oxos_extensions.ini", io.BytesIO(ini.encode()))
             # XODK Dash first at power-on (with --launcher-iso the launcher is the disc, which starts by itself).
             settings = with_xemu_boot_settings(read_console_file(ftp, "/C/OXOS/oxos_settings.ini") or "",
@@ -10726,6 +10775,7 @@ def xemu_setup(arguments):
             ftp.storbinary("STOR /C/OXOS/oxos_settings.ini", io.BytesIO(settings.encode()))
     finally:
         xemu_stop(arguments)
+    (folder / SETUP_UNFINISHED).unlink(missing_ok=True)
     say(f"set up {folder}: start it with `xodk xemu start {folder}`")
 
 
@@ -10847,11 +10897,13 @@ the state every 50 ms while held, and unplugs the pad after 2 minutes at rest.""
 def uinput_problem():
     """Why this PC cannot make a virtual pad, or None when it can."""
     if not sys.platform.startswith("linux"):
-        return ("the virtual pad needs Linux's uinput: on macOS and Windows xemu's pad cannot be driven from the terminal. "
-                "A person can play with a real controller or xemu's keyboard binding (xemu's Input settings).")
+        return ("the virtual pad needs Linux's uinput. Here `xodk pad` drives a running xemu through OXOS's remote pad instead "
+                "(`xodk xemu setup` turns oxos_usb on for it); a person can also play with a real controller or xemu's keyboard "
+                "binding (xemu's Input settings).")
     if os.access(UINPUT, os.W_OK):
         return None
-    return (f"{UINPUT} is not writable by this user, so no virtual pad can be made.\n"
+    return (f"{UINPUT} is not writable by this user, so no virtual pad can be made (`xodk pad` drives a running xemu through OXOS's "
+            "remote pad instead, with oxos_usb on in its disk: `xodk xemu setup` turns it on where it finds no access).\n"
             "  On a desktop session, give the logged-in user access with a udev rule:\n"
             f"    echo 'KERNEL==\"uinput\", SUBSYSTEM==\"misc\", TAG+=\"uaccess\", OPTIONS+=\"static_node=uinput\"' "
             "| sudo tee /etc/udev/rules.d/60-xodk-uinput.rules\n"
@@ -11463,6 +11515,14 @@ def pad(arguments):
         pad_steps(arguments)
         return
     folder, run, _ = xemu_files(arguments.xemu)
+    console = xemu_address(folder, "console")
+    if console and uinput_problem():
+        # This PC cannot make the virtual pad: the running xemu's controller is driven as a console's, through OXOS's
+        # remote pad (the relay finds the folder's forwarded discovery port).
+        os.environ["XODK_XEMU_FOLDER"] = str(folder)
+        arguments.console = console
+        pad(arguments)
+        return
     if arguments.command.lower() == "socket":
         print(run / PAD_SOCKET, flush=True)
         return
