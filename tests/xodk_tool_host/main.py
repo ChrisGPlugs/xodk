@@ -2001,8 +2001,9 @@ check(usable == [{"tag": "v0.6.11-BETA", "prerelease": True, "published": "2026-
 with tempfile.TemporaryDirectory() as instances:
     instance = pathlib.Path(instances).resolve() / "instance"
     written = ["bios.bin", "hdd.qcow2", "eeprom.bin", "launcher.iso", "run/xemu.pid", "run/status.json", "run/xemu.toml", "run/xemu.log",
-               "run/serial.log", "run/pad.pid", "downloads/oxos_v0.6.11-BETA.zip", "downloads/oxos_v0.6.11-BETA_xemu_disk.zip"]
-    others = ["notes.txt", "downloads/another.zip"]
+               "run/serial.log", "run/pad.pid", "downloads/oxos_v0.6.11-BETA.zip", "downloads/oxos_v0.6.11-BETA_xemu_disk.zip",
+               "setup.unfinished", "symbols/oxoskrnl.elf", "symbols/extensions/oxos_gdb.xos", "symbols/extensions/oxos_usb.xos"]
+    others = ["notes.txt", "downloads/another.zip", "symbols/mine.elf"]
 
     def files_of(folder):
         return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())

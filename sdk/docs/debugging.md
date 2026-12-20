@@ -217,7 +217,7 @@ make xemu_stop       # stops it
 - Running without a window needs SDL's offscreen video driver, which has OpenGL on Linux only. On macOS xemu's window
   always shows, during setup too, and the tool says so.
 - `xodk xemu delete FOLDER` deletes a stopped xemu's instance: the files setup and start wrote in the folder (the BIOS,
-  the disk with everything on it, the EEPROM, `run/` and the OXOS release files in `downloads/`), then the folders that
+  the disk with everything on it, the EEPROM, `run/`, gdb's symbols in `symbols/` and the OXOS release files in `downloads/`), then the folders that
   leaves empty. Files xodk did not write stay.
 
 ## Driving the pad

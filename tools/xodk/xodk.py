@@ -108,7 +108,8 @@ attach as to any console. --emulator-gdb runs a disc under xemu's own GDB server
 runs offscreen and /dev/uinput is writable) makes a Linux uinput Xbox 360 pad for the folder and binds controller port 1
 to it alone; `xemu stop` removes it.
 `xemu delete` deletes a stopped xemu's instance: the files `setup` and `start` wrote in FOLDER (the BIOS, the disk, the
-EEPROM, the launcher's disc, run/'s files and the OXOS release files in downloads/), then the folders that leaves empty.
+EEPROM, the launcher's disc, run/'s files, gdb's symbols in symbols/ and the OXOS release files in downloads/), then the
+folders that leaves empty.
 Files xodk did not write stay, and it names them.
 pad: drives that pad from the terminal (`xodk pad press A`, `xodk pad stick LEFT 1 0 0.5`, `xodk pad play FILE`;
 `xodk pad --help` lists the commands); FOLDER is ~/.xodk/xemu unless --xemu names another.
@@ -10649,7 +10650,7 @@ def unpack_debugger_symbols(release, bios, folder):
     for name in release.namelist():
         if name == kernel:
             (folder / XEMU_SYMBOLS / "oxoskrnl.elf").write_bytes(release.read(name))
-        elif re.fullmatch(r"OXOS/extensions/[A-Za-z0-9_.-]+\.xos", name):
+        elif name.startswith("OXOS/extensions/") and re.fullmatch(XEMU_EXTENSION_SYMBOL_FILE, name.rpartition("/")[2]):
             (folder / XEMU_EXTENSION_SYMBOLS / name.rpartition("/")[2]).write_bytes(release.read(name))
 
 
@@ -10779,16 +10780,18 @@ def xemu_setup(arguments):
     say(f"set up {folder}: start it with `xodk xemu start {folder}`")
 
 
-# What `xemu setup` and `xemu start` write into an xemu folder and its run/ (xemu's own logs and sockets with them), and
-# the OXOS release files setup downloads into downloads/: all that `xemu delete` deletes.
-XEMU_INSTANCE_FILES = ("bios.bin", "hdd.qcow2", "hdd.qcow2.part", "eeprom.bin", "launcher.iso")
+# What `xemu setup` and `xemu start` write into an xemu folder and its run/ (xemu's own logs and sockets with them), the
+# OXOS release files setup downloads into downloads/, and what it unpacks from them for gdb into symbols/: all that
+# `xemu delete` deletes.
+XEMU_INSTANCE_FILES = ("bios.bin", "hdd.qcow2", "hdd.qcow2.part", "eeprom.bin", "launcher.iso", "setup.unfinished", "symbols/oxoskrnl.elf")
+XEMU_EXTENSION_SYMBOL_FILE = r"[A-Za-z0-9_.-]+\.xos"
 XEMU_RUN_FILES = ("xemu.pid", "status.json", "start.lock", "qmp.sock", "xemu.toml", "eeprom.toml", "xemu.log", "serial.log", "pad.log")
 XEMU_DOWNLOADED_FILE = r"oxos_v[0-9.]+[a-z]?(-[A-Za-z0-9]+)?(_xemu_disk)?\.zip(\.part)?"
 
 
 def xemu_delete(arguments):
     """Deletes the xemu instance in a folder: the files `xemu setup` and `xemu start` wrote there, by name, then the
-    folders that leaves empty (run/, downloads/, the folder itself). A file xodk did not write stays, so a folder named
+    folders that leaves empty (run/, downloads/, symbols/, the folder itself). A file xodk did not write stays, so a folder named
     by mistake loses nothing else. A running xemu is not stopped: the command fails and names `xemu stop`."""
     folder, run, pid_file = xemu_files(arguments.folder)
     pid = running_pid(pid_file)
@@ -10799,6 +10802,9 @@ def xemu_delete(arguments):
     files = [folder / name for name in XEMU_INSTANCE_FILES] + [run / name for name in XEMU_RUN_FILES]
     if downloads.is_dir():
         files += [path for path in downloads.iterdir() if re.fullmatch(XEMU_DOWNLOADED_FILE, path.name)]
+    extension_symbols = folder / XEMU_EXTENSION_SYMBOLS
+    if extension_symbols.is_dir():
+        files += [path for path in extension_symbols.iterdir() if re.fullmatch(XEMU_EXTENSION_SYMBOL_FILE, path.name)]
     deleted = 0
     for path in files:
         if path.is_symlink() or (path.exists() and not path.is_dir()):
@@ -10808,7 +10814,7 @@ def xemu_delete(arguments):
                 # Windows refuses to delete a file a program holds open.
                 fail(f"{path} could not be deleted ({error}); close the program that uses it and run this again")
             deleted += 1
-    for directory in (run, downloads, folder):
+    for directory in (run, downloads, extension_symbols, folder / XEMU_SYMBOLS, folder):
         try:
             # macOS's Finder leaves a .DS_Store in a folder it showed: it goes with a folder that holds nothing else.
             if [entry.name for entry in directory.iterdir()] == [".DS_Store"]:
