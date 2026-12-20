@@ -4,7 +4,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { planSession, titleFilter, titleName } = require(process.env.XODK_EXTENSION_OUT + '/session.js');
+const { defaultGdb, planSession, symbolFolders, titleFilter, titleName, titleProblem } = require(process.env.XODK_EXTENSION_OUT + '/session.js');
 
 const xemu = { id: 'xemu:/x', name: 'xemu', source: 'xemu', debuggerAddress: 'localhost:12159', ftpAddress: 'localhost:12121', ftpActiveAddress: '10.0.2.2' };
 const title = { folder: '/work/threads', symbols: '/work/build/debug/bin/main.elf', sdk: '/sdk' };
@@ -49,4 +49,31 @@ test('a launch needs a title, a console a debugger', () => {
 test("the title's name and the debugger's filter", () => {
     assert.equal(titleName('/work/samples/system/threads/'), 'threads');
     assert.equal(titleFilter('E:\\XODK-DEV', 'threads'), '\\XODK-DEV\\threads\\');
+});
+
+test('gdb when the setting names none: gdb-multiarch on Linux, Homebrew\'s i386-elf-gdb on macOS', () => {
+    assert.equal(defaultGdb('linux', (file) => file === '/usr/bin/gdb-multiarch'), '/usr/bin/gdb-multiarch');
+    assert.equal(defaultGdb('linux', () => false), 'gdb-multiarch');
+    assert.equal(defaultGdb('darwin', (file) => file === '/opt/homebrew/bin/i386-elf-gdb'), '/opt/homebrew/bin/i386-elf-gdb');
+    assert.equal(defaultGdb('darwin', (file) => file === '/usr/local/bin/i386-elf-gdb'), '/usr/local/bin/i386-elf-gdb');
+    assert.equal(defaultGdb('darwin', (file) => file === '/usr/bin/gdb-multiarch'), 'i386-elf-gdb');
+});
+
+test('an xemu\'s own kernel and extension symbols follow the setting\'s folders in gdb\'s search path', () => {
+    const folder = { ...xemu, xemuFolder: '/home/me/.xodk/xemu' };
+    const both = '/home/me/.xodk/xemu/symbols:/home/me/.xodk/xemu/symbols/extensions';
+    assert.equal(symbolFolders('', folder, '/usr/bin/gdb-multiarch'), both);
+    assert.equal(symbolFolders('/oxos:/more', folder, 'gdb-multiarch'), `/oxos:/more:${both}`);
+    assert.equal(symbolFolders('/oxos', { id: 'c', name: 'console', source: 'network' }, 'gdb-multiarch'), '/oxos');
+    // The extensions are PE files: a gdb built for ELF alone gets the kernel's folder only.
+    assert.equal(symbolFolders('', folder, '/opt/homebrew/bin/i386-elf-gdb'), '/home/me/.xodk/xemu/symbols');
+    const plan = planSession('launch', 'XODK: debug on the console', folder, title, { ...settings, oxosSymbols: '' }, helpers);
+    assert.ok(plan.cppdbg.setupCommands.some((command) => command.text === `set solib-search-path ${both}`));
+});
+
+test('a title whose make fails is reported with make\'s own words', () => {
+    const missing = 'xodk/make/toolchain.mk:30: *** XODK needs LLVM 21: brew install llvm@21 lld@21, or set XODK_LLVM to the folder that holds bin/clang.  Stop.\n';
+    assert.match(titleProblem('/work/hello_world', missing), /^\/work\/hello_world: make print-sdk print-symbols failed.*XODK needs LLVM 21: brew install llvm@21 lld@21/);
+    assert.match(titleProblem('/work/notes', "make: *** No rule to make target `print-sdk'.  Stop.\n"), /No rule to make target/);
+    assert.match(titleProblem('/work/notes', ''), /make printed nothing$/);
 });

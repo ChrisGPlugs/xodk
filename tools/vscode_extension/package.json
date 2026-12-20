@@ -618,12 +618,12 @@
                 "xodk.oxosSymbols": {
                     "type": "string",
                     "default": "",
-                    "description": "Folders with OXOS's oxoskrnl.elf and oxos_gdb.xos (':'-separated), for kernel names."
+                    "description": "Folders with OXOS's oxoskrnl.elf and oxos_gdb.xos (':'-separated), for kernel names. An xemu instance's own (unpacked by its setup) are added by themselves."
                 },
                 "xodk.gdbPath": {
                     "type": "string",
-                    "default": "/usr/bin/gdb-multiarch",
-                    "description": "gdb for the i386."
+                    "default": "",
+                    "description": "gdb for the i386 (empty: gdb-multiarch on Linux, Homebrew's i386-elf-gdb on macOS)."
                 },
                 "xodk.sdkPath": {
                     "type": "string",

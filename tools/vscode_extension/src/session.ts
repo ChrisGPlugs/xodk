@@ -53,6 +53,31 @@ export function titleName(folder: string): string {
     return folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? folder;
 }
 
+// gdb for the i386 when xodk.gdbPath names none: gdb-multiarch on Linux, and on macOS Homebrew's i386-elf-gdb, by the
+// path Homebrew installs it at (a VS Code started from the Dock may not have Homebrew on its PATH).
+export function defaultGdb(platform: string, exists: (file: string) => boolean): string {
+    const places = platform === 'darwin' ? ['/opt/homebrew/bin/i386-elf-gdb', '/usr/local/bin/i386-elf-gdb'] : ['/usr/bin/gdb-multiarch'];
+    return places.find(exists) ?? (platform === 'darwin' ? 'i386-elf-gdb' : 'gdb-multiarch');
+}
+
+// gdb's solib-search-path: the folders of xodk.oxosSymbols, then for an xemu what `xodk xemu setup` unpacked from its
+// OXOS release, as the debugger's library list names them: FOLDER/symbols (oxoskrnl.elf) and FOLDER/symbols/extensions
+// (the .xos files). Those are PE files, which a gdb built for ELF alone (Homebrew's i386-elf-gdb) reports an error for
+// at every attach, so it gets the kernel's folder only.
+export function symbolFolders(oxosSymbols: string, target: Console, gdbPath: string): string {
+    const symbols = target.xemuFolder ? `${target.xemuFolder}/symbols` : '';
+    const extensions = symbols && !/-elf-gdb[^\\/]*$/.test(gdbPath) ? `${symbols}/extensions` : '';
+    return [oxosSymbols, symbols, extensions].filter((folder) => folder).join(':');
+}
+
+// Why a title's folder did not give its paths: make's own words (LLVM not installed, no Makefile, make missing), as
+// "not an XODK title" alone sends the reader to the wrong place.
+export function titleProblem(folder: string, output: string): string {
+    const lines = output.split('\n').map((line) => line.trim()).filter((line) => line);
+    const reason = lines.length > 0 ? lines.slice(-3).join(' ') : 'make printed nothing';
+    return `${folder}: make print-sdk print-symbols failed, so the title's SDK and symbols are not known: ${reason}`;
+}
+
 // The setup commands every XODK debug session gives gdb (as sdk/vscode/manual/launch.json has them).
 export function setupCommands(oxosSymbols: string): Array<Record<string, unknown>> {
     return [
@@ -117,7 +142,7 @@ export function planSession(request: string, name: string, target: Console, titl
         miDebuggerServerAddress: target.debuggerAddress,
         useExtendedRemote: true,
         stopAtEntry: false,
-        setupCommands: setupCommands(settings.oxosSymbols),
+        setupCommands: setupCommands(symbolFolders(settings.oxosSymbols, target, settings.gdbPath)),
     };
     return { steps, cppdbg };
 }

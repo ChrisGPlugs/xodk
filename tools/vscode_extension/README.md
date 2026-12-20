@@ -47,6 +47,7 @@ Debug XODK titles on original Xbox consoles and in xemu through OXOS's debugger 
   focus (Enter START, Space A, WASD the left stick, arrows the right stick, TFGH or the numpad the d-pad). Buttons at the
   top take a screenshot, restart the console or switch it off (an xemu is stopped). It uses the virtual pad `xodk xemu start` makes
   (Linux, with write access to `/dev/uinput`; setting `xodk.xemuVirtualPad`, on by default, which leaves port 1 to it).
+  On macOS, and on Linux without that access, it drives xemu through OXOS's remote pad, which the instance's setup turns on.
   Real consoles follow once OXOS's debugger takes pad input.
 - **Debugger off:** a console whose XODK Dash answers with OXOS's debugger turned off (OXOS ships it off) shows "debugger
   off" and an Enable Debugger button: it turns `oxos_gdb` on through the dash and restarts the console.
@@ -61,7 +62,7 @@ Debug XODK titles on original Xbox consoles and in xemu through OXOS's debugger 
   to the active console, which starts it waiting for gdb, and attaches gdb with the title's symbols. `make vscode` in a
   title writes it.
 
-Needs the C/C++ extension (`ms-vscode.cpptools`), `gdb-multiarch`, Python 3, and for titles the XODK SDK. Install:
+Needs the C/C++ extension (`ms-vscode.cpptools`), `gdb-multiarch` (macOS: Homebrew's `i386-elf-gdb`), Python 3, and for titles the XODK SDK. Install:
 `code --install-extension vscode_extension/xodk.vsix` (in the SDK zip). The SDK's `docs/debugging.md` has the rest.
 
 MIT licence.

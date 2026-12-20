@@ -18,7 +18,7 @@ import { addRecent, childPath, consolePath, isXbe, launchArguments, launchWay, p
 import { ConsoleRegistry, ConsoleState, Title, TitleFolder, TitleXbe } from './registry';
 import { readXemuFolder, resolveXemuFolder, scanNetwork } from './discovery';
 import { DISPLAY_LINE, DisplayQuestion, readDisplayAnswer } from './display_answer';
-import { Helpers, planSession, SessionSettings, TitlePaths } from './session';
+import { defaultGdb, Helpers, planSession, SessionSettings, TitlePaths, titleProblem } from './session';
 import { openLiveProfile, openWhatIfProfile, PROFILE_VIEW_TYPE, ProfileEditorProvider } from './profile_view';
 import { lastJson, run } from './tool';
 import { OxosRelease, releaseArguments, releaseChoices } from './oxos_releases';
@@ -130,7 +130,7 @@ async function titlePaths(folder: string): Promise<TitlePaths> {
     const printed = await run('make', ['-s', '--no-print-directory', 'XODK_DEBUG=yes', 'print-sdk', 'print-symbols'], folder, {}, () => undefined, 300);
     const lines = printed.output.trim().split('\n');
     if (printed.code !== 0 || lines.length < 2) {
-        throw new Error(`${folder} is not an XODK title (make print-sdk print-symbols failed)`);
+        throw new Error(titleProblem(folder, printed.output));
     }
     const symbols = lines[lines.length - 1].replace(/main\.exe$/, 'main.elf');
     return { sdk: lines[lines.length - 2], symbols, folder };
@@ -937,7 +937,7 @@ class DebugConfigurations implements vscode.DebugConfigurationProvider {
         let handedOver = false;
         select(target);
         const sessionSettings: SessionSettings = {
-            gdbPath: settings().get<string>('gdbPath', '/usr/bin/gdb-multiarch'),
+            gdbPath: settings().get<string>('gdbPath', '') || defaultGdb(process.platform, fs.existsSync),
             oxosSymbols: settings().get<string>('oxosSymbols', ''),
             deployFolder: settings().get<string>('deployFolder', ''),
         };
@@ -952,7 +952,7 @@ class DebugConfigurations implements vscode.DebugConfigurationProvider {
                     if (configuration.request !== 'attach') {
                         throw error;
                     }
-                    log(`${titleFolder} is not an XODK title: attaching without the title's symbols\n`);
+                    log(`${String(error)}\nattaching without the title's symbols\n`);
                 }
             }
             const plan = planSession(configuration.request, configuration.name, target, paths, sessionSettings, helpers());
@@ -1581,7 +1581,9 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
         // The tool inside this extension has no SDK beside it: the SDK's dash is named.
         const sdk = await sdkFolder().catch(() => undefined);
         const dash = sdk ? path.join(sdk, 'tools', 'xodk_dash', 'xodk_dash.xbe') : undefined;
-        return toolAction(`creating a new xemu instance (downloads OXOS ${release || 'newest release'}, then boots it once without a window)`,
+        // Without a window where xemu can run so (Linux); elsewhere its window shows while the tool sets the disk up.
+        const boot = process.platform === 'linux' ? 'boots it once without a window' : 'boots it once in its window, which closes by itself';
+        return toolAction(`creating a new xemu instance (downloads OXOS ${release || 'newest release'}, then ${boot})`,
             ['xemu', 'setup', folder, ...releaseArguments(release || undefined), ...(dash && fs.existsSync(dash) ? ['--launcher-xbe', dash] : [])],
             view);
     };
