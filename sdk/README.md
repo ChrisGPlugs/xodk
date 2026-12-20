@@ -5,13 +5,17 @@ Unzip it anywhere, include `xodk.mk` from your title's Makefile, and build. Noth
 
 ## What you need
 
-- **Linux x86-64 (or WSL on Windows), or macOS on Apple Silicon.** The host tools in `bin/` are built for one system,
-  which the zip's name says (`linux_x86_64`, `darwin_arm64`). Native Windows is planned.
+- **Linux x86-64, macOS on Apple Silicon, or Windows x64.** The host tools in `bin/` are built for one system, which the
+  zip's name says (`linux_x86_64`, `darwin_arm64`, `windows_x86_64`).
 - **LLVM 21** (21.1.8 recommended): `clang`, `clang++`, `lld-link` and the `llvm-*` tools.
   - Ubuntu 26.04: `sudo apt install clang-21 lld-21 llvm-21 make python3 binutils gdb-multiarch` (LLVM is found in
     `/usr/lib/llvm-21`; binutils and gdb-multiarch are for debugging).
   - macOS: `brew install llvm@21 lld@21 python binutils i386-elf-gdb` (LLVM, lld and binutils are found where Homebrew
     installs them; binutils and i386-elf-gdb are for debugging).
+  - Windows: unpack LLVM's `clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz` to a folder without spaces and set
+    `XODK_LLVM` to it with forward slashes (`C:/llvm-21.1.8`); [w64devkit](https://github.com/skeeto/w64devkit) 2.9.0's
+    `bin` folder on the `PATH` gives make, the shell the build runs, and objcopy and gdb for debugging. Python is
+    `python` there, and the tool runs as `python bin/xodk`.
   - Elsewhere: unpack `LLVM-21.1.8-Linux-X64.tar.xz` (github.com/llvm/llvm-project/releases/tag/llvmorg-21.1.8) to
     `/opt/llvm-21.1.8`, or set `XODK_LLVM` to the folder that holds `bin/clang`.
 - **GNU make** and **Python 3.10 or later** (the link step's kernel import check, the `xodk` tool).

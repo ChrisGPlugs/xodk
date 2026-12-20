@@ -30,12 +30,13 @@ Other Linux: unpack LLVM 21.1.8 to `/opt/llvm-21.1.8`, or set `XODK_LLVM` to the
 
 Windows:
 
-- **[w64devkit](https://github.com/skeeto/w64devkit) 2.9.0**, its `bin` folder on the `PATH`: make, the shell and tools the build runs, and objcopy
+- **[w64devkit](https://github.com/skeeto/w64devkit) 2.9.0**, its `bin` folder on the `PATH`: make, the shell and tools the build runs, and objcopy and gdb for debugging
 - **LLVM 21.1.8** for Windows (`clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz`), unpacked to a folder without spaces,
   and `XODK_LLVM` set to that folder with forward slashes (`C:/llvm-21.1.8`)
-- **Python 3.10 or later** as `python`
+- **Python 3.10 or later** as `python`; the tool runs as `python xodk/bin/xodk` (`python xodk/bin/xodk xemu install` installs xemu for this user)
 
-On macOS and Windows, building titles and disc images is tested; deploying, debugging and xemu are so far tested on Linux only.
+Building titles and disc images is tested on all three systems. Deploying, debugging and xemu are tested on Linux; on macOS and
+Windows they are tested in xemu (on Windows on a build machine: set-up, deploy and gdb), and not yet against a console.
 
 ## Build Hello World
 

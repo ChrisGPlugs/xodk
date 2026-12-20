@@ -47,12 +47,12 @@ Debug XODK titles on original Xbox consoles and in xemu through OXOS's debugger 
   focus (Enter START, Space A, WASD the left stick, arrows the right stick, TFGH or the numpad the d-pad). Buttons at the
   top take a screenshot, restart the console or switch it off (an xemu is stopped). It uses the virtual pad `xodk xemu start` makes
   (Linux, with write access to `/dev/uinput`; setting `xodk.xemuVirtualPad`, on by default, which leaves port 1 to it).
-  On macOS, and on Linux without that access, it drives xemu through OXOS's remote pad, which the instance's setup turns on.
+  On macOS and Windows, and on Linux without that access, it drives xemu through OXOS's remote pad, which the instance's setup turns on.
   Real consoles follow once OXOS's debugger takes pad input.
 - **Debugger off:** a console whose XODK Dash answers with OXOS's debugger turned off (OXOS ships it off) shows "debugger
   off" and an Enable Debugger button: it turns `oxos_gdb` on through the dash and restarts the console.
 - **+ Add a console:** on the network, or on a serial port of this PC (the extension runs the bridge and shows the serial
-  log). Serial has so far been tried only on a Modxo modchip's serial port.
+  log; on Windows the port is a COM port). Serial has so far been tried only on a Modxo modchip's serial port, from Linux.
 - **Debug over a serial port…:** per console, for titles that hold the network card for themselves; gdb goes through the
   serial port you pick, files still over the network.
 - **Stop or detach:** while a session runs, the debug toolbar has **Stop the title** (gdb detaches and XODK Debug Dash
@@ -62,7 +62,12 @@ Debug XODK titles on original Xbox consoles and in xemu through OXOS's debugger 
   to the active console, which starts it waiting for gdb, and attaches gdb with the title's symbols. `make vscode` in a
   title writes it.
 
-Needs the C/C++ extension (`ms-vscode.cpptools`), `gdb-multiarch` (macOS: Homebrew's `i386-elf-gdb`), Python 3, and for titles the XODK SDK. Install:
+Needs the C/C++ extension (`ms-vscode.cpptools`), `gdb-multiarch` (macOS: Homebrew's `i386-elf-gdb`; Windows: w64devkit's `gdb`), Python 3, and for titles the XODK SDK. Install:
 `code --install-extension vscode_extension/xodk.vsix` (in the SDK zip). The SDK's `docs/debugging.md` has the rest.
+
+On Windows the extension runs `python`, and `make` and `gdb.exe` from the PATH (w64devkit's `bin` folder, as the SDK's
+build needs it); the settings `xodk.pythonPath`, `xodk.makePath` and `xodk.gdbPath` name others. Start VS Code with that
+PATH and with `XODK_LLVM` set, as a terminal that builds a title has them. Without xemu, Start Xemu offers **Install
+xemu**, which unpacks xemu's release into `~/.xodk/programs/xemu`.
 
 MIT licence.

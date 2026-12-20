@@ -9,7 +9,8 @@ commands are relative to `xodk/` (a title's folder runs `bin/xodk` by its path).
 ## The set-up it needs
 
 **First, in a new SDK folder:** `bin/xodk doctor`. It checks LLVM 21, Python, gdb, xemu, `/dev/uinput`, and every console on
-the network (its dash, its debugger, the wait for gdb), and says what to fix.
+the network (its dash, its debugger, the wait for gdb), and says what to fix. On Windows the tool runs as `python bin/xodk`
+(Python is `python` there, and `bin/xodk` is its script).
 
 **Then ask the person: run on their Xbox, in xemu on this PC, or both?** If `bin/xodk discover` finds a console, offer it.
 With no console, use xemu. Offer to show it: xemu in a window they can watch (`make xemu`), or without one
@@ -31,11 +32,13 @@ With no console, use xemu. Offer to show it: xemu in a window they can watch (`m
   `bin/xodk console install-dash` updates only the dash; `discover` and `doctor` say when the console's dash is older
   than the SDK's. [`docs/debugging.md`](../docs/debugging.md) has the details.
 - **Or xemu as a console**, all from a terminal (VS Code's extension runs these same commands):
-  1. `bin/xodk xemu install` once: xemu for this user (Linux: the release's AppImage in `~/.local/bin`; macOS: Homebrew).
+  1. `bin/xodk xemu install` once: xemu for this user (Linux: the release's AppImage in `~/.local/bin`; macOS: Homebrew;
+     Windows: the release's zip in `~/.xodk/programs/xemu`).
   2. `make xemu_setup` once: OXOS's newest release (a pre-release or not) and its xemu disk (about 16 MB), the debugger on, XODK Dash. No MCPX
      ROM or other file is needed.
   3. `make xemu` (a window) or `XODK_XEMU_WINDOW=no make xemu` (headless). It returns once the console's debugger and
-     dash answer (about 20 s).
+     dash answer (about 20 s). On macOS and Windows xemu's window always shows: running without one needs a video
+     driver only Linux has.
   4. `make run XODK_TARGET=xemu`: the build goes to the running xemu, whatever `local.mk` names. Everything else works as
      on a console with `XODK_TARGET=xemu` in the environment (`bin/xodk screenshot OUT.png`, `status`, `log`, `pad`), or
      at the addresses below.
@@ -70,7 +73,7 @@ With no console, use xemu. Offer to show it: xemu in a window they can watch (`m
 | send for gdb | `make deploy` (no `--no-wait`): the title waits at its first instruction, a black screen, until gdb attaches. Only when gdb is about to attach |
 | find consoles | `bin/xodk discover`: XODK Dash's and the debuggers' addresses as JSON |
 | the title as a disc | `make iso`: a disc image of the title in `build/<XODK_TITLE>/`, beside XODK's ISO launcher (`default.xbe`); `bin/xodk deploy build/My_Title --name NAME --no-wait` sends that folder and starts the launcher, which mounts the ISO and launches the title on ISO compatible kernels like OXOS. `bin/xodk isonator` makes a launcher for other images |
-| drive the controller (xemu; a console with `--console HOST`) | `bin/xodk pad press A`, `bin/xodk pad stick LEFT 1 0 0.5`, `bin/xodk pad play FILE` (one command per line, `wait SECONDS` lines), `bin/xodk pad release`, `bin/xodk pad state`, `bin/xodk pad unplug` / `plug` (the controller pulled out or plugged in): controller port 1 of the xemu in `~/.xodk/xemu` (`--xemu FOLDER` for another), or with `--console HOST [--player N]` a real console's, through OXOS's remote pad (`oxos_gdb` and `oxos_usb` on; it answers with what is missing). `xodk xemu start` makes this virtual pad by default when xemu runs offscreen (`--pad` with a window). It needs write access to `/dev/uinput`, and `xodk pad` says how to get it; without it, and on macOS, `xodk pad` drives the running xemu through the remote pad too (`xodk xemu setup` turns `oxos_usb` on there). Buttons: `A B X Y BLACK WHITE START BACK LEFT_THUMB RIGHT_THUMB`; stick Y is up. Check the result with a screenshot or the title's log. With pads, an agent can play-test: start, press START, play a script, screenshot, read the log. Presses last 0.5 s by default; in xemu, where titles run slowly, hold 0.5 to 1 s. The pad is for getting through screens and menus (start, confirm, pause, back) more than for real-time play. Before pressing, wait until the title reads input: its `NAME: ready` line (below) through `bin/xodk log --until`, or, where `log` cannot reach (xemu's older debugger), a screenshot that shows the screen that takes input, not just any picture |
+| drive the controller (xemu; a console with `--console HOST`) | `bin/xodk pad press A`, `bin/xodk pad stick LEFT 1 0 0.5`, `bin/xodk pad play FILE` (one command per line, `wait SECONDS` lines), `bin/xodk pad release`, `bin/xodk pad state`, `bin/xodk pad unplug` / `plug` (the controller pulled out or plugged in): controller port 1 of the xemu in `~/.xodk/xemu` (`--xemu FOLDER` for another), or with `--console HOST [--player N]` a real console's, through OXOS's remote pad (`oxos_gdb` and `oxos_usb` on; it answers with what is missing). `xodk xemu start` makes this virtual pad by default when xemu runs offscreen (`--pad` with a window). It needs write access to `/dev/uinput`, and `xodk pad` says how to get it; without it, and on macOS and Windows, `xodk pad` drives the running xemu through the remote pad too (`xodk xemu setup` turns `oxos_usb` on there). Buttons: `A B X Y BLACK WHITE START BACK LEFT_THUMB RIGHT_THUMB`; stick Y is up. Check the result with a screenshot or the title's log. With pads, an agent can play-test: start, press START, play a script, screenshot, read the log. Presses last 0.5 s by default; in xemu, where titles run slowly, hold 0.5 to 1 s. The pad is for getting through screens and menus (start, confirm, pause, back) more than for real-time play. Before pressing, wait until the title reads input: its `NAME: ready` line (below) through `bin/xodk log --until`, or, where `log` cannot reach (xemu's older debugger), a screenshot that shows the screen that takes input, not just any picture |
 | what runs | `bin/xodk status [HOST]`: the running title, `waiting` (1: titles wait for gdb at their start) and `held` as JSON, asked without stopping the console |
 | debug | `make debug` (gdb in the terminal), or F5 in VS Code with the extension in `../vscode_extension/` |
 | wait for the debugger | `bin/xodk wait HOST[:PORT] --timeout 60` |
@@ -92,7 +95,7 @@ themselves (`--ftp`, `XODK_FTP`, else a broadcast) and retry a first connection 
 
 ## The debugger (`oxos_gdb`)
 
-gdb (`gdb-multiarch`) speaks to it over the network (TCP 2159) or a serial cable. It debugs any title, the kernel too:
+gdb (`gdb-multiarch`; `i386-elf-gdb` on macOS, w64devkit's `gdb` on Windows) speaks to it over the network (TCP 2159) or a serial cable. It debugs any title, the kernel too:
 breakpoints (before the title starts as well), single steps, watchpoints of any size (four debug registers), threads with
 their stacks, registers including x87 and SSE, memory reads, writes and searches, `call`, and it follows the console from
 one title into the next.

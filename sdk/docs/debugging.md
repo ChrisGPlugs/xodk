@@ -1,6 +1,6 @@
 # Debugging
 
-gdb (`gdb-multiarch`; `i386-elf-gdb` on macOS) and VS Code's C/C++ extension (`ms-vscode.cpptools`), on a console through OXOS's debugger, or in xemu.
+gdb (`gdb-multiarch`; `i386-elf-gdb` on macOS; w64devkit's `gdb` on Windows) and VS Code's C/C++ extension (`ms-vscode.cpptools`), on a console through OXOS's debugger, or in xemu.
 OXOS's side: [kernel/README.md "Debugging with gdb or VS Code"](https://github.com/kooscode/oxos/blob/main/kernel/README.md#debugging-with-gdb-or-vs-code)
 and DEBUGGING in its release zip's README.txt.
 
@@ -34,9 +34,10 @@ It works even with no folder open.
 - the xemus `xodk xemu setup` made (`xodk.xemuFolders`), running or not;
 - consoles added with its + button (setting `xodk.consoles`): **Network** (a debug IP or `NAME.local`) or **Serial port**
   (a USB serial adapter on the console's COM1, 115200 8N1: the extension runs `xodk serial-bridge` for it and shows the
-  console's serial log in the "XODK serial" output; on Linux you need to be in the `dialout` group). A console on serial
-  stays listed while its title holds the network card; give it the console's IP for sending titles. Serial debugging has
-  so far been tried only on a Modxo modchip's serial port, not on a USB serial adapter on COM1.
+  console's serial log in the "XODK serial" output; on Linux you need to be in the `dialout` group; on Windows the
+  device is a COM port, `COM3`). A console on serial stays listed while its title holds the network card; give it the
+  console's IP for sending titles. Serial debugging has so far been tried only on a Modxo modchip's serial port, not on
+  a USB serial adapter on COM1, and from Linux only: the bridge's COM port code for Windows has not met a serial port yet.
 
 Each entry:
 
@@ -88,7 +89,10 @@ For a title:
 - "XODK: attach to the console" attaches to what runs.
 - `xodk.oxosSymbols` (folders with OXOS's `oxoskrnl.elf` and `oxos_gdb.xos`) names kernel frames, in every mode. An xemu
   instance needs none: its setup unpacks them from its OXOS release, and the extension gives gdb that folder.
-- `xodk.gdbPath` names gdb; empty, it is `gdb-multiarch` on Linux and Homebrew's `i386-elf-gdb` on macOS.
+- `xodk.gdbPath` names gdb; empty, it is `gdb-multiarch` on Linux, Homebrew's `i386-elf-gdb` on macOS, and on Windows
+  the `gdb.exe` on the PATH (w64devkit's).
+- `xodk.pythonPath` and `xodk.makePath` name Python and make; empty, they are `python3` (`python` on Windows) and `make`
+  on the PATH.
 
 ## VS Code without the extension
 
@@ -102,7 +106,7 @@ For a title:
 | `xodk.deployFolder` | the console's folder for titles (below) |
 | `xodk.serialBridge` | the serial bridge, `localhost:2159` |
 | `xodk.oxosSymbols` | optional: folders with OXOS's `oxoskrnl.elf` and `oxos_gdb.xos`, for kernel names in backtraces |
-| `xodk.gdbPath` | `/usr/bin/gdb-multiarch` (macOS: where Homebrew put `i386-elf-gdb`, `/opt/homebrew/bin/i386-elf-gdb`) |
+| `xodk.gdbPath` | `/usr/bin/gdb-multiarch` (macOS: where Homebrew put `i386-elf-gdb`, `/opt/homebrew/bin/i386-elf-gdb`; Windows: w64devkit's `gdb.exe`) |
 
 | Configuration | Does |
 |---|---|
@@ -147,7 +151,7 @@ For a title:
 - The title's own code is at -O0; the SDK's libraries stay optimised, with their debug information.
 - `build/debug/bin/main.elf` holds `main.exe`'s symbols as gdb reads them.
 - The image is not relocated: the XBE runs at `main.exe`'s own addresses (0x10000).
-- `main.elf` needs GNU objcopy with PE support (binutils; Homebrew's on macOS, found where it installs); `XODK_GNU_OBJCOPY` names another.
+- `main.elf` needs GNU objcopy with PE support (binutils; Homebrew's on macOS, found where it installs; w64devkit's on Windows); `XODK_GNU_OBJCOPY` names another.
 
 ## Where titles go
 
@@ -169,8 +173,10 @@ frame interface), so the title stays online while gdb is attached, with its own 
 
 An emulated console for developing titles, made once: xemu with OXOS's newest release, its debugger turned on and XODK
 Dash. xemu itself comes from [xemu.app](https://xemu.app) (Linux: the AppImage, made executable, as `xemu` on the PATH;
-macOS: `brew install --cask xemu`); without it the tool and VS Code say so and where to get it. `XODK_XEMU`, `--xemu` or
-VS Code's `xodk.xemuPath` name another place.
+macOS: `brew install --cask xemu`; Windows: its zip, unpacked anywhere), or from `xodk xemu install`, which fetches
+xemu's release for this user (Linux: `~/.local/bin/xemu`; Windows: `~/.xodk/programs/xemu`; macOS: through Homebrew).
+Without it the tool and VS Code say so and where to get it; on Windows VS Code offers to install it. `XODK_XEMU`,
+`--xemu` or VS Code's `xodk.xemuPath` name another place.
 
 ```
 xodk xemu setup      # or make xemu_setup in a title's folder, or Create New Xemu Instance in VS Code's XODK Consoles view
@@ -214,8 +220,10 @@ make xemu_stop       # stops it
 - Setup installs this SDK's XODK Dash (`--launcher-xbe` another) and gives it the passive ports and the address
   127.0.0.1 for its PASV replies, so a file manager on the PC in passive mode reaches them.
 - One xemu per folder. `XODK_XEMU_LOCK` names a lock file xemu holds while it runs, for machines where scripts share xemu.
-- Running without a window needs SDL's offscreen video driver, which has OpenGL on Linux only. On macOS xemu's window
-  always shows, during setup too, and the tool says so.
+- Running without a window needs SDL's offscreen video driver, which has OpenGL on Linux only. On macOS and Windows
+  xemu's window always shows, during setup too, and the tool says so.
+- On Windows xemu listens on this PC's ports for every network interface, and Windows Firewall may ask whether to
+  allow it. The tools reach it through `localhost`, which needs no allowance.
 - `xodk xemu delete FOLDER` deletes a stopped xemu's instance: the files setup and start wrote in the folder (the BIOS,
   the disk with everything on it, the EEPROM, `run/`, gdb's symbols in `symbols/` and the OXOS release files in `downloads/`), then the folders that
   leaves empty. Files xodk did not write stay.
@@ -274,7 +282,7 @@ bin/xodk pad play walk_and_jump.pad       # a script
   ```
   Over SSH, without a seat, use `GROUP="input", MODE="0660"` in place of `TAG+="uaccess"` and add the user to the group
   `input` (then log in again). `xodk pad` prints these steps when it cannot make the pad.
-- Where the PC cannot make the virtual pad (macOS has no uinput; on Linux, no write access to `/dev/uinput`), xemu's
+- Where the PC cannot make the virtual pad (macOS and Windows have no uinput; on Linux, no write access to `/dev/uinput`), xemu's
   controller is driven through OXOS's remote pad, as a real console's is (below): `xodk xemu setup` turns `oxos_usb` on in
   the disk there, and `bin/xodk pad` and VS Code's Virtual Controller go through the debugger of the running xemu. An
   instance set up before has `oxos_usb` off: set it up again, or `bin/xodk console extension oxos_usb on --reboot --ftp
