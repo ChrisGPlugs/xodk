@@ -50,3 +50,11 @@ test('the actions that need a tree item stay out of the Command Palette', () => 
         assert.equal(menus.commandPalette.find((entry) => entry.command === command)?.when, 'false', command);
     }
 });
+
+test('the settings that name the programs the extension runs are declared', () => {
+    const source = fs.readFileSync(path.join(out, 'extension.js'), 'utf8');
+    for (const setting of ['pythonPath', 'makePath', 'gdbPath', 'xemuPath']) {
+        assert.equal(manifest.contributes.configuration.properties[`xodk.${setting}`]?.type, 'string', setting);
+        assert.ok(source.includes(`'${setting}'`), `${setting} is read`);
+    }
+});

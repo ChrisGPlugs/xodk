@@ -11,9 +11,15 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { pythonCommand } from './host';
 import { buildModel, compareFlameSelf, compareModels, parseCapture, ProfileModel, spanDurationHistogram, summarizeRange } from './profile_model';
 
 export const PROFILE_VIEW_TYPE = 'xodk.profile';
+
+// Python for the xodk tool, as this PC names it or the xodk.pythonPath setting does.
+function python(): string {
+    return pythonCommand(process.platform, vscode.workspace.getConfiguration('xodk').get<string>('pythonPath', ''));
+}
 
 class ProfileDocument implements vscode.CustomDocument {
     constructor(readonly uri: vscode.Uri, readonly model: ProfileModel | undefined, readonly problem: string | undefined) {}
@@ -45,7 +51,7 @@ export class ProfileEditorProvider implements vscode.CustomReadonlyEditorProvide
             const args = ['-I', this.toolPath, 'profile', 'report', document.uri.fsPath, '--json', '--summary'];
             if (budgetMs !== undefined)
                 args.push('--budget-ms', String(budgetMs));
-            const child = spawn('python3', args);
+            const child = spawn(python(), args, { windowsHide: true });
             let stdout = '';
             child.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
             child.on('close', (code) => {
@@ -103,8 +109,8 @@ export class ProfileEditorProvider implements vscode.CustomReadonlyEditorProvide
                     void panel.webview.postMessage({ type: 'disassembly', id, error: 'the extension has no xodk tool path' });
                     return;
                 }
-                const child = spawn('python3', ['-I', this.toolPath, 'profile', 'disassemble', document.uri.fsPath, '--function',
-                    details.functionName, '--json']);
+                const child = spawn(python(), ['-I', this.toolPath, 'profile', 'disassemble', document.uri.fsPath, '--function',
+                    details.functionName, '--json'], { windowsHide: true });
                 let stdout = '', stderr = '';
                 child.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
                 child.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
@@ -154,8 +160,8 @@ export function openLiveProfile(options: LiveProfileOptions): void {
         else
             queued.push(message);
     };
-    const spawnTool = (args: string[]) => spawn('python3', ['-I', options.tool, ...args],
-        { cwd: options.cwd, env: { ...process.env, ...options.env } });
+    const spawnTool = (args: string[]) => spawn(python(), ['-I', options.tool, ...args],
+        { cwd: options.cwd, env: { ...process.env, ...options.env }, windowsHide: true });
     const live = spawnTool(['profile', 'live', options.debuggerAddress, '--symbols', options.symbols, '--json-lines',
         ...(options.extra ?? [])]);
     let liveText = '';
@@ -194,7 +200,12 @@ export function openLiveProfile(options: LiveProfileOptions): void {
             clearTimeout(timer);
             resolve();
         });
-        live.kill('SIGINT');
+        // The tool ends a live capture at a `stop` line on its standard input, and detaches from the debugger as it
+        // does: Windows has no signal that asks, and ending the process there would leave the debugger attached.
+        live.stdin.write('stop\n');
+        if (process.platform !== 'win32') {
+            live.kill('SIGINT');
+        }
     });
     const runCapture = (): Promise<{ code: number; output: string }> => new Promise((resolve) => {
         const capture = spawnTool(['profile', 'capture', options.debuggerAddress, '--from-ring', '--symbols', options.symbols,
@@ -283,7 +294,7 @@ export function openWhatIfProfile(options: WhatIfOptions): void {
             args.push('--site', message.site.trim());
         }
         args.push(...switches);
-        const child = spawn('python3', ['-I', options.tool, ...args], { cwd: options.cwd, env: { ...process.env, ...options.env } });
+        const child = spawn(python(), ['-I', options.tool, ...args], { cwd: options.cwd, env: { ...process.env, ...options.env }, windowsHide: true });
         running = child;
         let stdout = '', stderr = '';
         const timer = setTimeout(() => child.kill('SIGKILL'), 600000);

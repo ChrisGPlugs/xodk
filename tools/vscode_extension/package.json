@@ -578,7 +578,7 @@
                 "xodk.xemuPath": {
                     "type": "string",
                     "default": "",
-                    "description": "xemu (empty: xemu on the PATH)."
+                    "description": "xemu (empty: xemu on the PATH, or where its own installs and `xodk xemu install` put it)."
                 },
                 "xodk.kernelSymbols": {
                     "type": "string",
@@ -618,12 +618,22 @@
                 "xodk.oxosSymbols": {
                     "type": "string",
                     "default": "",
-                    "description": "Folders with OXOS's oxoskrnl.elf and oxos_gdb.xos (':'-separated), for kernel names. An xemu instance's own (unpacked by its setup) are added by themselves."
+                    "description": "Folders with OXOS's oxoskrnl.elf and oxos_gdb.xos (':'-separated; ';' on Windows), for kernel names. An xemu instance's own (unpacked by its setup) are added by themselves."
                 },
                 "xodk.gdbPath": {
                     "type": "string",
                     "default": "",
-                    "description": "gdb for the i386 (empty: gdb-multiarch on Linux, Homebrew's i386-elf-gdb on macOS)."
+                    "description": "gdb for the i386 (empty: gdb-multiarch on Linux, Homebrew's i386-elf-gdb on macOS, the gdb on the PATH on Windows: w64devkit's)."
+                },
+                "xodk.pythonPath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Python 3.10 or later, which runs the xodk tool (empty: python3; python on Windows)."
+                },
+                "xodk.makePath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "GNU make, which builds a title (empty: make on the PATH)."
                 },
                 "xodk.sdkPath": {
                     "type": "string",
@@ -633,7 +643,7 @@
                 "xodk.xemuVirtualPad": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Start xemu with a virtual pad on controller port 1 (Linux, needs write access to /dev/uinput), for the Virtual Controller panel and `xodk pad`. Port 1 then takes no real controller; turn it off to play with a real one."
+                    "description": "Start xemu with a virtual pad on controller port 1 (Linux, needs write access to /dev/uinput), for the Virtual Controller panel and `xodk pad`. Port 1 then takes no real controller; turn it off to play with a real one. On macOS and Windows the Virtual Controller drives xemu through OXOS's remote pad instead."
                 },
                 "xodk.screenshotBeside": {
                     "type": "boolean",

@@ -6,6 +6,7 @@
 // resolution (test/session.test.js) and the xemu test runs the very same plan (test/end_to_end.js).
 
 import { Console } from './consoles';
+import { findOnPath, searchPathSeparator } from './host';
 
 export const DEFAULT_DEPLOY_FOLDER = 'E:\\XODK-DEV';
 
@@ -17,10 +18,14 @@ export interface TitlePaths {
 }
 
 // Where the plan finds the xodk tool (the extension's own copy) and, for a session without symbols, the empty i386 ELF
-// that stands in for the program cppdbg requires (emptyElf).
+// that stands in for the program cppdbg requires (emptyElf); the programs it runs the tool and the build with (python3
+// and make unless named), and the host (process.platform; win32 changes how gdb's search path is written).
 export interface Helpers {
     tool: string;
     emptyElf: string;
+    python?: string;
+    make?: string;
+    platform?: string;
 }
 
 export interface SessionSettings {
@@ -53,9 +58,13 @@ export function titleName(folder: string): string {
     return folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? folder;
 }
 
-// gdb for the i386 when xodk.gdbPath names none: gdb-multiarch on Linux, and on macOS Homebrew's i386-elf-gdb, by the
-// path Homebrew installs it at (a VS Code started from the Dock may not have Homebrew on its PATH).
-export function defaultGdb(platform: string, exists: (file: string) => boolean): string {
+// gdb for the i386 when xodk.gdbPath names none: gdb-multiarch on Linux; on macOS Homebrew's i386-elf-gdb, by the
+// path Homebrew installs it at (a VS Code started from the Dock may not have Homebrew on its PATH); on Windows the
+// gdb.exe on the PATH (w64devkit's, which reads main.elf), by its full path.
+export function defaultGdb(platform: string, exists: (file: string) => boolean, searchPath = ''): string {
+    if (platform === 'win32') {
+        return findOnPath('gdb.exe', searchPath, ';', exists) ?? 'gdb';
+    }
     const places = platform === 'darwin' ? ['/opt/homebrew/bin/i386-elf-gdb', '/usr/local/bin/i386-elf-gdb'] : ['/usr/bin/gdb-multiarch'];
     return places.find(exists) ?? (platform === 'darwin' ? 'i386-elf-gdb' : 'gdb-multiarch');
 }
@@ -63,11 +72,11 @@ export function defaultGdb(platform: string, exists: (file: string) => boolean):
 // gdb's solib-search-path: the folders of xodk.oxosSymbols, then for an xemu what `xodk xemu setup` unpacked from its
 // OXOS release, as the debugger's library list names them: FOLDER/symbols (oxoskrnl.elf) and FOLDER/symbols/extensions
 // (the .xos files). Those are PE files, which a gdb built for ELF alone (Homebrew's i386-elf-gdb) reports an error for
-// at every attach, so it gets the kernel's folder only.
-export function symbolFolders(oxosSymbols: string, target: Console, gdbPath: string): string {
+// at every attach, so it gets the kernel's folder only. The folders are separated as the host's PATH is.
+export function symbolFolders(oxosSymbols: string, target: Console, gdbPath: string, platform = ''): string {
     const symbols = target.xemuFolder ? `${target.xemuFolder}/symbols` : '';
     const extensions = symbols && !/-elf-gdb[^\\/]*$/.test(gdbPath) ? `${symbols}/extensions` : '';
-    return [oxosSymbols, symbols, extensions].filter((folder) => folder).join(':');
+    return [oxosSymbols, symbols, extensions].filter((folder) => folder).join(searchPathSeparator(platform));
 }
 
 // Why a title's folder did not give its paths: make's own words (LLVM not installed, no Makefile, make missing), as
@@ -109,10 +118,11 @@ export function planSession(request: string, name: string, target: Console, titl
         XODK_GDB: settings.gdbPath,
     };
     const tool = ['-I', helpers.tool];
+    const python = helpers.python ?? 'python3';
     const cwd = title?.folder ?? helpers.emptyElf.replace(/[\\/][^\\/]*$/, '');
     const wait: Step = {
         label: "waiting for the console's debugger",
-        command: 'python3',
+        command: python,
         args: [...tool, 'wait', target.debuggerAddress],
         cwd,
         env: environment,
@@ -123,13 +133,14 @@ export function planSession(request: string, name: string, target: Console, titl
     } else if (request === 'attach') {
         steps = [wait, {
             label: 'naming the title for the debugger',
-            command: 'python3',
+            command: python,
             args: [...tool, 'monitor', target.debuggerAddress, 'title', titleFilter(deployFolder || DEFAULT_DEPLOY_FOLDER, titleName(title.folder))],
             cwd,
             env: environment,
         }];
     } else {
-        steps = [{ label: 'building and sending the title', command: 'make', args: ['-j8', 'XODK_DEBUG=yes', 'deploy'], cwd, env: environment }];
+        steps = [{ label: 'building and sending the title', command: helpers.make ?? 'make', args: ['-j8', 'XODK_DEBUG=yes', 'deploy'], cwd,
+            env: environment }];
     }
     const cppdbg = {
         type: 'cppdbg',
@@ -142,7 +153,7 @@ export function planSession(request: string, name: string, target: Console, titl
         miDebuggerServerAddress: target.debuggerAddress,
         useExtendedRemote: true,
         stopAtEntry: false,
-        setupCommands: setupCommands(symbolFolders(settings.oxosSymbols, target, settings.gdbPath)),
+        setupCommands: setupCommands(symbolFolders(settings.oxosSymbols, target, settings.gdbPath, helpers.platform)),
     };
     return { steps, cppdbg };
 }

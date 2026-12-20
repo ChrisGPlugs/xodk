@@ -6,7 +6,7 @@
 // "xodk" debug type: F5 builds the title's debug version, sends it to the active console with the SDK's xodk tool and
 // becomes a cppdbg session attached to the console's debugger (no debug adapter of its own).
 
-import { ChildProcess, spawn } from 'child_process';
+import { ChildProcess, execFileSync, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -21,6 +21,7 @@ import { DISPLAY_LINE, DisplayQuestion, readDisplayAnswer } from './display_answ
 import { defaultGdb, Helpers, planSession, SessionSettings, TitlePaths, titleProblem } from './session';
 import { openLiveProfile, openWhatIfProfile, PROFILE_VIEW_TYPE, ProfileEditorProvider } from './profile_view';
 import { lastJson, run } from './tool';
+import { lastLine, makeCommand, outputLines, padEndpoint, pythonCommand, windowsSerialPorts } from './host';
 import { OxosRelease, releaseArguments, releaseChoices } from './oxos_releases';
 import { openProfilerForm, ProfilerFormHost } from './profiler_form';
 import { commandLine, profilerCommand, ProfilerSettings } from './profiler_options';
@@ -105,6 +106,15 @@ function log(text: string): void {
     output.append(text);
 }
 
+// Python (for the xodk tool) and make (for a title) as this PC names them, or as the settings do.
+function python(): string {
+    return pythonCommand(process.platform, settings().get<string>('pythonPath', ''));
+}
+
+function make(): string {
+    return makeCommand(settings().get<string>('makePath', ''));
+}
+
 function selectedConsole(): Console | undefined {
     const id = context.workspaceState.get<string>(SELECTED_KEY);
     return consoles.find((entry) => entry.id === id);
@@ -122,13 +132,13 @@ async function sdkFolder(titleFolder?: string): Promise<string | undefined> {
     if (!folder) {
         return undefined;
     }
-    const printed = await run('make', ['-s', '--no-print-directory', 'print-sdk'], folder, {}, () => undefined, 300);
-    return printed.code === 0 ? printed.output.trim().split('\n').pop() : undefined;
+    const printed = await run(make(), ['-s', '--no-print-directory', 'print-sdk'], folder, {}, () => undefined, 300);
+    return printed.code === 0 ? lastLine(printed.output) : undefined;
 }
 
 async function titlePaths(folder: string): Promise<TitlePaths> {
-    const printed = await run('make', ['-s', '--no-print-directory', 'XODK_DEBUG=yes', 'print-sdk', 'print-symbols'], folder, {}, () => undefined, 300);
-    const lines = printed.output.trim().split('\n');
+    const printed = await run(make(), ['-s', '--no-print-directory', 'XODK_DEBUG=yes', 'print-sdk', 'print-symbols'], folder, {}, () => undefined, 300);
+    const lines = outputLines(printed.output.trim());
     if (printed.code !== 0 || lines.length < 2) {
         throw new Error(titleProblem(folder, printed.output));
     }
@@ -145,7 +155,7 @@ function helpers(): Helpers {
         fs.mkdirSync(storage, { recursive: true });
         fs.writeFileSync(emptyElf, emptyI386Elf());
     }
-    return { tool: path.join(context.extensionPath, 'tool', 'xodk.py'), emptyElf };
+    return { tool: path.join(context.extensionPath, 'tool', 'xodk.py'), emptyElf, python: python(), make: make(), platform: process.platform };
 }
 
 // The tool's environment for a console: on a serial port, its messages name the port rather than the helper's local address.
@@ -162,7 +172,7 @@ async function tool(args: string[], quiet = false, target?: Console): Promise<{ 
     if (xemu) {
         environment.XODK_XEMU = xemu;
     }
-    return run('python3', ['-I', helpers().tool, ...args], context.globalStorageUri.fsPath, environment, quiet ? () => undefined : log);
+    return run(python(), ['-I', helpers().tool, ...args], context.globalStorageUri.fsPath, environment, quiet ? () => undefined : log);
 }
 
 function ftpArguments(target: Console): string[] {
@@ -538,8 +548,12 @@ function serialDeviceOf(entry: Console): string | undefined {
     return entry.serialDevice ?? serialPorts()[entry.id];
 }
 
-// A serial device as the view shows it: the node it stands for (/dev/serial/by-id/... is /dev/ttyACM0).
+// A serial device as the view shows it: the node it stands for (/dev/serial/by-id/... is /dev/ttyACM0); a COM port as
+// it is.
 function shownDevice(device: string): string {
+    if (process.platform === 'win32') {
+        return device;
+    }
     try {
         return fs.realpathSync(device);
     } catch {
@@ -565,13 +579,14 @@ function startBridge(device: string, baud: number): void {
     if (existing && (existing.endedAt === undefined || Date.now() - existing.endedAt < BRIDGE_RETRY_MS)) {
         return;
     }
-    const child = spawn('python3', ['-I', helpers().tool, 'serial-bridge', device, '--port', '0', '--baud', String(baud), '--status']);
+    const child = spawn(python(), ['-I', helpers().tool, 'serial-bridge', device, '--port', '0', '--baud', String(baud), '--status'],
+        { windowsHide: true });
     const bridge: Bridge = { process: child, facts: {} };
     bridges.set(device, bridge);
     let pending = '';
     child.stdout.on('data', (data: Buffer) => {
         pending += data.toString();
-        const lines = pending.split('\n');
+        const lines = outputLines(pending);
         pending = lines.pop() ?? '';
         for (const line of lines) {
             const status = /^xodk: status: (oxos_gdb .*)$/.exec(line);
@@ -741,8 +756,8 @@ function controllerTarget(target: Console): ControllerTarget {
     return {
         id: target.id, name: target.name, xemuFolder: target.xemuFolder, act, socketFor: async (player: number) => {
             const result = await tool(['pad', '--console', debuggerAddress, '--player', String(player), 'socket'], true, target);
-            const socketPath = result.output.trim().split('\n').pop() ?? '';
-            if (result.code !== 0 || !socketPath.startsWith('/')) {
+            const socketPath = lastLine(result.output);
+            if (result.code !== 0 || !padEndpoint(socketPath)) {
                 void vscode.window.showErrorMessage(`XODK: the console's remote pad did not start: ${result.output.trim()}`);
                 return undefined;
             }
@@ -937,7 +952,7 @@ class DebugConfigurations implements vscode.DebugConfigurationProvider {
         let handedOver = false;
         select(target);
         const sessionSettings: SessionSettings = {
-            gdbPath: settings().get<string>('gdbPath', '') || defaultGdb(process.platform, fs.existsSync),
+            gdbPath: settings().get<string>('gdbPath', '') || defaultGdb(process.platform, fs.existsSync, process.env.PATH ?? process.env.Path ?? ''),
             oxosSymbols: settings().get<string>('oxosSymbols', ''),
             deployFolder: settings().get<string>('deployFolder', ''),
         };
@@ -1129,10 +1144,19 @@ const XEMU_MISSING = 'xemu is not installed';
 async function showXemuMissing(): Promise<void> {
     const download = 'Get xemu';
     const setPath = 'Set xemu\'s Path';
+    // On Windows the tool installs it: xemu's release zip, unpacked into the user's folder.
+    const install = 'Install xemu';
     const choice = await vscode.window.showErrorMessage('XODK: xemu is not installed (or not where xodk.xemuPath says). Install it from xemu.app ' +
-        '(Linux: the AppImage, made executable, as xemu on the PATH; macOS: brew install --cask xemu), or set its path; then try again.',
-        download, setPath);
-    if (choice === download) {
+        '(Linux: the AppImage, made executable, as xemu on the PATH; macOS: brew install --cask xemu; Windows: Install xemu downloads its ' +
+        'release into your user folder), or set its path; then try again.',
+        ...(process.platform === 'win32' ? [install] : []), download, setPath);
+    if (choice === install) {
+        output.show(true);
+        const installed = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'XODK: installing xemu' },
+            () => tool(['xemu', 'install']));
+        void (installed.code === 0 ? vscode.window.showInformationMessage('XODK: xemu is installed; start it again.')
+            : vscode.window.showErrorMessage('XODK: installing xemu failed (see the XODK output)'));
+    } else if (choice === download) {
         void vscode.env.openExternal(vscode.Uri.parse('https://xemu.app'));
     } else if (choice === setPath) {
         void vscode.commands.executeCommand('workbench.action.openSettings', 'xodk.xemuPath');
@@ -1240,8 +1264,17 @@ async function launchXbe(item: ConsoleItem, view: ConsolesView): Promise<void> {
     }
 }
 
-// The serial ports on this PC: by id where the system names them (Linux), else the USB serial devices (and macOS's cu.*).
+// The serial ports on this PC: by id where the system names them (Linux), else the USB serial devices (and macOS's
+// cu.*); on Windows the COM ports its registry lists.
 function serialDevices(): Array<{ path: string; description: string }> {
+    if (process.platform === 'win32') {
+        try {
+            return windowsSerialPorts(execFileSync('reg', ['query', 'HKLM\\HARDWARE\\DEVICEMAP\\SERIALCOMM'],
+                { encoding: 'utf8', timeout: 10000, windowsHide: true }));
+        } catch {
+            return [];  // no serial port (the key is not there), or reg did not run
+        }
+    }
     const found: Array<{ path: string; description: string }> = [];
     const named = new Set<string>();
     try {
@@ -1300,7 +1333,8 @@ async function pickSerialDevice(): Promise<string | undefined> {
     if (!picked) {
         return undefined;
     }
-    return picked.label === TYPE ? (await vscode.window.showInputBox({ prompt: 'The serial device', value: '/dev/ttyUSB0' })) || undefined : picked.label;
+    const example = process.platform === 'win32' ? 'COM3' : '/dev/ttyUSB0';
+    return picked.label === TYPE ? (await vscode.window.showInputBox({ prompt: 'The serial device', value: example })) || undefined : picked.label;
 }
 
 // + in the view: a console on the network (a debug IP, NAME.local) or on a serial port of this PC (the extension runs the

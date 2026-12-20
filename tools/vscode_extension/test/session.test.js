@@ -41,6 +41,14 @@ test('attach without symbols: only the wait, the empty program, no title named',
     assert.ok(!JSON.stringify(plan).includes('monitor'));
 });
 
+test('the plan runs the Python and make it is given, python3 and make otherwise', () => {
+    const named = { ...helpers, python: 'python', make: 'C:\\w64devkit\\bin\\make.exe', platform: 'win32' };
+    assert.equal(planSession('launch', 'a', xemu, title, settings, named).steps[0].command, 'C:\\w64devkit\\bin\\make.exe');
+    assert.deepEqual(planSession('attach', 'a', xemu, title, settings, named).steps.map((step) => step.command), ['python', 'python']);
+    assert.equal(planSession('launch', 'a', xemu, title, settings, helpers).steps[0].command, 'make');
+    assert.deepEqual(planSession('attach', 'a', xemu, title, settings, helpers).steps.map((step) => step.command), ['python3', 'python3']);
+});
+
 test('a launch needs a title, a console a debugger', () => {
     assert.throws(() => planSession('launch', 'a', xemu, undefined, settings, helpers));
     assert.throws(() => planSession('launch', 'a', { id: 'x', name: 'x', source: 'manual' }, title, settings, helpers));
@@ -59,6 +67,13 @@ test('gdb when the setting names none: gdb-multiarch on Linux, Homebrew\'s i386-
     assert.equal(defaultGdb('darwin', (file) => file === '/usr/bin/gdb-multiarch'), 'i386-elf-gdb');
 });
 
+test('gdb on Windows when the setting names none: the gdb.exe on the PATH, by its full path', () => {
+    const exists = (file) => file === 'C:\\w64devkit\\bin\\gdb.exe';
+    assert.equal(defaultGdb('win32', exists, 'C:\\Windows\\system32;C:\\w64devkit\\bin'), 'C:\\w64devkit\\bin\\gdb.exe');
+    assert.equal(defaultGdb('win32', exists, 'C:\\Windows\\system32'), 'gdb');
+    assert.equal(defaultGdb('win32', () => true), 'gdb');
+});
+
 test('an xemu\'s own kernel and extension symbols follow the setting\'s folders in gdb\'s search path', () => {
     const folder = { ...xemu, xemuFolder: '/home/me/.xodk/xemu' };
     const both = '/home/me/.xodk/xemu/symbols:/home/me/.xodk/xemu/symbols/extensions';
@@ -69,6 +84,12 @@ test('an xemu\'s own kernel and extension symbols follow the setting\'s folders 
     assert.equal(symbolFolders('', folder, '/opt/homebrew/bin/i386-elf-gdb'), '/home/me/.xodk/xemu/symbols');
     const plan = planSession('launch', 'XODK: debug on the console', folder, title, { ...settings, oxosSymbols: '' }, helpers);
     assert.ok(plan.cppdbg.setupCommands.some((command) => command.text === `set solib-search-path ${both}`));
+    // Windows: a path has a colon of its own, and gdb separates the folders with ; there.
+    const windows = { ...xemu, xemuFolder: 'C:\\Users\\me\\.xodk\\xemu' };
+    const windowsBoth = 'C:\\Users\\me\\.xodk\\xemu/symbols;C:\\Users\\me\\.xodk\\xemu/symbols/extensions';
+    assert.equal(symbolFolders('D:\\oxos', windows, 'C:\\w64devkit\\bin\\gdb.exe', 'win32'), `D:\\oxos;${windowsBoth}`);
+    const windowsPlan = planSession('launch', 'a', windows, title, { ...settings, oxosSymbols: '' }, { ...helpers, platform: 'win32' });
+    assert.ok(windowsPlan.cppdbg.setupCommands.some((command) => command.text === `set solib-search-path ${windowsBoth}`));
 });
 
 test('a title whose make fails is reported with make\'s own words', () => {
