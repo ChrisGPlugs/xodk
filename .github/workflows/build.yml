@@ -5,7 +5,7 @@
 # llvm-mingw; every download is pinned by its SHA-256.
 #
 # Each run keeps its three SDK zips. Run by hand with a version (Actions, Build and test, Run workflow), it names them as
-# a release's: xodk_v<version>_<host>.zip.
+# a release's, xodk_v<version>_<host>.zip, and can add them to the release tagged v<version>.
 name: Build and test
 
 on:
@@ -16,6 +16,9 @@ on:
       version:
         description: Version of the SDK zips (X.Y.Z or X.Y.Z-BETA)
         type: string
+      add_to_release:
+        description: Add the zips to the release tagged v<version> (a zip it already has stays as it is)
+        type: boolean
 
 permissions:
   contents: read
@@ -180,3 +183,40 @@ jobs:
           name: xodk-sdk-${{ matrix.name }}
           path: build/sdk/xodk_v*.zip
           if-no-files-found: ignore
+
+  # Only a manual run that asks for it writes to a release, and only after every system built and passed.
+  release:
+    name: Add the zips to the release
+    if: inputs.add_to_release
+    needs: build
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: xodk-sdk-*
+          merge-multiple: true
+          path: zips
+
+      - name: Add the zips
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          [ -n "$VERSION" ] || { echo "Adding to a release needs the version" >&2; exit 1; }
+          released=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for zip in zips/xodk_v"$VERSION"_*.zip; do
+              name=$(basename "$zip" .zip)
+              # The zip must say the version it is named for, in its header and in XODK Dash.
+              unzip -p "$zip" "$name/xodk/include/xodk/version.h" | grep -qF "\"$VERSION\"" \
+                  && [ "$(unzip -p "$zip" "$name/xodk/tools/xodk_dash/xodk_dash.version")" = "$VERSION" ] \
+                  || { echo "$name.zip is not version $VERSION" >&2; exit 1; }
+              sha256sum "$zip"
+              if printf '%s\n' "$released" | grep -qxF "$name.zip"; then
+                  echo "$name.zip: the release has it already"
+              else
+                  gh release upload "v$VERSION" "$zip" --repo "$GITHUB_REPOSITORY"
+              fi
+          done
