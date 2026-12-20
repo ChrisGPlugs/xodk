@@ -10200,32 +10200,48 @@ def xemu_install(arguments):
                                                                    else f" (add {target.parent} to PATH, or set XODK_XEMU)"))
 
 
-def make_eeprom(xemu, folder):
+def end_process_group(process):
+    """Ends a process that leads a session of its own, and what it started: SIGTERM, then SIGKILL after 10 s. A group
+    with no process left to signal is not an error: Linux answers ESRCH for it, and macOS EPERM once its processes have
+    exited."""
+    for stop in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, stop)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            process.wait(10)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def make_eeprom(xemu, folder, seconds=30):
     """folder's eeprom.bin when there is none: xemu writes a new one when it starts without one (started paused, stopped
-    once the file is there), then its video flags get the HD modes, with the user section's checksum written again
-    (the sum of its 32-bit words, the carries added back in, inverted; the checksum word counted as 0). A console's
-    owner may turn modes off in it later: only a new EEPROM gets them."""
+    once the file is there, within seconds), then its video flags get the HD modes, with the user section's checksum
+    written again (the sum of its 32-bit words, the carries added back in, inverted; the checksum word counted as 0). A
+    console's owner may turn modes off in it later: only a new EEPROM gets them."""
     eeprom = folder / "eeprom.bin"
     if eeprom.exists():
         return
     config = folder / "run" / "eeprom.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(f"[general]\nshow_welcome = false\n\n[sys.files]\nflashrom_path = '{folder / 'bios.bin'}'\neeprom_path = '{eeprom}'\n")
+    # Without a window on Linux. SDL's offscreen driver has no OpenGL on macOS, where xemu would exit before it writes
+    # the file: there its window shows until the file is written.
+    environment = dict(os.environ)
+    if sys.platform.startswith("linux"):
+        environment["SDL_VIDEODRIVER"] = "offscreen"
     process = subprocess.Popen([xemu, "-config_path", str(config), "-S"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               env=dict(os.environ, SDL_VIDEODRIVER="offscreen"), start_new_session=True)
+                               env=environment, start_new_session=True)
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + seconds
         while not (eeprom.exists() and eeprom.stat().st_size == 256):
             if time.monotonic() > deadline:
                 fail(f"xemu did not write {eeprom}")
             time.sleep(0.1)
     finally:
-        os.killpg(process.pid, signal.SIGTERM)
-        try:
-            process.wait(10)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait(10)
+        end_process_group(process)
         config.unlink(missing_ok=True)
     data = bytearray(eeprom.read_bytes())
     flags = struct.unpack_from("<I", data, EEPROM_VIDEO_FLAGS)[0] | VIDEO_480P | VIDEO_720P | VIDEO_1080I

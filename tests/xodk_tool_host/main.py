@@ -1811,6 +1811,70 @@ with tempfile.TemporaryDirectory() as eeprom_folder:
     check(not xodk.give_card_even_mac_address(eeprom_folder) and (eeprom_folder / "eeprom.bin").read_bytes() == bytes(written),
           "xemu: an even card MAC address is left as it is")
 
+# A new EEPROM comes from an xemu started for it (a script stands in for xemu: it notes its PID and SDL's video driver,
+# writes the 256 bytes and waits to be stopped). POSIX only: the tool starts xemu in a session of its own and signals it.
+if hasattr(os, "killpg"):
+    with tempfile.TemporaryDirectory() as eeprom_folder:
+        eeprom_folder = pathlib.Path(eeprom_folder)
+        stand_in = eeprom_folder / "xemu"
+        stand_in.write_text(f"#!{sys.executable}\n" + """import os, pathlib, re, sys, time
+config = pathlib.Path(sys.argv[sys.argv.index("-config_path") + 1]).read_text()
+eeprom = pathlib.Path(re.search(r"eeprom_path = '(.*)'", config).group(1))
+eeprom.with_name("started").write_text(f"{os.getpid()} {os.environ.get('SDL_VIDEODRIVER', 'none')}")
+if "exits" in pathlib.Path(sys.argv[0]).name:
+    sys.exit(1)
+eeprom.write_bytes(bytes(256))
+time.sleep(60)
+""")
+        stand_in.chmod(0o755)
+        exiting = eeprom_folder / "xemu_exits"
+        shutil.copy(stand_in, exiting)
+        saved_driver = os.environ.pop("SDL_VIDEODRIVER", None)
+        saved_fail = xodk.fail
+
+        def refuse(message):
+            raise RuntimeError(message)
+        xodk.fail = refuse
+        try:
+            written_folder = eeprom_folder / "written"
+            written_folder.mkdir()
+            xodk.make_eeprom(str(stand_in), written_folder)
+            written = bytearray((written_folder / "eeprom.bin").read_bytes())
+            expected = bytearray(written)
+            xodk.write_eeprom_checksum(expected, xodk.EEPROM_USER_SECTION)
+            hd_modes = xodk.VIDEO_480P | xodk.VIDEO_720P | xodk.VIDEO_1080I
+            pid, driver = (written_folder / "started").read_text().split()
+            check(struct.unpack_from("<I", written, xodk.EEPROM_VIDEO_FLAGS)[0] == hd_modes and expected == written,
+                  "xemu: a new EEPROM gets the HD modes under a valid user checksum")
+            check(not xodk.process_runs(int(pid)) and not (written_folder / "run" / "eeprom.toml").exists(),
+                  "xemu: the xemu that wrote the EEPROM is stopped and its settings file removed")
+            # SDL's offscreen driver has OpenGL on Linux only: elsewhere xemu starts with its window.
+            check(driver == ("offscreen" if sys.platform.startswith("linux") else "none"),
+                  f"xemu: the EEPROM's xemu runs offscreen on Linux and with its window elsewhere ({sys.platform}: {driver})")
+            # An xemu that exits before it writes the file (macOS's, on the offscreen driver): the report names the
+            # missing file, not the signal that found no process.
+            missing_folder = eeprom_folder / "missing"
+            missing_folder.mkdir()
+            try:
+                xodk.make_eeprom(str(exiting), missing_folder, seconds=1)
+                outcome = "no error"
+            except Exception as error:
+                outcome = f"{type(error).__name__}: {error}"
+            check(outcome.startswith("RuntimeError: xemu did not write") and not (missing_folder / "run" / "eeprom.toml").exists(),
+                  f"xemu: an xemu that exits without writing the EEPROM is reported as that ({outcome})")
+            reaped = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+            reaped.wait(30)
+            try:
+                xodk.end_process_group(reaped)
+                outcome = "no error"
+            except Exception as error:
+                outcome = f"{type(error).__name__}: {error}"
+            check(outcome == "no error", f"xemu: ending a process group that is already gone is not an error ({outcome})")
+        finally:
+            xodk.fail = saved_fail
+            if saved_driver is not None:
+                os.environ["SDL_VIDEODRIVER"] = saved_driver
+
 # xemu's disk: XODK Dash is the dashboard the kernel starts and a disc starts at power-on, with the file's other lines kept.
 fresh = xodk.with_xemu_boot_settings("")
 merged = xodk.with_xemu_boot_settings("[dashboard]\r\ndashboard_1 = C:\\other.xbe\r\ndashboard_2 = C:\\second.xbe\r\n"
