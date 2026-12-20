@@ -211,10 +211,17 @@ gates on those keys, never on a version number.
   tagged, packaged and released; OXOS pins it, rebuilds, runs its own regression and releases; then XODK's notes are
   edited to link that OXOS release (`make xemu_setup` downloads OXOS's latest, so xemu gets its debugger only then).
 - **Branches:** `dev-main` is the development branch: work is committed and pushed there (or to other branches merged
-  into it), never to `main`. `main` holds releases only: when a release is ready, `dev-main` is merged into `main`, and the
-  release is tagged and built from `main`.
+  into it), and outside pull requests target it ([`CONTRIBUTING.md`](CONTRIBUTING.md)). `main` holds releases only and is
+  never pushed to: it changes only by a pull request from `dev-main`, merged with a merge commit once CI has passed on
+  `dev-main`'s head commit, and only on the maintainer's word. Never squash or rebase into `main`: both write new commits
+  there, and the two branches diverge. The release is tagged on `main`'s merge commit and built from that tag, and
+  `dev-main` is then fast-forwarded to `main`, so that `git describe` on it finds the release.
   Between releases, betas are tagged on `dev-main` (`vX.Y.Z-BETA`, built from a clean clone like a release) and published
   as GitHub pre-releases labelled BETA, so changes reach testers quickly; the release that follows them comes from `main`.
+- **Tags and releases are final:** a `v*` tag is never moved or deleted and a published release's zips are never replaced,
+  betas included, because OXOS and titles pin a zip by its SHA-256. Create the release as a draft, attach every zip, check
+  each against its SHA-256 line in the notes, then publish. A fault found after publishing gets a new version (`-BETA2`,
+  or the next patch version).
 - Tag the release in the clone before packaging: XODK Dash takes its version from `git describe` (an untagged tree shows `0.1.8-39-g...`).
 - Build a release package from a clean clone (`make package VERSION=X.Y.Z`), so nothing uncommitted gets in, and check the zip holds no
   personal paths.
