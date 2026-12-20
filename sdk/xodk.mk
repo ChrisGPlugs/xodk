@@ -62,9 +62,10 @@
 # address changes; `xodk discover --save` writes it and XODK_CONSOLE), XODK_FTP (the FTP server, HOST[:PORT];
 # empty: found by broadcast), XODK_FTP_ACTIVE (active-mode FTP back to this address; xemu: 10.0.2.2), XODK_DEPLOY_NAME
 # (the folder name), XODK_DEPLOY_FOLDER (the console's folder for titles: else the one the console names, else
-# E:\XODK-DEV), XODK_GDB (gdb-multiarch; i386-elf-gdb on macOS), XODK_XEMU (xemu), XODK_XEMU_FOLDER (~/.xodk/xemu),
+# E:\XODK-DEV), XODK_GDB (gdb-multiarch; i386-elf-gdb on macOS, gdb on Windows), XODK_XEMU (xemu), XODK_XEMU_FOLDER (~/.xodk/xemu),
 # XODK_XEMU_LOCK (a lock file xemu holds while it runs), XODK_XEMU_WINDOW (no: xemu runs without its window; by default
-# it shows), XODK_GNU_OBJCOPY (GNU objcopy with pe-i386, for main.elf; on macOS Homebrew's binutils is found).
+# it shows), XODK_GNU_OBJCOPY (GNU objcopy with pe-i386, for main.elf; on macOS Homebrew's binutils is found, on Windows
+# w64devkit's is the one on the PATH).
 # A local.mk beside the Makefile, if there is one, is read first: the place for this machine's settings.
 
 # In XODK's source tree this file is sdk/xodk.mk, beside the samples (sdk/samples): there a sample goes through the
@@ -278,16 +279,18 @@ XODK_DEPLOY_FOLDER ?=
 XODK_DEPLOY_OPTIONS = --name $(XODK_DEPLOY_NAME) $(if $(strip $(XODK_DEPLOY_FOLDER)),--folder '$(strip $(XODK_DEPLOY_FOLDER))') \
     --console $(XODK_CONSOLE) $(if $(strip $(XODK_FTP)),--ftp $(strip $(XODK_FTP))) \
     $(if $(strip $(XODK_FTP_ACTIVE)),--active-address $(strip $(XODK_FTP_ACTIVE)))
-# gdb for 32-bit x86: gdb-multiarch on Linux, Homebrew's i386-elf-gdb on macOS.
-XODK_GDB := $(or $(strip $(XODK_GDB)),$(if $(filter darwin,$(XODK_HOST)),i386-elf-gdb,gdb-multiarch))
+# gdb for 32-bit x86: gdb-multiarch on Linux, Homebrew's i386-elf-gdb on macOS, w64devkit's gdb on Windows.
+XODK_GDB := $(or $(strip $(XODK_GDB)),$(if $(filter darwin,$(XODK_HOST)),i386-elf-gdb,$(if $(filter windows,$(XODK_HOST)),gdb,gdb-multiarch)))
 XODK_XEMU := $(or $(strip $(XODK_XEMU)),xemu)
-XODK_XEMU_FOLDER := $(or $(strip $(XODK_XEMU_FOLDER)),$(or $(HOME),$(subst \,/,$(USERPROFILE)))/.xodk/xemu)
+# The user's folder as the xodk tool takes "~": HOME, on Windows the profile folder (a shell there may set another HOME).
+XODK_HOME := $(if $(filter windows,$(XODK_HOST)),$(or $(subst \,/,$(USERPROFILE)),$(HOME)),$(HOME))
+XODK_XEMU_FOLDER := $(or $(strip $(XODK_XEMU_FOLDER)),$(XODK_HOME)/.xodk/xemu)
 # XODK_TARGET=xemu sends the title to the running xemu of XODK_XEMU_FOLDER instead of the console: its addresses replace
 # XODK_CONSOLE and XODK_FTP, whatever local.mk says, so one word chooses where a build goes.
 XODK_TARGET ?= console
 ifeq ($(XODK_TARGET),xemu)
-override XODK_CONSOLE := $(shell $(XODK_TOOL) xemu address $(XODK_XEMU_FOLDER) console 2>/dev/null)
-override XODK_FTP := $(shell $(XODK_TOOL) xemu address $(XODK_XEMU_FOLDER) ftp 2>/dev/null)
+override XODK_CONSOLE := $(shell $(XODK_TOOL) xemu address '$(XODK_XEMU_FOLDER)' console 2>/dev/null)
+override XODK_FTP := $(shell $(XODK_TOOL) xemu address '$(XODK_XEMU_FOLDER)' ftp 2>/dev/null)
 override XODK_FTP_ACTIVE :=
 ifeq ($(XODK_CONSOLE),)
 ifneq ($(filter deploy run debug wait_for_console,$(MAKECMDGOALS)),)
@@ -317,7 +320,7 @@ $(BUILD)/main.elf: $(BUILD)/main.exe
 	@echo "[ ELF  ] main.elf"
 	$(QUIET)$(NM) $< | awk '$$3 ~ /^_/ { print $$3, substr($$3, 2) }' | sort -u > $(BUILD)/main.elf.names
 	$(QUIET)$(XODK_GNU_OBJCOPY) --redefine-syms=$(BUILD)/main.elf.names -O elf32-i386 $< $@ \
-	    || { echo "XODK: main.elf needs GNU objcopy with pe-i386 and elf32-i386 (binutils; macOS: brew install binutils); set XODK_GNU_OBJCOPY" >&2; \
+	    || { echo "XODK: main.elf needs GNU objcopy with pe-i386 and elf32-i386 (macOS: brew install binutils; Windows: w64devkit's); set XODK_GNU_OBJCOPY" >&2; \
 	        rm -f $@; exit 1; }
 
 .PHONY: symbols deploy run debug wait_for_console vscode_manual print-sdk xemu_setup xemu xemu_settings xemu_gdb_server xemu_stop vscode print-xbox-dir print-symbols print-iso
@@ -353,21 +356,23 @@ wait_for_console:
 # debugger turned on and this SDK's dash), started with its window and the settings that reach it printed; xemu_settings
 # writes them into .vscode/settings.json.
 xemu_setup:
-	$(XODK_TOOL) xemu setup $(XODK_XEMU_FOLDER) --xemu $(XODK_XEMU) --launcher-xbe $(XODK)/tools/xodk_dash/xodk_dash.xbe
+	$(XODK_TOOL) xemu setup '$(XODK_XEMU_FOLDER)' --xemu $(XODK_XEMU) --launcher-xbe $(XODK)/tools/xodk_dash/xodk_dash.xbe
 xemu:
-	$(XODK_TOOL) xemu start $(XODK_XEMU_FOLDER) $(XODK_XEMU_OPTIONS)
+	$(XODK_TOOL) xemu start '$(XODK_XEMU_FOLDER)' $(XODK_XEMU_OPTIONS)
 xemu_settings:
 	$(XODK_TOOL) xemu settings $(CURDIR)/.vscode/settings.json --ftp-port $(XODK_XEMU_FTP_PORT) --gdb-port $(XODK_XEMU_DEBUGGER_PORT)
 xemu_stop:
-	$(XODK_TOOL) xemu stop $(XODK_XEMU_FOLDER)
+	$(XODK_TOOL) xemu stop '$(XODK_XEMU_FOLDER)'
 
 # An extra: the title's disc in xemu under xemu's own GDB server, paused at power-on (sdk/docs/debugging.md).
 xemu_gdb_server: $(ISO) $(if $(filter yes,$(XODK_DEBUG)),$(BUILD)/main.elf)
-	$(XODK_TOOL) xemu start $(XODK_XEMU_FOLDER) $(XODK_XEMU_OPTIONS) --iso $(ISO) --emulator-gdb $(XODK_XEMU_GDB_SERVER)
+	$(XODK_TOOL) xemu start '$(XODK_XEMU_FOLDER)' $(XODK_XEMU_OPTIONS) --iso $(ISO) --emulator-gdb $(XODK_XEMU_GDB_SERVER)
 
 # The terminal's debugger: always a debug build. For xemu, gdb names the kernel and the extensions from the files
 # `xodk xemu setup` unpacked; the extensions are PE files, which a gdb built for ELF alone (i386-elf-gdb) cannot read.
-XODK_XEMU_SYMBOLS = $(XODK_XEMU_FOLDER)/symbols$(if $(findstring -elf-gdb,$(XODK_GDB)),,:$(XODK_XEMU_FOLDER)/symbols/extensions)
+# gdb separates the folders as the host's PATH does: with ; on Windows, where a path has a colon of its own.
+XODK_PATH_SEPARATOR := $(if $(filter windows,$(XODK_HOST)),;,:)
+XODK_XEMU_SYMBOLS = $(XODK_XEMU_FOLDER)/symbols$(if $(findstring -elf-gdb,$(XODK_GDB)),,$(XODK_PATH_SEPARATOR)$(XODK_XEMU_FOLDER)/symbols/extensions)
 ifeq ($(XODK_DEBUG),yes)
 debug: deploy
 	$(XODK_GDB) -q -ex 'set confirm off' $(if $(filter xemu,$(XODK_TARGET)),-ex 'set solib-search-path $(XODK_XEMU_SYMBOLS)') \
