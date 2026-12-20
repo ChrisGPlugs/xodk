@@ -5,6 +5,7 @@
 
 import * as dgram from 'dgram';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { Answer, DISCOVERY_PORT, DISCOVERY_QUESTIONS, parseAnswer } from './answers';
 import { Console, XemuStatus, xemuConsole } from './consoles';
@@ -49,9 +50,10 @@ function processAlive(pid: number): boolean {
     }
 }
 
-// An xemu folder as the xodk.xemuFolders setting names it, as a path: "~" is the home folder.
+// An xemu folder as the xodk.xemuFolders setting names it, as a path: "~" is the home folder, the one the xodk tool
+// takes for it (HOME, on Windows the user's profile folder).
 export function resolveXemuFolder(folder: string): string {
-    return folder.startsWith('~') ? path.join(process.env.HOME ?? '', folder.slice(1)) : folder;
+    return folder.startsWith('~') ? path.join(os.homedir(), folder.slice(1)) : folder;
 }
 
 // An xemu folder: one `xodk xemu setup` made (running or not), or one whose run/status.json describes an xemu that runs

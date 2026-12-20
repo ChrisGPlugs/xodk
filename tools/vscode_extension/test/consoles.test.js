@@ -130,14 +130,20 @@ test("the default xemu folder, which no setting names, changes no setting when i
     assert.deepEqual(xemuFoldersWithout({ globalValue: '~/.xodk/xemu', workspaceValue: [7, null] }, '/home/dev/.xodk/xemu', resolve), []);
 });
 
-test("an xemu folder's path: ~ is the home folder, another path stays as it is", () => {
+test("an xemu folder's path: ~ is the home folder (HOME, on Windows the user's profile folder); another path stays as it is", () => {
+    const os = require('node:os');
     const path = require('node:path');
     const { resolveXemuFolder } = require(out + '/discovery.js');
     const home = process.env.HOME;
     process.env.HOME = path.join(path.sep, 'home', 'dev');
     try {
-        assert.equal(resolveXemuFolder('~/.xodk/xemu'), path.join(path.sep, 'home', 'dev', '.xodk', 'xemu'));
+        assert.notEqual(os.homedir(), '');
+        assert.equal(resolveXemuFolder('~/.xodk/xemu'), path.join(os.homedir(), '.xodk', 'xemu'));
+        if (process.platform !== 'win32') {
+            assert.equal(resolveXemuFolder('~/.xodk/xemu'), path.join(path.sep, 'home', 'dev', '.xodk', 'xemu'));
+        }
         assert.equal(resolveXemuFolder('/x/xemu'), '/x/xemu');
+        assert.equal(resolveXemuFolder('C:\\xemu\\old'), 'C:\\xemu\\old');
     } finally {
         if (home === undefined) {
             delete process.env.HOME;
@@ -145,4 +151,9 @@ test("an xemu folder's path: ~ is the home folder, another path stays as it is",
             process.env.HOME = home;
         }
     }
+});
+
+test("a stopped xemu is named after its folder, whichever separator its path has", () => {
+    assert.equal(xemuConsole('/home/dev/.xodk/xemu', undefined, false).name, 'xemu (xemu)');
+    assert.equal(xemuConsole('C:\\Users\\dev\\.xodk\\old', undefined, false).name, 'xemu (old)');
 });

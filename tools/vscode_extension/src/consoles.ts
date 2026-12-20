@@ -110,7 +110,7 @@ export function mergeAnswers(answers: Answer[]): Console[] {
 
 // An xemu folder as a console: running (from its status file, when its process lives) or stopped (set up).
 export function xemuConsole(folder: string, status: XemuStatus | undefined, alive: boolean): Console {
-    const name = status?.name ?? `xemu (${folder.split('/').filter((part) => part).pop() ?? folder})`;
+    const name = status?.name ?? `xemu (${folder.split(/[\\/]/).filter((part) => part).pop() ?? folder})`;
     if (!status || !alive) {
         return { id: `xemu:${folder}`, name, source: 'xemu', xemuFolder: folder, xemuRunning: false, running: 'stopped' };
     }

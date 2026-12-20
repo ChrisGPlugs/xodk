@@ -1876,9 +1876,33 @@ with tempfile.TemporaryDirectory() as instances:
               f"xemu delete: only the files xodk wrote go, and the others are named ({files_of(instance)}, {said[-1:]!r})")
         for name in others:
             (instance / name).unlink()
-        fill(written)
+        fill(written + [".DS_Store", "run/.DS_Store"])
         xodk.xemu_delete(argparse.Namespace(folder=str(instance)))
-        check(not instance.exists() and pathlib.Path(instances).exists(), "xemu delete: a folder with nothing else in it goes too")
+        check(not instance.exists() and pathlib.Path(instances).exists(),
+              "xemu delete: a folder with nothing else in it goes too, the Finder's .DS_Store with it")
+        fill(written + ["notes.txt", ".DS_Store"])
+        xodk.xemu_delete(argparse.Namespace(folder=str(instance)))
+        check(files_of(instance) == [".DS_Store", "notes.txt"], f"xemu delete: a .DS_Store beside other files stays ({files_of(instance)})")
+        shutil.rmtree(instance)
+        fill(written)
+        saved_unlink = pathlib.Path.unlink
+
+        def unlink_unless_held(path, missing_ok=False):
+            if path.name == "hdd.qcow2":
+                raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+            saved_unlink(path, missing_ok=missing_ok)
+        pathlib.Path.unlink = unlink_unless_held
+        try:
+            xodk.xemu_delete(argparse.Namespace(folder=str(instance)))
+            held = ""
+        except RuntimeError as error:
+            held = str(error)
+        finally:
+            pathlib.Path.unlink = saved_unlink
+        check("hdd.qcow2" in held and "could not be deleted" in held and (instance / "hdd.qcow2").exists(),
+              f"xemu delete: a file a program holds open is named ({held!r})")
+        xodk.xemu_delete(argparse.Namespace(folder=str(instance)))
+        check(not instance.exists(), "xemu delete: run again once the file is free, it deletes the rest")
         xodk.xemu_delete(argparse.Namespace(folder=str(instance)))
         check(said[-1].startswith("no xemu instance"), f"xemu delete: a folder without an instance is left as it is ({said[-1]!r})")
     finally:

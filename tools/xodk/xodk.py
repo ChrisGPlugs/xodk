@@ -10730,10 +10730,17 @@ def xemu_delete(arguments):
     deleted = 0
     for path in files:
         if path.is_symlink() or (path.exists() and not path.is_dir()):
-            path.unlink()
+            try:
+                path.unlink()
+            except OSError as error:
+                # Windows refuses to delete a file a program holds open.
+                fail(f"{path} could not be deleted ({error}); close the program that uses it and run this again")
             deleted += 1
     for directory in (run, downloads, folder):
         try:
+            # macOS's Finder leaves a .DS_Store in a folder it showed: it goes with a folder that holds nothing else.
+            if [entry.name for entry in directory.iterdir()] == [".DS_Store"]:
+                (directory / ".DS_Store").unlink()
             directory.rmdir()
         except OSError:
             pass  # not there, or it holds files xodk did not write
