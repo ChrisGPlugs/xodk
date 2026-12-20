@@ -8,7 +8,7 @@
 
 ## Install
 
-The zip's name says which system its host tools (`xodk/bin/`) run on: `linux_x86_64` or `darwin_arm64`.
+The zip's name says which system its host tools (`xodk/bin/`) run on: `linux_x86_64`, `darwin_arm64` or `windows_x86_64`.
 
 Ubuntu 26.04:
 
@@ -27,6 +27,15 @@ brew install llvm@21 lld@21 python binutils i386-elf-gdb
 - **binutils, gdb-multiarch or i386-elf-gdb:** debugging (`main.elf` and gdb)
 
 Other Linux: unpack LLVM 21.1.8 to `/opt/llvm-21.1.8`, or set `XODK_LLVM` to the folder holding `bin/clang`.
+
+Windows:
+
+- **[w64devkit](https://github.com/skeeto/w64devkit) 2.9.0**, its `bin` folder on the `PATH`: make, the shell and tools the build runs, and objcopy
+- **LLVM 21.1.8** for Windows (`clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz`), unpacked to a folder without spaces,
+  and `XODK_LLVM` set to that folder with forward slashes (`C:/llvm-21.1.8`)
+- **Python 3.10 or later** as `python`
+
+On macOS and Windows, building titles and disc images is tested; deploying, debugging and xemu are so far tested on Linux only.
 
 ## Build Hello World
 

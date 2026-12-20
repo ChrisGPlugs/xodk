@@ -3,11 +3,19 @@
 # Linux installs the packages package/README.md names. macOS installs Homebrew's llvm@21 and lld@21. Windows unpacks
 # LLVM's own release, and takes GNU make, a busybox shell and GNU objcopy from w64devkit and the host compiler from
 # llvm-mingw; every download is pinned by its SHA-256.
+#
+# Each run keeps its three SDK zips. Run by hand with a version (Actions, Build and test, Run workflow), it names them as
+# a release's: xodk_v<version>_<host>.zip.
 name: Build and test
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version of the SDK zips (X.Y.Z or X.Y.Z-BETA)
+        type: string
 
 permissions:
   contents: read
@@ -19,7 +27,7 @@ concurrency:
 jobs:
   build:
     # A pull request from a branch of this repository is already built by its push.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
@@ -161,7 +169,9 @@ jobs:
 
       - name: Package the SDK
         if: ${{ !cancelled() }}
-        run: make package VERSION=0.0.0-ci${{ github.run_number }}
+        env:
+          VERSION: ${{ inputs.version || format('0.0.0-ci{0}', github.run_number) }}
+        run: make package
 
       - name: Keep the SDK zip
         if: ${{ !cancelled() }}

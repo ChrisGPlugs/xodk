@@ -18,8 +18,8 @@ nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 
 ## Getting started
 
-1. **Get it:** download `xodk_vX.Y.Z_linux_x86_64.zip` from the [XODK releases](https://github.com/kooscode/xodk/releases) and unzip it.
-   On macOS, [build the SDK from source](#building-the-sdk-from-source): the releases carry the Linux zip only.
+1. **Get it:** download the zip for your system from the [XODK releases](https://github.com/kooscode/xodk/releases) and unzip it:
+   `xodk_vX.Y.Z_linux_x86_64.zip`, and from v0.1.15-BETA also `darwin_arm64` (macOS on Apple Silicon) and `windows_x86_64`.
 2. **Set up:** follow the install steps in the zip's [`README.md`](package/README.md).
 3. **Build Hello World:** `cd hello_world && make`, then run `build/xbox/default.xbe` on a console, or `make iso` for xemu.
 4. **Go further:** [`sdk/README.md`](sdk/README.md) (`xodk/README.md` in the zip) has the API and the details.
