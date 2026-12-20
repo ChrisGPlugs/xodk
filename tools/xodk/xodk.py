@@ -106,7 +106,10 @@ the console settings that reach them (`settings` writes them into a title's .vsc
 has them for XODK's VS Code extension, --json prints them); then deploy and
 attach as to any console. --emulator-gdb runs a disc under xemu's own GDB server instead. --pad (by default when xemu
 runs offscreen and /dev/uinput is writable) makes a Linux uinput Xbox 360 pad for the folder and binds controller port 1
-to it alone; `xemu stop` removes it.
+to it alone; `xemu stop` removes it. On macOS and Windows xemu's window always shows, and `xodk pad` drives the running
+xemu through OXOS's remote pad.
+`xemu install` fetches xemu's release for this user: the AppImage as ~/.local/bin/xemu on Linux, the zip into
+~/.xodk/programs/xemu on Windows; on macOS it runs Homebrew's cask.
 `xemu delete` deletes a stopped xemu's instance: the files `setup` and `start` wrote in FOLDER (the BIOS, the disk, the
 EEPROM, the launcher's disc, run/'s files, gdb's symbols in symbols/ and the OXOS release files in downloads/), then the
 folders that leaves empty.
@@ -142,14 +145,15 @@ import threading
 import time
 import urllib.parse
 
-# POSIX only. On Windows the tool runs without them: the commands that use them (the serial bridge, xemu's start
-# locks, the uinput pad) are not ported there.
+# POSIX only. Windows has its own ways for what they do here: msvcrt's file locks, and the Win32 calls for a serial
+# port (WindowsSerialPort); the uinput pad is Linux's alone.
 try:
     import fcntl
     import termios
 except ImportError:
     fcntl = None
     termios = None
+WINDOWS = sys.platform == "win32"
 
 DEBUGGER_PORT = 2159
 DISCOVERY_PORT = 2161
@@ -229,6 +233,13 @@ def fail(text):
     sys.exit(1)
 
 
+def tcp_host(host):
+    """The host a TCP connection is opened to: localhost as 127.0.0.1. xemu forwards the PC's IPv4 ports and the serial
+    bridge listens on 127.0.0.1; Windows tries localhost's IPv6 address first and takes two seconds to give up on
+    each connection nothing accepts there."""
+    return "127.0.0.1" if host == "localhost" else host
+
+
 def host_and_port(text, default_port):
     host, _, port = text.rpartition(":") if text.count(":") == 1 else (text, "", "")
     return (host, int(port)) if port else (text, default_port)
@@ -253,23 +264,128 @@ def local_setting(name):
     return value
 
 
+def windows_process(pid):
+    """(whether process pid runs, the path of its program) on Windows, through a handle that only queries it."""
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+    kernel32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+    kernel32.QueryFullProcessImageNameW.argtypes = (ctypes.c_void_p, ctypes.c_ulong, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_ulong))
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    process = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        return False, ""
+    try:
+        exit_code = ctypes.c_ulong()
+        running = bool(kernel32.GetExitCodeProcess(process, ctypes.byref(exit_code))) and exit_code.value == 259  # STILL_ACTIVE
+        path = ctypes.create_unicode_buffer(32768)
+        length = ctypes.c_ulong(len(path))
+        named = kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(length))
+        return running, path.value if named else ""
+    finally:
+        kernel32.CloseHandle(process)
+
+
 def process_runs(pid):
     """Whether a process with this PID runs. On POSIX os.kill(pid, 0) asks without signalling; on Windows signal 0 is
     CTRL_C_EVENT, which would interrupt every process of this console, so the process is opened instead."""
-    if sys.platform == "win32":
-        kernel32 = ctypes.WinDLL("kernel32")
-        kernel32.OpenProcess.restype = ctypes.c_void_p
-        kernel32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
-        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
-        process = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not process:
-            return False
-        exit_code = ctypes.c_ulong()
-        running = bool(kernel32.GetExitCodeProcess(process, ctypes.byref(exit_code))) and exit_code.value == 259  # STILL_ACTIVE
-        kernel32.CloseHandle(process)
-        return running
+    if WINDOWS:
+        return windows_process(pid)[0]
     try:
         os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def process_command(pid):
+    """What process pid runs, for telling the program a PID file was written for from another one that was given its
+    number since: the command line on Linux (/proc) and macOS (ps), on Windows the path of the program alone (another
+    process's command line is not read there). None when it cannot be found out."""
+    try:
+        if WINDOWS:
+            return windows_process(pid)[1] or None
+        if pathlib.Path("/proc").exists():
+            return pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        listed = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, errors="replace", timeout=10)
+        return listed.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def process_is(pid, word):
+    """Whether process pid runs and is the program word names: word is in its command line; on Windows, where only the
+    program's path is known, in the program's name, or the program is a Python (pad-relay and pad-server run in one).
+    A process that cannot be asked counts as the program."""
+    if not process_runs(pid):
+        return False
+    command = process_command(pid)
+    if command is None:
+        return True
+    if WINDOWS:
+        name = pathlib.PureWindowsPath(command).name.lower()
+        return word in name or (word != "xemu" and name.startswith(("python", "py.")))
+    return word in command
+
+
+def stop_process(pid, runs, seconds=10):
+    """Ends process pid: SIGTERM, and SIGKILL when runs() still says it runs after seconds. Windows has no signal that
+    asks a process to end: there the process and those it started are ended at once (taskkill)."""
+    if WINDOWS:
+        try:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if runs():
+            try:
+                os.kill(pid, signal.SIGTERM)  # TerminateProcess
+            except OSError:
+                pass
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + seconds
+    while runs() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if runs():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def udp_socket():
+    """A UDP socket. On Windows a datagram sent to a port nothing listens on (a console that is off, an xemu that has
+    not booted yet) makes the socket's next receive fail with a connection reset; that report is turned off
+    (SIO_UDP_CONNRESET), so a question without an answer times out there as on the other systems."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    if WINDOWS:
+        off, returned = ctypes.c_ulong(0), ctypes.c_ulong(0)
+        ctypes.WinDLL("ws2_32").WSAIoctl(ctypes.c_size_t(probe.fileno()), 0x9800000C, ctypes.byref(off), ctypes.sizeof(off), None, 0,
+                                         ctypes.byref(returned), None, None)
+    return probe
+
+
+def detached():
+    """Popen's arguments for a program that outlives the tool: a session of its own; on Windows a process group of its
+    own without the tool's console, whose Ctrl+C or closing would end the program with it."""
+    if WINDOWS:
+        return {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def try_lock(file):
+    """Takes the exclusive lock of an open file without waiting (flock; on Windows msvcrt's lock on the file's first
+    byte), held until the file is closed. False when another process holds it."""
+    try:
+        if fcntl:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            import msvcrt
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
     except OSError:
         return False
     return True
@@ -307,7 +423,7 @@ class RemoteDebugger:
     """A connection to a gdb stub: packets with checksums and acknowledgements, from GDB's documentation."""
 
     def __init__(self, host, port, timeout=10):
-        self.connection = socket.create_connection((host, port), timeout=timeout)
+        self.connection = socket.create_connection((tcp_host(host), port), timeout=timeout)
         self.connection.settimeout(timeout)
         # Each packet waits for its answer: without TCP_NODELAY the acknowledgement and the next packet sit out the
         # delayed-ACK timer, about 45 ms a packet (a screenshot took 82 s in xemu, 5 s with it).
@@ -505,7 +621,7 @@ def wait_for_debugger(host, port, timeout):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            connection = socket.create_connection((host, port), timeout=3)
+            connection = socket.create_connection((tcp_host(host), port), timeout=3)
         except OSError:
             time.sleep(1)
             continue
@@ -550,7 +666,7 @@ def parse_facts(text):
 def discover_ftp_servers(seconds):
     """The launchers' FTP servers that answer on UDP 2161 within seconds: [(ip, mac)], XODK Dash's first."""
     found = []
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+    with udp_socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         probe.settimeout(0.3)
         deadline = time.monotonic() + seconds
@@ -582,7 +698,13 @@ def discover_ftp_servers(seconds):
 
 
 def neighbour_mac(address):
-    """The MAC address this PC's ARP table has for address (Linux), or None."""
+    """The MAC address this PC's ARP table has for address (Linux's /proc/net/arp, Windows's `arp -a`), or None."""
+    if WINDOWS:
+        try:
+            listed = subprocess.run(["arp", "-a", address], capture_output=True, text=True, errors="replace", timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return windows_arp_mac(listed, address)
     try:
         for line in pathlib.Path("/proc/net/arp").read_text().splitlines()[1:]:
             fields = line.split()
@@ -590,6 +712,16 @@ def neighbour_mac(address):
                 return fields[3].lower()
     except OSError:
         pass
+    return None
+
+
+def windows_arp_mac(listed, address):
+    """The MAC address `arp -a` lists for address (a line "  192.168.1.50   00-50-f2-12-34-56   dynamic"), with colons
+    and in lower case as the consoles' answers write theirs; None when it lists none."""
+    for line in listed.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[0] == address and re.fullmatch(r"([0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}", fields[1]):
+            return fields[1].replace("-", ":").lower()
     return None
 
 
@@ -630,6 +762,9 @@ class ConsoleFtp(ftplib.FTP):
     def __init__(self, active_address=None, timeout=30):
         super().__init__(timeout=timeout)
         self.active_address = active_address
+
+    def connect(self, host="", port=0, timeout=-999, source_address=None):
+        return super().connect(tcp_host(host), port, timeout, source_address)
 
     def makeport(self):
         listener = socket.create_server(("", 0))
@@ -1432,7 +1567,7 @@ def find_llvm_21():
     """LLVM 21's clang as make/toolchain.mk finds it, or None."""
     folders = [os.environ.get("XODK_LLVM", ""), "/opt/llvm-21.1.8", "/usr/lib/llvm-21", "/opt/homebrew/opt/llvm@21", "/usr/local/opt/llvm@21"]
     for folder in filter(None, folders):
-        clang = pathlib.Path(folder) / "bin" / "clang"
+        clang = pathlib.Path(folder) / "bin" / ("clang.exe" if WINDOWS else "clang")
         if clang.is_file():
             try:
                 version = subprocess.run([str(clang), "-dumpversion"], capture_output=True, text=True, timeout=30).stdout.strip()
@@ -1462,12 +1597,14 @@ def doctor(arguments):
     good = True
     good &= check_line(find_llvm_21() is not None, "LLVM 21 (clang, lld)",
                        "brew install llvm@21 lld@21, or set XODK_LLVM" if sys.platform == "darwin" else
+                       "unpack LLVM 21.1.8's release for Windows to a folder without spaces and set XODK_LLVM to it (C:/llvm-21.1.8)" if WINDOWS else
                        "unpack LLVM 21.1.8's release to /opt/llvm-21.1.8, install clang-21 lld-21 llvm-21, or set XODK_LLVM")
     good &= check_line(sys.version_info >= (3, 10), f"Python {sys.version.split()[0]}", "Python 3.10 or later")
     # The same default as xodk.mk's XODK_GDB.
-    gdb = "i386-elf-gdb" if sys.platform == "darwin" else "gdb-multiarch"
+    gdb = "i386-elf-gdb" if sys.platform == "darwin" else "gdb" if WINDOWS else "gdb-multiarch"
     check_line(bool(shutil.which(os.environ.get("XODK_GDB", gdb))), f"{gdb} (for debugging from a terminal)",
-               "brew install i386-elf-gdb" if sys.platform == "darwin" else "install gdb-multiarch")
+               "brew install i386-elf-gdb" if sys.platform == "darwin" else
+               "w64devkit's bin folder on the PATH (its gdb reads main.elf)" if WINDOWS else "install gdb-multiarch")
     xemu = next((str(pathlib.Path(place).expanduser()) for place in (os.environ.get("XODK_XEMU", ""), *XEMU_PLACES)
                  if place and pathlib.Path(place).expanduser().is_file()), None) or shutil.which("xemu")
     check_line(bool(xemu), f"xemu{' at ' + xemu if xemu else ''} (an emulated console)", "`xodk xemu install`")
@@ -1562,7 +1699,7 @@ def discover_consoles(seconds):
     """The launchers and debuggers on this network that answer a broadcast on UDP 2161 within seconds: XODK Dash
     ("XODK?"), OXOS's FTP server ("OXOS?") and OXOS's debugger ("OXOS-GDB?")."""
     launchers, debuggers = {}, {}
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+    with udp_socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         probe.settimeout(0.3)
         deadline = time.monotonic() + seconds
@@ -1656,7 +1793,7 @@ def quiet_status(host, port):
         address = socket.gethostbyname(host)
     except OSError:
         return None
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+    with udp_socket() as probe:
         probe.settimeout(0.7)
         for _ in range(3):
             try:
@@ -1774,7 +1911,7 @@ def debugger_features(host, port, exchange=None):
         return debugger_features_cache[(address, discovery_port)]
     probe = None
     if cached:
-        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe = udp_socket()
 
         def exchange(question, seconds):
             try:
@@ -1824,7 +1961,7 @@ def profile_nv2a_query(address, port, question=b"OXOS-NV2A? tiles", timeout=0.5)
     answer line, or None when nothing answers (a debugger without nv2a=1)."""
     for _ in range(3):
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            with udp_socket() as probe:
                 probe.sendto(question, (address, port))
                 deadline = time.monotonic() + timeout
                 while time.monotonic() < deadline:
@@ -1856,7 +1993,7 @@ class DebuggerMemory:
 
     def __init__(self, address, port, timeout=0.5):
         self.address, self.port, self.timeout = address, port, timeout
-        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket = udp_socket()
         self.socket.settimeout(timeout)
         self.sent = collections.deque(maxlen=MEM_MAX_RATE)
 
@@ -1954,7 +2091,7 @@ def debugger_threads(address, port, timeout=0.5):
     threads = []
     tsc = switches = 0
     position = 0
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+    with udp_socket() as probe:
         probe.settimeout(timeout)
         while len(threads) < 64:
             question = f"OXOS-THREADS? {position}".encode()
@@ -2066,7 +2203,7 @@ def debugger_memory(address, port, timeout=0.5):
     """The memory OXOS holds outside the title through OXOS-MEMORY? on UDP (contract C6): the line's key=value tokens as
     a dict of integers (total, free, kernel, extensions, extension_rings and the extras)."""
     question = b"OXOS-MEMORY?"
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+    with udp_socket() as probe:
         probe.settimeout(timeout)
         for _ in range(3):
             try:
@@ -2106,7 +2243,7 @@ def debugger_logtimes(address, port, timeout=0.5):
     does not answer."""
     marks = []
     position = 0
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+    with udp_socket() as probe:
         probe.settimeout(timeout)
         for _ in range(16):
             question = f"OXOS-LOGTIMES? {position}".encode()
@@ -2161,7 +2298,7 @@ def debugger_console_log(address, port, first_time, last_time):
     if not marks:
         return []
     entries = []
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+    with udp_socket() as probe:
         probe.settimeout(0.5)
         for index, mark in enumerate(marks):
             if not (first_time <= mark["time"] <= last_time):
@@ -2192,7 +2329,7 @@ class PmcControl:
 
     def __init__(self, address, port, timeout=0.5):
         self.address, self.port, self.timeout = address, port, timeout
-        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket = udp_socket()
         self.socket.settimeout(timeout)
         self.closed = False
 
@@ -2281,7 +2418,7 @@ class SwitchRecorder:
 
     def __init__(self, address, port):
         self.address, self.port = address, port
-        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket = udp_socket()
         self.socket.settimeout(0.3)
         self.records, self.dropped, self.position = [], 0, None
         self.start_line, self.pmc = None, False
@@ -2290,7 +2427,7 @@ class SwitchRecorder:
     def command(self, text):
         """One OXOS-SWITCH command; its status line (an error line starts with OXOS-SWITCH error), or None after a few
         tries."""
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        with udp_socket() as probe:
             probe.settimeout(0.3)
             for _ in range(6):
                 probe.sendto(f"OXOS-SWITCH {text}".encode(), (self.address, self.port))
@@ -2516,7 +2653,7 @@ def log(arguments):
         except OSError as error:
             fail(f"{arguments.file}: {error}")
     output = LogOutput(arguments.grep, arguments.timestamps, file)
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+    with udp_socket() as probe:
         probe.settimeout(0.5)
         position = 0 if arguments.all else None
         for _ in range(6):
@@ -3737,7 +3874,7 @@ class CpuSampler:
         # The scan of the rest of the stack (oxos_gdb's scan=N code=START-END): up to N words that return into the
         # title's code (code_range) or point into the stack, so a walk reaches the stack's top past WORDS.
         self.scan, self.code_range = scan, code_range
-        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket = udp_socket()
         self.socket.settimeout(0.3)
         self.samples, self.dropped, self.position = [], 0, None
         self.stopping = threading.Event()
@@ -5232,6 +5369,25 @@ def profile_live(arguments):
 
     for signum in (signal.SIGINT, signal.SIGTERM):
         previous_handlers[signum] = signal.signal(signum, request_stop)
+
+    def stop_at_request():
+        """A `stop` line on standard input ends the capture as Ctrl-C does: how VS Code's live view ends the one it
+        started, as Windows has no signal that asks a program to end. Read from the descriptor itself, so that no
+        lock of sys.stdin is held when the tool ends for another reason."""
+        pending = b""
+        try:
+            descriptor = sys.stdin.fileno()
+            while chunk := os.read(descriptor, 256):
+                pending += chunk
+                *lines, pending = pending.split(b"\n")
+                if any(line.strip() == b"stop" for line in lines):
+                    stop.set()
+                    return
+        except (OSError, ValueError):
+            pass
+
+    if arguments.json_lines and sys.stdin is not None and not sys.stdin.isatty():
+        threading.Thread(target=stop_at_request, daemon=True).start()
     names = {}
     frame_cursor = max(0, state["frameSummaryWritten"] - state["frameSummarySlots"]) if state["frameSummaryWritten"] else 0
     event_cursor = max(0, state["written"] - state["capacity"]) if state["recording"] else state["written"]
@@ -9815,7 +9971,8 @@ class SerialSplitter:
         self.text.clear()
 
 
-BAUD_RATES = {rate: getattr(termios, f"B{rate}") for rate in (9600, 19200, 38400, 57600, 115200)} if termios else {}
+SERIAL_BAUD_RATES = (9600, 19200, 38400, 57600, 115200)
+BAUD_RATES = {rate: getattr(termios, f"B{rate}") for rate in SERIAL_BAUD_RATES} if termios else {}
 
 
 def port_users(device):
@@ -9837,9 +9994,114 @@ def port_users(device):
     return users
 
 
+class PosixSerialPort:
+    """A serial device open for the bridge: select waits on it, read gives what has arrived, write sends all of data."""
+
+    def __init__(self, descriptor, device):
+        self.descriptor = descriptor
+        self.device = device
+
+    def fileno(self):
+        return self.descriptor
+
+    def read(self):
+        try:
+            return os.read(self.descriptor, 4096)
+        except BlockingIOError:
+            return b""  # ready, then nothing to read (another reader of the port took it): not an error
+
+    def write(self, data):
+        write_all(self.descriptor, data)
+
+
+class WindowsSerialPort:
+    """A COM port open for the bridge, through Win32's serial calls (SetCommState and SetCommTimeouts, in Microsoft's
+    "Communications Resources"): raw at baud, 8N1, without flow control, DTR and RTS on as a POSIX open leaves them,
+    and not shared (Windows opens a COM port for one program at a time). select waits on sockets only there, so a
+    thread passes what the port receives through a socket pair. A read of the port returns as soon as bytes are there,
+    or empty after 20 ms: the port's handle takes one call at a time, and a write waits no longer than that."""
+
+    GENERIC_READ_WRITE = 0xC0000000
+    OPEN_EXISTING = 3
+    INVALID_HANDLE = ctypes.c_void_p(-1).value
+    PURGE_RX_AND_TX_CLEAR = 0x000C
+    MAXDWORD = 0xFFFFFFFF
+
+    class DCB(ctypes.Structure):
+        _fields_ = [("DCBlength", ctypes.c_uint32), ("BaudRate", ctypes.c_uint32), ("flags", ctypes.c_uint32), ("wReserved", ctypes.c_uint16),
+                    ("XonLim", ctypes.c_uint16), ("XoffLim", ctypes.c_uint16), ("ByteSize", ctypes.c_uint8), ("Parity", ctypes.c_uint8),
+                    ("StopBits", ctypes.c_uint8), ("XonChar", ctypes.c_char), ("XoffChar", ctypes.c_char), ("ErrorChar", ctypes.c_char),
+                    ("EofChar", ctypes.c_char), ("EvtChar", ctypes.c_char), ("wReserved1", ctypes.c_uint16)]
+
+    # fBinary, fDtrControl = DTR_CONTROL_ENABLE, fRtsControl = RTS_CONTROL_ENABLE; no flow control, no character replaced.
+    DCB_FLAGS = 0x0001 | 0x0010 | 0x1000
+
+    def __init__(self, device, baud):
+        self.device = device
+        self.kernel32 = kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.CreateFileW.argtypes = (ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+        for call in (kernel32.GetCommState, kernel32.SetCommState, kernel32.SetCommTimeouts):
+            call.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+        kernel32.PurgeComm.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+        for call in (kernel32.ReadFile, kernel32.WriteFile):
+            call.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p)
+        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        # COM10 and above are opened by their device path only; it names the lower ports too.
+        path = device if device.startswith("\\\\") else "\\\\.\\" + device
+        self.handle = kernel32.CreateFileW(path, self.GENERIC_READ_WRITE, 0, None, self.OPEN_EXISTING, 0, None)
+        if self.handle in (None, self.INVALID_HANDLE):
+            error = ctypes.get_last_error()
+            if error == 5:  # ERROR_ACCESS_DENIED: Windows's answer for a port a program has open
+                fail(f"{device} is in use by another program (a terminal program, or another serial bridge); close it first")
+            fail(f"{device}: {ctypes.FormatError(error)}")
+        state = self.DCB()
+        state.DCBlength = ctypes.sizeof(state)
+        if not kernel32.GetCommState(self.handle, ctypes.byref(state)):
+            fail(f"{device} is not a serial port ({ctypes.FormatError(ctypes.get_last_error())})")
+        state.BaudRate, state.flags, state.ByteSize, state.Parity, state.StopBits = baud, self.DCB_FLAGS, 8, 0, 0
+        timeouts = (ctypes.c_uint32 * 5)(self.MAXDWORD, self.MAXDWORD, 20, 0, 0)
+        if not kernel32.SetCommState(self.handle, ctypes.byref(state)) or not kernel32.SetCommTimeouts(self.handle, ctypes.byref(timeouts)):
+            fail(f"{device} did not take {baud} baud, 8N1 ({ctypes.FormatError(ctypes.get_last_error())})")
+        kernel32.PurgeComm(self.handle, self.PURGE_RX_AND_TX_CLEAR)
+        self.received, self.feed = socket.socketpair()
+        self.error = None
+        threading.Thread(target=self.pass_on, daemon=True).start()
+
+    def pass_on(self):
+        """The reader thread: what the port receives goes into the socket pair; a failed read (an adapter pulled out)
+        ends it, and the pair's closing tells the bridge."""
+        buffer = ctypes.create_string_buffer(4096)
+        count = ctypes.c_uint32()
+        while self.kernel32.ReadFile(self.handle, buffer, len(buffer), ctypes.byref(count), None):
+            if count.value:
+                self.feed.sendall(buffer.raw[:count.value])
+        self.error = ctypes.FormatError(ctypes.get_last_error())
+        self.feed.close()
+
+    def fileno(self):
+        return self.received.fileno()
+
+    def read(self):
+        data = self.received.recv(4096)
+        if not data:
+            raise OSError(0, self.error or "the port closed")
+        return data
+
+    def write(self, data):
+        count = ctypes.c_uint32()
+        while data:
+            if not self.kernel32.WriteFile(self.handle, data, len(data), ctypes.byref(count), None):
+                raise OSError(0, ctypes.FormatError(ctypes.get_last_error()))
+            data = data[count.value:]
+
+
 def open_serial(device, baud):
     """The device opened raw at baud, 8N1, without flow control or modem lines, and held exclusively (TIOCEXCL: nothing
-    else opens it while the bridge runs). A port another process holds is refused, naming it."""
+    else opens it while the bridge runs; on Windows a COM port is). A port another process holds is refused, naming it
+    where the system tells which."""
+    if WINDOWS:
+        return WindowsSerialPort(device, baud)
     users = port_users(device)
     if users:
         pid, command = users[0]
@@ -9864,7 +10126,7 @@ def open_serial(device, baud):
         fcntl.ioctl(port, termios.TIOCEXCL)
     except (OSError, AttributeError):
         pass  # not every system has exclusive mode
-    return port
+    return PosixSerialPort(port, device)
 
 
 def ask_status(port):
@@ -9950,7 +10212,7 @@ def serial_bridge(arguments):
     def write_to_console(data):
         nonlocal last_written
         tracker.feed(data)
-        write_all(port, data)
+        port.write(data)
         last_written = time.monotonic()
 
     client = None
@@ -9977,9 +10239,7 @@ def serial_bridge(arguments):
             client.settimeout(10)
         if port in readable:
             try:
-                data = os.read(port, 4096)
-            except BlockingIOError:
-                data = b""  # ready, then nothing to read (another reader of the port took it): not an error
+                data = port.read()
             except OSError as error:
                 fail(f"{arguments.device}: {error.strerror}")
             for kind, payload in splitter.feed(data):
@@ -10039,23 +10299,48 @@ def listening(port):
     return False
 
 
-def qmp_commands(path, commands, timeout=30):
-    """Runs human-monitor commands through xemu's QMP socket; returns their answers."""
+QMP_SOCKET = "qmp.sock"
+QMP_PORT = "qmp.port"
+
+
+def qmp_endpoint(run, new=False):
+    """Where the QMP server of an xemu folder listens, as (xemu's -qmp argument, the address to connect to): the unix
+    socket run/qmp.sock, or on Windows, where Python has no unix sockets, a TCP port of 127.0.0.1 kept in run/qmp.port
+    (new: chosen now, for an xemu about to start). The address is None when the folder has none."""
+    if not WINDOWS:
+        path = run / QMP_SOCKET
+        if new:
+            path.unlink(missing_ok=True)
+        return f"unix:{path},server,nowait", str(path)
+    if new:
+        (run / QMP_PORT).write_text(str(free_port()))
+    try:
+        port = int((run / QMP_PORT).read_text())
+    except (OSError, ValueError):
+        return None, None
+    return f"tcp:127.0.0.1:{port},server,nowait", ("127.0.0.1", port)
+
+
+def qmp_execute(address, requests, timeout=30):
+    """Connects to xemu's QMP server at address (a unix socket's path, or (host, port)), waiting up to timeout for it to
+    listen, and runs requests, each (command, arguments or None); returns their answers."""
     deadline = time.monotonic() + timeout
-    while not os.path.exists(path):
+    while isinstance(address, str) and not os.path.exists(address):
         if time.monotonic() > deadline:
             raise TimeoutError("xemu's QMP socket did not appear")
         time.sleep(0.2)
-    with socket.socket(socket.AF_UNIX) as connection:
+    while True:
+        connection = socket.socket(socket.AF_UNIX if isinstance(address, str) else socket.AF_INET)
         connection.settimeout(timeout)
-        while True:
-            try:
-                connection.connect(path)
-                break
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.2)
+        try:
+            connection.connect(address)
+            break
+        except OSError:
+            connection.close()
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.2)
+    with connection:
         stream = connection.makefile("rw")
         stream.readline()
 
@@ -10068,19 +10353,22 @@ def qmp_commands(path, commands, timeout=30):
                     return answer
 
         execute("qmp_capabilities")
-        return [execute("human-monitor-command", {"command-line": command}).get("return", "") for command in commands]
+        return [execute(name, arguments) for name, arguments in requests]
+
+
+def qmp_commands(address, commands, timeout=30):
+    """Runs human-monitor commands through xemu's QMP server; returns their answers."""
+    requests = [("human-monitor-command", {"command-line": command}) for command in commands]
+    return [answer.get("return", "") for answer in qmp_execute(address, requests, timeout)]
 
 
 def running_pid(pid_file):
-    """The PID in pid_file when it is a running xemu, else None."""
+    """The PID in pid_file when it is a running xemu (or an xemu folder's pad server), else None."""
     try:
         pid = int(pid_file.read_text())
-        command = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes() if pathlib.Path("/proc").exists() else b"xemu"
     except (OSError, ValueError):
         return None
-    if not process_runs(pid):
-        return None
-    return pid if b"xemu" in command else None
+    return pid if process_is(pid, "xemu") else None
 
 
 def launcher_discovered(port, seconds):
@@ -10088,7 +10376,7 @@ def launcher_discovered(port, seconds):
     over UDP: TCP connections to xemu's port forward made before the dashboard's FTP server listens are taken by the
     forward and handed on later, where they hold the server's few client slots until they time out."""
     deadline = time.monotonic() + seconds
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+    with udp_socket() as probe:
         probe.settimeout(1)
         while time.monotonic() < deadline:
             for question in DISCOVERY_QUESTIONS:
@@ -10109,17 +10397,32 @@ def xemu_stop(arguments):
         say("no xemu of this folder runs")
         pid_file.unlink(missing_ok=True)
         (run / "status.json").unlink(missing_ok=True)
+        (run / QMP_PORT).unlink(missing_ok=True)
         return
-    os.kill(pid, signal.SIGTERM)
-    for _ in range(100):
-        if running_pid(pid_file) is None:
-            break
-        time.sleep(0.1)
-    else:
-        os.kill(pid, signal.SIGKILL)
+    if WINDOWS:
+        xemu_quit(run, lambda: running_pid(pid_file) is not None)
+    if running_pid(pid_file) is not None:
+        stop_process(pid, lambda: running_pid(pid_file) is not None)
     pid_file.unlink(missing_ok=True)
     (run / "status.json").unlink(missing_ok=True)
+    (run / QMP_PORT).unlink(missing_ok=True)
     say(f"xemu stopped (pid {pid})")
+
+
+def xemu_quit(run, runs, seconds=10):
+    """Asks the xemu of a folder to quit through QMP and waits up to seconds for it. Windows's way to stop a process
+    ends it where it stands, and what the emulated disk's image had not yet been given would be lost; quit closes the
+    image first, as SIGTERM does on the other systems."""
+    address = qmp_endpoint(run)[1]
+    if address is None:
+        return
+    try:
+        qmp_execute(address, [("quit", None)], timeout=5)
+    except (OSError, ValueError):
+        pass  # no answer (xemu at a stop of its own, or gone as it answered): the caller ends what still runs
+    deadline = time.monotonic() + seconds
+    while runs() and time.monotonic() < deadline:
+        time.sleep(0.1)
 
 
 def free_port(kind=socket.SOCK_STREAM):
@@ -10140,52 +10443,66 @@ def choose_ports(arguments):
 
 
 # Where xemu's own installs put it, when it is not on the PATH: the macOS app (xemu.app's download, or Homebrew's
-# cask), and ~/.local/bin and ~/Applications, where its Linux AppImage is often kept.
+# cask), ~/.local/bin and ~/Applications, where its Linux AppImage is often kept, and on Windows the folder
+# `xodk xemu install` unpacks its release into.
+XEMU_WINDOWS_PROGRAM = "~/.xodk/programs/xemu/xemu.exe"
 XEMU_PLACES = ("/Applications/xemu.app/Contents/MacOS/xemu", "~/Applications/xemu.app/Contents/MacOS/xemu", "~/.local/bin/xemu",
-               "~/Applications/xemu.AppImage", "~/.local/bin/xemu.AppImage")
+               "~/Applications/xemu.AppImage", "~/.local/bin/xemu.AppImage") + ((XEMU_WINDOWS_PROGRAM,) if WINDOWS else ())
 XEMU_MISSING = "xemu is not installed"
 
 
 def find_xemu(choice):
     """The xemu to run: choice (--xemu, XODK_XEMU, VS Code's xodk.xemuPath) when it names a program, else xemu on the
     PATH or in one of XEMU_PLACES; stops with how to install it when there is none."""
-    for candidate in [choice] + ([] if os.sep in choice else list(XEMU_PLACES)):
+    def is_path(text):
+        return os.sep in text or "/" in text
+
+    for candidate in [choice] + ([] if is_path(choice) else list(XEMU_PLACES)):
         path = pathlib.Path(candidate).expanduser()
-        found = str(path) if os.sep in candidate and path.is_file() and os.access(path, os.X_OK) else shutil.which(candidate)
+        found = str(path) if is_path(candidate) and path.is_file() and os.access(path, os.X_OK) else shutil.which(candidate)
         if found:
             return found
     named = "" if choice == "xemu" else f" at {choice}"
-    fail(f"{XEMU_MISSING}{named}. Install it from https://xemu.app (Linux: the AppImage, made executable and named xemu on the "
-         "PATH, e.g. ~/.local/bin/xemu; macOS: brew install --cask xemu, or the app in /Applications), or name where it is: "
-         "XODK_XEMU=PATH (make), --xemu PATH (xodk), the xodk.xemuPath setting (VS Code). Then run this again.")
+    fail(f"{XEMU_MISSING}{named}. Run `xodk xemu install`, or install it from https://xemu.app (Linux: the AppImage, made "
+         "executable and named xemu on the PATH, e.g. ~/.local/bin/xemu; macOS: brew install --cask xemu, or the app in "
+         "/Applications; Windows: its zip unpacked anywhere), or name where it is: XODK_XEMU=PATH (make), --xemu PATH (xodk), "
+         "the xodk.xemuPath setting (VS Code). Then run this again.")
 
 
 XEMU_RELEASES = "https://api.github.com/repos/xemu-project/xemu/releases"
 
 
 def xemu_install(arguments):
-    """Installs xemu for this user: on Linux x86-64 the release's AppImage as ~/.local/bin/xemu, checked against the SHA-256
-    GitHub lists for it; on macOS through Homebrew; elsewhere it says where xemu comes from."""
+    """Installs xemu for this user from its release on GitHub, checked against the SHA-256 GitHub lists for the file: on
+    Linux x86-64 the AppImage as ~/.local/bin/xemu, on Windows the zip unpacked into ~/.xodk/programs/xemu (--to names
+    the program in both); on macOS through Homebrew; elsewhere it says where xemu comes from."""
     import hashlib
+    import platform
     import urllib.request
     if sys.platform == "darwin":
         if not shutil.which("brew"):
             fail("install Homebrew (https://brew.sh), then run this again, or install xemu from https://xemu.app")
         subprocess.run(["brew", "install", "--cask", "xemu"], check=True, timeout=1800)
         return
-    if not sys.platform.startswith("linux") or os.uname().machine != "x86_64":
+    if WINDOWS:
+        machine = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
+        kind, pattern = f"Windows {machine} zip", rf"windows-{machine}\.zip$"
+    elif sys.platform.startswith("linux") and os.uname().machine == "x86_64":
+        kind, pattern = "x86_64 AppImage", r"x86_64\.AppImage$"
+    else:
         fail("install xemu from https://xemu.app, then name it with XODK_XEMU (make) or --xemu (xodk)")
     url = f"{XEMU_RELEASES}/latest" if arguments.version == "latest" else f"{XEMU_RELEASES}/tags/{arguments.version}"
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "xodk"}), timeout=60) as answer:
         release = json.load(answer)
-    assets = [asset for asset in release.get("assets", []) if re.search(r"x86_64\.AppImage$", asset["name"]) and "dbg" not in asset["name"]]
+    assets = [asset for asset in release.get("assets", []) if re.search(pattern, asset["name"]) and "dbg" not in asset["name"]]
     if not assets:
-        fail(f"xemu's release {release.get('tag_name')} has no x86_64 AppImage")
+        fail(f"xemu's release {release.get('tag_name')} has no {kind}")
     asset = assets[0]
-    target = pathlib.Path(arguments.to).expanduser()
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = pathlib.Path(arguments.to or (XEMU_WINDOWS_PROGRAM if WINDOWS else "~/.local/bin/xemu")).expanduser()
+    # On Windows the program's folder is the release's whole zip: it goes beside the folder until it is checked.
+    part = target.parent.with_name(target.parent.name + ".zip.part") if WINDOWS else target.with_name(target.name + ".part")
+    part.parent.mkdir(parents=True, exist_ok=True)
     say(f"downloading {asset['name']} ({release.get('tag_name')}, {asset['size'] / 1e6:.0f} MB)")
-    part = target.with_name(target.name + ".part")
     digest = hashlib.sha256()
     with urllib.request.urlopen(urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "xodk"}), timeout=120) as answer, \
             open(part, "wb") as out:
@@ -10196,16 +10513,54 @@ def xemu_install(arguments):
     if expected and expected != digest.hexdigest():
         part.unlink()
         fail(f"{asset['name']}: SHA-256 {digest.hexdigest()} is not the {expected} GitHub lists")
-    part.chmod(0o755)
-    os.replace(part, target)
-    say(f"installed xemu {release.get('tag_name')} as {target}" + ("" if shutil.which("xemu") or str(target.parent) in os.environ.get("PATH", "")
+    if WINDOWS:
+        unpack_xemu_zip(part, target)
+        part.unlink()
+    else:
+        part.chmod(0o755)
+        os.replace(part, target)
+    say(f"installed xemu {release.get('tag_name')} as {target}" + ("" if WINDOWS or shutil.which("xemu") or str(target.parent) in os.environ.get("PATH", "")
                                                                    else f" (add {target.parent} to PATH, or set XODK_XEMU)"))
+
+
+def unpack_xemu_zip(archive, target):
+    """Unpacks xemu's Windows release (a zip with xemu.exe and what it loads, at its top or in one folder) so that the
+    program is target, replacing the folder an earlier install made there. The new files are complete beside it
+    before the old ones go; an xemu that still runs from the old folder holds it, and the install says so."""
+    import zipfile
+    folder = target.parent
+    unpacked = folder.with_name(folder.name + ".new")
+    shutil.rmtree(unpacked, ignore_errors=True)
+    with zipfile.ZipFile(archive) as release:
+        programs = [name for name in release.namelist() if name.rpartition("/")[2].lower() == "xemu.exe"]
+        if not programs:
+            fail(f"{archive.name} holds no xemu.exe")
+        release.extractall(unpacked)
+    inner = unpacked / pathlib.PurePosixPath(programs[0]).parent
+    program = pathlib.PurePosixPath(programs[0]).name
+    if program != target.name:
+        os.replace(inner / program, inner / target.name)
+    try:
+        if folder.exists():
+            shutil.rmtree(folder)
+        os.replace(inner, folder)
+    except OSError as error:
+        fail(f"{folder} could not be replaced ({error}); stop the xemu that runs from it and run this again")
+    shutil.rmtree(unpacked, ignore_errors=True)
 
 
 def end_process_group(process):
     """Ends a process that leads a session of its own, and what it started: SIGTERM, then SIGKILL after 10 s. A group
     with no process left to signal is not an error: Linux answers ESRCH for it, and macOS EPERM once its processes have
-    exited."""
+    exited. On Windows, which has neither, the process and those it started are ended at once."""
+    if WINDOWS:
+        if process.poll() is None:
+            stop_process(process.pid, lambda: process.poll() is None)
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            pass
+        return
     for stop in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(process.pid, stop)
@@ -10244,10 +10599,11 @@ def make_eeprom(xemu, folder, seconds=30):
         return
     config = folder / "run" / "eeprom.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(f"[general]\nshow_welcome = false\n\n[sys.files]\nflashrom_path = '{folder / 'bios.bin'}'\neeprom_path = '{eeprom}'\n")
+    config.write_text(f"[general]\nshow_welcome = false\n\n[sys.files]\nflashrom_path = '{folder / 'bios.bin'}'\neeprom_path = '{eeprom}'\n",
+                      encoding="utf-8")
     # Without a window where xemu can run so; elsewhere (macOS) its window shows until the file is written.
-    process = subprocess.Popen([xemu, "-config_path", str(config), "-S"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               env=xemu_environment(False)[0], start_new_session=True)
+    process = subprocess.Popen([xemu, "-config_path", str(config), "-S"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, env=xemu_environment(False)[0], **detached())
     try:
         deadline = time.monotonic() + seconds
         while not (eeprom.exists() and eeprom.stat().st_size == 256):
@@ -10326,7 +10682,27 @@ def write_xemu_config(path, folder, iso, ftp_port, http_port, passive, pad_guid=
     # An xemu without a window and without the virtual pad binds no controller: none of the PC's pads (or another xemu's
     # virtual pad) reaches its titles.
     pads = xemu_pad_binding(pad_guid) if pad_guid else (XEMU_NO_PADS if no_pads else "")
-    path.write_text("\n".join(lines) + ("\n" + pads if pads else ""))
+    # UTF-8, as xemu reads it, whatever this PC's own encoding (a Windows user folder with an accented name).
+    path.write_text("\n".join(lines) + ("\n" + pads if pads else ""), encoding="utf-8")
+
+
+def take_xemu_lock(path, seconds=1800):
+    """Takes --lock's file for the xemu about to start, waiting up to seconds while another xemu has it; returns the
+    open file. xemu inherits the file's lock and holds it while it runs. Windows passes no lock on to a program: there
+    the file names the xemu that has it (its PID, written by the start under the file's lock), and is free once that
+    xemu has stopped."""
+    deadline = time.monotonic() + seconds
+    while True:
+        lock = open(path, "a+")
+        if try_lock(lock):
+            lock.seek(0)
+            holder = lock.read().strip() if WINDOWS else ""
+            if not (holder.isdigit() and process_is(int(holder), "xemu")):
+                return lock
+        lock.close()
+        if time.monotonic() > deadline:
+            fail(f"{path} stayed taken for {seconds // 60} minutes")
+        time.sleep(1)
 
 
 def xemu_start(arguments):
@@ -10344,20 +10720,15 @@ def xemu_start(arguments):
     # One start at a time per folder (a double click starts two at once): held until the new xemu's PID is written.
     starting = open(run / "start.lock", "a")
     deadline = time.monotonic() + 40 * 60  # longer than a start's own wait for --lock
-    while True:
-        try:
-            fcntl.flock(starting, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except BlockingIOError:
-            if time.monotonic() > deadline:
-                fail(f"another start of {folder} did not finish in 40 minutes")
-            time.sleep(0.2)
+    while not try_lock(starting):
+        if time.monotonic() > deadline:
+            fail(f"another start of {folder} did not finish in 40 minutes")
+        time.sleep(0.2)
     if running_pid(pid_file) is not None:
         xemu_stop(arguments)
     iso = pathlib.Path(arguments.iso).resolve() if arguments.iso else folder / "launcher.iso"
     iso = iso if iso.exists() else None
-    qmp = run / "qmp.sock"
-    qmp.unlink(missing_ok=True)
+    qmp_argument, qmp = qmp_endpoint(run, new=True)
     environment, window = xemu_environment(arguments.window)
     if window and not arguments.window:
         say("xemu runs with its window: without one it needs SDL's offscreen driver, which has OpenGL on Linux only")
@@ -10377,28 +10748,22 @@ def xemu_start(arguments):
                           range(0) if arguments.emulator_gdb else passive_ports(arguments.ftp_passive_ports), pad_guid,
                           no_pads=not window)
         # The console's serial port (the kernel's and the debugger's log) goes to run/serial.log.
-        command = [arguments.xemu, "-config_path", str(config), "-qmp", f"unix:{qmp},server,nowait",
+        command = [arguments.xemu, "-config_path", str(config), "-qmp", qmp_argument,
                    "-device", "lpc47m157", "-serial", f"file:{run / 'serial.log'}"]
     if arguments.emulator_gdb:
         command += ["-gdb", f"tcp:127.0.0.1:{arguments.emulator_gdb}", "-S"]
     command += arguments.xemu_argument
     lock = None
     if arguments.lock:
-        # xemu inherits the lock and holds it while it runs.
-        lock = open(arguments.lock, "a")
         say(f"waiting for {arguments.lock}")
-        deadline = time.monotonic() + 1800
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() > deadline:
-                    fail(f"{arguments.lock} stayed taken for 30 minutes")
-                time.sleep(1)
-    process = subprocess.Popen(command, stdout=open(run / "xemu.log", "w"), stderr=subprocess.STDOUT, start_new_session=True,
-                               pass_fds=[lock.fileno()] if lock else [], env=environment)
+        lock = take_xemu_lock(arguments.lock)
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=open(run / "xemu.log", "w"), stderr=subprocess.STDOUT,
+                               pass_fds=[lock.fileno()] if lock and not WINDOWS else [], env=environment, **detached())
     pid_file.write_text(str(process.pid))
+    if lock and WINDOWS:
+        lock.truncate(0)
+        lock.write(str(process.pid))
+        lock.close()
     starting.close()
     try:
         if arguments.emulator_gdb:
@@ -10411,7 +10776,10 @@ def xemu_start(arguments):
             forwards = [f"tcp::{arguments.gdb_port}-{XEMU_DEBUGGER_ADDRESS}:{DEBUGGER_PORT}",
                         f"udp::{arguments.launcher_discovery_port}-{XEMU_FIRST_DHCP_ADDRESS}:{DISCOVERY_PORT}",
                         f"udp::{arguments.debugger_discovery_port}-{XEMU_DEBUGGER_ADDRESS}:{DISCOVERY_PORT}"]
-            answers = qmp_commands(str(qmp), [f"hostfwd_add {XEMU_NETWORK_DEVICE} {forward}" for forward in forwards])
+            try:
+                answers = qmp_commands(qmp, [f"hostfwd_add {XEMU_NETWORK_DEVICE} {forward}" for forward in forwards])
+            except (OSError, ValueError) as error:
+                fail(f"xemu did not start: its QMP server does not answer ({error or 'timed out'}); see {run / 'xemu.log'}")
             for forward, answer in zip(forwards, answers):
                 if answer.strip():
                     fail(f"xemu could not forward {forward}: {answer.strip()}")
@@ -10422,7 +10790,7 @@ def xemu_start(arguments):
         raise
     status = {"pid": process.pid, "folder": str(folder), "name": f"xemu ({folder.name})"}
     if pad_guid:
-        status["padSocket"] = str(run / PAD_SOCKET)
+        status["padSocket"] = pad_endpoint(run / PAD_SOCKET)
     if arguments.emulator_gdb:
         status["emulatorGdbAddress"] = f"localhost:{arguments.emulator_gdb}"
     else:
@@ -10472,7 +10840,7 @@ def xemu_http_address(arguments):
 def set_settings(path, values):
     """Sets keys in a VS Code settings.json (which may have comments): a key's value is replaced where it is, a missing
     key is added at the end."""
-    text = path.read_text() if path.exists() else "{\n}\n"
+    text = path.read_text(encoding="utf-8") if path.exists() else "{\n}\n"
     for key, value in values.items():
         pattern = re.compile(r'("' + re.escape(key) + r'"\s*:\s*)"[^"]*"')
         if pattern.search(text):
@@ -10482,7 +10850,7 @@ def set_settings(path, values):
             body = text[:end].rstrip()
             separator = "," if body.rstrip().endswith(('"', "}", "]", "e", "l")) and not body.rstrip().endswith("{") else ""
             text = body + separator + f'\n    "{key}": {json.dumps(value)}\n' + text[end:]
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
 
 
 def xemu_write_settings(arguments):
@@ -10785,7 +11153,7 @@ def xemu_setup(arguments):
 # `xemu delete` deletes.
 XEMU_INSTANCE_FILES = ("bios.bin", "hdd.qcow2", "hdd.qcow2.part", "eeprom.bin", "launcher.iso", "setup.unfinished", "symbols/oxoskrnl.elf")
 XEMU_EXTENSION_SYMBOL_FILE = r"[A-Za-z0-9_.-]+\.xos"
-XEMU_RUN_FILES = ("xemu.pid", "status.json", "start.lock", "qmp.sock", "xemu.toml", "eeprom.toml", "xemu.log", "serial.log", "pad.log")
+XEMU_RUN_FILES = ("xemu.pid", "status.json", "start.lock", QMP_SOCKET, QMP_PORT, "xemu.toml", "eeprom.toml", "xemu.log", "serial.log", "pad.log")
 XEMU_DOWNLOADED_FILE = r"oxos_v[0-9.]+[a-z]?(-[A-Za-z0-9]+)?(_xemu_disk)?\.zip(\.part)?"
 
 
@@ -11058,14 +11426,51 @@ class PadState:
         return "error unknown request: " + " ".join(words)
 
 
-def serve_pad(path, state, keep_running, accept_timeout=PAD_SERVER_CHECK_SECONDS):
-    """Answers requests on the unix socket at path (one per line, an answer line each), any number of clients at once,
-    while keep_running() says so."""
-    path = pathlib.Path(path)
+def pad_listener(path):
+    """A pad server's listening socket at path: a unix socket there; on Windows, where Python has none, a TCP port of
+    127.0.0.1 that path, a text file, names (127.0.0.1:PORT, written whole before it is there)."""
     path.unlink(missing_ok=True)
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    server.bind(str(path))
-    server.listen(8)
+    if not WINDOWS:
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(path))
+        server.listen(8)
+        return server
+    server = socket.create_server(("127.0.0.1", 0), backlog=8)
+    named = path.with_name(path.name + ".part")
+    named.write_text(f"127.0.0.1:{server.getsockname()[1]}")
+    os.replace(named, path)
+    return server
+
+
+def pad_endpoint(path):
+    """What a client connects to for the pad server at path, as text: the unix socket's path, or on Windows the
+    127.0.0.1:PORT its file names (VS Code's Virtual Controller takes either). Raises OSError when there is none."""
+    return pathlib.Path(path).read_text().strip() if WINDOWS else str(path)
+
+
+def connect_pad(path, timeout):
+    """A connection to the pad server at path. Raises OSError when none answers."""
+    if not WINDOWS:
+        connection = socket.socket(socket.AF_UNIX)
+        connection.settimeout(timeout)
+        try:
+            connection.connect(str(path))
+        except OSError:
+            connection.close()
+            raise
+        return connection
+    host, _, port = pad_endpoint(path).rpartition(":")
+    try:
+        return socket.create_connection((host, int(port)), timeout)
+    except ValueError:
+        raise OSError(f"{path} names no port") from None
+
+
+def serve_pad(path, state, keep_running, accept_timeout=PAD_SERVER_CHECK_SECONDS):
+    """Answers requests on the pad server's socket at path (pad_listener; one request per line, an answer line each),
+    any number of clients at once, while keep_running() says so."""
+    path = pathlib.Path(path)
+    server = pad_listener(path)
     clients = {}
     try:
         while True:
@@ -11138,15 +11543,13 @@ def start_pad_server(folder, run):
     stop_pad_server(run)
     log = open(run / "pad.log", "w")
     process = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "xemu", "pad-server", str(folder)], stdin=subprocess.DEVNULL,
-                               stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                               stdout=log, stderr=subprocess.STDOUT, **detached())
     log.close()
     (run / PAD_PID).write_text(str(process.pid))
     deadline = time.monotonic() + PAD_SERVER_WAIT_SECONDS
     while True:
         try:
-            with socket.socket(socket.AF_UNIX) as probe:
-                probe.settimeout(2)
-                probe.connect(str(run / PAD_SOCKET))
+            with connect_pad(run / PAD_SOCKET, 2) as probe:
                 probe.sendall(b"state\n")
                 if probe.makefile().readline().startswith("ok"):
                     break
@@ -11166,12 +11569,7 @@ def stop_pad_server(run):
     pid_file = run / PAD_PID
     pid = running_pid(pid_file)
     if pid is not None:
-        os.kill(pid, signal.SIGTERM)
-        deadline = time.monotonic() + 5
-        while running_pid(pid_file) is not None and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if running_pid(pid_file) is not None:
-            os.kill(pid, signal.SIGKILL)
+        stop_process(pid, lambda: running_pid(pid_file) is not None, seconds=5)
     pid_file.unlink(missing_ok=True)
     (run / PAD_SOCKET).unlink(missing_ok=True)
 
@@ -11289,9 +11687,7 @@ class PadConnection:
     """A connection to an xemu folder's pad server."""
 
     def __init__(self, path, timeout=10):
-        self.socket = socket.socket(socket.AF_UNIX)
-        self.socket.settimeout(timeout)
-        self.socket.connect(str(path))
+        self.socket = connect_pad(path, timeout)
         self.answers = self.socket.makefile("r")
 
     def request(self, line):
@@ -11368,7 +11764,7 @@ class RemotePad:
         self.answer = ""
         self.unanswered = 0  # sends since the last answer
         self.plugged = True
-        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket = udp_socket()
         self.socket.setblocking(False)
 
     def plug(self):
@@ -11480,12 +11876,9 @@ def relay_pid(pid_file):
     """The PID in pid_file when it is a running pad relay, else None."""
     try:
         pid = int(pid_file.read_text())
-        command = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes() if pathlib.Path("/proc").exists() else b"pad-relay"
     except (OSError, ValueError):
         return None
-    if not process_runs(pid):
-        return None
-    return pid if b"pad-relay" in command else None
+    return pid if process_is(pid, "pad-relay") else None
 
 
 def start_console_pad_relay(console, player):
@@ -11494,9 +11887,10 @@ def start_console_pad_relay(console, player):
     socket_path = folder / PAD_SOCKET
     if relay_pid(folder / PAD_PID) is not None and socket_path.exists():
         return socket_path
+    socket_path.unlink(missing_ok=True)  # a relay that was killed left its own: the new one's is waited for below
     log = open(folder / "pad.log", "w")
     process = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "pad-relay", "--console", console, "--player", str(player)],
-                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **detached())
     log.close()
     (folder / PAD_PID).write_text(str(process.pid))
     deadline = time.monotonic() + PAD_SERVER_WAIT_SECONDS
@@ -11515,7 +11909,7 @@ def start_console_pad_relay(console, player):
 def pad(arguments):
     if arguments.console:
         if arguments.command.lower() == "socket":
-            print(start_console_pad_relay(arguments.console, arguments.player), flush=True)
+            print(pad_endpoint(start_console_pad_relay(arguments.console, arguments.player)), flush=True)
             return
         arguments.socket_path = start_console_pad_relay(arguments.console, arguments.player)
         pad_steps(arguments)
@@ -11530,6 +11924,7 @@ def pad(arguments):
         pad(arguments)
         return
     if arguments.command.lower() == "socket":
+        # Linux only: elsewhere a running xemu's pad is the relay's above.
         print(run / PAD_SOCKET, flush=True)
         return
     arguments.socket_path = run / PAD_SOCKET
@@ -11575,18 +11970,19 @@ def vscode(arguments):
     template, out = pathlib.Path(arguments.template), pathlib.Path(arguments.out)
     workspace = out.parent.resolve()
     debug_build = pathlib.Path(arguments.debug_build).resolve()
+    # Paths with forward slashes on every system: in a JSON string a Windows path's backslashes would be escapes.
     try:
-        debug_build_text = "${workspaceFolder}/" + str(debug_build.relative_to(workspace))
+        debug_build_text = "${workspaceFolder}/" + debug_build.relative_to(workspace).as_posix()
     except ValueError:
-        debug_build_text = str(debug_build)
+        debug_build_text = debug_build.as_posix()
     out.mkdir(parents=True, exist_ok=True)
     for source in sorted(template.glob("*.json")):
         target = out / source.name
         if target.exists():
             say(f"kept {target}")
             continue
-        text = source.read_text().replace("@XODK_SDK@", str(pathlib.Path(arguments.sdk).resolve())).replace("@DEBUG_BUILD@", debug_build_text)
-        target.write_text(text)
+        text = source.read_text(encoding="utf-8").replace("@XODK_SDK@", pathlib.Path(arguments.sdk).resolve().as_posix())
+        target.write_text(text.replace("@DEBUG_BUILD@", debug_build_text), encoding="utf-8")
         say(f"wrote {target}")
 
 
@@ -11638,6 +12034,12 @@ def whatif_positionals_first(arguments, whatif_parser):
 
 
 def main():
+    if WINDOWS:
+        # Into a pipe or a file (VS Code, make, a script), Python on Windows writes the PC's own code page and CR LF line
+        # ends: UTF-8 and LF there, as on the other systems and as those readers take it. A console is left as it is.
+        for stream in (sys.stdout, sys.stderr):
+            if not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
     parser = argparse.ArgumentParser(prog="xodk", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -11887,9 +12289,10 @@ def main():
 
     xemu_parser = commands.add_parser("xemu", help="xemu for debugging")
     xemu_commands = xemu_parser.add_subparsers(dest="xemu_command", required=True)
-    install_parser = xemu_commands.add_parser("install", help="install xemu for this user (Linux: the AppImage; macOS: Homebrew)")
+    install_parser = xemu_commands.add_parser("install", help="install xemu for this user (Linux: the AppImage; Windows: the zip; macOS: Homebrew)")
     install_parser.add_argument("--version", default="latest", help="xemu's release tag (default: the latest)")
-    install_parser.add_argument("--to", default="~/.local/bin/xemu", help="where the AppImage goes (Linux)")
+    install_parser.add_argument("--to", help="the program xemu is installed as (default: ~/.local/bin/xemu on Linux, "
+                                             "~/.xodk/programs/xemu/xemu.exe on Windows, whose folder the zip is unpacked into)")
     install_parser.set_defaults(run=xemu_install)
     address_parser = xemu_commands.add_parser("address", help="print a running xemu's debugger (console) or FTP (ftp) address")
     address_parser.add_argument("folder", nargs="?", default=DEFAULT_XEMU_FOLDER)
@@ -11961,7 +12364,7 @@ def main():
     bridge_parser = commands.add_parser("serial-bridge", help="gdb over the console's serial port, on a local TCP port")
     bridge_parser.add_argument("device", help="the serial device (/dev/ttyUSB0, /dev/serial/by-id/..., /dev/cu.usbserial-...)")
     bridge_parser.add_argument("--port", type=int, default=DEBUGGER_PORT, help="the local port gdb connects to (0: a free one)")
-    bridge_parser.add_argument("--baud", type=int, default=115200, choices=sorted(BAUD_RATES))
+    bridge_parser.add_argument("--baud", type=int, default=115200, choices=SERIAL_BAUD_RATES)
     bridge_parser.add_argument("--status", action="store_true",
                                help="ask once what runs (the title pauses for a moment) and print it as \"status: LINE\"")
     bridge_parser.set_defaults(run=serial_bridge)

@@ -37,6 +37,21 @@ def check(condition, what):
     failures += 0 if condition else 1
 
 
+def stand_in_program(folder, name, source):
+    """A Python script that stands in for a program the tool starts (xemu): on POSIX the script itself, run through
+    its first line; on Windows, which starts no script that way, a .cmd beside it that runs it. There the tool holds
+    cmd.exe's PID, and ends it together with the Python it started."""
+    if sys.platform == "win32":
+        (folder / f"{name}.py").write_text(source)
+        launcher = folder / f"{name}.cmd"
+        launcher.write_text(f'@"{sys.executable}" -I "%~dp0{name}.py" %*\n')
+        return launcher
+    program = folder / name
+    program.write_text(f"#!{sys.executable}\n" + source)
+    program.chmod(0o755)
+    return program
+
+
 folder = pathlib.Path(tempfile.mkdtemp(prefix="xodk_tool_host_"))
 os.chdir(folder)
 for name in ("XODK_CONSOLE", "XODK_FTP", "XODK_TARGET", "XODK_XEMU_FOLDER"):
@@ -1815,23 +1830,49 @@ with tempfile.TemporaryDirectory() as eeprom_folder:
           "xemu: an even card MAC address is left as it is")
 
 # A new EEPROM comes from an xemu started for it (a script stands in for xemu: it notes its PID and SDL's video driver,
-# writes the 256 bytes and waits to be stopped). POSIX only: the tool starts xemu in a session of its own and signals it.
-if hasattr(os, "killpg"):
-    with tempfile.TemporaryDirectory() as eeprom_folder:
-        eeprom_folder = pathlib.Path(eeprom_folder)
-        stand_in = eeprom_folder / "xemu"
-        stand_in.write_text(f"#!{sys.executable}\n" + """import os, pathlib, re, sys, time
-config = pathlib.Path(sys.argv[sys.argv.index("-config_path") + 1]).read_text()
+# writes the 256 bytes and waits to be stopped). Started with -qmp, as `xemu start` does, it serves QMP there instead:
+# its greeting, an empty answer to each command, and its exit at quit.
+STAND_IN_XEMU = """import json, os, pathlib, re, socket, sys, time
+config = pathlib.Path(sys.argv[sys.argv.index("-config_path") + 1]).read_text(encoding="utf-8")
 eeprom = pathlib.Path(re.search(r"eeprom_path = '(.*)'", config).group(1))
 eeprom.with_name("started").write_text(f"{os.getpid()} {os.environ.get('SDL_VIDEODRIVER', 'none')}")
 if "exits" in pathlib.Path(sys.argv[0]).name:
     sys.exit(1)
-eeprom.write_bytes(bytes(256))
-time.sleep(60)
-""")
-        stand_in.chmod(0o755)
-        exiting = eeprom_folder / "xemu_exits"
-        shutil.copy(stand_in, exiting)
+if "-qmp" not in sys.argv:
+    eeprom.write_bytes(bytes(256))
+    time.sleep(60)
+    sys.exit(0)
+kind, _, address = sys.argv[sys.argv.index("-qmp") + 1].removesuffix(",server,nowait").partition(":")
+if kind == "unix":
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(address)
+else:
+    server = socket.socket(socket.AF_INET)
+    server.bind((address.rpartition(":")[0], int(address.rpartition(":")[2])))
+server.listen(4)
+asked = eeprom.with_name("asked")
+while True:
+    connection, _ = server.accept()
+    stream = connection.makefile("rw")
+    stream.write(json.dumps({"QMP": {"version": {}, "capabilities": []}}) + "\\n")
+    stream.flush()
+    for line in stream:
+        request = json.loads(line)
+        with open(asked, "a") as record:
+            record.write(json.dumps(request) + "\\n")
+        if request["execute"] == "human-monitor-command":
+            stream.write(json.dumps({"event": "STAND_IN", "data": {}}) + "\\n")
+        stream.write(json.dumps({"return": "" if request["execute"] == "human-monitor-command" else {}}) + "\\n")
+        stream.flush()
+        if request["execute"] == "quit":
+            sys.exit(0)
+    connection.close()
+"""
+if True:
+    with tempfile.TemporaryDirectory() as eeprom_folder:
+        eeprom_folder = pathlib.Path(eeprom_folder)
+        stand_in = stand_in_program(eeprom_folder, "xemu", STAND_IN_XEMU)
+        exiting = stand_in_program(eeprom_folder, "xemu_exits", STAND_IN_XEMU)
         saved_driver = os.environ.pop("SDL_VIDEODRIVER", None)
         saved_fail = xodk.fail
 
@@ -1893,7 +1934,7 @@ time.sleep(60)
                 outcome = f"{type(error).__name__}: {error}"
             check(outcome.startswith("RuntimeError: `xodk xemu setup` did not finish") and not (unfinished / "run" / "xemu.pid").exists(),
                   f"xemu: a folder whose setup did not finish is not started ({outcome})")
-            reaped = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+            reaped = subprocess.Popen([sys.executable, "-c", "pass"], **xodk.detached())
             reaped.wait(30)
             try:
                 xodk.end_process_group(reaped)
@@ -1901,10 +1942,189 @@ time.sleep(60)
             except Exception as error:
                 outcome = f"{type(error).__name__}: {error}"
             check(outcome == "no error", f"xemu: ending a process group that is already gone is not an error ({outcome})")
+
+            # xemu start and stop against the stand-in: the instance's files, QMP's forwards, and a stop that leaves
+            # nothing running. On Windows QMP is a TCP port of this PC kept in run/qmp.port, the stop asks xemu to quit
+            # through it, and the PID the tool holds is cmd.exe's (the stand-in's launcher), named xemu for it here.
+            started_folder = (eeprom_folder / "started instance").resolve()
+            started_folder.mkdir()
+            for name in ("bios.bin", "hdd.qcow2"):
+                (started_folder / name).write_bytes(b"")
+            saved_command, saved_say = xodk.process_command, xodk.say
+            said = []
+            xodk.say = said.append
+            if sys.platform == "win32":
+                xodk.process_command = lambda pid: "C:\\stand-in\\xemu.exe"
+            start = argparse.Namespace(xemu=str(stand_in), folder=str(started_folder), ftp_port=0, gdb_port=0, http_port=0,
+                                       launcher_discovery_port=0, debugger_discovery_port=0, emulator_gdb=None, iso=None, window=False,
+                                       lock=str(eeprom_folder / "xemu.lock"), xemu_argument=[], ftp_passive_ports="none", json=True)
+            printed, saved_stdout = io.StringIO(), sys.stdout
+            sys.stdout = printed
+            try:
+                xodk.xemu_start(start)
+                outcome = "no error"
+            except Exception as error:
+                outcome = f"{type(error).__name__}: {error}"
+            finally:
+                sys.stdout = saved_stdout
+            run = started_folder / "run"
+            status = json.loads((run / "status.json").read_text()) if (run / "status.json").exists() else {}
+            pid = xodk.running_pid(run / "xemu.pid")
+            asked = [json.loads(line) for line in (started_folder / "asked").read_text().splitlines()] if (started_folder / "asked").exists() else []
+            forwards = [request["arguments"]["command-line"] for request in asked if request["execute"] == "human-monitor-command"]
+            check(outcome == "no error" and pid is not None and status.get("pid") == pid
+                  and status.get("xodk.consoleAddress") == f"localhost:{start.gdb_port}" and json.loads(printed.getvalue()) == status,
+                  f"xemu start: the stand-in runs and the folder's status names it and its addresses ({outcome}, {status})")
+            check(len(forwards) == 3 and forwards[0] == f"hostfwd_add xemu-netdev tcp::{start.gdb_port}-10.0.2.100:2159"
+                  and all(forward.startswith("hostfwd_add xemu-netdev udp::") for forward in forwards[1:]),
+                  f"xemu start: the debugger's port and the two discovery ports are forwarded through QMP ({forwards})")
+            argument, address = xodk.qmp_endpoint(run)
+            check((isinstance(address, tuple) and argument == f"tcp:127.0.0.1:{address[1]},server,nowait" and (run / "qmp.port").exists())
+                  if sys.platform == "win32" else (address == str(run / "qmp.sock") and argument == f"unix:{address},server,nowait"),
+                  f"xemu start: QMP is a unix socket in run/, on Windows a TCP port of this PC kept in run/qmp.port ({argument})")
+            config = (run / "xemu.toml").read_text(encoding="utf-8")
+            check(f"hdd_path = '{started_folder / 'hdd.qcow2'}'" in config and (started_folder / "eeprom.bin").stat().st_size == 256,
+                  "xemu start: the settings file names the folder's disk as it is, and the folder got its EEPROM")
+            # While it runs, a second xemu's --lock waits: the file is free again once this one has stopped.
+            try:
+                xodk.take_xemu_lock(start.lock, seconds=0).close()
+                held = "free"
+            except RuntimeError as error:
+                held = str(error)
+            check("stayed taken" in held, f"xemu start: --lock's file is taken while the xemu runs ({held})")
+            stand_in_pid = int((started_folder / "started").read_text().split()[0])
+            xodk.xemu_stop(argparse.Namespace(folder=str(started_folder)))
+            deadline = time.monotonic() + 10
+            while xodk.process_runs(stand_in_pid) and time.monotonic() < deadline:
+                if hasattr(os, "waitpid") and sys.platform != "win32":
+                    try:
+                        os.waitpid(stand_in_pid, os.WNOHANG)  # started from this process here, so it is this one's to reap
+                    except ChildProcessError:
+                        pass
+                time.sleep(0.1)
+            check(not xodk.process_runs(stand_in_pid) and xodk.running_pid(run / "xemu.pid") is None
+                  and not (run / "status.json").exists() and not (run / "xemu.pid").exists() and not (run / "qmp.port").exists(),
+                  f"xemu stop: the stand-in is gone, with the folder's PID, status and QMP port files ({said[-1:]})")
+            if sys.platform == "win32":
+                check(asked and (started_folder / "asked").read_text().splitlines()[-1] == json.dumps({"execute": "quit"}),
+                      "xemu stop: on Windows xemu is asked to quit through QMP, so that it closes its disk image")
+            try:
+                xodk.take_xemu_lock(start.lock, seconds=0).close()
+                held = "free"
+            except RuntimeError as error:
+                held = str(error)
+            check(held == "free", f"xemu stop: --lock's file is free again ({held})")
+            xodk.xemu_stop(argparse.Namespace(folder=str(started_folder)))
+            check(said[-1] == "no xemu of this folder runs", f"xemu stop: a folder whose xemu does not run says so ({said[-1]!r})")
+            xodk.process_command, xodk.say = saved_command, saved_say
         finally:
             xodk.fail = saved_fail
             if saved_driver is not None:
                 os.environ["SDL_VIDEODRIVER"] = saved_driver
+
+# What the tool asks the system about processes and files, each system its own way.
+check(xodk.process_runs(os.getpid()) and (xodk.process_command(os.getpid()) or "").lower().find("python") >= 0,
+      f"processes: this one runs, and is named as a Python ({xodk.process_command(os.getpid())!r})")
+ended = subprocess.Popen([sys.executable, "-c", "pass"])
+ended.wait(30)
+check(not xodk.process_is(ended.pid, "python") and not xodk.process_is(os.getpid(), "xemu"),
+      "processes: one that ended is not the program a PID file names, and neither is another program with its number")
+check(xodk.process_is(os.getpid(), "pad-relay" if sys.platform == "win32" else "main.py"),
+      "processes: a running one is told by its command line, on Windows (which gives only the program) by being a Python")
+with tempfile.TemporaryDirectory() as lock_folder:
+    first, second = open(pathlib.Path(lock_folder) / "start.lock", "a"), open(pathlib.Path(lock_folder) / "start.lock", "a")
+    taken, refused = xodk.try_lock(first), not xodk.try_lock(second)
+    first.close()
+    freed = xodk.try_lock(second)
+    second.close()
+    check(taken and refused and freed, f"locks: a file's lock is held by one opener at a time and freed when it closes ({taken}, {refused}, {freed})")
+arp = ("\r\nInterface: 192.168.1.20 --- 0x7\r\n  Internet Address      Physical Address      Type\r\n"
+       "  192.168.1.5           00-50-f2-12-ab-cd     dynamic   \r\n  192.168.1.50          00-50-F2-77-32-F1     dynamic   \r\n"
+       "  192.168.1.255         ff-ff-ff-ff-ff-ff     static    \r\n")
+check(xodk.windows_arp_mac(arp, "192.168.1.50") == "00:50:f2:77:32:f1" and xodk.windows_arp_mac(arp, "192.168.1.5") == "00:50:f2:12:ab:cd"
+      and xodk.windows_arp_mac(arp, "192.168.1.51") is None and xodk.windows_arp_mac("No ARP Entries Found.\r\n", "192.168.1.50") is None,
+      "deploy: Windows's ARP listing gives a console's MAC address as the consoles write theirs")
+check(xodk.tcp_host("localhost") == "127.0.0.1" and xodk.tcp_host("192.168.1.50") == "192.168.1.50" and xodk.tcp_host("oxos-gdb.local") == "oxos-gdb.local",
+      "connections: localhost is reached at 127.0.0.1, where xemu's forwards and the serial bridge listen")
+
+# The serial bridge's COM port on Windows: no serial port here, so only what it says of a device that is none.
+if sys.platform == "win32":
+    import ctypes
+    saved_fail = xodk.fail
+
+    def refuse(message):
+        raise RuntimeError(message)
+    xodk.fail = refuse
+    outcomes = {}
+    try:
+        for device in ("COM254", "NUL"):
+            try:
+                xodk.open_serial(device, 115200)
+                outcomes[device] = "opened"
+            except RuntimeError as error:
+                outcomes[device] = str(error)
+    finally:
+        xodk.fail = saved_fail
+    check(ctypes.sizeof(xodk.WindowsSerialPort.DCB) == 28 and outcomes["COM254"].startswith("COM254: ") and "not a serial port" in outcomes["NUL"],
+          f"serial bridge: a COM port that is not there and a device that is no serial port are reported as that ({outcomes})")
+
+# A pad server's socket: a unix socket, or on Windows a TCP port of this PC that the socket's file names.
+with tempfile.TemporaryDirectory() as pad_folder:
+    pad_path = pathlib.Path(pad_folder) / xodk.PAD_SOCKET
+    listener = xodk.pad_listener(pad_path)
+    endpoint = xodk.pad_endpoint(pad_path)
+    client = xodk.connect_pad(pad_path, 5)
+    served, _ = listener.accept()
+    client.sendall(b"state\n")
+    received = served.recv(16)
+    for each in (client, served, listener):
+        each.close()
+    check(received == b"state\n" and (re.fullmatch(r"127\.0\.0\.1:\d+", endpoint) if sys.platform == "win32" else endpoint == str(pad_path)),
+          f"pad: a client reaches the server through the socket's path, on Windows through the port its file names ({endpoint})")
+    pad_path.unlink(missing_ok=True)
+    try:
+        xodk.connect_pad(pad_path, 1).close()
+        outcome = "connected"
+    except OSError:
+        outcome = "refused"
+    check(outcome == "refused", "pad: without a server the connection is refused as an OSError")
+
+# xemu's release for Windows unpacks into the program's folder, over an earlier install.
+with tempfile.TemporaryDirectory() as unpack_folder:
+    unpack_folder = pathlib.Path(unpack_folder)
+    archive = unpack_folder / "xemu.zip.part"
+    with zipfile.ZipFile(archive, "w") as release:
+        release.writestr("xemu.exe", "the program")
+        release.writestr("LICENSE.txt", "the licence")
+    target = unpack_folder / "programs" / "xemu" / "xemu.exe"
+    target.parent.mkdir(parents=True)
+    (target.parent / "old.dll").write_text("from an earlier install")
+    xodk.unpack_xemu_zip(archive, target)
+    check(sorted(path.name for path in target.parent.iterdir()) == ["LICENSE.txt", "xemu.exe"] and target.read_text() == "the program"
+          and sorted(path.name for path in target.parent.parent.iterdir()) == ["xemu"],
+          "xemu install: Windows's zip becomes the program's folder, in place of an earlier install's")
+    with zipfile.ZipFile(archive, "w") as release:
+        release.writestr("xemu-1.2.3/xemu.exe", "in a folder")
+    xodk.unpack_xemu_zip(archive, target)
+    check(target.read_text() == "in a folder" and not (target.parent / "LICENSE.txt").exists(),
+          "xemu install: a zip with its files in one folder is taken the same way")
+
+# make vscode_manual: the paths filled into the files are valid JSON strings on every system (forward slashes).
+with tempfile.TemporaryDirectory() as vscode_folder:
+    vscode_folder = pathlib.Path(vscode_folder).resolve()
+    (vscode_folder / "template").mkdir()
+    (vscode_folder / "template" / "launch.json").write_text('{"program": "@DEBUG_BUILD@/main.elf", "sdk": "@XODK_SDK@", "note": "\u2026"}\n', encoding="utf-8")
+    title_folder = vscode_folder / "my title"
+    saved_say = xodk.say
+    xodk.say = lambda text: None
+    try:
+        xodk.vscode(argparse.Namespace(template=str(vscode_folder / "template"), out=str(title_folder / ".vscode"), sdk=str(vscode_folder / "sdk"),
+                                       debug_build=str(title_folder / "build" / "debug" / "bin")))
+    finally:
+        xodk.say = saved_say
+    written = json.loads((title_folder / ".vscode" / "launch.json").read_text(encoding="utf-8"))
+    check(written == {"program": "${workspaceFolder}/build/debug/bin/main.elf", "sdk": (vscode_folder / "sdk").as_posix(), "note": "\u2026"},
+          f"vscode: the title's debug build and the SDK are written as paths with forward slashes ({written})")
 
 # xemu setup unpacks what gdb loads for the kernel and the extensions, under the names the debugger's library list gives.
 with tempfile.TemporaryDirectory() as symbols_folder:
