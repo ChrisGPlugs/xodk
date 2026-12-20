@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const out = process.env.XODK_EXTENSION_OUT;
 const { parseAnswer } = require(out + '/answers.js');
-const { answersFor, manualConsole, mergeAnswers, withPort, xemuConsole } = require(out + '/consoles.js');
+const { answersFor, manualConsole, mergeAnswers, withPort, xemuConsole, xemuFoldersWithout } = require(out + '/consoles.js');
 
 const dash = parseAnswer('xodk_dash dash=xodk_dash;version=1.0.0;console=Xbox;ip=192.0.2.10;mac=00:50:f2:12:34:06;kernel=OXOS;'
     + 'dev_folder=E:\\XODK-DEV;debugger=listening;debugger_name=oxos-gdb;debugger_port=2159', '192.0.2.10');
@@ -110,5 +110,39 @@ test('an xemu folder counts when set up, or when its status file describes an xe
         assert.equal(readXemuFolder(folder).xemuRunning, false);
     } finally {
         fs.rmSync(folder, { recursive: true, force: true });
+    }
+});
+
+test("a deleted xemu's folder leaves xodk.xemuFolders in each scope that names it, and an emptied list is cleared", () => {
+    const resolve = (entry) => entry.replace(/^~/, '/home/dev');
+    assert.deepEqual(xemuFoldersWithout({ globalValue: ['~/.xodk/xemu', '~/.xodk/old'] }, '/home/dev/.xodk/old', resolve),
+        [{ scope: 'user', folders: ['~/.xodk/xemu'] }]);
+    assert.deepEqual(xemuFoldersWithout({ workspaceValue: ['/x/old'], globalValue: ['~/.xodk/xemu', '/x/old', '~/other'] }, '/x/old', resolve),
+        [{ scope: 'workspace', folders: undefined }, { scope: 'user', folders: ['~/.xodk/xemu', '~/other'] }]);
+    assert.deepEqual(xemuFoldersWithout({ workspaceValue: ['/x/kept'], globalValue: ['/x/old'] }, '/x/old', resolve),
+        [{ scope: 'user', folders: undefined }]);
+});
+
+test("the default xemu folder, which no setting names, changes no setting when its instance is deleted", () => {
+    const resolve = (entry) => entry.replace(/^~/, '/home/dev');
+    assert.deepEqual(xemuFoldersWithout({}, '/home/dev/.xodk/xemu', resolve), []);
+    assert.deepEqual(xemuFoldersWithout({ globalValue: ['~/other'] }, '/home/dev/.xodk/xemu', resolve), []);
+    assert.deepEqual(xemuFoldersWithout({ globalValue: '~/.xodk/xemu', workspaceValue: [7, null] }, '/home/dev/.xodk/xemu', resolve), []);
+});
+
+test("an xemu folder's path: ~ is the home folder, another path stays as it is", () => {
+    const path = require('node:path');
+    const { resolveXemuFolder } = require(out + '/discovery.js');
+    const home = process.env.HOME;
+    process.env.HOME = path.join(path.sep, 'home', 'dev');
+    try {
+        assert.equal(resolveXemuFolder('~/.xodk/xemu'), path.join(path.sep, 'home', 'dev', '.xodk', 'xemu'));
+        assert.equal(resolveXemuFolder('/x/xemu'), '/x/xemu');
+    } finally {
+        if (home === undefined) {
+            delete process.env.HOME;
+        } else {
+            process.env.HOME = home;
+        }
     }
 });

@@ -65,6 +65,8 @@ Actions on a console:
   network is quiet, and a failed attach whose debugger went quiet offers the switch.
 - **Show activity**, **Reboot**, **Power Off**, **Start Xemu** (with its window; `xodk.xemuWindow` off runs it without one; Start Xemu creates an
   instance first when there is none); on a dev build **Launch** and **Delete**.
+- **Delete Xemu Instance…** (on a stopped xemu): asks first, then deletes the instance as `xodk xemu delete` does (below)
+  and takes its folder out of `xodk.xemuFolders`.
 - **Screenshot** (on a console, or the camera on the debug toolbar while debugging): saves what the console shows as a
   PNG in the workspace's `build/screenshots/` (with no folder open, the home folder) and opens it, in the shape the TV shows (as
   `xodk screenshot`, below). The title pauses while the picture is read and then runs on.
@@ -204,6 +206,9 @@ make xemu_stop       # stops it
 - Setup installs this SDK's XODK Dash (`--launcher-xbe` another) and gives it the passive ports and the address
   127.0.0.1 for its PASV replies, so a file manager on the PC in passive mode reaches them.
 - One xemu per folder. `XODK_XEMU_LOCK` names a lock file xemu holds while it runs, for machines where scripts share xemu.
+- `xodk xemu delete FOLDER` deletes a stopped xemu's instance: the files setup and start wrote in the folder (the BIOS,
+  the disk with everything on it, the EEPROM, `run/` and the OXOS release files in `downloads/`), then the folders that
+  leaves empty. Files xodk did not write stay.
 
 ## Driving the pad
 

@@ -1837,5 +1837,52 @@ check(usable == [{"tag": "v0.6.11-BETA", "prerelease": True, "published": "2026-
                  {"tag": "v0.6.10", "prerelease": False, "published": "2026-12-13"}],
       f"xemu: the releases to set up from are the published ones with an xemu disk, a pre-release first when it is the newest ({usable!r})")
 
+# xemu delete: the files setup and start wrote go, with the folders that leaves empty; a file xodk did not write stays
+# with its folder; an xemu that runs is refused and loses nothing.
+with tempfile.TemporaryDirectory() as instances:
+    instance = pathlib.Path(instances).resolve() / "instance"
+    written = ["bios.bin", "hdd.qcow2", "eeprom.bin", "launcher.iso", "run/xemu.pid", "run/status.json", "run/xemu.toml", "run/xemu.log",
+               "run/serial.log", "run/pad.pid", "downloads/oxos_v0.6.11-BETA.zip", "downloads/oxos_v0.6.11-BETA_xemu_disk.zip"]
+    others = ["notes.txt", "downloads/another.zip"]
+
+    def files_of(folder):
+        return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
+
+    def fill(names):
+        for name in names:
+            (instance / name).parent.mkdir(parents=True, exist_ok=True)
+            (instance / name).write_text("")
+
+    saved_say, saved_fail, saved_running = xodk.say, xodk.fail, xodk.running_pid
+    said = []
+    try:
+        xodk.say = said.append
+
+        def refuse(message):
+            raise RuntimeError(message)
+        xodk.fail = refuse
+        fill(written + others)
+        xodk.running_pid = lambda pid_file: 4242 if pid_file.name == "xemu.pid" else None
+        try:
+            xodk.xemu_delete(argparse.Namespace(folder=str(instance)))
+            refused = ""
+        except RuntimeError as error:
+            refused = str(error)
+        check("xemu stop" in refused and files_of(instance) == sorted(written + others),
+              f"xemu delete: an xemu that runs is refused and keeps its files ({refused!r})")
+        xodk.running_pid = lambda pid_file: None
+        xodk.xemu_delete(argparse.Namespace(folder=str(instance)))
+        check(files_of(instance) == sorted(others) and not (instance / "run").exists() and "notes.txt" in said[-1],
+              f"xemu delete: only the files xodk wrote go, and the others are named ({files_of(instance)}, {said[-1:]!r})")
+        for name in others:
+            (instance / name).unlink()
+        fill(written)
+        xodk.xemu_delete(argparse.Namespace(folder=str(instance)))
+        check(not instance.exists() and pathlib.Path(instances).exists(), "xemu delete: a folder with nothing else in it goes too")
+        xodk.xemu_delete(argparse.Namespace(folder=str(instance)))
+        check(said[-1].startswith("no xemu instance"), f"xemu delete: a folder without an instance is left as it is ({said[-1]!r})")
+    finally:
+        xodk.say, xodk.fail, xodk.running_pid = saved_say, saved_fail, saved_running
+
 print(f"xodk_tool_host: done, {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

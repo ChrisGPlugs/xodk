@@ -13,10 +13,10 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { emptyI386Elf } from './empty_elf';
 import { DEBUGGER_PORT } from './answers';
-import { answersFor, Console, ManualConsole, manualConsole, withPort } from './consoles';
+import { answersFor, Console, ManualConsole, manualConsole, withPort, xemuFoldersWithout } from './consoles';
 import { addRecent, childPath, consolePath, isXbe, launchArguments, launchWay, parentFolder } from './launch';
 import { ConsoleRegistry, ConsoleState, Title, TitleFolder, TitleXbe } from './registry';
-import { readXemuFolder, scanNetwork } from './discovery';
+import { readXemuFolder, resolveXemuFolder, scanNetwork } from './discovery';
 import { DISPLAY_LINE, DisplayQuestion, readDisplayAnswer } from './display_answer';
 import { Helpers, planSession, SessionSettings, TitlePaths } from './session';
 import { openLiveProfile, openWhatIfProfile, PROFILE_VIEW_TYPE, ProfileEditorProvider } from './profile_view';
@@ -1612,6 +1612,32 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
         }
     });
     register('xodk.stopXemu', (item: ConsoleItem) => toolAction(`stopping ${item.entry.name}`, ['xemu', 'stop', item.entry.xemuFolder!], view));
+    // Delete Xemu Instance…: a stopped instance's files deleted by the tool (those `xodk xemu setup` and `start` wrote; any
+    // other file in its folder stays), then its folder taken out of xodk.xemuFolders in each scope that names it.
+    register('xodk.deleteXemu', async (given?: ConsoleItem) => {
+        const item = chosen(given, ConsoleItem);
+        const folder = item?.entry.xemuFolder;
+        if (!item || !folder) {
+            return;
+        }
+        if (readXemuFolder(folder)?.xemuRunning) {
+            void vscode.window.showWarningMessage(`XODK: ${item.entry.name} runs; power it off before deleting it`);
+            return;
+        }
+        if (!await confirm(`Delete the xemu instance in ${folder}?`, 'Deletes its BIOS, its EEPROM, its disk with everything on it (deployed titles, '
+            + "saves, OXOS's settings) and the OXOS release files downloaded for it. This cannot be undone.", 'Delete')) {
+            return;
+        }
+        await exclusive(item.entry, async () => {
+            if (!await toolAction(`deleting ${item.entry.name}`, ['xemu', 'delete', folder], view)) {
+                return;
+            }
+            for (const change of xemuFoldersWithout(settings().inspect('xemuFolders') ?? {}, folder, resolveXemuFolder)) {
+                await settings().update('xemuFolders', change.folders,
+                    change.scope === 'workspace' ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global);
+            }
+        });
+    });
     updateStatus();
     void refreshConsoles(view);
 }

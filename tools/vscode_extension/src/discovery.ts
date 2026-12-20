@@ -49,10 +49,15 @@ function processAlive(pid: number): boolean {
     }
 }
 
+// An xemu folder as the xodk.xemuFolders setting names it, as a path: "~" is the home folder.
+export function resolveXemuFolder(folder: string): string {
+    return folder.startsWith('~') ? path.join(process.env.HOME ?? '', folder.slice(1)) : folder;
+}
+
 // An xemu folder: one `xodk xemu setup` made (running or not), or one whose run/status.json describes an xemu that runs
 // (started by other tools, with their own BIOS); undefined otherwise.
 export function readXemuFolder(folder: string): Console | undefined {
-    const resolved = folder.startsWith('~') ? path.join(process.env.HOME ?? '', folder.slice(1)) : folder;
+    const resolved = resolveXemuFolder(folder);
     let status: XemuStatus | undefined;
     try {
         status = JSON.parse(fs.readFileSync(path.join(resolved, 'run', 'status.json'), 'utf8')) as XemuStatus;

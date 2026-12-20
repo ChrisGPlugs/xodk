@@ -31,6 +31,7 @@ usage:
   xodk xemu start FOLDER [--iso ISO] [--emulator-gdb PORT] [--ftp-port PORT] [--gdb-port PORT] [--http-port PORT]
                   [--ftp-passive-ports FIRST-LAST|none] [--lock FILE] [--window] [--pad|--no-pad]
   xodk xemu stop FOLDER
+  xodk xemu delete FOLDER
   xodk xemu install [--version TAG] [--to PATH]
   xodk xemu address [FOLDER] [console|ftp]
   xodk pad [--xemu FOLDER] press|hold|down|up|stick|trigger|dpad|release|state|play ...
@@ -106,6 +107,9 @@ has them for XODK's VS Code extension, --json prints them); then deploy and
 attach as to any console. --emulator-gdb runs a disc under xemu's own GDB server instead. --pad (by default when xemu
 runs offscreen and /dev/uinput is writable) makes a Linux uinput Xbox 360 pad for the folder and binds controller port 1
 to it alone; `xemu stop` removes it.
+`xemu delete` deletes a stopped xemu's instance: the files `setup` and `start` wrote in FOLDER (the BIOS, the disk, the
+EEPROM, the launcher's disc, run/'s files and the OXOS release files in downloads/), then the folders that leaves empty.
+Files xodk did not write stay, and it names them.
 pad: drives that pad from the terminal (`xodk pad press A`, `xodk pad stick LEFT 1 0 0.5`, `xodk pad play FILE`;
 `xodk pad --help` lists the commands); FOLDER is ~/.xodk/xemu unless --xemu names another.
 
@@ -10703,6 +10707,45 @@ def xemu_setup(arguments):
     say(f"set up {folder}: start it with `xodk xemu start {folder}`")
 
 
+# What `xemu setup` and `xemu start` write into an xemu folder and its run/ (xemu's own logs and sockets with them), and
+# the OXOS release files setup downloads into downloads/: all that `xemu delete` deletes.
+XEMU_INSTANCE_FILES = ("bios.bin", "hdd.qcow2", "hdd.qcow2.part", "eeprom.bin", "launcher.iso")
+XEMU_RUN_FILES = ("xemu.pid", "status.json", "start.lock", "qmp.sock", "xemu.toml", "eeprom.toml", "xemu.log", "serial.log", "pad.log")
+XEMU_DOWNLOADED_FILE = r"oxos_v[0-9.]+[a-z]?(-[A-Za-z0-9]+)?(_xemu_disk)?\.zip(\.part)?"
+
+
+def xemu_delete(arguments):
+    """Deletes the xemu instance in a folder: the files `xemu setup` and `xemu start` wrote there, by name, then the
+    folders that leaves empty (run/, downloads/, the folder itself). A file xodk did not write stays, so a folder named
+    by mistake loses nothing else. A running xemu is not stopped: the command fails and names `xemu stop`."""
+    folder, run, pid_file = xemu_files(arguments.folder)
+    pid = running_pid(pid_file)
+    if pid is not None:
+        fail(f"an xemu of {folder} runs (pid {pid}); stop it first (`xodk xemu stop {folder}`)")
+    stop_pad_server(run)  # its PID file and socket go with it
+    downloads = folder / "downloads"
+    files = [folder / name for name in XEMU_INSTANCE_FILES] + [run / name for name in XEMU_RUN_FILES]
+    if downloads.is_dir():
+        files += [path for path in downloads.iterdir() if re.fullmatch(XEMU_DOWNLOADED_FILE, path.name)]
+    deleted = 0
+    for path in files:
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            path.unlink()
+            deleted += 1
+    for directory in (run, downloads, folder):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass  # not there, or it holds files xodk did not write
+    if not deleted:
+        say(f"no xemu instance in {folder}")
+        return
+    say(f"deleted the xemu instance in {folder}")
+    if folder.is_dir():
+        kept = sorted(entry.name for entry in folder.iterdir())
+        say(f"{folder} stays, with what xodk did not write there: {', '.join(kept[:8])}{', ...' if len(kept) > 8 else ''}")
+
+
 # --- The virtual pad: xemu's controller port 1 driven from a terminal
 
 # xemu reads the PC's SDL gamepads into its emulated Xbox pads. On Linux a pad made through uinput
@@ -11800,6 +11843,9 @@ def main():
                                   "/dev/uinput is writable)")
             sub.add_argument("--iso", help="the disc (default: the launcher)")
             sub.add_argument("--emulator-gdb", type=int, metavar="PORT", help="xemu's own GDB server on PORT (0: a free one), xemu paused at power-on")
+    delete_parser = xemu_commands.add_parser("delete", help="delete a stopped xemu's instance: the files xodk wrote in FOLDER")
+    delete_parser.add_argument("folder")
+    delete_parser.set_defaults(run=xemu_delete)
     pad_server_parser = xemu_commands.add_parser("pad-server", help="the virtual pad of an xemu folder (started by `xemu start --pad`)")
     pad_server_parser.add_argument("folder")
     pad_server_parser.set_defaults(run=xemu_pad_server)

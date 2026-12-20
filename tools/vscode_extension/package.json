@@ -165,6 +165,12 @@
                 "icon": "$(debug-stop)"
             },
             {
+                "command": "xodk.deleteXemu",
+                "title": "Delete Xemu Instance…",
+                "category": "XODK",
+                "icon": "$(trash)"
+            },
+            {
                 "command": "xodk.stopTitle",
                 "title": "Stop the title (back to XODK Debug Dash)",
                 "category": "XODK",
@@ -310,6 +316,11 @@
                     "group": "3_xemu"
                 },
                 {
+                    "command": "xodk.deleteXemu",
+                    "when": "view == xodkConsoles && viewItem == xodkConsole.xemuStopped",
+                    "group": "4_list"
+                },
+                {
                     "command": "xodk.removeConsole",
                     "when": "view == xodkConsoles && viewItem =~ /^xodkConsole\\.manual(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "4_list"
@@ -411,6 +422,10 @@
                 },
                 {
                     "command": "xodk.stopXemu",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.deleteXemu",
                     "when": "false"
                 },
                 {
