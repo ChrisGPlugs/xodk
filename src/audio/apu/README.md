@@ -68,6 +68,9 @@ description of the stock GP effects' behaviour.
 - **Each frame** it copies the configuration the driver committed (the driver writes a staging block, then a request word;
   the program copies the block whole at a frame's start), folds the speaker and HRTF mixbins into the stereo mix, runs the
   chains, and writes the mix to its output FIFO (the AC97 buffer) and to mixbins 0 and 1 (which xemu plays).
+- **The output buffer** is read by both AC97 outputs, the S/PDIF one 16 frames behind the PCM one. The FIFO's write
+  position starts 0x600 bytes (384 frames) ahead of them, as the stock audio library starts its writer: level with
+  them, the S/PDIF output read the frame being written and its sound was distorted on a console.
 - **Memory:** delay lines longer than a frame live in scratch memory (system pages the GP reaches through its page table,
   `scratch.cpp`), moved by DMA while waiting for the next frame; the chorus's and flanger's rings are in Y memory.
 - **Driver side:** addresses and layouts come from a header generated from `effects.out`; the effects' fixed-point

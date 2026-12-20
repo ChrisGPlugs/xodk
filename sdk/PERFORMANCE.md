@@ -544,6 +544,13 @@ must too. Each was found on a console; xemu checks none.
   end left free-running, a stop while delay-line effects ran locked the console up at the next start in the same title:
   a read of the GP DSP's memory never returned, which stops the processor with no bug check (46 of 168 runs of a test
   that restarts the APU five times, on a 1.6, a 1.4 and a debug kit; 0 of 108 with this order).
+- **The DSP writes the output buffer ahead of both outputs.** The PCM and the S/PDIF output read one 8 KB buffer, the
+  S/PDIF one 16 frames behind the PCM one. The GP DSP's write position starts 384 frames ahead of them, the lead the
+  stock audio library gives its writer. Started level with them, the DSP wrote the frame the S/PDIF output was reading:
+  a 1 kHz tone recorded from a 1.6's HDMI adapter (which takes S/PDIF) had noise 1.7 dB below the tone, and 53 dB
+  below it with the lead, the same after 20 stops and starts; the analogue output was clean either way. By the
+  read and write positions, a frame now reaches the PCM output 8 ms after the DSP writes it, where it took a whole
+  buffer (43 ms).
 - **Per-voice update cost** (1.4, `tests/apu_voice_updates`): `SetPoolSoundGainAndPan` 1.8 µs per call, 0.17 to 0.22
   ms/frame for 96 voices (separate `SetChannelGains` and `SetMasterGain` calls: 0.34 ms/frame); `SetPitch` 1.3 to 1.8
   µs; `PlaySound` on a free voice 22 µs.

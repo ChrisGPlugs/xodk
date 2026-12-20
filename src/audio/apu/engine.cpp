@@ -37,6 +37,11 @@ namespace {
 // The GP DSP's output FIFO and the AC97 buffer it is (0x2000 bytes, as the dashboard has them), and the words of
 // program memory the GP's boot loader reads from scratch offset 0 (two pages).
 constexpr uint32_t OUTPUT_BYTES = 0x2000;
+// How far into the output buffer the GP starts writing. Both AC97 outputs start reading at the buffer's start, the
+// S/PDIF one 16 frames behind the PCM one, so with the GP starting there too the S/PDIF output read the frame the GP
+// was writing: its sound was distorted on a console (an HDMI adapter that takes S/PDIF) while the analogue output was
+// clean. The stock audio library starts its writer 0x600 bytes ahead of the two outputs in the same way.
+constexpr uint32_t OUTPUT_WRITE_LEAD_BYTES = 0x600;
 constexpr uint32_t DSP_PROGRAM_WORDS = 0x800;
 
 // The GP DSP's program, as dsp56300-asm's LOD text ("P address opcode" lines for program memory).
@@ -662,7 +667,8 @@ void SetUpMixbins()
 }
 
 // Puts the DSP program where the GP's boot loader reads it (scratch offset 0, two pages) and starts the GP, in the
-// stock kernel's order: each output FIFO's current position at its base, then the GP runs.
+// stock kernel's order: each output FIFO's current position set (FIFO 0's ahead of the AC97 outputs, the others' at
+// their base), then the GP runs.
 bool StartGp()
 {
     static uint32_t opcodes[DSP_PROGRAM_WORDS];
@@ -679,7 +685,7 @@ bool StartGp()
     WriteRegister(GLOBAL_PROCESSOR + 0xFF14, 0xFF);
     for (uint32_t fifo = 0; fifo < GP_OUTPUT_FIFOS; fifo++) {
         uint32_t base = ReadRegister(GP_OUTPUT_FIFO0_BASE + fifo * GP_OUTPUT_FIFO_STRIDE);
-        WriteRegister(GP_OUTPUT_FIFO0_CURRENT + fifo * GP_OUTPUT_FIFO_STRIDE, base);
+        WriteRegister(GP_OUTPUT_FIFO0_CURRENT + fifo * GP_OUTPUT_FIFO_STRIDE, base + (fifo == 0 ? OUTPUT_WRITE_LEAD_BYTES : 0));
     }
     WriteRegister(GLOBAL_PROCESSOR + DSP_RESET, DSP_RESET_RELEASE | DSP_RESET_RUN);
     KeStallExecutionProcessor(DSP_SETTLE_MICROSECONDS);
