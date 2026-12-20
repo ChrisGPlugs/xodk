@@ -1,8 +1,8 @@
 # Builds the SDK from source, Hello World and every sample, and runs the host tests, on Linux, macOS and Windows.
 #
 # Linux installs the packages package/README.md names. macOS installs Homebrew's llvm@21 and lld@21. Windows unpacks
-# LLVM's own release, and takes GNU make, a busybox shell and GNU objcopy from w64devkit and the host compiler from
-# llvm-mingw; every download is pinned by its SHA-256.
+# LLVM's own release, and takes GNU make, a busybox shell, GNU objcopy and gdb from w64devkit and the host compiler
+# from llvm-mingw; every download is pinned by its SHA-256.
 #
 # Each run keeps its three SDK zips. Run by hand with a version (Actions, Build and test, Run workflow), it names them as
 # a release's, xodk_v<version>_<host>.zip, and can add them to the release tagged v<version>.
@@ -39,15 +39,14 @@ jobs:
       matrix:
         # known_failing: host tests that run and report without failing the job.
         #   video_decoder_host   two of its seek checks fail on dev-main too; on Windows it also lacks ffmpeg
-        #   pad_host             macOS: its waits are timed to 0.1 s, and the runner's sleeps overshoot by more;
-        #                        Windows: the pad server uses Unix sockets
+        #   pad_host             macOS: its waits are timed to 0.1 s, and the runner's sleeps overshoot by more
         #   files_host           Windows: the save code relies on rename replacing a file, and the test runs Python
         #                        through a POSIX shell
-        #   serial_bridge_host   Windows: the serial bridge uses termios
+        #   serial_bridge_host   Windows: the test's serial port is a pseudo-terminal, which Windows lacks
         include:
           - { name: Linux, os: ubuntu-26.04, shell: bash, gdb: gdb-multiarch, known_failing: video_decoder_host }
           - { name: macOS, os: macos-26, shell: bash, gdb: i386-elf-gdb, known_failing: video_decoder_host pad_host }
-          - { name: Windows, os: windows-2025, shell: cmd, known_failing: video_decoder_host pad_host files_host serial_bridge_host }
+          - { name: Windows, os: windows-2025, shell: cmd, gdb: gdb, known_failing: video_decoder_host files_host serial_bridge_host }
     defaults:
       run:
         shell: ${{ matrix.shell }}
@@ -138,9 +137,8 @@ jobs:
       - name: Build Hello World (XBE, disc image and debug build)
         run: make -C build/sdk/hello_world all iso && make -C build/sdk/hello_world XODK_DEBUG=yes
 
-      # No console here: gdb only has to find main's line in main.elf. Windows has no gdb for it yet.
+      # No console here: gdb only has to find main's line in main.elf (on Windows w64devkit's gdb, the first on the PATH).
       - name: Read the debug build's symbols with gdb
-        if: runner.os != 'Windows'
         run: ${{ matrix.gdb }} -batch -ex "info line main" build/sdk/hello_world/build/debug/bin/main.elf
 
       - name: Build Hello World with macOS's own make (3.81)
