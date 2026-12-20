@@ -1851,6 +1851,22 @@ time.sleep(60)
             # SDL's offscreen driver has OpenGL on Linux only: elsewhere xemu starts with its window.
             check(driver == ("offscreen" if sys.platform.startswith("linux") else "none"),
                   f"xemu: the EEPROM's xemu runs offscreen on Linux and with its window elsewhere ({sys.platform}: {driver})")
+            saved_wayland = os.environ.pop("WAYLAND_DISPLAY", None)
+            try:
+                offscreen = xodk.xemu_environment(False, "linux")
+                asked = xodk.xemu_environment(True, "linux")
+                os.environ["WAYLAND_DISPLAY"] = "wayland-0"
+                wayland = xodk.xemu_environment(True, "linux")
+                unasked = xodk.xemu_environment(False, "darwin")
+            finally:
+                os.environ.pop("WAYLAND_DISPLAY", None)
+                if saved_wayland is not None:
+                    os.environ["WAYLAND_DISPLAY"] = saved_wayland
+            check(offscreen[0].get("SDL_VIDEODRIVER") == "offscreen" and not offscreen[1]
+                  and "SDL_VIDEODRIVER" not in asked[0] and asked[1] and wayland[0].get("SDL_VIDEODRIVER") == "x11" and wayland[1],
+                  "xemu: on Linux an xemu without a window takes SDL's offscreen driver, and one with a window X11 under Wayland")
+            check("SDL_VIDEODRIVER" not in unasked[0] and unasked[1],
+                  "xemu: on macOS an xemu started without a window shows it, as SDL's offscreen driver has no OpenGL there")
             # An xemu that exits before it writes the file (macOS's, on the offscreen driver): the report names the
             # missing file, not the signal that found no process.
             missing_folder = eeprom_folder / "missing"

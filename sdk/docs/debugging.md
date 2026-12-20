@@ -206,6 +206,8 @@ make xemu_stop       # stops it
 - Setup installs this SDK's XODK Dash (`--launcher-xbe` another) and gives it the passive ports and the address
   127.0.0.1 for its PASV replies, so a file manager on the PC in passive mode reaches them.
 - One xemu per folder. `XODK_XEMU_LOCK` names a lock file xemu holds while it runs, for machines where scripts share xemu.
+- Running without a window needs SDL's offscreen video driver, which has OpenGL on Linux only. On macOS xemu's window
+  always shows, during setup too, and the tool says so.
 - `xodk xemu delete FOLDER` deletes a stopped xemu's instance: the files setup and start wrote in the folder (the BIOS,
   the disk with everything on it, the EEPROM, `run/` and the OXOS release files in `downloads/`), then the folders that
   leaves empty. Files xodk did not write stay.

@@ -10216,6 +10216,22 @@ def end_process_group(process):
             pass
 
 
+def xemu_environment(window, platform=sys.platform):
+    """The environment an xemu starts in, and whether its window shows. Without a window xemu runs on SDL's offscreen
+    driver (it still renders on the GPU; pixels through QMP's screendump). That driver has OpenGL on Linux only:
+    elsewhere xemu would exit as it starts, so its window shows whether asked for or not."""
+    environment = dict(os.environ)
+    if not platform.startswith("linux"):
+        return environment, True
+    if not window:
+        environment["SDL_VIDEODRIVER"] = "offscreen"
+    elif environment.get("WAYLAND_DISPLAY") and not environment.get("SDL_VIDEODRIVER"):
+        # As a native Wayland client xemu's window gets no title bar on GNOME, so it cannot be moved or resized; under
+        # XWayland it is an ordinary window.
+        environment["SDL_VIDEODRIVER"] = "x11"
+    return environment, window
+
+
 def make_eeprom(xemu, folder, seconds=30):
     """folder's eeprom.bin when there is none: xemu writes a new one when it starts without one (started paused, stopped
     once the file is there, within seconds), then its video flags get the HD modes, with the user section's checksum
@@ -10227,13 +10243,9 @@ def make_eeprom(xemu, folder, seconds=30):
     config = folder / "run" / "eeprom.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(f"[general]\nshow_welcome = false\n\n[sys.files]\nflashrom_path = '{folder / 'bios.bin'}'\neeprom_path = '{eeprom}'\n")
-    # Without a window on Linux. SDL's offscreen driver has no OpenGL on macOS, where xemu would exit before it writes
-    # the file: there its window shows until the file is written.
-    environment = dict(os.environ)
-    if sys.platform.startswith("linux"):
-        environment["SDL_VIDEODRIVER"] = "offscreen"
+    # Without a window where xemu can run so; elsewhere (macOS) its window shows until the file is written.
     process = subprocess.Popen([xemu, "-config_path", str(config), "-S"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               env=environment, start_new_session=True)
+                               env=xemu_environment(False)[0], start_new_session=True)
     try:
         deadline = time.monotonic() + seconds
         while not (eeprom.exists() and eeprom.stat().st_size == 256):
@@ -10342,6 +10354,9 @@ def xemu_start(arguments):
     iso = iso if iso.exists() else None
     qmp = run / "qmp.sock"
     qmp.unlink(missing_ok=True)
+    environment, window = xemu_environment(arguments.window)
+    if window and not arguments.window:
+        say("xemu runs with its window: without one it needs SDL's offscreen driver, which has OpenGL on Linux only")
     pad_guid = None
     if own_config:
         if getattr(arguments, "pad", None):
@@ -10356,7 +10371,7 @@ def xemu_start(arguments):
         write_xemu_config(config, folder, iso, None if arguments.emulator_gdb else arguments.ftp_port,
                           None if arguments.emulator_gdb else arguments.http_port,
                           range(0) if arguments.emulator_gdb else passive_ports(arguments.ftp_passive_ports), pad_guid,
-                          no_pads=not getattr(arguments, "window", False))
+                          no_pads=not window)
         # The console's serial port (the kernel's and the debugger's log) goes to run/serial.log.
         command = [arguments.xemu, "-config_path", str(config), "-qmp", f"unix:{qmp},server,nowait",
                    "-device", "lpc47m157", "-serial", f"file:{run / 'serial.log'}"]
@@ -10377,15 +10392,6 @@ def xemu_start(arguments):
                 if time.monotonic() > deadline:
                     fail(f"{arguments.lock} stayed taken for 30 minutes")
                 time.sleep(1)
-    # No window on the desktop unless asked: SDL's offscreen driver (xemu still renders on the GPU; pixels through QMP's
-    # screendump).
-    environment = dict(os.environ)
-    if not arguments.window:
-        environment["SDL_VIDEODRIVER"] = "offscreen"
-    elif environment.get("WAYLAND_DISPLAY") and not environment.get("SDL_VIDEODRIVER"):
-        # As a native Wayland client xemu's window gets no title bar on GNOME, so it cannot be moved or resized; under
-        # XWayland it is an ordinary window.
-        environment["SDL_VIDEODRIVER"] = "x11"
     process = subprocess.Popen(command, stdout=open(run / "xemu.log", "w"), stderr=subprocess.STDOUT, start_new_session=True,
                                pass_fds=[lock.fileno()] if lock else [], env=environment)
     pid_file.write_text(str(process.pid))
@@ -11840,7 +11846,7 @@ def main():
                          help="FTP's passive data ports, forwarded one to one (none: not forwarded, as for scripts running many xemus)")
         sub.add_argument("--lock", help="a lock file xemu holds while it runs (one xemu at a time)")
         sub.add_argument("--xemu-argument", action="append", default=[], help="another argument for xemu, repeatable")
-        sub.add_argument("--window", action="store_true", help="show xemu's window (by default it runs offscreen)")
+        sub.add_argument("--window", action="store_true", help="show xemu's window (by default it runs offscreen; on macOS it always shows)")
         sub.add_argument("--json", action="store_true", help="start: print the addresses as one line of JSON")
         sub.add_argument("--launcher-discovery-port", type=int, default=XEMU_LAUNCHER_DISCOVERY_PORT,
                          help="the PC's UDP port forwarded to the launcher's discovery port 2161 (0: a free one)")
