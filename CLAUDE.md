@@ -218,6 +218,11 @@ gates on those keys, never on a version number.
   `dev-main` is then fast-forwarded to `main`, so that `git describe` on it finds the release.
   Between releases, betas are tagged on `dev-main` (`vX.Y.Z-BETA`, built by CI like a release) and published
   as GitHub pre-releases labelled BETA, so changes reach testers quickly; the release that follows them comes from `main`.
+- **Delete your branches after the merge:** a session that created a branch deletes it on the remote once its work is on
+  `dev-main`, CI probe branches included (they hold nothing to merge: delete them when the work they tested is merged), and
+  names the deleted branches in its report. A branch whose work is not merged yet stays, and the report names it. Never delete
+  `main`, `dev-main` or a branch the session did not create. When the remote refuses the delete, the report says so, so that
+  the maintainer can delete the branch.
 - **Tags and releases are final:** a `v*` tag is never moved or deleted and a published release's zips are never replaced,
   betas included, because OXOS and titles pin a zip by its SHA-256. Create the release as a draft, attach every zip, check
   each against its SHA-256 line in the notes, then publish. A fault found after publishing gets a new version (`-BETA2`,
