@@ -216,15 +216,18 @@ gates on those keys, never on a version number.
   `dev-main`'s head commit, and only on the maintainer's word. Never squash or rebase into `main`: both write new commits
   there, and the two branches diverge. The release is tagged on `main`'s merge commit and built from that tag, and
   `dev-main` is then fast-forwarded to `main`, so that `git describe` on it finds the release.
-  Between releases, betas are tagged on `dev-main` (`vX.Y.Z-BETA`, built from a clean clone like a release) and published
+  Between releases, betas are tagged on `dev-main` (`vX.Y.Z-BETA`, built by CI like a release) and published
   as GitHub pre-releases labelled BETA, so changes reach testers quickly; the release that follows them comes from `main`.
 - **Tags and releases are final:** a `v*` tag is never moved or deleted and a published release's zips are never replaced,
   betas included, because OXOS and titles pin a zip by its SHA-256. Create the release as a draft, attach every zip, check
   each against its SHA-256 line in the notes, then publish. A fault found after publishing gets a new version (`-BETA2`,
   or the next patch version).
-- Tag the release in the clone before packaging: XODK Dash takes its version from `git describe` (an untagged tree shows `0.1.8-39-g...`).
-- Build a release package from a clean clone (`make package VERSION=X.Y.Z`), so nothing uncommitted gets in, and check the zip holds no
-  personal paths.
+- **CI builds every release zip**, betas included, so the Linux, macOS and Windows zips come from one commit and none from a
+  developer's machine: push the tag, create the draft release, then run Build and test on the tag with the version and
+  `add_to_release` (`gh workflow run build.yml --ref vX.Y.Z -f version=X.Y.Z -f add_to_release=true`). Its release job prints each
+  zip's SHA-256 for the notes.
+- A package built by hand (to try a change, never for a release) comes from a clean clone (`make package VERSION=X.Y.Z`), tagged
+  first: XODK Dash takes its version from `git describe` (an untagged tree shows `0.1.8-39-g...`).
 - Before a release, run `make sample_screenshots` and look at `build/sample_screenshots/index.html`: every sample booted on OXOS in
   xemu; a black screen fails. Register tests cannot see a video output that is off (v0.1.2 shipped a black `gpu_mesh` that way).
 - **lld-link keeps an object's `.eh_frame` whole under `-opt:ref`**; `tools/compact_unwind_tables.py` drops the dead FDEs after the link and
