@@ -4566,8 +4566,8 @@ def profile_read_capture(host, port, features, mem, address, started, arguments)
         def read_mem():
             state = read_profile_state(mem.read, address)
             if not state["recording"] and state["capacity"] == 0:
-                raise ConnectionError("the title has not recorded: it ends no frames through XODK (SDL_GL_SwapWindow, the canvas, "
-                                      "SDL's renderer) or xodk::profile::EndFrame")
+                fail("the title has not recorded: it ends no frames through XODK (SDL_GL_SwapWindow, the canvas, SDL's renderer). "
+                     "A title that draws through the gpu:: API alone calls xodk::profile::EndFrame() once a frame")
             # Freeze first (state block version 9): recording stops, the ring and the allocation tables keep their contents,
             # and the events, tables and snapshots read below are from the same end of the recording. The stop request
             # afterwards frees the tables.
@@ -12488,4 +12488,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ConnectionError as error:
+        # What a console or a title answered, or that it did not: said in words, as every other failure is.
+        fail(str(error) or "the console did not answer in time")
