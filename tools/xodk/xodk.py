@@ -3406,8 +3406,8 @@ PROFILE_DRAW_GPU = 14
 PROFILE_NAME_BYTES = 128
 
 
-def profile_symbol_address(symbols):
-    """The address of the title's xodk_profile_state in its main.exe (llvm-nm), or a failure saying what is missing."""
+def find_profile_symbol(symbols):
+    """The address of the title's xodk_profile_state in its main.exe (llvm-nm); None when it has none."""
     clang = find_llvm_21()
     if clang is None:
         fail("LLVM 21 is needed to read the title's symbols (`xodk doctor` says how)")
@@ -3420,8 +3420,27 @@ def profile_symbol_address(symbols):
         parts = line.split()
         if len(parts) == 3 and parts[2].lstrip("_") == PROFILE_STATE_SYMBOL:
             return int(parts[0], 16)
-    fail(f"{symbols} has no {PROFILE_STATE_SYMBOL}: the title was built with an XODK older than its profiler, or the "
-         "symbols are another title's")
+    return None
+
+
+def profile_symbol_address(symbols):
+    """The address of the title's xodk_profile_state in its main.exe, or a failure saying what is missing."""
+    address = find_profile_symbol(symbols)
+    if address is None:
+        fail(f"{symbols} has no {PROFILE_STATE_SYMBOL}: the title was built with an XODK older than its profiler, or the "
+             "symbols are another title's")
+    return address
+
+
+def other_build(symbols):
+    """The main.exe of a title's other build: build/debug/bin's for build/bin's and the reverse (XODK_DEBUG=yes builds
+    into build/debug). None when symbols is in neither folder."""
+    symbols = pathlib.Path(symbols)
+    if symbols.parent.name != "bin":
+        return None
+    if symbols.parent.parent.name == "debug":
+        return symbols.parent.parent.parent / "bin" / symbols.name
+    return symbols.parent.parent / "debug" / "bin" / symbols.name
 
 
 class TitleCode:
@@ -4280,6 +4299,8 @@ def profile_request(host, port, features, mem, address, word, values=()):
 # The event ring sizes a draws capture tries in turn when the title has no room for the one before (0: the title's
 # default, which reuses the ring it already has).
 PROFILE_RING_FALLBACKS = (8 * 1024 * 1024, 4 * 1024 * 1024, 0)
+# How long a title may take from clearing a start request to recording.
+PROFILE_START_SECONDS = 0.5
 
 
 def profile_start_recording(host, port, features, mem, address, values=(), ring_bytes=0, shrink=False, wait=3.0):
@@ -4293,12 +4314,19 @@ def profile_start_recording(host, port, features, mem, address, values=(), ring_
     for size in sizes:
         profile_request(host, port, features, mem, address, 1, list(values) + [(PROFILE_REQUESTED_BYTES_OFFSET, size)])
         deadline = time.monotonic() + wait
-        state = None
+        state, answered = None, None
         while time.monotonic() < deadline:
             time.sleep(poll)
             state = profile_read_state(host, port, mem, address)
-            if state["recording"] or state["request"] == 0:
+            if state["recording"]:
                 break
+            # A title built with an older XODK clears the request word before it starts recording, and the start
+            # takes some milliseconds (the ring is cleared, the clock measured): a cleared word without a recording counts
+            # as no room for the ring only once it has stayed so for PROFILE_START_SECONDS.
+            if state["request"] == 0:
+                answered = answered or time.monotonic()
+                if time.monotonic() - answered >= PROFILE_START_SECONDS:
+                    break
         if state is None or (not state["recording"] and state["request"] != 0):
             return None
         if state["recording"]:
@@ -4309,11 +4337,60 @@ def profile_start_recording(host, port, features, mem, address, values=(), ring_
          "in the ring, so nothing was saved). Free memory in the title, or ask for a smaller ring with --ring-bytes")
 
 
-def profile_read_state(host, port, mem, address):
-    """The recorder's state block: through OXOS-MEM? when mem is given (nothing stops), else through gdb."""
+def profile_read_state(host, port, mem, address, raise_errors=False):
+    """The recorder's state block: through OXOS-MEM? when mem is given (nothing stops), else through gdb. A state that
+    cannot be read raises ConnectionError through OXOS-MEM?; through gdb it ends the command unless raise_errors."""
     if mem is not None:
         return read_profile_state(mem.read, address)
-    return profile_session(host, port, lambda debugger: read_profile_state(stopped_reader(debugger), address))
+    return profile_session(host, port, lambda debugger: read_profile_state(stopped_reader(debugger), address), raise_errors)
+
+
+def profile_unreadable_title(facts, symbols, error):
+    """Why a capture could not read the recorder's state at its start, in words, from the debugger's status: the title
+    is held for gdb, or another program runs than the one the symbols are of."""
+    name = facts.get("title_name") or facts.get("title") or "no title the debugger names"
+    if facts.get("held") == "1":
+        return (f"{name} is held for gdb (at its start, or at a bug check), so it has nothing to record: start it with `make run` "
+                "(`xodk deploy --no-wait`), which turns the debugger's wait for gdb off, then profile")
+    return (f"the profiler state of {symbols} cannot be read from what runs on the console ({name}): start that build (`make run`) and "
+            f"profile while it runs ({error})")
+
+
+def profile_running_build(host, port, mem, symbols):
+    """The main.exe of the title that runs and its recorder state's address: symbols, or the title's other build when
+    the console runs that one (a release build started while the debug build is the newer file, or the reverse). A
+    title that neither build's state can be read from ends the command with the reason."""
+    address = profile_symbol_address(symbols)
+    try:
+        profile_read_state(host, port, mem, address, raise_errors=True)
+        return symbols, address
+    except ConnectionError as error:
+        other = other_build(symbols)
+        other_address = find_profile_symbol(other) if other is not None and other.is_file() else None
+        if other_address is not None:
+            try:
+                profile_read_state(host, port, mem, other_address, raise_errors=True)
+                say(f"the console runs the build of {other}, not of {symbols}: its symbols are used")
+                return other, other_address
+            except ConnectionError:
+                pass
+        try:
+            facts = quiet_status(host, port) or {}
+        except (OSError, ConnectionError):
+            facts = {}
+        fail(profile_unreadable_title(facts, symbols, error))
+
+
+def profile_first_state(host, port, mem, address, symbols):
+    """The recorder's state at a capture's start; a title that cannot be read ends the capture with the reason."""
+    try:
+        return profile_read_state(host, port, mem, address, raise_errors=True)
+    except ConnectionError as error:
+        try:
+            facts = quiet_status(host, port) or {}
+        except (OSError, ConnectionError):
+            facts = {}
+        fail(profile_unreadable_title(facts, symbols, error))
 
 
 def profile_read_auxiliary(read, state):
@@ -4784,13 +4861,13 @@ def profile_capture(arguments):
     symbols = pathlib.Path(arguments.symbols or "build/bin/main.exe")
     if not symbols.is_file():
         fail(f"no {symbols}: give the running title's main.exe with --symbols (build/bin/main.exe in its folder)")
-    address = profile_symbol_address(symbols)
     features = debugger_features(host, port)
     mem = None
     if features.supports("mem", 1):
         udp = debugger_udp_address(host, port)
         if udp is not None:
             mem = DebuggerMemory(*udp)
+    symbols, address = profile_running_build(host, port, mem, symbols)
     # Draw records grow the event ring fast: size the ring for them unless the caller chose a size or reads a frozen
     # ring. A capture that still loses events says so and reports ring_overflowed.
     auto_ring = (not getattr(arguments, "from_ring", False) and getattr(arguments, "ring_bytes", None) is None
@@ -4847,13 +4924,13 @@ def profile_capture(arguments):
     if arguments.from_ring:
         if arguments.stream or arguments.trigger_frame_ms or arguments.samples:
             fail("--from-ring cannot be used with --stream, --trigger-frame-ms or --samples")
-        state = profile_read_state(host, port, mem, address)
+        state = profile_first_state(host, port, mem, address, symbols)
         if state["capacity"] == 0:
             fail("the title has not recorded: it ends no frames through XODK (SDL_GL_SwapWindow, the canvas, SDL's renderer) "
                  "or xodk::profile::EndFrame")
         started = False
     else:
-        state = profile_read_state(host, port, mem, address)
+        state = profile_first_state(host, port, mem, address, symbols)
         started = not state["recording"]
     answered = True
     if started and not arguments.from_ring:
@@ -5329,7 +5406,6 @@ def profile_live(arguments):
     symbols = pathlib.Path(arguments.symbols or "build/bin/main.exe")
     if not symbols.is_file():
         fail(f"no {symbols}: give the running title's main.exe with --symbols (build/bin/main.exe in its folder)")
-    address = profile_symbol_address(symbols)
     features = debugger_features(host, port)
     missing = features.missing("mem", 1, "the live view", debugger_name(host, port))
     if missing:
@@ -5338,6 +5414,7 @@ def profile_live(arguments):
     if udp is None:
         fail(f"{host} does not resolve")
     mem = DebuggerMemory(*udp)
+    symbols, address = profile_running_build(host, port, mem, symbols)
     facts = profile_status_facts(host, port)
     state = read_profile_state(mem.read, address)
     if state["version"] < 7:

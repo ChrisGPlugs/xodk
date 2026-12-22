@@ -1085,7 +1085,9 @@ void EndFrame()
     }
     uint32_t request = state.request;
     if (request != 0) {
-        state.request = 0;
+        // The request word is cleared once the request is done: the PC reads it to learn that the title answered, and a
+        // start takes milliseconds (the ring is cleared, the clock measured). Cleared first, a read in between found no
+        // request and no recording, which the PC takes for a title with no room for the ring.
         if (request == REQUEST_START) {
             Settings settings;
             if (state.requestedRingBytes != 0)
@@ -1116,6 +1118,7 @@ void EndFrame()
             if (detail::recording.load(std::memory_order_relaxed))
                 Freeze();
         }
+        state.request = 0;
     }
     if (!detail::recording.load(std::memory_order_relaxed))
         return;

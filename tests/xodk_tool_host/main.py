@@ -2216,6 +2216,19 @@ check(usable == [{"tag": "v0.6.11-BETA", "prerelease": True, "published": "2026-
                  {"tag": "v0.6.10", "prerelease": False, "published": "2026-12-13"}],
       f"xemu: the releases to set up from are the published ones with an xemu disk, a pre-release first when it is the newest ({usable!r})")
 
+# A capture whose title cannot be read says why: held for gdb, or another program than the symbols' runs.
+held = xodk.profile_unreadable_title({"title_name": "memory", "held": "1"}, "build/debug/bin/main.exe", "0 bytes")
+check("memory is held for gdb" in held and "make run" in held, f"profile: a capture of a title held for gdb says to start it without the wait ({held!r})")
+other = xodk.profile_unreadable_title({"title_name": "XODK Dash", "held": "0"}, "build/bin/main.exe", "0 bytes")
+check("XODK Dash" in other and "build/bin/main.exe" in other and "held" not in other,
+      f"profile: a capture while another program runs names it and the symbols ({other!r})")
+
+# The title's other build, tried when the console runs it and not the one whose symbols were given.
+check(xodk.other_build("title/build/bin/main.exe") == pathlib.Path("title/build/debug/bin/main.exe")
+      and xodk.other_build("title/build/debug/bin/main.exe") == pathlib.Path("title/build/bin/main.exe")
+      and xodk.other_build("somewhere/main.exe") is None,
+      "profile: a title's release and debug builds name each other, and a main.exe outside build/ has no other build")
+
 # An xemu that exits during setup: the report names both logs and quotes the end of the ones there are.
 with tempfile.TemporaryDirectory() as run_folder:
     run_folder = pathlib.Path(run_folder)
