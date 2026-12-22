@@ -38,9 +38,9 @@ bool compressed = false;
 
 // --- Leak
 
-// One LEAK_BYTES buffer per second; without the fix each is retained, up to LEAK_LIMIT buffers.
+// One LEAK_BYTES buffer per second; without the fix each is retained, and at LEAK_LIMIT buffers the leak starts over (main).
 constexpr size_t LEAK_BYTES = 2 * 1024 * 1024;
-constexpr size_t LEAK_LIMIT = 24;
+constexpr size_t LEAK_LIMIT = 12;
 
 std::vector<std::unique_ptr<uint8_t[]>> kept;
 
@@ -133,13 +133,16 @@ void DrawPanels(const Pictures &pictures, float time)
 
 // --- Overlay and fix panel
 
+// Whether the kept buffers were released once already to start the leak over.
+bool leakStartedOver = false;
+
 // Frame statistics and retained memory overlay (top left), from the most recent frame statistics report.
 void DrawNumbers(gl::TextFont *font, const gl::FrameReport &report)
 {
     (void)font;
     constexpr float TOTAL_MEMORY = 64.0f * 1024.0f * 1024.0f;
     float used = 1.0f - static_cast<float>(report.freeMemoryBytes) / TOTAL_MEMORY;
-    bool leaking = !freeBuffers && kept.size() * LEAK_BYTES >= 4u * 1024u * 1024u;
+    bool leaking = !freeBuffers && (leakStartedOver || kept.size() * LEAK_BYTES >= 4u * 1024u * 1024u);
     const char *symptom = kept.empty() ? nullptr : "Leak: buffers kept every second";
     char text[80];
     std::snprintf(text, sizeof(text), "memory used %.1f of 64 MB", static_cast<double>(used * 64.0f));
@@ -236,6 +239,12 @@ int main()
         if (now >= nextBuffer) {
             XODK_PROFILE_SCOPE("buffer");
             UseBuffer();
+            // A 64 MB console has about 40 MB free when the title starts, and 2 MB a second would end the title within 20 s:
+            // at LEAK_LIMIT buffers they are all released and the leak starts over, so the title runs for as long as it is left.
+            if (kept.size() >= LEAK_LIMIT) {
+                kept.clear();
+                leakStartedOver = true;
+            }
             profile::Count("KB kept", static_cast<int64_t>(kept.size() * LEAK_BYTES / 1024));
             nextBuffer = now + 1000;
         }

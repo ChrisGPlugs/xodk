@@ -9,6 +9,7 @@ Nothing is slow. The console has 64 MB, and this title loses 2 MB of it every se
 ![Two textured panels at 61 fps, with the memory bar growing](screenshot.png)
 
 The meter reads ON BUDGET. Its second bar, memory used, grows every second: 18.1 of 64 MB here.
+At 24 MB kept the sample releases the buffers and the leak starts over, so it can be left running.
 
 ## 2. Capture it
 
