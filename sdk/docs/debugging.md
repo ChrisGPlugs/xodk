@@ -55,7 +55,9 @@ Actions on a console:
 - **Attach (no symbols)**, to any title, retail ones too: registers, threads, raw call stacks, disassembly, VS Code's
   memory view, and gdb commands in the Debug Console with `-exec` (`-exec find`, `-exec x/16x 0x10000`,
   `-exec watch *(int *)0xD0000000`). Continue and Detach leave it running.
-- **Deploy & Launch**.
+- **Deploy & Start Debugging** (F5): builds the debug build, sends it and starts it under gdb.
+- **Deploy & Start Without Debugging** (Ctrl+F5): builds the release build, sends it and starts it with no gdb, as
+  `make run` does: the way to start a title for the profiler.
 - **Launch XBE…**: any XBE or folder by path (`F:\Games\Title\default.xbe`, `E:\Apps\Title`), recent ones first, or
   Browse… its drives while the launcher runs. Goes through the launcher's FTP server while it answers, else the debugger,
   so it works while another title runs.
@@ -73,14 +75,15 @@ Actions on a console:
   `xodk screenshot`, below). The title pauses while the picture is read and then runs on.
   Needs OXOS 0.6.8 or later with its debugger (oxos_gdb 1.2.0) on the network.
 - **Profiler** (on a console or xemu): records a capture of the running title and opens it in the profile view
-  ([profiler](profiler.md)). Needs OXOS 0.6.11-BETA or later (oxos_gdb 1.2.3); end a debug session first.
-- One action at a time per console: a second Deploy & Launch while one is under way (or a session runs) is refused.
+  ([profiler](profiler.md)). Needs OXOS 0.6.11-BETA or later (oxos_gdb 1.2.3). The title runs without gdb: start it
+  with Deploy & Start Without Debugging, and end a debug session first.
+- One action at a time per console: a second deploy while one is under way (or a session runs) is refused.
 
 Ending a session (the debug toolbar):
 
 - **Stop the title**: gdb detaches and XODK Debug Dash starts in the title's place.
 - **Detach**: gdb detaches and the title keeps running.
-- The red Stop button stops a title F5 or Deploy & Launch started, and only detaches from one you attached to.
+- The red Stop button stops a title F5 or Deploy & Start Debugging started, and only detaches from one you attached to.
 
 For a title:
 

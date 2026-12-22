@@ -923,8 +923,10 @@ class DebugConfigurations implements vscode.DebugConfigurationProvider {
     }
 
     resolveDebugConfiguration(_folder: vscode.WorkspaceFolder | undefined, configuration: vscode.DebugConfiguration): vscode.DebugConfiguration {
+        // F5 or Ctrl+F5 in a folder without a launch.json: the configuration is empty but for noDebug, which Start
+        // Without Debugging sets and the launch below reads.
         if (!configuration.type && !configuration.request) {
-            return { type: 'xodk', request: 'launch', name: 'XODK: debug on the console' };
+            return { ...configuration, type: 'xodk', request: 'launch', name: 'XODK: debug on the console' };
         }
         return configuration;
     }
@@ -970,7 +972,9 @@ class DebugConfigurations implements vscode.DebugConfigurationProvider {
                     log(`${String(error)}\nattaching without the title's symbols\n`);
                 }
             }
-            const plan = planSession(configuration.request, configuration.name, target, paths, sessionSettings, helpers());
+            // Run, Start Without Debugging (Ctrl+F5) on a launch: the title is built, sent and started, and no gdb follows.
+            const withoutDebugger = configuration.request === 'launch' && configuration.noDebug === true;
+            const plan = planSession(withoutDebugger ? 'run' : configuration.request, configuration.name, target, paths, sessionSettings, helpers());
             output.show(true);
             const succeeded = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `XODK: ${target.name}` },
                 async (progress) => {
@@ -986,6 +990,11 @@ class DebugConfigurations implements vscode.DebugConfigurationProvider {
                     return true;
                 });
             if (!succeeded) {
+                return undefined;
+            }
+            if (withoutDebugger) {
+                // No session: the console is free again (below), with the title running on it.
+                titlesWanted.add(target.id);
                 return undefined;
             }
             // The console stays claimed while the session runs; its end (onDidTerminateDebugSession) frees it. A launched
@@ -1115,12 +1124,14 @@ async function endSession(stopTitle: boolean): Promise<void> {
 
 // Starts a session on the console: "launch" (the open title, built and sent), "attach" (with the open title's symbols, or
 // none when no folder is open) or "attach" with symbols false (none: any title, a retail one too).
-async function startDebugging(item: ConsoleItem, request: string, symbols = true): Promise<void> {
+async function startDebugging(item: ConsoleItem, request: string, symbols = true, noDebug = false): Promise<void> {
     select(item.entry);
     const folder = vscode.workspace.workspaceFolders?.[0];
     const name = request === 'launch' ? 'XODK: debug on the console'
         : symbols && folder ? 'XODK: attach to the console' : `XODK: ${item.entry.name} (no symbols)`;
-    await vscode.debug.startDebugging(folder, { type: 'xodk', request, name, console: item.entry.id, ...(symbols ? {} : { symbols: false }) });
+    // noDebug is what Run, Start Without Debugging sets: the title starts and no gdb attaches.
+    await vscode.debug.startDebugging(folder, { type: 'xodk', request, name, console: item.entry.id, ...(symbols ? {} : { symbols: false }),
+        ...(noDebug ? { noDebug: true } : {}) }, { noDebug });
 }
 
 // Runs the tool with a progress notification; whether it succeeded.
@@ -1369,7 +1380,7 @@ async function addConsole(): Promise<void> {
     } else {
         const also = await vscode.window.showQuickPick([
             { label: 'Debug only', description: 'attach to what runs; no network needed', network: false },
-            { label: 'Also send titles over the network', description: "Deploy & Launch through its launcher's FTP server", network: true },
+            { label: 'Also send titles over the network', description: "Deploys through its launcher's FTP server", network: true },
         ], { placeHolder: 'The network for this console' });
         if (!also) {
             return;
@@ -1469,6 +1480,7 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
     register('xodk.attach', (item: ConsoleItem) => startDebugging(item, 'attach'));
     register('xodk.attachWithoutSymbols', (item: ConsoleItem) => startDebugging(item, 'attach', false));
     register('xodk.deployAndLaunch', (item: ConsoleItem) => startDebugging(item, 'launch'));
+    register('xodk.deployAndRun', (item: ConsoleItem) => startDebugging(item, 'launch', true, true));
     register('xodk.launchXbe', (item: ConsoleItem) => launchXbe(item, view));
     // A development build by its name (the deploy folder's), another title by its folder (its default.xbe), an XBE by its path.
     const launchOnConsole = (entry: ConsoleState, what: string, shown: string) => {

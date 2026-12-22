@@ -83,9 +83,15 @@
             },
             {
                 "command": "xodk.deployAndLaunch",
-                "title": "Deploy & Launch",
+                "title": "Deploy & Start Debugging",
                 "category": "XODK",
                 "icon": "$(debug-start)"
+            },
+            {
+                "command": "xodk.deployAndRun",
+                "title": "Deploy & Start Without Debugging",
+                "category": "XODK",
+                "icon": "$(run)"
             },
             {
                 "command": "xodk.launchBuild",
@@ -238,7 +244,12 @@
                 {
                     "command": "xodk.deployAndLaunch",
                     "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
-                    "group": "inline"
+                    "group": "inline@1"
+                },
+                {
+                    "command": "xodk.deployAndRun",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
+                    "group": "inline@2"
                 },
                 {
                     "command": "xodk.attach",
@@ -254,6 +265,11 @@
                     "command": "xodk.deployAndLaunch",
                     "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
                     "group": "1_debug@3"
+                },
+                {
+                    "command": "xodk.deployAndRun",
+                    "when": "view == xodkConsoles && viewItem =~ /^xodkConsole(\\.manual|\\.xemuRunning)?(\\.serial|\\.port)?(\\.debuggerOff)?$/",
+                    "group": "1_debug@4"
                 },
                 {
                     "command": "xodk.useSerial",
@@ -390,6 +406,10 @@
                 },
                 {
                     "command": "xodk.deployAndLaunch",
+                    "when": "false"
+                },
+                {
+                    "command": "xodk.deployAndRun",
                     "when": "false"
                 },
                 {

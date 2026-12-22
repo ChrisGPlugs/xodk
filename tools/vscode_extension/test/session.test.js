@@ -25,6 +25,14 @@ test('launch: build and deploy with the console as make settings, then cppdbg on
     assert.ok(plan.cppdbg.setupCommands.some((command) => command.text === 'set solib-search-path /oxos'));
 });
 
+test('run: the release build built, sent and started with no wait for gdb', () => {
+    const plan = planSession('run', 'XODK: debug on the console', xemu, title, settings, helpers);
+    assert.equal(plan.steps.length, 1);
+    assert.deepEqual(plan.steps[0].args, ['-j8', 'run']);
+    assert.equal(plan.steps[0].env.XODK_CONSOLE, 'localhost:12159');
+    assert.equal(plan.steps[0].env.XODK_FTP, 'localhost:12121');
+});
+
 test('attach with a title: wait, then name the title for the debugger', () => {
     const plan = planSession('attach', 'a', { ...xemu, deployFolder: 'E:\\Dev\\Mine' }, title, settings, helpers);
     assert.deepEqual(plan.steps.map((step) => step.args.slice(2, 3)[0]), ['wait', 'monitor']);

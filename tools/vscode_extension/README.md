@@ -8,7 +8,7 @@ Debug XODK titles on original Xbox consoles and in xemu through OXOS's debugger 
   folder (the deploy folder marked (Deploy Target)), its titles by path, and their XBEs. Click one to make it the active
   console (the status bar shows it). It works with no folder open.
 - **On a console:** Attach, Attach (no symbols) (any title, a retail one too: registers, threads, the call stack,
-  disassembly, memory, gdb commands in the Debug Console), Deploy & Launch, Launch XBE..., Start XODK Debug Dash,
+  disassembly, memory, gdb commands in the Debug Console), Deploy & Start Debugging (F5), Deploy & Start Without Debugging (Ctrl+F5), Launch XBE..., Start XODK Debug Dash,
   Show activity, Screenshot, Profiler, Reboot, Power Off (an xemu: Start Xemu, Power Off, and on a stopped one Delete Xemu Instance…); on a title or an XBE: Launch; on a dev build in the deploy folder: Delete too;
   on another title folder: Set as Deploy Folder. One action at a time per console: another one
   waits until the first ends.

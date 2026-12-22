@@ -98,20 +98,23 @@ export function setupCommands(oxosSymbols: string): Array<Record<string, unknown
     ];
 }
 
-// The plan for request "launch" (build, deploy, the title waiting for gdb), "attach" with a title (wait for the
+// The plan for request "launch" (build, deploy, the title waiting for gdb), "run" (the release build built, deployed and
+// started at once with the debugger's wait for gdb off: no gdb follows), "attach" with a title (wait for the
 // debugger, tell it which title the symbols are for), or "attach" without one (title undefined: no symbols, for whatever
 // runs, a retail title too: wait for the debugger and attach; no title named, no breakpoints).
 export function planSession(request: string, name: string, target: Console, title: TitlePaths | undefined, settings: SessionSettings,
     helpers: Helpers): Plan {
-    if (!target.debuggerAddress) {
+    // (A run goes through the launcher's FTP server alone when the console has no debugger.)
+    if (!target.debuggerAddress && request !== 'run') {
         throw new Error(`${target.name} has no debugger address`);
     }
     if (!title && request !== 'attach') {
         throw new Error('debugging a title needs its folder (open it in VS Code)');
     }
+    const debuggerAddress = target.debuggerAddress ?? '';
     const deployFolder = settings.deployFolder || target.deployFolder || '';
     const environment: Record<string, string> = {
-        XODK_CONSOLE: target.debuggerAddress,
+        XODK_CONSOLE: debuggerAddress,
         XODK_FTP: target.ftpAddress ?? '',
         XODK_FTP_ACTIVE: target.ftpActiveAddress ?? '',
         XODK_DEPLOY_FOLDER: settings.deployFolder,
@@ -123,7 +126,7 @@ export function planSession(request: string, name: string, target: Console, titl
     const wait: Step = {
         label: "waiting for the console's debugger",
         command: python,
-        args: [...tool, 'wait', target.debuggerAddress],
+        args: [...tool, 'wait', debuggerAddress],
         cwd,
         env: environment,
     };
@@ -134,10 +137,12 @@ export function planSession(request: string, name: string, target: Console, titl
         steps = [wait, {
             label: 'naming the title for the debugger',
             command: python,
-            args: [...tool, 'monitor', target.debuggerAddress, 'title', titleFilter(deployFolder || DEFAULT_DEPLOY_FOLDER, titleName(title.folder))],
+            args: [...tool, 'monitor', debuggerAddress, 'title', titleFilter(deployFolder || DEFAULT_DEPLOY_FOLDER, titleName(title.folder))],
             cwd,
             env: environment,
         }];
+    } else if (request === 'run') {
+        steps = [{ label: 'building, sending and starting the title', command: helpers.make ?? 'make', args: ['-j8', 'run'], cwd, env: environment }];
     } else {
         steps = [{ label: 'building and sending the title', command: helpers.make ?? 'make', args: ['-j8', 'XODK_DEBUG=yes', 'deploy'], cwd,
             env: environment }];
@@ -150,7 +155,7 @@ export function planSession(request: string, name: string, target: Console, titl
         cwd,
         MIMode: 'gdb',
         miDebuggerPath: settings.gdbPath,
-        miDebuggerServerAddress: target.debuggerAddress,
+        miDebuggerServerAddress: debuggerAddress,
         useExtendedRemote: true,
         stopAtEntry: false,
         setupCommands: setupCommands(symbolFolders(settings.oxosSymbols, target, settings.gdbPath, helpers.platform)),

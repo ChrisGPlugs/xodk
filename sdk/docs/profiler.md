@@ -49,8 +49,8 @@ real problem, with pictures.
    bin/xodk profile capture HOST --for cpu --symbols build/bin/main.exe --out build/profiles/before.xprof
    ```
 
-   In VS Code, **XODK: Profiler** opens a form: pick the run, console, budget and what to record, check the
-   command it shows, and press Start.
+   In VS Code, start the title with Ctrl+F5, then in **XODK: Profiler** pick the run, console, budget and what to
+   record, and press Start.
 
 3. **Read the verdict.** The first lines of the report say whether the frame is late and name the first finding
    (call site shortened here):
