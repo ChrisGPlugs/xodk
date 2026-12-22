@@ -2216,6 +2216,19 @@ check(usable == [{"tag": "v0.6.11-BETA", "prerelease": True, "published": "2026-
                  {"tag": "v0.6.10", "prerelease": False, "published": "2026-12-13"}],
       f"xemu: the releases to set up from are the published ones with an xemu disk, a pre-release first when it is the newest ({usable!r})")
 
+# An xemu that exits during setup: the report names both logs and quotes the end of the ones there are.
+with tempfile.TemporaryDirectory() as run_folder:
+    run_folder = pathlib.Path(run_folder)
+    (run_folder / "xemu.log").write_text("\n".join(f"line {number}" for number in range(20)) + "\n")
+    report = xodk.xemu_exit_report(run_folder)
+    check(str(run_folder / "serial.log") in report and "line 19" in report and "line 12" in report and "line 11" not in report
+          and "serial.log ends with" not in report,
+          f"xemu: a setup whose xemu exits names its logs and quotes the last lines of xemu.log ({report!r})")
+    (run_folder / "xemu.log").write_text("GL_VENDOR: VMware, Inc.\nGL_RENDERER: SVGA3D; build: RELEASE;  LLVM;\n")
+    check("virtual machine" in xodk.xemu_exit_report(run_folder), "xemu: the report of an xemu that exited names a virtual machine's OpenGL")
+    (run_folder / "xemu.log").write_text("GL_VENDOR: NVIDIA Corporation\nGL_RENDERER: GeForce RTX 3060/PCIe/SSE2\n")
+    check("virtual machine" not in xodk.xemu_exit_report(run_folder), "xemu: a GPU's own OpenGL is not taken for a virtual machine's")
+
 # xemu delete: the files setup and start wrote go, with the folders that leaves empty; a file xodk did not write stays
 # with its folder; an xemu that runs is refused and loses nothing.
 with tempfile.TemporaryDirectory() as instances:

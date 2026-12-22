@@ -11007,6 +11007,25 @@ XEMU_EXTENSION_SYMBOLS = "symbols/extensions"
 SETUP_UNFINISHED = "setup.unfinished"
 
 
+def xemu_exit_report(run, lines=8):
+    """Where an xemu that ended by itself left its output, with the last lines of what it and the console's serial port
+    wrote."""
+    report = [f"see {run / 'xemu.log'} and {run / 'serial.log'}"]
+    for name in ("xemu.log", "serial.log"):
+        try:
+            text = (run / name).read_text(errors="replace")
+        except OSError:
+            continue
+        renderer = re.search(r"^GL_RENDERER: (.*(?:SVGA3D|llvmpipe|VirtualBox|virgl|Parallels).*)$", text, re.MULTILINE | re.IGNORECASE)
+        if renderer:
+            report.insert(1, f"xemu drew with a virtual machine's or software OpenGL ({renderer.group(1).strip()}): VMware's driver is known "
+                             "to crash xemu as the console starts drawing; use a PC with a GPU of its own")
+        last = text.splitlines()[-lines:]
+        if last:
+            report.append(f"{name} ends with:\n" + "\n".join(f"    {line}" for line in last))
+    return "\n".join(report)
+
+
 def unpack_debugger_symbols(release, bios, folder):
     """Unpacks from an OXOS release (a ZipFile) what gdb loads for the kernel of its BIOS image bios
     (OXOS/bios/bios_vX.Y.Z.bin) and for its extensions, into the xemu folder under the names the debugger's library list
@@ -11096,6 +11115,8 @@ def xemu_setup(arguments):
                 ftp.pwd()
                 break
             except (OSError, EOFError, ftplib.Error):
+                if running_pid(pid_file) is None:
+                    fail(f"xemu exited before the dashboard's FTP server answered: {xemu_exit_report(run)}")
                 if time.monotonic() > deadline:
                     fail("the dashboard's FTP server did not answer in xemu within 5 minutes")
                 time.sleep(2)
