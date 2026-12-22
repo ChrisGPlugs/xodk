@@ -16,6 +16,10 @@ XODK owes its start to **[nxdk](https://github.com/XboxDev/nxdk)** and everyone 
 development on the original Xbox possible. XODK began as a fork of nxdk, merged with **Ryzee119**'s nxdk-sdl3, nxdk-gles11 and
 nxdk-audio and dracc's xgu, and credits their authors throughout. Thank you.
 
+<p align="center"><img src="docs/images/multi_platform.png" alt="Multi-platform support: Windows, macOS and Linux" width="685"></p>
+
+<p align="center">Develop, debug and profile original Xbox titles on Windows, macOS or Linux, and target xemu or console hardware,<br>with remote deployment, debugging and profiling, and automated xemu set-up.</p>
+
 ## Getting started
 
 1. **Get it:** download the zip for your system from the [XODK releases](https://github.com/kooscode/xodk/releases) and unzip it:
