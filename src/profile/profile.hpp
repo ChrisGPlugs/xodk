@@ -214,6 +214,9 @@ inline void ReadCounters(uint32_t &counter0, uint32_t &counter1)
 }
 // Writes a counter event with the deltas since the two start values.
 void WriteCounters(EventType type, const char *name, uint32_t start0, uint32_t start1, uint16_t extra = 0);
+// A frame ends at gpu::FinishFrame, for a title that draws through the gpu:: API alone: no engine's swap ends its
+// frames. Does nothing once the title has called EndFrame itself.
+void EndGpuFrame();
 }  // namespace detail
 
 // One draw's detail, as the GL records it while Settings::draws is on.
@@ -577,8 +580,9 @@ private:
     const void *object;
 };
 
-// A frame ends: the SDK calls it at each swap; a title that presents frames another way calls it itself. It also starts
-// or stops recording when the PC asked for it (`xodk profile capture`).
+// A frame ends: the SDK calls it at each swap (an engine's, or gpu::FinishFrame for a title on the gpu:: API alone); a
+// title that presents frames another way calls it itself. It also starts or stops recording when the PC asked for it
+// (`xodk profile capture`).
 void EndFrame();
 
 // What the recorder has written since Start, for a title's own checks: events, and those overwritten before being read

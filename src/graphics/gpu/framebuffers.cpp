@@ -22,6 +22,7 @@
 #include <cstring>
 #include <xodk/graphics/video.hpp>
 #include <xodk/debug/screen.hpp>
+#include <xodk/profile/profile.hpp>
 
 namespace xodk::graphics::gpu {
 
@@ -387,6 +388,14 @@ void FillDepthStencil(uint32_t depthFormat, uint32_t depth, uint8_t stencil, uin
 // WaitForIdle went to the screen). With two buffers one frame waits, and the flip stall holds the next one. With one
 // buffer the frame is already on screen: FinishFrame waits for the next vertical blank.
 bool FinishFrame()
+{
+    if (!detail::FinishEngineFrame())
+        return false;
+    profile::detail::EndGpuFrame();
+    return true;
+}
+
+bool detail::FinishEngineFrame()
 {
     uint32_t waitingAtMost = driver.framebufferCount > 2 ? static_cast<uint32_t>(driver.framebufferCount - 2) : 1;
     if (driver.framebufferCount > 1 && driver.framesFinished - driver.framesShown >= waitingAtMost)

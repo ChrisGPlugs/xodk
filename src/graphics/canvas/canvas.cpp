@@ -1541,7 +1541,7 @@ void Present()
     uint32_t *presented = gpu::GetBackBuffer();
     profile::BeginWait("swap");
     waitWhile([] {
-        return !gpu::FinishFrame();
+        return !gpu::detail::FinishEngineFrame();
     });
     waitWhile([sameBuffer] {
         return gpu::GetFramebufferCount() > 1 && sameBuffer(gpu::GetFrontBuffer(), gpu::GetBackBuffer());

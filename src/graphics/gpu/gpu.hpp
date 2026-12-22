@@ -271,8 +271,15 @@ void FillDepthStencil(uint32_t depthFormat, uint32_t depth, uint8_t stencil, uin
 
 // Queues the back buffer to be shown at the next vertical blank and targets the next back buffer; the GPU draws into it
 // once it has left the screen. Returns false when every back buffer is still queued: the title can draw more and try
-// again. With one colour buffer, waits for the next vertical blank and returns true.
+// again. With one colour buffer, waits for the next vertical blank and returns true. A frame it queues is a frame for
+// the profiler, so a title that draws through this API alone is profiled as it is.
 [[nodiscard]] bool FinishFrame();
+
+namespace detail {
+// FinishFrame for XODK's engines (OpenGL, the canvas, SDL's renderer, the video player), which end the profiler's frame
+// themselves once their swap's waits are over.
+[[nodiscard]] bool FinishEngineFrame();
+}  // namespace detail
 
 // Shows the GPU's front buffer (the default), the video output's own framebuffer (where the debug screen draws), or the
 // depth-stencil buffer (when there is one); each sets the display's pitch to the buffer's.

@@ -624,7 +624,7 @@ void Playback::ShowBlack()
     for (int buffer = 0; buffer < gpu::GetFramebufferCount(); buffer++) {
         gpu::Fill(0, 0, static_cast<int>(screenWidth), static_cast<int>(screenHeight), 0xFF000000);
         auto waited = Clock::now();
-        while (!gpu::FinishFrame() && SecondsBetween(waited, Clock::now()) < BACK_BUFFER_TIMEOUT_SECONDS)
+        while (!gpu::detail::FinishEngineFrame() && SecondsBetween(waited, Clock::now()) < BACK_BUFFER_TIMEOUT_SECONDS)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
@@ -832,7 +832,7 @@ PlayResult Playback::ShowPicture(const Frame &frame, int storage, const PictureA
     auto queueStarted = Clock::now();
     bool queued = false;
     profile::BeginWait("swap");
-    while (!(queued = gpu::FinishFrame()) && SecondsBetween(queueStarted, Clock::now()) < BACK_BUFFER_TIMEOUT_SECONDS) {
+    while (!(queued = gpu::detail::FinishEngineFrame()) && SecondsBetween(queueStarted, Clock::now()) < BACK_BUFFER_TIMEOUT_SECONDS) {
         FeedSound();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }

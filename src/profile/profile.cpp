@@ -1070,7 +1070,37 @@ void NameThread(const char *name)
         table.count++;
 }
 
+namespace {
+// Frames ended by EndFrame, and that count at the last gpu::FinishFrame: a FinishFrame ends a frame only when no EndFrame
+// came since the one before it, so a title or an engine that ends its frames itself gets one frame a swap, not two.
+uint32_t framesEndedByCall = 0;
+uint32_t framesEndedByCallAtGpuFrame = 0;
+
+void EndFrameNow();
+}  // namespace
+
+namespace detail {
+
+void EndGpuFrame()
+{
+    if (framesEndedByCall != framesEndedByCallAtGpuFrame) {
+        framesEndedByCallAtGpuFrame = framesEndedByCall;
+        return;
+    }
+    EndFrameNow();
+}
+
+}  // namespace detail
+
 void EndFrame()
+{
+    framesEndedByCall++;
+    EndFrameNow();
+}
+
+namespace {
+
+void EndFrameNow()
 {
     xodk_profile_state_block &state = xodk_profile_state;
     if (state.whatIf != detail::whatIfMask.load(std::memory_order_relaxed)
@@ -1248,6 +1278,8 @@ void EndFrame()
     if (freeze)
         Freeze();
 }
+
+}  // namespace
 
 const char *KeepPath(const char *path)
 {

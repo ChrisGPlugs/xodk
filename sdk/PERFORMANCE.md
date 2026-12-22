@@ -48,6 +48,10 @@ choice is made with numbers. It is not a default, and the choice is the person's
   mixer at 5.5 ms/frame and its immediate-mode sprites and mist at 28% of main-thread time. With an older debugger, sample
   manually: attach gdb, take `bt`, detach, about once per second, 30 to 80 times; this found a 544-byte scratch array
   cleared on each of thousands of calls per frame in the Quake3 port (4 samples in 30).
+- **The profiler's frame end is free when nothing records.** Every swap ends a profiler frame (OpenGL, the canvas, SDL's
+  renderer, the video player, and `gpu::FinishFrame` for a title on the `gpu::` API alone): 25 cycles (0.035 µs) a frame
+  while nothing records and 2.7 µs a frame while a recording runs, on a 1.6. `gpu_mesh` and `gpu_triangle` hold 16.6 ms
+  a frame with it.
 - **Hardware counters** (`bin/xodk profile capture --counters cache`, a console with counters and `oxos_gdb` 1.2.3 or
   later): the Pentium III's counters per frame (`FRAME_COUNTERS`), per function from CPU samples, and per
   `XODK_PROFILE_COUNTER_SCOPE` span (`SCOPE_COUNTERS`). A counter scope reads both counters at its start and end:

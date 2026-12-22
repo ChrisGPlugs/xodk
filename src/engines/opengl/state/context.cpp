@@ -512,7 +512,7 @@ void SwapBuffers()
     // frees a buffer, so other threads get the time a GPU-bound frame waits (a yield gave it only to threads of the same
     // priority, and the clock was read at each turn).
     auto deadline = std::chrono::steady_clock::now() + SWAP_TIMEOUT;
-    while (!gpu::FinishFrame()) {
+    while (!gpu::detail::FinishEngineFrame()) {
         if (std::chrono::steady_clock::now() > deadline) {
             debug::output::Print("OpenGL: no back buffer came free within 2 s; the frame is dropped\n");
             break;

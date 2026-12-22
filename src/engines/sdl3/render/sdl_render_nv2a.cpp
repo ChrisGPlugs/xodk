@@ -2045,7 +2045,7 @@ bool RenderPresent(SDL_Renderer *renderer)
     uint32_t *presented = gpu::GetBackBuffer();
     profile::BeginWait("swap");
     WaitForBlanksWhile([] {
-        return !gpu::FinishFrame();
+        return !gpu::detail::FinishEngineFrame();
     });
     // The new back buffer may still be on screen while the frame before this one waits for its blank. With one colour
     // buffer it always is: FinishFrame waited for the blank.
