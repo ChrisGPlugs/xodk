@@ -10,6 +10,8 @@ as a trade-off they decide ([below](#putting-a-trade-off-to-the-person)).
 
 ## Guard rails
 
+- **Capture a title that runs without gdb.** Start it with `make run` (VS Code: Ctrl+F5): a title held for gdb has
+  nothing to record. Every title records, one frame a swap: the engines' swaps and `gpu::FinishFrame` end the frames.
 - **Agree the target once, in writing.** Ask the person: which scene, which resolution, 60 or 30 fps, and what may
   not change visually. Write it in `build/profiles/target.md` and in `profile_limits.json` in the title's folder, the
   limits `profile check` reads. Every key is optional and an unknown key is an error:

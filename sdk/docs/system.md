@@ -97,6 +97,8 @@ Sample: `samples/system/saves`.
 
 Memory units have no drive letter: `<xodk/console/memory_units.hpp>` (C: `<xodk/console/memory_units.h>`) finds them on
 the USB host, lists and reads their FATX volumes, and reads and writes their raw sectors. It does not write files.
+While OXOS's `oxos_usb` extension runs it holds the USB host, and a title finds no unit: turn it off on a console used to
+test memory units (`bin/xodk console extension oxos_usb off --reboot`).
 
 ```cpp
 xodk::input::usb::Start();
